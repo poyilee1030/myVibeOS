@@ -89,7 +89,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
   - **三大觀念**：①GDT（null/code/data 三個 flat descriptor）　②A20 line（不開的話 1MB 以上位址會 wrap around）　③設 `CR0.PE` 後必須 **far jump** 才能 flush pipeline、真正換到 32-bit CS
   - **常見錯誤**：忘記 far jump（仍在跑舊的 16-bit CS）；GDT descriptor 的 base/limit/granularity/32-bit 位元擺錯；`lgdt` 給錯線性位址；切換後忘記重設 `ds/es/ss/fs/gs`。
 
-- [ ] **PR #4 — 設好 stack，跳進 C kernel**　`M`
+- [x] **PR #4 — 設好 stack，跳進 C kernel**　`M`
   - **三大觀念**：①freestanding 環境（無 libc、無 crt0，需自備一切）　②linker script 把 kernel 放到固定位址（如 `0x100000`）　③組語與 C 的 calling convention（cdecl）銜接
   - **常見錯誤**：沒加 `-ffreestanding -nostdlib`；呼叫 C 前 stack 沒設好；假設 `.bss` 已被清零（要自己清）；entry point 沒對齊或忘了 Multiboot header。
 
