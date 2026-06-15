@@ -85,7 +85,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
   - **常見錯誤**：寫死磁碟號碼 `0x80`（應直接用 `DL`）；沒檢查 carry flag 與重試；把 kernel 載到會覆蓋 IVT/BDA 或 bootloader 自己的位址；一次讀取跨越 64KB 段邊界。
   - 產出：`boot/stage2.S`、`boot/stage2.ld`、更新 `boot.S`/`Makefile`、`docs/step2-detail.md`
 
-- [ ] **PR #3 — 開 A20、切換到 Protected Mode**　`L`（較大，不可分割）
+- [x] **PR #3 — 開 A20、切換到 Protected Mode**　`L`（較大，不可分割）
   - **三大觀念**：①GDT（null/code/data 三個 flat descriptor）　②A20 line（不開的話 1MB 以上位址會 wrap around）　③設 `CR0.PE` 後必須 **far jump** 才能 flush pipeline、真正換到 32-bit CS
   - **常見錯誤**：忘記 far jump（仍在跑舊的 16-bit CS）；GDT descriptor 的 base/limit/granularity/32-bit 位元擺錯；`lgdt` 給錯線性位址；切換後忘記重設 `ds/es/ss/fs/gs`。
 
