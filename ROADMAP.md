@@ -1,0 +1,154 @@
+# myVibeOS 學習路線圖（ROADMAP）
+
+> **最終目標**：在 QEMU 模擬器上跑一個能用鍵盤打字、有內建指令的互動式終端機作業系統。
+>
+> **目標平台**：x86 32-bit Protected Mode（最經典、文件最齊全的教學路線）。
+>
+> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標。
+
+---
+
+## 🔁 PR 工作流程（本 repo 的鐵則）
+
+這個 repo 跟舊的 `vibeOS` 最大的差別：**不再直接 commit 到 `main`，每個 step 都走 PR**。
+
+### 每個 step 的標準流程
+1. **開分支**：`git switch -c step-NN-<short-name>`（例：`step-03-protected-mode`）
+2. **實作 + 寫文件**：程式碼 + `docs/stepNN-detail.md`（沿用舊 repo 的詳解風格：三大觀念 → 逐段解析 → 常見錯誤 → 驗證）
+3. **本機驗證**（見下方）
+4. **勾掉本檔對應的 checkbox**，一起進這個 PR
+5. **開 PR**：標題 `Step NN: <做了什麼>`，內文附上 QEMU 驗證輸出
+6. Review 後 **squash-merge** 進 `main`，刪分支，再開下一個
+
+### PR「完成定義」（Definition of Done）
+- [ ] `make` 能成功 build，無 error
+- [ ] QEMU 開機並印出預期輸出（截圖或貼文字）
+- [ ] 新增 `docs/stepNN-detail.md`
+- [ ] 勾掉 ROADMAP 對應項目
+- [ ] PR 內文寫清楚「這步新增了什麼、怎麼驗證的、目前限制」
+
+### Headless 驗證的正確姿勢
+QEMU `-nographic` 在非互動 session 裡**不要 pipe 到 `head`**（會因 SIGPIPE 早退、看不到完整輸出）。用 timeout + 重導到檔案：
+
+```bash
+timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
+  -serial mon:stdio > /tmp/boot.log 2>&1; cat /tmp/boot.log
+```
+
+---
+
+## 📏 份量評估與重整說明
+
+我把舊 `vibeOS/ROADMAP.md` 的每個 step 依「新程式碼量 + 觀念密度 + 能否獨立開機驗證」評了等級。**結論：原本的 step 並非每個都一樣大**，做了一處重整：
+
+| 本 repo PR | 內容 | 份量 | 對應舊 Step | 備註 |
+|:---:|------|:---:|:---:|------|
+| **#0** | 工具鏈（i686-elf cross-compiler）| M | 0 | 程式碼少，但要等編譯 + 寫建置文件 |
+| **#1** | Real Mode Bootloader | M | 1 | |
+| **#2** | `int 0x13` 載入 Stage 2 | M | 2 | |
+| **#3** | A20 + GDT + 切 Protected Mode | **L** | 3 | 不可分割：PE 切換需 GDT，A20 太小不獨立成步 |
+| **#4** | 設 stack、跳進 C kernel | M | 4 | |
+| **#5** | VGA 文字模式驅動 | M | 5 | |
+| **#6** | IDT + ISR 中斷框架 | **L** | 6 | 一次鋪 32 個例外 stub，不可分割 |
+| **#7** | PIC remap + PIT 計時器 | M | **7 + 8** | ⭐**合併**：PIT 單獨太小，且它正是驗證 PIC remap 成功的第一個 IRQ |
+| **#8** | PS/2 鍵盤驅動 | M–L | 9 | scancode 表偏大但機械化 |
+| **#9** | 實體記憶體管理 PMM | M–L | 10 | ⚠️ E820 須在 real mode 抓（見該步備註）|
+| **#10** | 分頁 Paging | **L** | 11 | 概念最難，不可分割 |
+| **#11** | Heap / kmalloc | M | 12 | |
+| **#12** | 互動式 Shell 🎯 | M–L | 13 | 目標達成 |
+
+**重整重點：**
+- **唯一的合併**：原 Step 7（PIC）+ Step 8（PIT）→ 本 repo PR #7。PIT 原本是全表唯一的「特小號」，而且功能上就是拿來驗證 PIC remap 有沒有成功，兩者天生綁定。
+- **L 級的 #3 / #6 / #10**：天生較大，但拆開就會變成「無法獨立開機驗證的半成品」，違反 PR 鐵則。所以維持單一 PR，心理上要知道這三個 PR 會大一點、做久一點。
+- 其餘都是 M 級，一 PR 一 step 剛剛好。
+
+> 💡 PR #0–#2 的程式碼在舊 `vibeOS` repo 已經實作且 QEMU 驗證過，這幾個 PR 主要是「把既有 bootloader 以 PR 形式重新落地 + 補文件」，會比較快。真正從零寫起是從 PR #3 開始。
+
+---
+
+## 階段一：從開機到進入 C 的世界
+
+- [ ] **PR #0 — 工具鏈準備**　`M`
+  - 安裝 `nasm`、依賴套件（`libgmp/mpfr/mpc/isl-dev`, `texinfo`）
+  - **建立 cross-compiler `i686-elf-gcc`**（binutils 先、gcc 後；只 build `all-gcc` + `all-target-libgcc`）← 整個專案最重要的前置
+  - 產出：建置腳本 `build-gcc.sh` + `docs/step0-detail.md`
+  - **常見錯誤**：用 host `gcc` 編 kernel（會連到 host libc，裸機必爆）；編 gcc 前 PATH 沒含剛裝的 binutils；漏掉 `all-target-libgcc`（日後 64-bit 運算連結失敗）。
+
+- [ ] **PR #1 — Real Mode Bootloader**　`M`
+  - **三大觀念**：①BIOS 把 MBR 載到 `0x7C00` 並驗證 `0xAA55` 簽名　②Real Mode「區段:偏移」定址（段×16+偏移）　③BIOS 中斷服務（`int 0x10` 印字）
+  - **常見錯誤**：沒初始化 `DS/ES/SS` 就讀資料；設 `SS:SP` 中間被中斷打斷（要先 `cli`）；忘記填到 510 bytes 導致簽名位置跑掉。
+  - 產出：`boot/boot.S`、`boot/boot.ld`、`Makefile`、`docs/step1-detail.md`
+
+- [ ] **PR #2 — Bootloader 從磁碟讀取 Stage 2（`int 0x13`）**　`M`
+  > kernel 一定大於 512 bytes，bootloader 必須把它從磁碟讀進記憶體。
+  - **三大觀念**：①`int 0x13` BIOS 磁碟讀取（AH=02h 讀、AH=00h 重置）　②CHS vs LBA 定址（讀第一條磁軌 C=0,H=0 不受磁碟幾何影響）　③開機磁碟號碼由 BIOS 放在 `DL`
+  - **常見錯誤**：寫死磁碟號碼 `0x80`（應直接用 `DL`）；沒檢查 carry flag 與重試；把 kernel 載到會覆蓋 IVT/BDA 或 bootloader 自己的位址；一次讀取跨越 64KB 段邊界。
+  - 產出：`boot/stage2.S`、`boot/stage2.ld`、更新 `boot.S`/`Makefile`、`docs/step2-detail.md`
+
+- [ ] **PR #3 — 開 A20、切換到 Protected Mode**　`L`（較大，不可分割）
+  - **三大觀念**：①GDT（null/code/data 三個 flat descriptor）　②A20 line（不開的話 1MB 以上位址會 wrap around）　③設 `CR0.PE` 後必須 **far jump** 才能 flush pipeline、真正換到 32-bit CS
+  - **常見錯誤**：忘記 far jump（仍在跑舊的 16-bit CS）；GDT descriptor 的 base/limit/granularity/32-bit 位元擺錯；`lgdt` 給錯線性位址；切換後忘記重設 `ds/es/ss/fs/gs`。
+
+- [ ] **PR #4 — 設好 stack，跳進 C kernel**　`M`
+  - **三大觀念**：①freestanding 環境（無 libc、無 crt0，需自備一切）　②linker script 把 kernel 放到固定位址（如 `0x100000`）　③組語與 C 的 calling convention（cdecl）銜接
+  - **常見錯誤**：沒加 `-ffreestanding -nostdlib`；呼叫 C 前 stack 沒設好；假設 `.bss` 已被清零（要自己清）；entry point 沒對齊或忘了 Multiboot header。
+
+---
+
+## 階段二：基本輸出與輸入（終端機的雙腳）
+
+- [ ] **PR #5 — VGA 文字模式驅動**　`M`
+  - **三大觀念**：①`0xB8000` 記憶體映射的文字緩衝區　②每格 2 bytes＝字元＋顏色屬性，80×25　③捲動（scrolling）與硬體游標
+  - **常見錯誤**：offset 公式 `(y*80+x)*2` 算錯；忘記 attribute byte 變成黑字黑底看不到；寫超出邊界；沒用 CRTC port `0x3D4/0x3D5` 更新硬體游標。
+
+- [ ] **PR #6 — IDT 與中斷處理框架**　`L`（較大，不可分割）
+  - **三大觀念**：①IDT 256 個 gate descriptor　②CPU 例外（exception）vs 硬體中斷　③ISR stub 要保存暫存器、用 `iret` 返回
+  - **常見錯誤**：用 `ret` 而非 `iret`；某些例外會 push error code 造成 stack 對位不一致；ISR 沒保存/還原暫存器；`lidt` 位址錯。
+
+- [ ] **PR #7 — 重新映射 PIC + PIT 計時器（接上第一個硬體中斷）**　`M`　← 合併原 Step 7 + 8
+  > PIC remap 後，用 PIT 的 IRQ0 當作「第一個真正會週期觸發的中斷」來驗證整條中斷鏈通了。
+  - **三大觀念（PIC）**：①8259 PIC 主從架構　②把 IRQ remap 到 `0x20–0x2F`（避開 CPU 例外向量）　③EOI（End Of Interrupt）
+  - **三大觀念（PIT）**：①PIT 8254 與 `1193182 Hz` 基頻分頻　②IRQ0 週期性 tick　③`divisor = 1193182 / 目標頻率`
+  - **常見錯誤**：不 remap 導致 IRQ0 撞上 `0x08` double fault；忘記送 EOI 害之後中斷全死；IRQ 8–15 要對主＋從兩個 PIC 都送 EOI；IDT 還沒設好就 `sti`；divisor 算錯或 low/high byte 順序寫反；tick 計數器沒加 `volatile`。
+  - 驗證點：螢幕上 tick 數會持續跳動 → 代表 PIC remap + EOI + PIT 全部正確。
+
+- [ ] **PR #8 — PS/2 鍵盤驅動（終端機的輸入）**　`M–L`
+  - **三大觀念**：①port `0x60`（資料）/ `0x64`（狀態）　②scancode set 1 的 make/break code　③scancode→ASCII 對照表＋修飾鍵
+  - **常見錯誤**：沒檢查 status 就讀 `0x60`；沒區分按下/放開（break code 的 `0x80` bit）造成重複輸入；沒處理 Shift/Caps；在中斷處理裡做太多事；忘記送 EOI。
+
+---
+
+## 階段三：記憶體管理（讓系統長大）
+
+- [ ] **PR #9 — 實體記憶體管理（PMM）**　`M–L`
+  - **三大觀念**：①用 `int 0x15, E820` 取得 BIOS 記憶體地圖　②page frame（4KB）　③bitmap 或 stack allocator
+  - ⚠️ **架構伏筆**：E820 是 BIOS 服務，**只能在 real mode 用**。進 PR #3 的 Protected Mode 後就呼叫不到了。所以做這步時要**回頭在 Stage 2（切 PM 之前）呼叫 `int 0x15/E820`，把記憶體地圖存到固定位址**，再讓 32-bit kernel 來解析。等於這個 PR 會同時動到 real-mode 與 C 兩邊。
+  - **常見錯誤**：忘了在 real mode 階段先抓 E820；把 kernel 自己佔的記憶體標成 free；沒對齊 4KB；把低位 0–1MB 當成可用。
+
+- [ ] **PR #10 — 分頁 Paging（虛擬記憶體）**　`L`（概念最難，不可分割）
+  - **三大觀念**：①page directory / page table 兩層結構　②`CR3` 放 page directory 的實體位址、`CR0.PG` 開啟　③identity mapping 與 page fault（#PF）
+  - **常見錯誤**：開 paging 前沒先 identity map 目前正在執行的程式碼（一開就 fault）；PTE 的 present/rw 位元錯；改了映射沒 `invlpg` flush TLB；page table 沒 4KB 對齊。
+
+- [ ] **PR #11 — Heap 與 kmalloc**　`M`
+  - **三大觀念**：①`kmalloc`/`kfree` 與 free list　②block header（metadata）　③對齊與碎片化
+  - **常見錯誤**：回傳指標沒對齊；metadata 被使用者資料覆蓋；釋放時沒合併相鄰 free block 造成碎片；heap 成長時沒向 paging 要新頁。
+
+---
+
+## 階段四：終端機（目標達成 🎯）
+
+- [ ] **PR #12 — 組裝成互動式 Shell / 終端機**　`M–L`
+  - **三大觀念**：①主迴圈事件模型　②行緩衝與行編輯（含 backspace）　③指令解析 + 分派表（command table）
+  - **常見錯誤**：在鍵盤中斷裡直接跑指令邏輯（正解：中斷只把鍵碼丟進 ring buffer，主迴圈再處理）；backspace 時緩衝與游標沒同步；字串解析 off-by-one；忘記 echo 使用者輸入。
+
+---
+
+## 階段五（選修，做完還想深入）
+
+- [ ] **PR #13 — 檔案系統**（先做 RAM disk / 簡易 FAT）
+- [ ] **PR #14 — 多工與排程**（context switch、PCB、round-robin）
+- [ ] **PR #15 — System call 介面**（讓使用者程式透過 `int 0x80` 呼叫 kernel）
+
+---
+
+> 參考資料：OSDev Wiki、JamesM's Kernel Tutorial、Bran's Kernel Development
