@@ -1,124 +1,137 @@
 /* =============================================================================
- * boot.S — 最小 x86 Real Mode Bootloader
+ * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2）
  * =============================================================================
  *
- * 【啟動流程概覽】
- *  1. 電腦按下電源後，CPU 從固定位址 0xFFFF0 開始執行 BIOS 程式碼。
- *  2. BIOS 做完硬體自我測試（POST）後，讀取磁碟第一個磁區（512 bytes）
- *     到記憶體位址 0x7C00，並檢查最後兩個 byte 是否為 0x55 0xAA。
- *  3. 若簽名正確，BIOS 就用 `jmp 0x7C00` 跳進來執行我們的程式碼。
- *  4. 這個 512-byte 的程式就叫做「Bootloader（開機載入器）」。
+ * 【Step 1 → Step 2 的演進】
+ *  Step 1 的 bootloader 只會印一行字就停機。但真正的 kernel 一定大於
+ *  512 bytes，塞不進這唯一的開機磁區。所以 bootloader 的真正職責是當「第一棒」：
+ *  用 BIOS 磁碟服務把後面更大的程式（這裡叫 Stage 2）從磁碟讀進記憶體，再跳過去。
  *
- * 【Real Mode 是什麼？】
- *  CPU 開機後預設處於 16-bit Real Mode：
- *  - 只能定址 1MB 記憶體（位址線 20 條，2^20 = 1,048,576 bytes）
- *  - 沒有記憶體保護，任何程式都能讀寫任意位址（危險但方便初期使用）
- *  - 可以直接呼叫 BIOS 中斷服務（例如印字、讀磁碟）
- *  之後我們會切換到 32-bit Protected Mode，屆時才有完整的記憶體保護機制。
+ * 【本檔做的事】
+ *  1. 初始化區段暫存器與堆疊（同 Step 1）。
+ *  2. 保存 BIOS 放在 DL 的「開機磁碟號碼」。
+ *  3. 用 int 0x13 (AH=02h) 從磁碟讀 KERNEL_SECTORS 個磁區到 0x7E00。
+ *  4. 檢查 carry flag；失敗就重置磁碟並重試，連續失敗則報錯停機。
+ *  5. 成功就 far jump 到 0x7E00 執行 Stage 2。
  *
- * 【組譯語法說明】
- *  這份程式使用 GAS（GNU Assembler）的 AT&T 語法：
- *  - 暫存器前面加 %，例如 %ax、%si
- *  - 立即數前面加 $，例如 $0x10、$0x7C00
- *  - 指令格式是「來源, 目的」（與 Intel 語法相反）
+ * 【三大觀念】
+ *  ① int 0x13 是 BIOS 的磁碟服務（AH=02h 讀磁區、AH=00h 重置）。
+ *  ② CHS 定址：用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標指定位置；
+ *     磁區號是 1-based（磁區 1 就是 bootloader 自己），所以 Stage 2 從磁區 2 起。
+ *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它，
+ *     才能同時支援從硬碟(0x80)或軟碟(0x00)開機。
  * =============================================================================
  */
 
-.code16         /* 告訴組譯器產生 16-bit 機器碼（Real Mode 使用） */
-.org 0x0000     /* 程式碼從 section 起點的 offset 0 開始
-                   搭配 linker script 的 0x7C00，最終執行位址就是 0x7C00 */
+.code16
+.org 0x0000
+.global _start
 
-.global _start  /* 讓 linker 知道程式的進入點叫做 _start */
+/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------
+ * ⚠️ KERNEL_SECTORS 必須涵蓋 Stage 2 的實際大小（每磁區 512 bytes）。
+ *    目前 stage2.S 用 .org 補到 2 個磁區，所以這裡是 2。
+ *    Stage 2 / kernel 變大時，記得同步調大這個數字。
+ */
+.set KERNEL_SECTORS, 2          /* 要讀幾個磁區 */
+.set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
+.set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
+.set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */
 
 /* -----------------------------------------------------------------------------
  * _start：CPU 從這裡開始執行
  * --------------------------------------------------------------------------- */
 _start:
-    /* --- 關閉中斷，初始化區段暫存器（Segment Registers）---
-     *
-     * x86 Real Mode 用「區段:偏移」的方式計算實體位址：
-     *   實體位址 = 區段暫存器 × 16 + 偏移
-     *
-     * BIOS 跳進來時，DS/ES/SS 的值不一定是 0，
-     * 若不先初始化就直接讀取資料，可能會算出錯誤的位址。
-     * 因此要先把它們全部清零，確保定址行為可預期。
-     *
-     * 暫存器用途：
-     *   DS（Data Segment）   — 資料讀寫的預設區段
-     *   ES（Extra Segment）  — 字串指令（lodsb 等）的輔助區段
-     *   SS（Stack Segment）  — 堆疊所在的區段
-     *   SP（Stack Pointer）  — 堆疊頂端的偏移位址
+    cli                         /* 設定 SS:SP 期間先關中斷，避免用到半成品堆疊 */
+    xorw    %ax, %ax
+    movw    %ax, %ds            /* DS = 0 */
+    movw    %ax, %es            /* ES = 0 */
+    movw    %ax, %ss            /* SS = 0 */
+    movw    $0x7C00, %sp        /* 堆疊從 0x7C00 往低位址長，不會踩到 0x7E00 的 Stage 2 */
+    sti
+
+    /* --- 保存開機磁碟號碼 ---
+     * 上面初始化區段/堆疊的指令都不會動到 DL，所以此刻 DL 仍是 BIOS 給的原值。
+     * 馬上存進記憶體，之後即使 int 0x10 / int 0x13 弄髒暫存器也不怕。
      */
-    cli                     /* 關閉硬體中斷（CLI = CLear Interrupt flag）
-                               避免初始化到一半被中斷打斷，導致用到未就緒的堆疊 */
+    movb    %dl, boot_drive
 
-    xorw    %ax, %ax        /* ax = 0（xor 自己 = 清零，比 mov $0, %ax 少一個 byte）*/
-    movw    %ax, %ds        /* DS = 0 */
-    movw    %ax, %es        /* ES = 0 */
-    movw    %ax, %ss        /* SS = 0（先設 SS，馬上設 SP，中間不能被中斷，所以先 cli）*/
-    movw    $0x7C00, %sp    /* SP = 0x7C00：堆疊從 bootloader 載入位址往下長
-                               push 一次 SP 就減 2，pop 一次 SP 就加 2
-                               堆疊空間向下延伸到 0x500 左右（BIOS 資料區以上皆可用）*/
+    movw    $msg_load, %si
+    call    print_string
 
-    sti                     /* 重新開啟硬體中斷（STI = Set Interrupt flag）*/
-
-    /* --- 準備印字 ---
-     * SI（Source Index）是字串來源指標。
-     * 把訊息字串的位址載入 SI，之後用 lodsb 逐一讀取每個字元。
+    /* --- 設定讀取目的緩衝區 ES:BX = LOAD_SEG:LOAD_OFF ---
+     * 讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200，沒有跨越 64KB 段邊界，安全。
      */
-    movw    $msg, %si       /* SI = msg 字串的起始位址 */
+    movw    $LOAD_SEG, %ax
+    movw    %ax, %es
+    movw    $LOAD_OFF, %bx
 
-/* -----------------------------------------------------------------------------
- * print_loop：用 BIOS int 0x10 把字串每個字元印到螢幕
- *
- * BIOS 中斷 0x10 是「螢幕輸出服務」，透過設定暫存器來選擇功能：
- *   AH = 0x0E → Teletype Output（像打字機一樣輸出字元）
- *   AL = 要印的 ASCII 字元
- *   BH = 顯示頁碼（page number），0 代表第一頁
- *   BL = 前景色（在圖形模式下有意義；文字模式填 0x07 即白字黑底）
- * --------------------------------------------------------------------------- */
-print_loop:
-    lodsb                   /* AL = byte at [DS:SI]，然後 SI++
-                               lodsb = LOaD String Byte，每次讀一個字元並前進指標 */
+    movb    $3, retry_count     /* 最多嘗試 3 次（磁碟讀取偶爾會暫時失敗）*/
 
-    testb   %al, %al        /* 測試 AL 是否為 0（.asciz 字串以 null byte 結尾）
-                               test = AND 運算但只更新 flags，不改變 AL 的值 */
-    jz      halt            /* 若 AL == 0（Zero Flag 被設起），字串結束，跳到 halt */
+read_retry:
+    movb    $0x02, %ah          /* AH=02h：Read Sectors */
+    movb    $KERNEL_SECTORS, %al/* AL：要讀幾個磁區 */
+    movb    $0, %ch             /* CH：磁柱(cylinder) 低 8 位 = 0 */
+    movb    $START_SECTOR, %cl  /* CL：磁區號(1-based)=2；bit6-7 是磁柱高位，這裡為 0 */
+    movb    $0, %dh             /* DH：磁頭(head) = 0 */
+    movb    boot_drive, %dl     /* DL：磁碟號碼（先前保存的）*/
+    int     $0x13
+    jnc     read_ok             /* CF=0 → 讀取成功 */
 
-    movb    $0x0E, %ah      /* AH = 0x0E，選擇 BIOS Teletype Output 功能 */
-    movw    $0x0007, %bx    /* BH = 0x00（第 0 頁），BL = 0x07（白字黑底）*/
-    int     $0x10           /* 觸發 BIOS 中斷 0x10，執行螢幕輸出 */
+    /* 失敗：重置磁碟控制器後重試 */
+    decb    retry_count
+    jz      read_fail           /* 重試次數用完 → 放棄 */
+    xorb    %ah, %ah            /* AH=00h：Reset Disk System */
+    movb    boot_drive, %dl
+    int     $0x13
+    movw    $LOAD_OFF, %bx      /* 保險：重設緩衝區偏移再試一次 */
+    jmp     read_retry
 
-    jmp     print_loop      /* 繼續處理下一個字元 */
+read_fail:
+    movw    $msg_err, %si
+    call    print_string
+    jmp     halt
+
+read_ok:
+    movw    $msg_ok, %si
+    call    print_string
+    /* far jump 到 Stage 2：同時設好 CS=LOAD_SEG、IP=LOAD_OFF */
+    ljmp    $LOAD_SEG, $LOAD_OFF
 
 /* -----------------------------------------------------------------------------
  * halt：停機
  * --------------------------------------------------------------------------- */
 halt:
-    cli                     /* 關閉中斷，防止被喚醒 */
-    hlt                     /* HaLT：讓 CPU 進入低功耗停止狀態，等待中斷
-                               因為上面已 cli，所以永遠不會被中斷，CPU 就此靜止 */
-    jmp     halt            /* 以防萬一（某些模擬器行為不同），無限迴圈保底 */
+    cli
+    hlt
+    jmp     halt
 
 /* -----------------------------------------------------------------------------
- * 資料區：要印出的訊息字串
- * .asciz 代表以 null byte（0x00）結尾的 ASCII 字串
- * \r\n = Carriage Return + Line Feed（讓游標回到行首並換行）
+ * print_string：印出 [DS:SI] 指向的 null 結尾字串（用 BIOS int 0x10 / AH=0Eh）
+ *   用 pusha/popa 保護所有暫存器，呼叫端不必擔心被破壞。
  * --------------------------------------------------------------------------- */
-msg:
-    .asciz "Hello, OS!\r\n"
+print_string:
+    pusha
+1:  lodsb                       /* AL = [DS:SI]，SI++ */
+    testb   %al, %al
+    jz      2f                  /* 遇到 0 → 字串結束 */
+    movb    $0x0E, %ah          /* Teletype Output */
+    movw    $0x0007, %bx        /* BH=0 頁碼，BL=0x07 白字黑底 */
+    int     $0x10
+    jmp     1b
+2:  popa
+    ret
 
 /* -----------------------------------------------------------------------------
- * MBR 尾端填充與開機簽名
- *
- * 【為什麼要填充到 510 bytes？】
- * BIOS 規定：一個合法的開機磁區必須剛好是 512 bytes，
- * 且最後兩個 byte 必須是 0x55 0xAA（小端序存為 0xAA55）。
- * 若沒有這個簽名，BIOS 就不會把控制權交給我們。
- *
- * `.` 代表「目前的位址計數器（location counter）」。
- * `(. - _start)` 算出從 _start 到現在用了多少 bytes。
- * `510 - (. - _start)` 算出還需要填多少 0 才能讓簽名落在 offset 510。
+ * 資料區（位於 .text 內，載入後在 RAM，可讀寫）
  * --------------------------------------------------------------------------- */
-.fill 510 - (. - _start), 1, 0     /* 用 0x00 填滿剩餘空間到第 510 byte */
-.word 0xAA55                        /* offset 510~511：MBR 開機簽名（小端序）*/
+boot_drive:  .byte 0            /* BIOS 給的開機磁碟號碼，runtime 寫入 */
+retry_count: .byte 0            /* 剩餘重試次數 */
+msg_load:    .asciz "Stage1: reading kernel from disk...\r\n"
+msg_ok:      .asciz "Stage1: read OK, jumping to stage2.\r\n"
+msg_err:     .asciz "Stage1: DISK READ ERROR!\r\n"
+
+/* -----------------------------------------------------------------------------
+ * MBR 尾端填充與開機簽名（同 Step 1）
+ * --------------------------------------------------------------------------- */
+.fill 510 - (. - _start), 1, 0
+.word 0xAA55
