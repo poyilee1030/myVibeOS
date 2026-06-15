@@ -68,7 +68,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
 
 ## 階段一：從開機到進入 C 的世界
 
-- [ ] **PR #0 — 工具鏈準備**　`M`
+- [x] **PR #0 — 工具鏈準備**　`M`
   - 安裝 `nasm`、依賴套件（`libgmp/mpfr/mpc/isl-dev`, `texinfo`）
   - **建立 cross-compiler `i686-elf-gcc`**（binutils 先、gcc 後；只 build `all-gcc` + `all-target-libgcc`）← 整個專案最重要的前置
   - 產出：建置腳本 `build-gcc.sh` + `docs/step0-detail.md`
