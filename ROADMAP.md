@@ -74,7 +74,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
   - 產出：建置腳本 `build-gcc.sh` + `docs/step0-detail.md`
   - **常見錯誤**：用 host `gcc` 編 kernel（會連到 host libc，裸機必爆）；編 gcc 前 PATH 沒含剛裝的 binutils；漏掉 `all-target-libgcc`（日後 64-bit 運算連結失敗）。
 
-- [ ] **PR #1 — Real Mode Bootloader**　`M`
+- [x] **PR #1 — Real Mode Bootloader**　`M`
   - **三大觀念**：①BIOS 把 MBR 載到 `0x7C00` 並驗證 `0xAA55` 簽名　②Real Mode「區段:偏移」定址（段×16+偏移）　③BIOS 中斷服務（`int 0x10` 印字）
   - **常見錯誤**：沒初始化 `DS/ES/SS` 就讀資料；設 `SS:SP` 中間被中斷打斷（要先 `cli`）；忘記填到 510 bytes 導致簽名位置跑掉。
   - 產出：`boot/boot.S`、`boot/boot.ld`、`Makefile`、`docs/step1-detail.md`
