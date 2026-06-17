@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + 第一支 C kernel（Step 4）
+# Makefile — 建置 bootloader + C kernel（Step 5：VGA 文字驅動 + 序列埠）
 # =============================================================================
 #
 # 【建置流程】
@@ -32,6 +32,11 @@ QEMU    = qemu-system-x86_64
 #   -O2 -Wall -Wextra  最佳化 + 開警告
 CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra
 
+# 我們的開機映像是「程式碼+資料同在一塊、整塊載入」的扁平二進位，
+# 一個 LOAD segment 同時可讀寫可執行(RWX)是必然且正確的，
+# 用這個旗標關掉新版 ld 對 RWX segment 的（對我們無意義的）警告。
+LDFLAGS = --no-warn-rwx-segments
+
 # --- Stage 1（MBR，512 bytes，磁區 1）---
 BOOT_SRC   = boot/boot.S
 BOOT_OBJ   = build/boot.o
@@ -40,11 +45,13 @@ BOOT_BIN   = build/boot.bin
 
 # --- Stage 2 trampoline + C kernel（連結成一塊，磁區 2 起）---
 STAGE2_SRC = boot/stage2.S
-KERNEL_SRC = kernel/kernel.c
 STAGE2_OBJ = build/stage2.o
-KERNEL_OBJ = build/kernel.o
 STAGE2_ELF = build/stage2.elf
 STAGE2_BIN = build/stage2.bin
+
+# C kernel：每多一個 .c 就在這行加一個對應的 build/*.o
+KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o
+HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
 #    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
@@ -64,7 +71,7 @@ $(BOOT_OBJ): $(BOOT_SRC)
 	$(AS) -o $@ $<
 
 $(BOOT_ELF): $(BOOT_OBJ) boot/boot.ld
-	$(LD) -T boot/boot.ld -o $@ $<
+	$(LD) $(LDFLAGS) -T boot/boot.ld -o $@ $<
 
 $(BOOT_BIN): $(BOOT_ELF)
 	$(OBJCOPY) -O binary $< $@
@@ -79,12 +86,13 @@ $(STAGE2_OBJ): $(STAGE2_SRC)
 	@mkdir -p build
 	$(AS) -o $@ $<
 
-$(KERNEL_OBJ): $(KERNEL_SRC)
+# 每個 kernel/*.c 都用這條 pattern rule 編成 build/*.o（任何標頭改了就全部重編）
+build/%.o: kernel/%.c $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJ) boot/stage2.ld
-	$(LD) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJ)
+$(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJS) boot/stage2.ld
+	$(LD) $(LDFLAGS) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJS)
 
 # objcopy 取出純二進位後，補零到剛好 STAGE2_SECTORS 個磁區（boot.S 會讀這麼多）。
 # 若映像已超過這個大小，代表該調大 STAGE2_SECTORS 與 boot.S 的 KERNEL_SECTORS。

@@ -97,7 +97,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
 
 ## 階段二：基本輸出與輸入（終端機的雙腳）
 
-- [ ] **PR #5 — VGA 文字模式驅動**　`M`
+- [x] **PR #5 — VGA 文字模式驅動**　`M`
   - **三大觀念**：①`0xB8000` 記憶體映射的文字緩衝區　②每格 2 bytes＝字元＋顏色屬性，80×25　③捲動（scrolling）與硬體游標
   - **常見錯誤**：offset 公式 `(y*80+x)*2` 算錯；忘記 attribute byte 變成黑字黑底看不到；寫超出邊界；沒用 CRTC port `0x3D4/0x3D5` 更新硬體游標。
 
