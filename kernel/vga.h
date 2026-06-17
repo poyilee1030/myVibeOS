@@ -19,7 +19,7 @@ enum vga_color {
 
 void vga_init(void);                          /* 清螢幕、游標歸零、設預設顏色、開硬體游標 */
 void vga_clear(void);                         /* 用目前顏色把整個畫面填成空白 */
-void vga_set_color(uint8_t fg, uint8_t bg);   /* 設定之後印字要用的前景/背景色 */
+void vga_set_color(enum vga_color fg, enum vga_color bg);  /* 設定之後印字要用的前景/背景色 */
 void vga_putchar(char c);                     /* 印一個字元（處理 \n \r \b \t、捲動、游標）*/
 void vga_write(const char *s);                /* 印一個 null 結尾字串 */
 

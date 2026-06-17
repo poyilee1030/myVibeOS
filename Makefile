@@ -49,8 +49,8 @@ STAGE2_OBJ = build/stage2.o
 STAGE2_ELF = build/stage2.elf
 STAGE2_BIN = build/stage2.bin
 
-# C kernel：每多一個 .c 就在這兩行各加一個對應檔名
-KERNEL_OBJS = build/kernel.o build/vga.o
+# C kernel：每多一個 .c 就在這行加一個對應的 build/*.o
+KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。

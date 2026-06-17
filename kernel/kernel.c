@@ -13,7 +13,7 @@
 /* print_dec：把一個無號整數以十進位印出（freestanding 沒有 printf，自己來）。
  *   先把每一位數從低到高存進 buf，再反過來印。 */
 static void print_dec(uint32_t n) {
-    char buf[10];
+    char buf[10];           /* 32-bit 無號數最多 10 位（4294967295），剛好夠 */
     int i = 0;
     if (n == 0) {
         vga_putchar('0');

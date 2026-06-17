@@ -3,7 +3,7 @@
 > 本文詳解 vibeOS 的第五個里程碑：寫一個正式的 **VGA 文字模式驅動**，讓 kernel 能像
 > 終端機一樣印字——支援座標、自動換行、捲動(scroll)、硬體游標。
 > 對應檔案：`kernel/vga.h`、`kernel/vga.c`（新增）、`kernel/io.h`、`kernel/types.h`（新增）、
-> `kernel/kernel.c`、`Makefile`。
+> `kernel/serial.h`、`kernel/serial.c`（新增）、`kernel/kernel.c`、`Makefile`。
 
 ---
 
@@ -124,11 +124,12 @@ cursor_row = 24;
 | `kernel/types.h` | 共用基本型別（`uint8_t`/`uint16_t`/`size_t`…）|
 | `kernel/io.h` | `inb`/`outb`（I/O 埠存取，用 inline 組語）|
 | `kernel/vga.h` / `vga.c` | VGA 文字驅動（介面 / 實作）|
+| `kernel/serial.h` / `serial.c` | 序列埠 (COM1) 輸出，供 headless 觀察 |
 | `kernel/kernel.c` | 進入點，呼叫驅動印字 |
 
 Makefile 也改成「每個 `kernel/*.c` 都用一條 pattern rule 編譯」，再把所有 `.o` 一起連結：
 ```makefile
-KERNEL_OBJS = build/kernel.o build/vga.o
+KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o
 build/%.o: kernel/%.c $(HEADERS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 ```
@@ -139,9 +140,21 @@ build/%.o: kernel/%.c $(HEADERS)
 
 ## 6. 驗證（headless 怎麼「看」VGA 畫面？）
 
-進 protected mode 後 VGA 寫的是記憶體 `0xB8000`，在 `-nographic` 下看不到。
-技巧：用 **QEMU monitor 的 `pmemsave`** 把 `0xB8000` 那 4000 bytes 倒出來，再每隔一個 byte
-取字元，就能把畫面「印」出來檢查：
+進 protected mode 後 VGA 寫的是記憶體 `0xB8000`，在 `-nographic` 下看不到。有兩條路：
+
+**(A) 最省事：序列埠鏡像。** `vga_putchar` 每印一個字都會同步送一份到 COM1（見 `serial.c`），
+所以把序列埠導到檔案就能直接讀到整串輸出，CI 也能據此驗證：
+
+```bash
+timeout 5 qemu-system-x86_64 -drive format=raw,file=build/os.img \
+    -display none -serial file:/tmp/ser.txt
+cat /tmp/ser.txt        # 會看到 banner、line 1~40、WRAP/tab/backspace 全部
+```
+> 注意序列埠是「邏輯輸出串流」，看不出捲動後畫面「現在長怎樣」（被擠掉的行仍在串流裡）。
+> 要驗證捲動／換行的最終畫面狀態，用下面 (B)。
+
+**(B) 看真正的畫面狀態：`pmemsave`。** 用 **QEMU monitor 的 `pmemsave`** 把 `0xB8000` 那
+4000 bytes 倒出來，再每隔一個 byte 取字元，就能把當下畫面「印」出來檢查：
 
 ```bash
 # 背景跑 QEMU，開一個 monitor 的 unix socket

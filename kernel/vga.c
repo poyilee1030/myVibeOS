@@ -20,15 +20,27 @@
 
 #include "vga.h"
 #include "io.h"
+#include "serial.h"
 
 #define VGA_MEM   ((volatile uint16_t *)0xB8000)  /* 文字緩衝區起點 */
 #define VGA_COLS  80
 #define VGA_ROWS  25
 
 /* CRTC（CRT Controller）的兩個埠：先把「暫存器編號」寫到 0x3D4，
- * 再從 0x3D5 讀/寫那個暫存器的值。游標位置存在編號 14(高 byte)/15(低 byte)。*/
+ * 再從 0x3D5 讀/寫那個暫存器的值。*/
 #define CRTC_INDEX 0x3D4
 #define CRTC_DATA  0x3D5
+
+/* CRTC 內部暫存器編號。注意 14/15 在這裡是「暫存器編號」，
+ * 跟下面游標形狀用的「掃描線 14/15」是兩回事，所以都取個名字以免混淆。*/
+#define CRTC_CURSOR_START 0x0A      /* 游標起始掃描線（bit5=1 代表關閉游標）*/
+#define CRTC_CURSOR_END   0x0B      /* 游標結束掃描線 */
+#define CRTC_CURSOR_HIGH  14        /* 游標位置：高 byte */
+#define CRTC_CURSOR_LOW   15        /* 游標位置：低 byte */
+
+/* 硬體游標的形狀：掃描線 14~15＝底部一條橫線 */
+#define CURSOR_SCANLINE_START 14
+#define CURSOR_SCANLINE_END   15
 
 /* 驅動的內部狀態：游標目前在哪一格，以及現在用什麼顏色印字 */
 static size_t  cursor_row = 0;
@@ -51,9 +63,9 @@ static uint16_t make_entry(char c, uint8_t color) {
  * --------------------------------------------------------------------------- */
 static void update_hw_cursor(void) {
     uint16_t pos = (uint16_t)(cursor_row * VGA_COLS + cursor_col);
-    outb(CRTC_INDEX, 14);                       /* 選暫存器 14：游標位置高 byte */
+    outb(CRTC_INDEX, CRTC_CURSOR_HIGH);         /* 選游標位置高 byte 暫存器 */
     outb(CRTC_DATA,  (uint8_t)(pos >> 8));
-    outb(CRTC_INDEX, 15);                       /* 選暫存器 15：游標位置低 byte */
+    outb(CRTC_INDEX, CRTC_CURSOR_LOW);          /* 選游標位置低 byte 暫存器 */
     outb(CRTC_DATA,  (uint8_t)(pos & 0xFF));
 }
 
@@ -62,10 +74,10 @@ static void update_hw_cursor(void) {
  *   CRTC 暫存器 0x0A 的 bit5=1 代表「關閉游標」，所以要把它清掉。
  * --------------------------------------------------------------------------- */
 static void enable_hw_cursor(void) {
-    outb(CRTC_INDEX, 0x0A);
-    outb(CRTC_DATA, (inb(CRTC_DATA) & 0xC0) | 14);   /* 起始掃描線 = 14，且清掉「關閉」位元 */
-    outb(CRTC_INDEX, 0x0B);
-    outb(CRTC_DATA, (inb(CRTC_DATA) & 0xE0) | 15);   /* 結束掃描線 = 15 */
+    outb(CRTC_INDEX, CRTC_CURSOR_START);
+    outb(CRTC_DATA, (inb(CRTC_DATA) & 0xC0) | CURSOR_SCANLINE_START);  /* 設起始掃描線，且清掉「關閉」位元 */
+    outb(CRTC_INDEX, CRTC_CURSOR_END);
+    outb(CRTC_DATA, (inb(CRTC_DATA) & 0xE0) | CURSOR_SCANLINE_END);    /* 設結束掃描線 */
 }
 
 /* -----------------------------------------------------------------------------
@@ -88,8 +100,8 @@ static void scroll(void) {
 /* -----------------------------------------------------------------------------
  * 公開 API
  * --------------------------------------------------------------------------- */
-void vga_set_color(uint8_t fg, uint8_t bg) {
-    cur_color = make_color(fg, bg);
+void vga_set_color(enum vga_color fg, enum vga_color bg) {
+    cur_color = make_color((uint8_t)fg, (uint8_t)bg);
 }
 
 void vga_clear(void) {
@@ -102,12 +114,15 @@ void vga_clear(void) {
 }
 
 void vga_init(void) {
+    serial_init();                                       /* 順手初始化序列埠，讓輸出能鏡像到 COM1 */
     cur_color = make_color(VGA_LIGHT_GREY, VGA_BLACK);   /* 預設：淺灰字、黑底 */
     enable_hw_cursor();
     vga_clear();
 }
 
 void vga_putchar(char c) {
+    serial_putchar(c);                          /* 鏡像到序列埠，讓 -nographic/headless 也看得到 */
+
     switch (c) {
     case '\n':                                  /* 換行：到下一列開頭 */
         cursor_col = 0;
