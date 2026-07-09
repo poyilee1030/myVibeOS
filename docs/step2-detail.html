@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step 2 詳解 — Bootloader 從磁碟載入 Stage 2 | myVibeOS</title>
+<style>
+:root{
+  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+}
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
+       "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
+h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
+   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
+h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
+   border-bottom:1px solid var(--border)}
+h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
+p{margin:.8rem 0}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+strong{color:#fff}
+hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+ul,ol{padding-left:1.7em;margin:.8rem 0}
+li{margin:.3rem 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
+     font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
+pre code{font-size:.85rem}
+blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
+blockquote p{margin:.35rem 0}
+table{border-collapse:collapse;margin:1.1rem 0;display:block;
+      width:max-content;max-width:100%;overflow-x:auto}
+th,td{border:1px solid var(--border);padding:.45rem .85rem}
+th{background:var(--bg-soft)}
+tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
+    font-size:.92rem;color:var(--muted);
+    border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+nav.pagenav span{min-width:6rem}
+nav.pagenav .next{text-align:right}
+nav.pagenav .home{text-align:center}
+footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+    font-size:.85rem;color:var(--muted)}
+.toc{list-style:none;padding:0}
+.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
+    border:1px solid var(--border);border-radius:8px}
+.toc a{font-size:1.08rem;font-weight:600}
+.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
+/* highlight.js — GitHub Dark 配色(節選) */
+.hljs-comment,.hljs-quote{color:#8b949e}
+.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
+.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
+.hljs-number,.hljs-literal{color:#79c0ff}
+.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
+.hljs-title,.hljs-title.function_{color:#d2a8ff}
+.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
+.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
+.hljs-section,.hljs-name{color:#7ee787}
+.hljs-symbol,.hljs-bullet{color:#79c0ff}
+.hljs-emphasis{font-style:italic}
+.hljs-strong{font-weight:bold}
+</style>
+</head>
+<body>
+<main>
+<nav class="pagenav"><span><a href="step1-detail.html">← Step 1</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step3-detail.html">Step 3 →</a></span></nav>
+<h1 id="step-2-詳解-bootloader-從磁碟載入-stage-2">Step 2 詳解 — Bootloader 從磁碟載入 Stage 2</h1>
+<blockquote>
+<p>本文詳解 vibeOS 的第二個里程碑：讓 bootloader 學會用 BIOS <code>int 0x13</code>
+把磁碟上「第一個磁區之外」的程式（Stage 2）讀進記憶體並跳過去執行。
+對應檔案：<code>boot/boot.S</code>（Stage 1）、<code>boot/stage2.S</code>、<code>boot/stage2.ld</code>、<code>Makefile</code>。</p>
+</blockquote>
+<hr>
+<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
+<p>Step 1 的 bootloader 只有 512 bytes，開機印一行字就停機。但問題很現實：</p>
+<blockquote>
+<p><strong>真正的 kernel 一定大於 512 bytes，塞不進唯一的開機磁區。</strong></p>
+</blockquote>
+<p>所以 bootloader 的真正職責不是「當作業系統」，而是當<strong>第一棒</strong>：
+用 BIOS 提供的磁碟服務，把後面更大的程式從磁碟搬進記憶體，再把控制權交出去。</p>
+<p>這個「後面更大的程式」這一步先用一個小小的 <strong>Stage 2</strong> 代打（仍是 real-mode 組語），
+等 Step 3、4 才會把它換成「切到 Protected Mode + C 寫的 kernel」。</p>
+<pre><code>磁碟佈局                         記憶體（開機後）
+┌─────────────┐ 磁區1            0x7C00 ┌──────────────┐
+│ boot.bin    │ ──BIOS自動載入──▶       │ Stage 1      │ 512B
+│ (Stage 1)   │                         ├──────────────┤
+├─────────────┤ 磁區2            0x7E00 │ Stage 2      │ ← Stage 1 用 int 0x13
+│ stage2.bin  │ ──int 0x13──────▶       │ (1024B/2磁區)│   讀進來，再 ljmp 跳入
+│ (Stage 2)   │ 磁區3                    └──────────────┘
+└─────────────┘
+</code></pre>
+<hr>
+<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
+<h3 id="①-int-0x13-bios-磁碟服務">① <code>int 0x13</code> — BIOS 磁碟服務</h3>
+<p>跟 <code>int 0x10</code>（螢幕）一樣，<code>int 0x13</code> 也是用 <code>AH</code> 選功能：</p>
+<table>
+<thead>
+<tr>
+<th>功能</th>
+<th>AH</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Read Sectors</td>
+<td><code>0x02</code></td>
+<td>把磁區從磁碟讀進 <code>ES:BX</code> 指向的緩衝區</td>
+</tr>
+<tr>
+<td>Reset Disk System</td>
+<td><code>0x00</code></td>
+<td>重置磁碟控制器（讀取失敗時先重置再重試）</td>
+</tr>
+</tbody></table>
+<p><strong>AH=02h（讀磁區）的暫存器約定：</strong></p>
+<table>
+<thead>
+<tr>
+<th>暫存器</th>
+<th>意義</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>AH</code></td>
+<td><code>0x02</code></td>
+</tr>
+<tr>
+<td><code>AL</code></td>
+<td>要讀的磁區數量</td>
+</tr>
+<tr>
+<td><code>CH</code></td>
+<td>磁柱(cylinder) 低 8 位</td>
+</tr>
+<tr>
+<td><code>CL</code></td>
+<td>bit0-5 = 磁區號(sector, <strong>1-based</strong>)；bit6-7 = 磁柱高 2 位</td>
+</tr>
+<tr>
+<td><code>DH</code></td>
+<td>磁頭(head)</td>
+</tr>
+<tr>
+<td><code>DL</code></td>
+<td>磁碟號碼</td>
+</tr>
+<tr>
+<td><code>ES:BX</code></td>
+<td>讀進來要放的記憶體位址</td>
+</tr>
+<tr>
+<td><strong>回傳</strong></td>
+<td>成功 → CF=0、AL=實際讀到的磁區數；失敗 → <strong>CF=1</strong>、AH=錯誤碼</td>
+</tr>
+</tbody></table>
+<blockquote>
+<p>🔑 <strong>一定要檢查 Carry Flag (CF)</strong>。磁碟是機械/模擬裝置，讀取可能暫時失敗；
+正確做法是「失敗 → 重置(AH=00h) → 重試」，重試數次仍失敗才報錯。</p>
+</blockquote>
+<h3 id="②-chs-vs-lba-定址">② CHS vs LBA 定址</h3>
+<p>磁碟上的磁區有兩種定位方式：</p>
+<table>
+<thead>
+<tr>
+<th>方式</th>
+<th>說明</th>
+<th>用在</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>CHS</strong></td>
+<td>用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標</td>
+<td><code>int 0x13</code> AH=02h（傳統、相容性最好）</td>
+</tr>
+<tr>
+<td><strong>LBA</strong></td>
+<td>把磁碟看成一條線性陣列，用單一編號 0,1,2,…</td>
+<td><code>int 0x13</code> AH=42h（擴充功能，支援大磁碟）</td>
+</tr>
+</tbody></table>
+<p>本步驟用最經典的 <strong>CHS（AH=02h）</strong>。兩者的換算公式：</p>
+<pre><code>LBA = (C × 每磁柱磁頭數 + H) × 每磁軌磁區數 + (S − 1)
+</code></pre>
+<p><strong>為什麼我們不用擔心磁碟幾何（geometry）？</strong>
+我們只讀「第一條磁軌」：<code>C=0, H=0</code>。代進公式：</p>
+<pre><code>LBA = (0 × ? + 0) × ? + (S − 1) = S − 1
+</code></pre>
+<p>幾何參數全被乘上 0 消掉了！所以 <code>C=0,H=0,S=2</code> 永遠等於 LBA 1（第 2 個磁區），
+與磁碟被認定成什麼幾何無關。這就是為什麼一顆只有 1536 bytes 的小映像也能正確讀取。</p>
+<blockquote>
+<p>⚠️ 磁區號是 <strong>1-based</strong>：磁區 1 是 bootloader 自己，所以 Stage 2 從 <strong>磁區 2</strong> 開始。</p>
+</blockquote>
+<h3 id="③-開機磁碟號碼由-bios-放在-dl">③ 開機磁碟號碼由 BIOS 放在 <code>DL</code></h3>
+<p>BIOS 跳進 <code>0x7C00</code> 時，會把「這次從哪顆磁碟開機」的號碼放在 <code>DL</code>：</p>
+<ul>
+<li>硬碟通常是 <code>0x80</code>、<code>0x81</code>…</li>
+<li>軟碟是 <code>0x00</code>、<code>0x01</code>…</li>
+</ul>
+<p><strong>千萬不要寫死 <code>0x80</code></strong>。直接用 BIOS 給的 <code>DL</code>，程式才能同時支援從硬碟或軟碟開機。
+做法是進入點一開始就把 <code>DL</code> 存進記憶體變數 <code>boot_drive</code>，之後讀磁碟時再拿出來用。</p>
+<hr>
+<h2 id="2-逐段解析-bootsstage-1">2. 逐段解析 <code>boot.S</code>（Stage 1）</h2>
+<h3 id="2-1-可調參數">2-1 可調參數</h3>
+<pre><code class="language-asm"><span class="hljs-meta">.set</span> KERNEL_SECTORS, <span class="hljs-number">2</span>      # 要讀幾個磁區（Stage2 目前佔 <span class="hljs-number">2</span> 個）
+<span class="hljs-meta">.set</span> START_SECTOR,   <span class="hljs-number">2</span>      # 從磁區 <span class="hljs-number">2</span> 開始（磁區 <span class="hljs-number">1</span> = 本 bootloader）
+<span class="hljs-meta">.set</span> LOAD_SEG,       <span class="hljs-number">0x0000</span> # 載入位址的段
+<span class="hljs-meta">.set</span> LOAD_OFF,       <span class="hljs-number">0x7E00</span> # 載入位址的偏移（緊接 bootloader 之後）
+</code></pre>
+<p>把這些抽成常數，之後 kernel 變大只要改 <code>KERNEL_SECTORS</code>。</p>
+<h3 id="2-2-保存開機磁碟號碼">2-2 保存開機磁碟號碼</h3>
+<pre><code class="language-asm"><span class="hljs-symbol">_start:</span>
+    <span class="hljs-keyword">cli</span>
+    xorw  %ax, %ax
+    movw  %ax, %ds          # <span class="hljs-built_in">DS</span> = <span class="hljs-number">0</span>（之後 boot_drive 才能正確定址）
+    movw  %ax, %es
+    movw  %ax, %ss
+    movw  <span class="hljs-number">$0</span>x7C00, %sp
+    <span class="hljs-keyword">sti</span>
+    movb  %dl, boot_drive   # ★ 保存 BIOS 給的磁碟號碼
+</code></pre>
+<ul>
+<li>為什麼能先設區段再存 <code>DL</code>？因為設定 <code>DS/ES/SS/SP</code> 的指令都不會碰到 <code>DL</code>，
+此刻 <code>DL</code> 仍是 BIOS 的原值。先把 <code>DS</code> 設成 0，<code>boot_drive</code> 這個記憶體變數才指得對。</li>
+<li>為什麼要存進記憶體？之後呼叫 <code>int 0x10</code>、<code>int 0x13</code> 都可能弄髒暫存器；存進 RAM 最保險。</li>
+</ul>
+<h3 id="2-3-設定緩衝區並讀取含重試">2-3 設定緩衝區並讀取（含重試）</h3>
+<pre><code class="language-asm">    movw  $LOAD_SEG, %ax
+    movw  %ax, %es
+    movw  $LOAD_OFF, %bx    # <span class="hljs-built_in">ES</span>:<span class="hljs-built_in">BX</span> = <span class="hljs-number">0x0000</span>:<span class="hljs-number">0x7E00</span> ← 讀進來放這裡
+
+    movb  <span class="hljs-number">$3</span>, retry_count   # 最多試 <span class="hljs-number">3</span> 次
+<span class="hljs-symbol">read_retry:</span>
+    movb  <span class="hljs-number">$0</span>x02, %<span class="hljs-number">ah</span>        # 讀磁區
+    movb  $KERNEL_SECTORS, %al
+    movb  <span class="hljs-number">$0</span>, %<span class="hljs-number">ch</span>           # 磁柱 <span class="hljs-number">0</span>
+    movb  $START_SECTOR, %cl# 磁區 <span class="hljs-number">2</span>
+    movb  <span class="hljs-number">$0</span>, %<span class="hljs-number">dh</span>           # 磁頭 <span class="hljs-number">0</span>
+    movb  boot_drive, %dl   # 磁碟號碼
+    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x13
+    <span class="hljs-keyword">jnc</span>   read_ok           # CF=<span class="hljs-number">0</span> → 成功
+
+    decb  retry_count
+    <span class="hljs-keyword">jz</span>    read_fail         # 試完還是失敗 → 放棄
+    xorb  %<span class="hljs-number">ah</span>, %<span class="hljs-number">ah</span>          # <span class="hljs-number">AH</span>=<span class="hljs-number">00h</span>：重置磁碟
+    movb  boot_drive, %dl
+    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x13
+    movw  $LOAD_OFF, %bx    # 保險：重設 <span class="hljs-built_in">BX</span> 再試
+    <span class="hljs-keyword">jmp</span>   read_retry
+</code></pre>
+<ul>
+<li><code>jnc</code>（Jump if No Carry）就是在檢查 ②提到的 Carry Flag。</li>
+<li>讀 2 個磁區 = 1024 bytes，落在 <code>0x7E00 ~ 0x8200</code>，<strong>沒有跨越 64KB 段邊界</strong>（下一個邊界在 0x10000），安全。</li>
+</ul>
+<h3 id="2-4-跳進-stage-2">2-4 跳進 Stage 2</h3>
+<pre><code class="language-asm"><span class="hljs-symbol">read_ok:</span>
+    movw  $msg_ok, %si
+    <span class="hljs-keyword">call</span>  print_string
+    ljmp  $LOAD_SEG, $LOAD_OFF   # <span class="hljs-built_in">far</span> jump：同時設 <span class="hljs-built_in">CS</span>=<span class="hljs-number">0</span>、<span class="hljs-built_in">IP</span>=<span class="hljs-number">0x7E00</span>
+</code></pre>
+<p>用 <strong>far jump</strong> 同時設定 <code>CS</code> 與 <code>IP</code>，乾淨地把執行流交給 0x7E00 的 Stage 2。</p>
+<h3 id="2-5-可重用的字串輸出副程式">2-5 可重用的字串輸出副程式</h3>
+<pre><code class="language-asm"><span class="hljs-symbol">print_string:</span>
+    <span class="hljs-keyword">pusha</span>                  # 保護所有暫存器，呼叫端不必擔心被破壞
+<span class="hljs-number">1</span>:  <span class="hljs-keyword">lodsb</span>
+    testb %al, %al
+    <span class="hljs-keyword">jz</span>    2f
+    movb  <span class="hljs-number">$0</span>x0E, %<span class="hljs-number">ah</span>
+    movw  <span class="hljs-number">$0</span>x0007, %bx
+    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x10
+    <span class="hljs-keyword">jmp</span>   <span class="hljs-number">1b</span>
+<span class="hljs-number">2</span>:  <span class="hljs-keyword">popa</span>
+    <span class="hljs-keyword">ret</span>
+</code></pre>
+<p>因為現在要印好幾條訊息，把印字邏輯抽成可 <code>call</code> 的副程式（<code>1:</code>/<code>2:</code> 是 GAS 的數字區域標籤，<code>1b</code>=往回、<code>2f</code>=往前）。</p>
+<hr>
+<h2 id="3-stage2s-怎麼證明真的讀了不只一個磁區">3. <code>stage2.S</code> — 怎麼證明「真的讀了不只一個磁區」？</h2>
+<p>關鍵技巧在這兩行：</p>
+<pre><code class="language-asm"><span class="hljs-meta">.org</span> <span class="hljs-number">512</span>                   # 把位置計數器推進到 offset <span class="hljs-number">512</span>（Stage2 的第 <span class="hljs-number">2</span> 個磁區）
+<span class="hljs-symbol">msg_sector2:</span>
+<span class="hljs-meta">    .asciz</span> <span class="hljs-string">&quot;Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n&quot;</span>
+</code></pre>
+<ul>
+<li><code>.org 512</code> 強制把 <code>msg_sector2</code> 這個字串放在 Stage 2 的<strong>第二個磁區</strong>（offset 512 起）。</li>
+<li>如果 Stage 1 只讀了 1 個磁區，這塊記憶體會是全 0，<code>s2_print</code> 一進去就遇到 null、什麼都印不出來。</li>
+<li>所以——<strong>螢幕上能看到這行字，就證明多磁區讀取確實成功</strong>。</li>
+</ul>
+<p>Stage 2 進來時 <code>CS=0</code>、<code>DS/ES/SS=0</code>、<code>SP</code> 仍是 Stage 1 設好的 <code>0x7C00</code>（堆疊向下長，不會踩到 0x7E00），可直接沿用。</p>
+<hr>
+<h2 id="4-stage2ld-為什麼連結在-0x7e00">4. <code>stage2.ld</code> — 為什麼連結在 <code>0x7E00</code>？</h2>
+<pre><code class="language-ld">SECTIONS {
+    . = 0x7E00;
+    .text : { *(.text) *(.rodata) *(.data) *(.bss) }
+}
+</code></pre>
+<p>Stage 1 把 stage2 載到實體 <code>0x7E00</code> 後跳進去，所以 stage2 內所有標籤（<code>msg_hello</code>…）
+都必須以 <code>0x7E00</code> 為基底計算，位址才會對。基底錯了 → <code>movw $msg_hello, %si</code> 載到錯位址 → 印亂碼。</p>
+<blockquote>
+<p>注意：<code>.org 512</code>／<code>.org 1024</code> 是<strong>段內相對偏移</strong>（組譯時段從 0 起算），
+連結後才整段平移到 0x7E00。所以 <code>.org 512</code> 對應的物理位址是 0x7E00+512 = 0x8000。</p>
+</blockquote>
+<hr>
+<h2 id="5-makefile-磁碟映像怎麼組成">5. <code>Makefile</code> — 磁碟映像怎麼組成</h2>
+<pre><code>boot.S   → boot.bin   (512 bytes，磁區 1)
+stage2.S → stage2.bin (1024 bytes = 2 磁區，磁區 2~3)
+
+os.img = cat boot.bin stage2.bin     ← 依磁區順序串接成一顆原始磁碟
+</code></pre>
+<ul>
+<li><code>boot.bin</code> 驗證必須剛好 <strong>512 bytes</strong>（MBR 規格）。</li>
+<li><code>stage2.bin</code> 驗證必須是 <strong>512 的非零倍數</strong>，且要與 <code>boot.S</code> 的 <code>KERNEL_SECTORS</code> 一致
+（目前 stage2 用 <code>.org 1024</code> 補到 2 個磁區）。</li>
+<li><code>cat</code> 串接後，<code>os.img</code> 的 byte 512<del>1535 正好是 stage2，對應磁區 2</del>3，
+與 Stage 1 「從磁區 2 讀 2 個磁區」完全吻合。</li>
+</ul>
+<blockquote>
+<p>⚠️ <strong>耦合點</strong>：<code>boot.S</code> 的 <code>KERNEL_SECTORS</code> 必須 ≥ <code>stage2.bin</code> 的磁區數。
+Stage 2 變大時，兩邊要一起改（boot.S 調 <code>KERNEL_SECTORS</code>、stage2.S 調尾端 <code>.org</code>）。</p>
+</blockquote>
+<hr>
+<h2 id="6-驗證">6. 驗證</h2>
+<h3 id="6-1-檢查產出物">6-1 檢查產出物</h3>
+<pre><code>build/boot.bin   = 512 bytes      (結尾 55aa = MBR 簽名)
+build/stage2.bin = 1024 bytes     (offset 512 起就是第 2 磁區的字串)
+build/os.img     = 1536 bytes
+</code></pre>
+<h3 id="6-2-在-qemu-執行make-run">6-2 在 QEMU 執行（<code>make run</code>）</h3>
+<pre><code>SeaBIOS (version ...)
+Booting from Hard Disk...
+Stage1: reading kernel from disk...
+Stage1: read OK, jumping to stage2.
+Stage2: running! loaded from disk via int 0x13.
+Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!
+</code></pre>
+<ul>
+<li>前兩行 Stage1 訊息 → bootloader 接管、開始讀磁碟。</li>
+<li><code>read OK</code> 且沒有出現 <code>DISK READ ERROR!</code> → <code>int 0x13</code> 回傳 CF=0，讀取成功。</li>
+<li>兩行 Stage2 訊息 → 成功跳進 0x7E00 執行。</li>
+<li><strong>第二行（住在第 2 磁區的字串）印出來 → 多磁區讀取確認無誤。</strong> ✓</li>
+</ul>
+<hr>
+<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
+<table>
+<thead>
+<tr>
+<th>錯誤</th>
+<th>後果</th>
+<th>正解</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>寫死磁碟號碼 <code>0x80</code></td>
+<td>從軟碟/其他裝置開機時讀錯磁碟</td>
+<td>用 BIOS 給的 <code>DL</code>，開頭就存進 <code>boot_drive</code></td>
+</tr>
+<tr>
+<td>不檢查 Carry Flag、不重試</td>
+<td>偶發讀取失敗就直接跑爛</td>
+<td><code>jnc</code> 檢查 CF；失敗先 <code>AH=00h</code> 重置再重試</td>
+</tr>
+<tr>
+<td>磁區號用 0 或從 1 開始算錯</td>
+<td>讀到 bootloader 自己或讀失敗</td>
+<td>磁區號 <strong>1-based</strong>，Stage 2 從磁區 <strong>2</strong> 起</td>
+</tr>
+<tr>
+<td>把 kernel 載到 0x0000/0x0500 等</td>
+<td>覆蓋 IVT / BDA / bootloader 自己</td>
+<td>載到 <code>0x7E00</code>（緊接 bootloader 之後）</td>
+</tr>
+<tr>
+<td>一次讀取跨越 64KB 段邊界</td>
+<td>BIOS 讀取行為異常/出錯</td>
+<td>控制單次讀取量；本例 1024B 不跨邊界</td>
+</tr>
+<tr>
+<td><code>KERNEL_SECTORS</code> 比實際 kernel 小</td>
+<td>只讀到一半，跳進去就崩</td>
+<td>讓它涵蓋 stage2.bin 的完整磁區數</td>
+</tr>
+<tr>
+<td>stage2 連結位址不是 0x7E00</td>
+<td>標籤位址全錯、印亂碼</td>
+<td><code>stage2.ld</code> 設 <code>. = 0x7E00</code></td>
+</tr>
+</tbody></table>
+<hr>
+<h2 id="8-小結與下一步">8. 小結與下一步</h2>
+<p>這一步 bootloader 從「只會印字」進化成「能把磁碟上更大的程式載入並執行」，你理解了：</p>
+<ol>
+<li><code>int 0x13</code> 磁碟讀取（AH=02h）與失敗重試（AH=00h 重置 + 檢查 CF）</li>
+<li>CHS 定址、磁區 1-based，以及為何讀第一條磁軌不受磁碟幾何影響</li>
+<li>用 BIOS 給的 <code>DL</code> 而非寫死磁碟號碼</li>
+<li>多階段（Stage 1 → Stage 2）的記憶體/磁碟佈局與 <code>ljmp</code> 交棒</li>
+</ol>
+<p><strong>限制</strong>：現在仍在 16-bit Real Mode，只能定址 1MB、沒有記憶體保護。
+→ <strong>Step 3</strong> 要開啟 A20 線、建立 GDT，切換到 32-bit Protected Mode。</p>
+
+<footer><nav class="pagenav"><span><a href="step1-detail.html">← Step 1</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step3-detail.html">Step 3 →</a></span></nav>
+<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step 4 詳解 — 設好 stack，跳進 C kernel | myVibeOS</title>
+<style>
+:root{
+  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+}
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
+       "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
+h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
+   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
+h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
+   border-bottom:1px solid var(--border)}
+h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
+p{margin:.8rem 0}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+strong{color:#fff}
+hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+ul,ol{padding-left:1.7em;margin:.8rem 0}
+li{margin:.3rem 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
+     font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
+pre code{font-size:.85rem}
+blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
+blockquote p{margin:.35rem 0}
+table{border-collapse:collapse;margin:1.1rem 0;display:block;
+      width:max-content;max-width:100%;overflow-x:auto}
+th,td{border:1px solid var(--border);padding:.45rem .85rem}
+th{background:var(--bg-soft)}
+tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
+    font-size:.92rem;color:var(--muted);
+    border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+nav.pagenav span{min-width:6rem}
+nav.pagenav .next{text-align:right}
+nav.pagenav .home{text-align:center}
+footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+    font-size:.85rem;color:var(--muted)}
+.toc{list-style:none;padding:0}
+.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
+    border:1px solid var(--border);border-radius:8px}
+.toc a{font-size:1.08rem;font-weight:600}
+.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
+/* highlight.js — GitHub Dark 配色(節選) */
+.hljs-comment,.hljs-quote{color:#8b949e}
+.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
+.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
+.hljs-number,.hljs-literal{color:#79c0ff}
+.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
+.hljs-title,.hljs-title.function_{color:#d2a8ff}
+.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
+.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
+.hljs-section,.hljs-name{color:#7ee787}
+.hljs-symbol,.hljs-bullet{color:#79c0ff}
+.hljs-emphasis{font-style:italic}
+.hljs-strong{font-weight:bold}
+</style>
+</head>
+<body>
+<main>
+<nav class="pagenav"><span><a href="step3-detail.html">← Step 3</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step5-detail.html">Step 5 →</a></span></nav>
+<h1 id="step-4-詳解-設好-stack跳進-c-kernel">Step 4 詳解 — 設好 stack，跳進 C kernel</h1>
+<blockquote>
+<p>本文詳解 vibeOS 的第四個里程碑：在 Protected Mode 之上建立一個 <strong>freestanding C 環境</strong>，
+把控制權從手寫組語交給用 C 寫的 <code>kernel_main()</code>。從這一步開始，kernel 主要用 C 來寫。
+對應檔案：<code>kernel/kernel.c</code>（新增）、<code>boot/stage2.S</code>、<code>boot/stage2.ld</code>、<code>boot/boot.S</code>、<code>Makefile</code>。</p>
+</blockquote>
+<hr>
+<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
+<p>Step 3 結束時我們在 32-bit Protected Mode，但還是<strong>手寫組語</strong>。組語適合做硬體切換這種底層動作，
+但要寫一個有結構的作業系統（驅動、資料結構、邏輯），用 C 會輕鬆太多。</p>
+<p>問題是：C 程式平常跑在「hosted 環境」——背後有作業系統、有 libc、有 crt0 啟動碼幫忙鋪好一切。
+我們的 kernel 底下<strong>什麼都沒有</strong>，所以必須自己把 C 需要的最小環境鋪好，才能安全地呼叫第一個 C 函式。</p>
+<hr>
+<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
+<h3 id="①-freestanding-環境無-libc無-crt0需自備一切">① freestanding 環境（無 libc、無 crt0，需自備一切）</h3>
+<ul>
+<li><strong>freestanding</strong> = 不假設有作業系統/標準函式庫。用 <code>-ffreestanding</code> 編譯。</li>
+<li>不能 <code>#include &lt;stdio.h&gt;</code>，連 <code>uint8_t</code> 都要自己 <code>typedef</code>。</li>
+<li>進入點不是 <code>main()</code>，而是我們自己約定、由組語呼叫的 <code>kernel_main()</code>。</li>
+<li>沒有 crt0 幫忙，所以 <strong><code>.bss</code> 要自己清零、堆疊要自己設</strong>。</li>
+</ul>
+<h3 id="②-linker-script-把-kernel-放到固定位址">② linker script 把 kernel 放到固定位址</h3>
+<ul>
+<li>組語器只產生相對位址；linker script 決定「程式放到哪個位址、各 section 怎麼排」。</li>
+<li>本步把 <code>stage2.o</code>（trampoline）+ <code>kernel.o</code>（C）用 <strong>同一個 linker script</strong> 連結成一塊：
+stage2 的進入點排在最前面（<code>0x7E00</code>），C kernel 緊接在後。</li>
+<li>好處：Stage 1 一次就把整塊載入，<strong>不必分開載入、也不必手動算 kernel 的位址</strong>——
+<code>call kernel_main</code> 的位址交給 linker 解析。</li>
+</ul>
+<blockquote>
+<p>💡 <strong>為什麼放在 0x7E00 附近，而不是課本常見的 0x100000（1MB）？</strong>
+載入到 1MB 以上需要額外機制（real mode 的 <code>int 0x13</code> 緩衝區是 20-bit，搆不到 1MB 以上，
+得先載到低位再搬上去）。那是「磁碟載入」的議題，會模糊掉本步的重點（C 環境）。
+所以這裡先把 kernel 接在 Stage 2 之後一起載入；等之後基礎設施更完整再搬到高位也不遲。</p>
+</blockquote>
+<h3 id="③-組語與-c-的呼叫慣例cdecl">③ 組語與 C 的呼叫慣例（cdecl）</h3>
+<ul>
+<li>i386 的 C 用 <strong>cdecl</strong>：參數由右往左 push 到堆疊、呼叫端負責清理、返回值放 <code>eax</code>。</li>
+<li>我們的 <code>kernel_main(void)</code> 沒有參數，所以組語端只要把堆疊設好，<code>call kernel_main</code> 即可。</li>
+<li>呼叫前 CPU 狀態要正確：<strong>段暫存器、堆疊指標 <code>esp</code>、方向旗標 <code>DF=0</code></strong> 都要就緒。</li>
+</ul>
+<hr>
+<h2 id="2-freestanding-的-kernelc">2. freestanding 的 <code>kernel.c</code></h2>
+<pre><code class="language-c"><span class="hljs-keyword">typedef</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span>  <span class="hljs-type">uint8_t</span>;
+<span class="hljs-keyword">typedef</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">short</span> <span class="hljs-type">uint16_t</span>;
+
+<span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">outb</span><span class="hljs-params">(<span class="hljs-type">uint16_t</span> port, <span class="hljs-type">uint8_t</span> val)</span> {
+    __asm__ <span class="hljs-title function_">volatile</span> <span class="hljs-params">(<span class="hljs-string">&quot;outb %0, %1&quot;</span> : : <span class="hljs-string">&quot;a&quot;</span>(val), <span class="hljs-string">&quot;Nd&quot;</span>(port))</span>;
+}
+
+<span class="hljs-type">void</span> <span class="hljs-title function_">kernel_main</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span> {
+    <span class="hljs-type">const</span> <span class="hljs-type">char</span> *msg = <span class="hljs-string">&quot;[C] kernel_main running -- we are in C now!&quot;</span>;
+    <span class="hljs-keyword">volatile</span> <span class="hljs-type">uint16_t</span> *vga = (<span class="hljs-keyword">volatile</span> <span class="hljs-type">uint16_t</span> *)<span class="hljs-number">0xB8000</span> + <span class="hljs-number">80</span>;  <span class="hljs-comment">/* 第 2 列 */</span>
+    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; msg[i]; i++) {
+        vga[i] = ((<span class="hljs-type">uint16_t</span>)<span class="hljs-number">0x0F</span> &lt;&lt; <span class="hljs-number">8</span>) | (<span class="hljs-type">uint8_t</span>)msg[i];   <span class="hljs-comment">/* VGA：屬性&lt;&lt;8 | 字元 */</span>
+        outb(<span class="hljs-number">0x3F8</span>, (<span class="hljs-type">uint8_t</span>)msg[i]);                       <span class="hljs-comment">/* 序列埠 */</span>
+    }
+}
+</code></pre>
+<ul>
+<li><strong>沒有任何標準標頭</strong>，型別自己定義。</li>
+<li>I/O 指令 C 沒有，用 inline 組語 <code>outb</code>（<code>&quot;a&quot;</code>=AL、<code>&quot;Nd&quot;</code>=DX/立即數）。</li>
+<li>VGA 用 <code>volatile uint16_t *</code> 直接寫記憶體映射的文字緩衝區（<code>volatile</code> 防止編譯器把寫入最佳化掉）。</li>
+</ul>
+<hr>
+<h2 id="3-把-trampoline-kernel-連結成一塊stage2ld">3. 把 trampoline + kernel 連結成一塊（<code>stage2.ld</code>）</h2>
+<pre><code class="language-ld">ENTRY(_stage2)
+SECTIONS {
+    . = 0x7E00;
+    .text : {
+        *(.text.boot)       /* stage2 進入點，必須在最前面 → 落在 0x7E00 */
+        *(.text)            /* 其餘程式碼，含 C kernel */
+    }
+    .rodata : { *(.rodata) *(.rodata.*) }
+    .data   : { *(.data) }
+    .bss : {
+        __bss_start = .;
+        *(.bss) *(COMMON)
+        __bss_end = .;
+    }
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame) }
+}
+</code></pre>
+<p>兩個關鍵設計：</p>
+<ol>
+<li><p><strong><code>.text.boot</code> 排最前面</strong>：Stage 1 是 <code>ljmp</code> 到「0x7E00 這個位址」，所以 0x7E00 的第一個 byte
+一定要是 <code>_stage2</code>。<code>stage2.S</code> 把進入點放進 <code>.text.boot</code> 這個專屬 section，linker script 再把它
+列在 <code>.text</code> 之前，就能保證它落在 0x7E00。（可用 <code>i686-elf-nm -n</code> 確認 <code>_stage2</code> 是位址最小的符號。）</p>
+</li>
+<li><p><strong>匯出 <code>__bss_start</code> / <code>__bss_end</code></strong>：讓組語知道 <code>.bss</code> 的範圍，才能把它清零。</p>
+</li>
+</ol>
+<blockquote>
+<p><code>/DISCARD/</code> 把編譯器附帶、開機用不到的 section（<code>.eh_frame</code>、<code>.comment</code>…）丟掉，
+讓 <code>objcopy -O binary</code> 出來的純二進位乾淨。</p>
+</blockquote>
+<hr>
+<h2 id="4-trampoline-的三件準備事stage2s">4. trampoline 的三件準備事（<code>stage2.S</code>）</h2>
+<p>切到 32-bit 之後（Step 3 已完成段暫存器重設），多做三件事把棒子交給 C：</p>
+<pre><code class="language-asm">    movl  <span class="hljs-number">$0</span>x90000, %esp        # ① 設 <span class="hljs-number">32</span>-bit 堆疊
+
+    # ...（寫 [PM] 到 VGA + 序列埠，證明 protected mode）...
+
+    <span class="hljs-keyword">cld</span>                         # ② 清 .bss：<span class="hljs-keyword">rep</span> <span class="hljs-keyword">stosb</span> 需要 DF=<span class="hljs-number">0</span>
+    movl  $__bss_start, %edi
+    movl  $__bss_end, %ecx
+    subl  %edi, %ecx            #   <span class="hljs-built_in">ecx</span> = bss <span class="hljs-built_in">byte</span> 數
+    xorl  %eax, %eax
+    <span class="hljs-keyword">rep</span>   <span class="hljs-keyword">stosb</span>                 #   把 [<span class="hljs-built_in">edi</span>..edi+<span class="hljs-built_in">ecx</span>) 全寫 <span class="hljs-number">0</span>
+
+    <span class="hljs-keyword">call</span>  kernel_main           # ③ cdecl 呼叫 C（無參數，直接 <span class="hljs-keyword">call</span>）
+
+    <span class="hljs-keyword">cli</span>                         # kernel_main 返回的話就停機（這一步它不會返回）
+<span class="hljs-number">3</span>:  <span class="hljs-keyword">hlt</span>
+    <span class="hljs-keyword">jmp</span>   3b
+</code></pre>
+<blockquote>
+<p>⚠️ <strong>不清 .bss 的後果</strong>：C 標準保證未初始化的全域變數一開始是 0。hosted 環境由 crt0 負責，
+但裸機沒人做。若不清，那塊記憶體會是開機時的殘值，全域變數的「初值」變成垃圾 → 詭異的 bug。
+（本步的 <code>kernel.c</code> 剛好沒有全域變數，bss 長度為 0，但清零程式碼先就位，之後就不必再補。）</p>
+</blockquote>
+<hr>
+<h2 id="5-建置流程的改變makefile">5. 建置流程的改變（<code>Makefile</code>）</h2>
+<table>
+<thead>
+<tr>
+<th>改變</th>
+<th>內容</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>改用 cross-compiler</td>
+<td><code>as</code>→<code>i686-elf-as</code>、<code>ld</code>→<code>i686-elf-ld</code>、新增 <code>i686-elf-gcc</code>（不再用系統工具）</td>
+</tr>
+<tr>
+<td>編譯 C</td>
+<td><code>i686-elf-gcc -ffreestanding -O2 -Wall -Wextra -c</code></td>
+</tr>
+<tr>
+<td>連結兩個 .o</td>
+<td><code>stage2.o</code> + <code>kernel.o</code> 一起餵給 <code>ld -T stage2.ld</code></td>
+</tr>
+<tr>
+<td>補零到固定磁區</td>
+<td><code>objcopy</code> 後用 <code>truncate</code> 把 <code>stage2.bin</code> 補到 <code>STAGE2_SECTORS</code>(=8) 個磁區</td>
+</tr>
+</tbody></table>
+<blockquote>
+<p>⚠️ <strong>耦合點</strong>：Makefile 的 <code>STAGE2_SECTORS</code> 必須與 <code>boot/boot.S</code> 的 <code>KERNEL_SECTORS</code> 一致
+（都設 8）。stage2 映像被補零到 8 磁區、boot.S 也讀 8 磁區。kernel 變大超過 4KB 時兩邊一起調大。
+選 8 磁區（讀磁區 2~9）還有個好處：仍在磁碟第一條磁軌內，避開 CHS 跨磁軌的幾何問題。</p>
+</blockquote>
+<hr>
+<h2 id="6-驗證qemu-headless">6. 驗證（QEMU headless）</h2>
+<pre><code class="language-bash">make
+<span class="hljs-built_in">timeout</span> 8 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic -serial mon:stdio
+</code></pre>
+<p>輸出：</p>
+<pre><code>Stage1: reading kernel from disk...
+Stage1: read OK, jumping to stage2.
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode...
+[PM] 32-bit protected mode active!
+[C] kernel_main running -- we are in C now!
+</code></pre>
+<ul>
+<li><code>[PM]</code> 由組語寫出（Step 3）。</li>
+<li><strong><code>[C]</code> 由 C 函式 <code>kernel_main</code> 寫出 → 組語成功把控制權交給 C，freestanding 環境建立完成。</strong> ✓</li>
+</ul>
+<hr>
+<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
+<table>
+<thead>
+<tr>
+<th>錯誤</th>
+<th>後果</th>
+<th>正解</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>沒加 <code>-ffreestanding</code></td>
+<td>gcc 假設有 hosted 環境、可能引入 libc 假設</td>
+<td>CFLAGS 加 <code>-ffreestanding</code></td>
+</tr>
+<tr>
+<td>用系統 <code>gcc</code> 編 kernel</td>
+<td>連到 host libc，裸機上爆</td>
+<td>用 Step 0 的 <code>i686-elf-gcc</code></td>
+</tr>
+<tr>
+<td>呼叫 C 前沒設好 <code>esp</code></td>
+<td>push/call 寫到亂七八糟的位址</td>
+<td>進 32-bit 先 <code>movl $0x90000, %esp</code></td>
+</tr>
+<tr>
+<td>假設 <code>.bss</code> 已清零</td>
+<td>全域變數初值是垃圾</td>
+<td>組語用 <code>__bss_start/end</code> 自己 <code>rep stosb</code> 清</td>
+</tr>
+<tr>
+<td><code>rep stosb</code> 前沒 <code>cld</code></td>
+<td>DF=1 時往回寫，清錯範圍</td>
+<td>清 bss 前先 <code>cld</code></td>
+</tr>
+<tr>
+<td>進入點沒排在 0x7E00</td>
+<td>Stage 1 ljmp 跳到的不是 <code>_stage2</code></td>
+<td>用 <code>.text.boot</code> + linker script 排最前面</td>
+</tr>
+<tr>
+<td><code>STAGE2_SECTORS</code> 與 <code>KERNEL_SECTORS</code> 不一致</td>
+<td>只載入一半 kernel，跳進去就崩</td>
+<td>兩邊同步；Makefile 超大小時會報錯提醒</td>
+</tr>
+</tbody></table>
+<hr>
+<h2 id="8-小結與下一步">8. 小結與下一步</h2>
+<p>這一步從「手寫 32-bit 組語」進化到「能跑 C」，你理解了：</p>
+<ol>
+<li>freestanding 環境（無 libc/crt0，型別自定義、<code>kernel_main</code> 取代 <code>main</code>、自己清 bss）</li>
+<li>用 linker script 把 trampoline + C kernel 連結成一塊、控制 section 排列與進入點位址</li>
+<li>組語與 C 的 cdecl 銜接（設 esp、清 bss、<code>call</code>）</li>
+</ol>
+<p><strong>限制</strong>：現在印字是「直接硬寫 VGA 記憶體 + 序列埠」，沒有座標、不會捲動、沒有游標。
+→ <strong>Step 5</strong> 要寫一個正式的 VGA 文字模式驅動（<code>putchar</code>、座標、捲動、硬體游標），讓 kernel 有真正的螢幕輸出能力。</p>
+
+<footer><nav class="pagenav"><span><a href="step3-detail.html">← Step 3</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step5-detail.html">Step 5 →</a></span></nav>
+<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+</main>
+</body>
+</html>
