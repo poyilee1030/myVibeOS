@@ -31,9 +31,9 @@
  * ⚠️ KERNEL_SECTORS 必須涵蓋「Stage 2 trampoline + C kernel」連結後的實際大小。
  *    這個數字必須和 Makefile 的 STAGE2_SECTORS 一致（Makefile 會把映像補零到這麼多磁區）。
  *    kernel 變大、超過這個磁區數時，兩邊要一起調大。
- *    （8 磁區 = 4KB；從磁區 2 起讀到磁區 9，仍在第一條磁軌內，不觸碰 CHS 幾何問題。）
+ *    （16 磁區 = 8KB；從磁區 2 起讀到磁區 17，仍在第一條磁軌內，不觸碰 CHS 幾何問題。）
  */
-.set KERNEL_SECTORS, 8          /* 要讀幾個磁區 */
+.set KERNEL_SECTORS, 16         /* 要讀幾個磁區（Step 6 起 kernel 變大，8→16）*/
 .set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
 .set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
 .set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */

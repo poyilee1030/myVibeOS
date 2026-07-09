@@ -101,7 +101,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
   - **三大觀念**：①`0xB8000` 記憶體映射的文字緩衝區　②每格 2 bytes＝字元＋顏色屬性，80×25　③捲動（scrolling）與硬體游標
   - **常見錯誤**：offset 公式 `(y*80+x)*2` 算錯；忘記 attribute byte 變成黑字黑底看不到；寫超出邊界；沒用 CRTC port `0x3D4/0x3D5` 更新硬體游標。
 
-- [ ] **PR #6 — IDT 與中斷處理框架**　`L`（較大，不可分割）
+- [x] **PR #6 — IDT 與中斷處理框架**　`L`（較大，不可分割）
   - **三大觀念**：①IDT 256 個 gate descriptor　②CPU 例外（exception）vs 硬體中斷　③ISR stub 要保存暫存器、用 `iret` 返回
   - **常見錯誤**：用 `ret` 而非 `iret`；某些例外會 push error code 造成 stack 對位不一致；ISR 沒保存/還原暫存器；`lidt` 位址錯。
 

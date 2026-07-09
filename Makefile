@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 5：VGA 文字驅動 + 序列埠）
+# Makefile — 建置 bootloader + C kernel（Step 6：IDT 與中斷處理框架）
 # =============================================================================
 #
 # 【建置流程】
@@ -49,13 +49,14 @@ STAGE2_OBJ = build/stage2.o
 STAGE2_ELF = build/stage2.elf
 STAGE2_BIN = build/stage2.bin
 
-# C kernel：每多一個 .c 就在這行加一個對應的 build/*.o
-KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o
+# C kernel：每多一個 .c（或 kernel/*.S）就在這行加一個對應的 build/*.o
+KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
+              build/idt.o build/isr.o build/isr_stubs.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
 #    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
-STAGE2_SECTORS = 8
+STAGE2_SECTORS = 16
 
 OS_IMG     = build/os.img
 
@@ -90,6 +91,11 @@ $(STAGE2_OBJ): $(STAGE2_SRC)
 build/%.o: kernel/%.c $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# kernel 裡的組語檔（如 isr_stubs.S）也用 cross-assembler 編成 build/*.o
+build/%.o: kernel/%.S
+	@mkdir -p build
+	$(AS) -o $@ $<
 
 $(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJS) boot/stage2.ld
 	$(LD) $(LDFLAGS) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJS)
