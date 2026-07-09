@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step 0 詳解 — 建立 i686-elf Cross-Compiler | myVibeOS</title>
+<style>
+:root{
+  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+}
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
+       "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
+h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
+   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
+h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
+   border-bottom:1px solid var(--border)}
+h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
+p{margin:.8rem 0}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+strong{color:#fff}
+hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+ul,ol{padding-left:1.7em;margin:.8rem 0}
+li{margin:.3rem 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
+     font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
+pre code{font-size:.85rem}
+blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
+blockquote p{margin:.35rem 0}
+table{border-collapse:collapse;margin:1.1rem 0;display:block;
+      width:max-content;max-width:100%;overflow-x:auto}
+th,td{border:1px solid var(--border);padding:.45rem .85rem}
+th{background:var(--bg-soft)}
+tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
+    font-size:.92rem;color:var(--muted);
+    border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+nav.pagenav span{min-width:6rem}
+nav.pagenav .next{text-align:right}
+nav.pagenav .home{text-align:center}
+footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+    font-size:.85rem;color:var(--muted)}
+.toc{list-style:none;padding:0}
+.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
+    border:1px solid var(--border);border-radius:8px}
+.toc a{font-size:1.08rem;font-weight:600}
+.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
+/* highlight.js — GitHub Dark 配色(節選) */
+.hljs-comment,.hljs-quote{color:#8b949e}
+.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
+.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
+.hljs-number,.hljs-literal{color:#79c0ff}
+.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
+.hljs-title,.hljs-title.function_{color:#d2a8ff}
+.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
+.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
+.hljs-section,.hljs-name{color:#7ee787}
+.hljs-symbol,.hljs-bullet{color:#79c0ff}
+.hljs-emphasis{font-style:italic}
+.hljs-strong{font-weight:bold}
+</style>
+</head>
+<body>
+<main>
+<nav class="pagenav"><span></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step1-detail.html">Step 1 →</a></span></nav>
+<h1 id="step-0-詳解-建立-i686-elf-cross-compiler">Step 0 詳解 — 建立 i686-elf Cross-Compiler</h1>
+<blockquote>
+<p>本文記錄 vibeOS 工具鏈的完整建置過程，可重現。
+成果：<code>binutils 2.45</code> + <code>gcc 15.2.0</code>，安裝在 <code>~/opt/cross</code>，不碰系統目錄、不需 sudo。</p>
+</blockquote>
+<hr>
+<h2 id="0-為什麼需要-cross-compiler">0. 為什麼需要 cross-compiler？</h2>
+<p>系統內建的 <code>gcc</code> 是 <strong>host compiler</strong>：它預設目標是「跑在 Linux 上、有 glibc、有系統呼叫」的程式。
+但我們要寫的是<strong>作業系統本身</strong>——底層沒有任何 OS、沒有 libc、沒有系統呼叫。
+若用 host gcc 編譯，它會偷偷連結 host 的函式庫、植入對 Linux 的假設，產物在裸機上必爆。</p>
+<p>因此我們需要一個 <strong>cross-compiler</strong>：在這台 Linux 上執行，但產生「給 <code>i686-elf</code> 這個沒有作業系統的裸機目標」的程式碼。</p>
+<p><strong><code>i686-elf</code> target 三元組的意義：</strong></p>
+<table>
+<thead>
+<tr>
+<th>部分</th>
+<th>意義</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>i686</code></td>
+<td>32-bit x86 CPU</td>
+</tr>
+<tr>
+<td>（省略 vendor）</td>
+<td>不限定廠商</td>
+</tr>
+<tr>
+<td><code>elf</code></td>
+<td>輸出 ELF 格式，且<strong>底層無作業系統</strong>（bare metal / freestanding）</td>
+</tr>
+</tbody></table>
+<p>對比 <code>i686-linux-gnu</code>（有 Linux + glibc），少了 OS 名稱正是關鍵。</p>
+<hr>
+<h2 id="1-環境前提">1. 環境前提</h2>
+<ul>
+<li>OS：Ubuntu 24.04（Linux 6.17）</li>
+<li>host 編譯器：gcc 13.3.0</li>
+<li>CPU：12 核心</li>
+<li>安裝位置：<code>$HOME/opt/cross</code>（PREFIX）</li>
+<li>工作區：<code>$HOME/src</code></li>
+</ul>
+<h3 id="全程使用的環境變數">全程使用的環境變數</h3>
+<pre><code class="language-bash"><span class="hljs-built_in">export</span> PREFIX=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross&quot;</span>   <span class="hljs-comment"># cross-compiler 安裝位置</span>
+<span class="hljs-built_in">export</span> TARGET=i686-elf            <span class="hljs-comment"># 目標平台三元組</span>
+<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>   <span class="hljs-comment"># 讓後續步驟找得到剛裝的工具</span>
+</code></pre>
+<blockquote>
+<p>⚠️ 注意：每個新開的 shell 都要重設這些變數（除非已寫入 <code>~/.bashrc</code>，見第 6 節）。</p>
+</blockquote>
+<hr>
+<h2 id="2-安裝前置依賴需-sudo在真正的終端機執行">2. 安裝前置依賴（需 sudo，在真正的終端機執行）</h2>
+<pre><code class="language-bash"><span class="hljs-built_in">sudo</span> apt-get install -y libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>套件</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>libgmp-dev</code></td>
+<td>GMP 大數運算，GCC 內部常數計算必需</td>
+</tr>
+<tr>
+<td><code>libmpfr-dev</code></td>
+<td>高精度浮點運算</td>
+</tr>
+<tr>
+<td><code>libmpc-dev</code></td>
+<td>複數運算</td>
+</tr>
+<tr>
+<td><code>libisl-dev</code></td>
+<td>迴圈最佳化（Graphite），建議裝</td>
+</tr>
+<tr>
+<td><code>texinfo</code></td>
+<td>提供 <code>makeinfo</code>，產生文件時需要</td>
+</tr>
+<tr>
+<td><code>nasm</code></td>
+<td>之後寫 bootloader/kernel 組語用</td>
+</tr>
+</tbody></table>
+<blockquote>
+<p>💡 為什麼不能用 <code>!</code> 在 Claude Code session 裡跑？因為該 session 沒有互動式 TTY，<code>sudo</code> 無法讀密碼。必須在能輸入密碼的真正終端機執行。</p>
+</blockquote>
+<p>驗證已安裝的編譯工具（這些 host 端工具是編 cross-compiler 的前提）：</p>
+<pre><code>gcc g++ make bison flex makeinfo  → 全部就緒
+</code></pre>
+<hr>
+<h2 id="3-編譯-binutils必須先於-gcc">3. 編譯 binutils（必須先於 gcc）</h2>
+<p>binutils 提供 <code>as</code>（組譯器）、<code>ld</code>（連結器）、<code>objcopy</code> 等工具。
+<strong>gcc 編譯時會呼叫這組工具，所以順序不能反。</strong></p>
+<pre><code class="language-bash"><span class="hljs-built_in">export</span> PREFIX=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross&quot;</span>
+<span class="hljs-built_in">export</span> TARGET=i686-elf
+<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>
+
+<span class="hljs-built_in">mkdir</span> -p <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/src&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>&quot;</span>
+<span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/src&quot;</span>
+
+<span class="hljs-comment"># 下載與解壓</span>
+curl -O https://ftp.gnu.org/gnu/binutils/binutils-2.45.tar.xz
+tar xf binutils-2.45.tar.xz
+
+<span class="hljs-comment"># out-of-tree build（在獨立目錄編譯，不汙染原始碼）</span>
+<span class="hljs-built_in">rm</span> -rf build-binutils &amp;&amp; <span class="hljs-built_in">mkdir</span> build-binutils &amp;&amp; <span class="hljs-built_in">cd</span> build-binutils
+
+../binutils-2.45/configure \
+  --target=<span class="hljs-string">&quot;<span class="hljs-variable">$TARGET</span>&quot;</span> \
+  --prefix=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>&quot;</span> \
+  --with-sysroot \
+  --disable-nls \
+  --disable-werror
+
+make -j<span class="hljs-string">&quot;<span class="hljs-subst">$(nproc)</span>&quot;</span>
+make install
+</code></pre>
+<h3 id="configure-旗標">configure 旗標</h3>
+<table>
+<thead>
+<tr>
+<th>旗標</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--target=i686-elf</code></td>
+<td>產生「輸出 i686-elf 格式」的工具</td>
+</tr>
+<tr>
+<td><code>--prefix=$HOME/opt/cross</code></td>
+<td>裝到家目錄，免 sudo</td>
+</tr>
+<tr>
+<td><code>--with-sysroot</code></td>
+<td>啟用 sysroot 支援</td>
+</tr>
+<tr>
+<td><code>--disable-nls</code></td>
+<td>關多國語言訊息，減依賴、加速</td>
+</tr>
+<tr>
+<td><code>--disable-werror</code></td>
+<td>不把警告當錯誤（新版 host gcc 常有警告，否則中斷）</td>
+</tr>
+</tbody></table>
+<h3 id="驗證">驗證</h3>
+<pre><code class="language-bash">i686-elf-ld --version    <span class="hljs-comment"># → GNU ld (GNU Binutils) 2.45</span>
+i686-elf-as --version    <span class="hljs-comment"># → GNU assembler (GNU Binutils) 2.45</span>
+</code></pre>
+<p>產出 16 個工具：<code>i686-elf-as / ld / objcopy / objdump / readelf / nm / ar / ...</code></p>
+<hr>
+<h2 id="4-編譯-gcc本體-libgcc">4. 編譯 gcc（本體 + libgcc）</h2>
+<p>最耗時的一步。在 12 核心上約 8–15 分鐘。實際用以下腳本（<code>~/src/build-gcc.sh</code>）：</p>
+<pre><code class="language-bash"><span class="hljs-meta">#!/usr/bin/env bash</span>
+<span class="hljs-built_in">set</span> -e
+<span class="hljs-built_in">export</span> PREFIX=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross&quot;</span>
+<span class="hljs-built_in">export</span> TARGET=i686-elf
+<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>   <span class="hljs-comment"># ← 關鍵：gcc 編譯要呼叫 i686-elf-as / ld</span>
+
+JOBS=<span class="hljs-string">&quot;<span class="hljs-subst">$(nproc)</span>&quot;</span>
+
+<span class="hljs-comment"># 防呆：確認 binutils 在 PATH</span>
+<span class="hljs-built_in">command</span> -v i686-elf-as &gt;/dev/null || { <span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;FATAL: 找不到 i686-elf-as&quot;</span>; <span class="hljs-built_in">exit</span> 1; }
+
+<span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/src&quot;</span>
+curl -O https://ftp.gnu.org/gnu/gcc/gcc-15.2.0/gcc-15.2.0.tar.xz   <span class="hljs-comment"># 若尚未下載</span>
+tar xf gcc-15.2.0.tar.xz                                          <span class="hljs-comment"># 若尚未解壓</span>
+
+<span class="hljs-built_in">rm</span> -rf build-gcc &amp;&amp; <span class="hljs-built_in">mkdir</span> build-gcc &amp;&amp; <span class="hljs-built_in">cd</span> build-gcc
+
+../gcc-15.2.0/configure \
+  --target=<span class="hljs-string">&quot;<span class="hljs-variable">$TARGET</span>&quot;</span> \
+  --prefix=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>&quot;</span> \
+  --disable-nls \
+  --enable-languages=c,c++ \
+  --without-headers
+
+make -j<span class="hljs-string">&quot;<span class="hljs-variable">$JOBS</span>&quot;</span> all-gcc               <span class="hljs-comment"># 編譯器本體（最久）</span>
+make -j<span class="hljs-string">&quot;<span class="hljs-variable">$JOBS</span>&quot;</span> all-target-libgcc     <span class="hljs-comment"># libgcc 支援函式</span>
+make install-gcc
+make install-target-libgcc
+</code></pre>
+<h3 id="configure-旗標gcc-專屬">configure 旗標（gcc 專屬）</h3>
+<table>
+<thead>
+<tr>
+<th>旗標</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>--without-headers</code></td>
+<td>告訴 gcc「目標無 C 函式庫、無系統標頭」（bare metal 必備）</td>
+</tr>
+<tr>
+<td><code>--enable-languages=c,c++</code></td>
+<td>只建 C/C++ 前端</td>
+</tr>
+<tr>
+<td><code>--disable-nls</code></td>
+<td>關多國語言</td>
+</tr>
+</tbody></table>
+<h3 id="為什麼只建這兩個目標">為什麼只建這兩個目標？</h3>
+<ul>
+<li><code>all-gcc</code> → 編譯器本體 <code>i686-elf-gcc</code>（cc1/cc1plus）</li>
+<li><code>all-target-libgcc</code> → <strong>libgcc</strong>：編譯器會自動呼叫的低階支援函式（如 64-bit 除法 <code>__udivdi3</code>、移位等）。少了它，當下能編成功，但日後 kernel 一用到 64-bit 運算就會 undefined reference 連結失敗。</li>
+</ul>
+<p>裸機上沒有 libc，所以<strong>不能</strong>建整包 gcc（會去編一堆不存在的依賴而失敗）。</p>
+<hr>
+<h2 id="5-驗證-cross-compiler-真的能用">5. 驗證 cross-compiler 真的能用</h2>
+<pre><code class="language-bash"><span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross/bin:<span class="hljs-variable">$PATH</span>&quot;</span>
+
+<span class="hljs-comment"># 版本</span>
+i686-elf-gcc --version            <span class="hljs-comment"># → i686-elf-gcc (GCC) 15.2.0</span>
+
+<span class="hljs-comment"># 實際編譯一個 freestanding C（含 64-bit 除法，驗證 libgcc）</span>
+<span class="hljs-built_in">cat</span> &gt; /tmp/test.c &lt;&lt;<span class="hljs-string">&#x27;EOF&#x27;</span>
+unsigned long long divtest(unsigned long long a, unsigned long long b) {
+    <span class="hljs-built_in">return</span> a / b;          /* 會用到 libgcc 的 __udivdi3 */
+}
+EOF
+i686-elf-gcc -ffreestanding -c /tmp/test.c -o /tmp/test.o
+
+<span class="hljs-comment"># 確認目的檔格式</span>
+i686-elf-objdump -f /tmp/test.o   <span class="hljs-comment"># → file format elf32-i386</span>
+
+<span class="hljs-comment"># 確認 libgcc 就位</span>
+<span class="hljs-built_in">ls</span> ~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a
+</code></pre>
+<p>實測結果：✓ 編譯成功、✓ 格式 <code>elf32-i386</code>、✓ <code>libgcc.a</code> 存在。</p>
+<hr>
+<h2 id="6-把-path-永久寫入">6. 把 PATH 永久寫入</h2>
+<p>讓以後開新終端機就能直接用：</p>
+<pre><code class="language-bash"><span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;&#x27;</span> &gt;&gt; ~/.bashrc
+<span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;# i686-elf cross-compiler (vibeOS)&#x27;</span> &gt;&gt; ~/.bashrc
+<span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;export PATH=&quot;$HOME/opt/cross/bin:$PATH&quot;&#x27;</span> &gt;&gt; ~/.bashrc
+</code></pre>
+<p>（新終端機自動生效；當前終端機可 <code>source ~/.bashrc</code> 立即生效。）</p>
+<hr>
+<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
+<table>
+<thead>
+<tr>
+<th>錯誤</th>
+<th>後果</th>
+<th>正解</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>直接用 host <code>gcc</code> 編 kernel</td>
+<td>連到 host libc、裸機上爆掉</td>
+<td>一定要用 cross-compiler</td>
+</tr>
+<tr>
+<td><strong>PATH 沒含剛裝的 binutils</strong></td>
+<td>gcc 編譯時找不到 <code>i686-elf-as</code>/<code>ld</code>，噴莫名錯誤</td>
+<td>編 gcc 前先 <code>export PATH=&quot;$PREFIX/bin:$PATH&quot;</code></td>
+</tr>
+<tr>
+<td>先編 gcc 再編 binutils</td>
+<td>gcc 編不起來</td>
+<td>binutils 必須先</td>
+</tr>
+<tr>
+<td>跑 <code>make all</code>（整包）</td>
+<td>去編裸機上不存在的依賴而失敗</td>
+<td>只 <code>make all-gcc</code> + <code>all-target-libgcc</code></td>
+</tr>
+<tr>
+<td>漏掉 <code>all-target-libgcc</code></td>
+<td>當下成功，日後 64-bit 運算連結失敗</td>
+<td>一定要建並安裝 libgcc</td>
+</tr>
+<tr>
+<td>在原始碼目錄裡直接編譯</td>
+<td>汙染原始碼、可能出錯</td>
+<td>out-of-tree build（獨立 build 目錄）</td>
+</tr>
+<tr>
+<td>在 Claude Code session 用 <code>!</code> 跑 sudo</td>
+<td>無 TTY 讀不到密碼</td>
+<td>在真正的終端機執行 sudo</td>
+</tr>
+</tbody></table>
+<hr>
+<h2 id="8-成果">8. 成果</h2>
+<pre><code>~/opt/cross/bin/
+├── i686-elf-gcc       ← C/C++ 編譯器（freestanding）
+├── i686-elf-as        ← 組譯器
+├── i686-elf-ld        ← 連結器
+├── i686-elf-objcopy   ← 擷取純二進位
+├── i686-elf-objdump   ← 反組譯/檢視
+└── ... 共 19 個工具
+
+~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a   ← 編譯器支援函式庫
+</code></pre>
+<blockquote>
+<p>📜 本步驟的 gcc 建置腳本已收錄於本 repo 的 <a href="../scripts/build-gcc.sh"><code>scripts/build-gcc.sh</code></a>。
+執行前先依第 3 節編好 binutils，並把 gcc 原始碼下載解壓到 <code>~/src</code>，腳本即可直接跑。</p>
+</blockquote>
+<p>至此 Step 0（PR #0）完成，可進入 <strong>PR #1</strong>（鞏固 Real Mode Bootloader）。</p>
+
+<footer><nav class="pagenav"><span></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step1-detail.html">Step 1 →</a></span></nav>
+<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+</main>
+</body>
+</html>

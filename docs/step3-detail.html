@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step 3 詳解 — 開 A20、建立 GDT、切換到 Protected Mode | myVibeOS</title>
+<style>
+:root{
+  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+}
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
+       "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
+h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
+   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
+h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
+   border-bottom:1px solid var(--border)}
+h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
+p{margin:.8rem 0}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+strong{color:#fff}
+hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+ul,ol{padding-left:1.7em;margin:.8rem 0}
+li{margin:.3rem 0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
+     font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
+pre code{font-size:.85rem}
+blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
+blockquote p{margin:.35rem 0}
+table{border-collapse:collapse;margin:1.1rem 0;display:block;
+      width:max-content;max-width:100%;overflow-x:auto}
+th,td{border:1px solid var(--border);padding:.45rem .85rem}
+th{background:var(--bg-soft)}
+tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
+    font-size:.92rem;color:var(--muted);
+    border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+nav.pagenav span{min-width:6rem}
+nav.pagenav .next{text-align:right}
+nav.pagenav .home{text-align:center}
+footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+    font-size:.85rem;color:var(--muted)}
+.toc{list-style:none;padding:0}
+.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
+    border:1px solid var(--border);border-radius:8px}
+.toc a{font-size:1.08rem;font-weight:600}
+.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
+/* highlight.js — GitHub Dark 配色(節選) */
+.hljs-comment,.hljs-quote{color:#8b949e}
+.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
+.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
+.hljs-number,.hljs-literal{color:#79c0ff}
+.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
+.hljs-title,.hljs-title.function_{color:#d2a8ff}
+.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
+.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
+.hljs-section,.hljs-name{color:#7ee787}
+.hljs-symbol,.hljs-bullet{color:#79c0ff}
+.hljs-emphasis{font-style:italic}
+.hljs-strong{font-weight:bold}
+</style>
+</head>
+<body>
+<main>
+<nav class="pagenav"><span><a href="step2-detail.html">← Step 2</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step4-detail.html">Step 4 →</a></span></nav>
+<h1 id="step-3-詳解-開-a20建立-gdt切換到-protected-mode">Step 3 詳解 — 開 A20、建立 GDT、切換到 Protected Mode</h1>
+<blockquote>
+<p>本文詳解 vibeOS 的第三個里程碑：把 CPU 從 16-bit Real Mode 切換到
+<strong>32-bit Protected Mode</strong>。這是日後能跑 C kernel、能定址 1MB 以上記憶體的前提。
+對應檔案：<code>boot/stage2.S</code>（本步整個改寫）。</p>
+</blockquote>
+<hr>
+<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
+<p>Step 2 結束時，我們還困在 16-bit Real Mode，它有三個硬限制：</p>
+<table>
+<thead>
+<tr>
+<th>限制</th>
+<th>後果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>只能定址 1MB</td>
+<td>塞不下真正的 kernel / 大量資料</td>
+</tr>
+<tr>
+<td>沒有記憶體保護</td>
+<td>任何程式都能踩任何位址，無法做使用者/核心隔離</td>
+</tr>
+<tr>
+<td>區段定址笨重</td>
+<td>「段×16+偏移」，每段最大 64KB</td>
+</tr>
+</tbody></table>
+<p><strong>Protected Mode</strong> 解決了這些問題：32-bit 定址（4GB）、有特權等級與記憶體保護、可搭配分頁。
+切換過去需要三件事，缺一不可——這就是本步的「三大核心觀念」。</p>
+<hr>
+<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
+<h3 id="①-gdt-全域描述符表global-descriptor-table">① GDT — 全域描述符表（Global Descriptor Table）</h3>
+<p>Real Mode 用「段暫存器 × 16」算位址；Protected Mode 改用 <strong>描述符（descriptor）</strong>：
+段暫存器裡放的不再是數值，而是一個 <strong>選擇子（selector）</strong>，指向 GDT 裡的某個描述符，
+描述符再定義那段區段的 <strong>base（基底）/ limit（長度）/ 權限</strong>。</p>
+<p>我們建立最單純的 <strong>flat model</strong>：三個描述符</p>
+<table>
+<thead>
+<tr>
+<th align="center">選擇子</th>
+<th>用途</th>
+<th align="center">base</th>
+<th align="center">limit</th>
+<th>說明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="center"><code>0x00</code></td>
+<td>null</td>
+<td align="center">—</td>
+<td align="center">—</td>
+<td>第一個依規定必須全 0</td>
+</tr>
+<tr>
+<td align="center"><code>0x08</code></td>
+<td>code</td>
+<td align="center">0</td>
+<td align="center">4GB</td>
+<td>程式碼，可執行/可讀</td>
+</tr>
+<tr>
+<td align="center"><code>0x10</code></td>
+<td>data</td>
+<td align="center">0</td>
+<td align="center">4GB</td>
+<td>資料，可讀寫</td>
+</tr>
+</tbody></table>
+<p>base=0、limit=4GB 等於「讓區段化形同虛設」，之後可以把整個 4GB 當成一塊連續空間直接定址。</p>
+<h3 id="②-a20-line-第-21-條位址線">② A20 line — 第 21 條位址線</h3>
+<p>早期 8086 只有 20 條位址線（A0–A19），存取超過 1MB 會「繞回」(wrap around) 到低位址。
+後來為了相容，第 21 條線（<strong>A20</strong>）預設被「關住」。
+要在 Protected Mode 定址 1MB 以上，<strong>必須先打開 A20</strong>，否則高位址會詭異地繞回。</p>
+<h3 id="③-設-cr0pe-後必須-far-jump">③ 設 CR0.PE 後必須 far jump</h3>
+<p>切換動作本身只有一行：把 <code>CR0</code> 的 <strong>PE 位元（bit 0）</strong> 設為 1。
+但這一刻 CPU 雖然進了 Protected Mode，<strong><code>CS</code> 仍是舊的 16-bit 值</strong>。
+必須緊接著做一次 <strong>far jump</strong>，它會：</p>
+<ol>
+<li>清空 CPU 的指令 pipeline（裡面可能還有用舊模式解碼到一半的指令）</li>
+<li>把 <code>CS</code> 載成新的 32-bit 程式碼選擇子</li>
+<li>跳進 32-bit 程式碼</li>
+</ol>
+<p>少了這個 far jump，就還在用舊的 16-bit <code>CS</code> 執行 → 行為錯亂。</p>
+<hr>
+<h2 id="2-a20-詳解三種開法">2. A20 詳解：三種開法</h2>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>I/O</th>
+<th>優缺點</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>鍵盤控制器</td>
+<td>port <code>0x64</code>/<code>0x60</code></td>
+<td>最古老、步驟最囉嗦（要等控制器 ready）</td>
+</tr>
+<tr>
+<td><strong>Fast A20 Gate</strong></td>
+<td>port <code>0x92</code></td>
+<td>最簡單，QEMU 支援 ← 本檔採用</td>
+</tr>
+<tr>
+<td>BIOS 服務</td>
+<td><code>int 0x15, AX=2401</code></td>
+<td>交給 BIOS，但不保證每台都有</td>
+</tr>
+</tbody></table>
+<p>本檔的 <code>enable_a20</code> 用 Fast A20：</p>
+<pre><code class="language-asm">inb     <span class="hljs-number">$0</span>x92, %al
+testb   <span class="hljs-number">$0</span>x02, %al      # bit1 已是 <span class="hljs-number">1</span> → A20 早就開了
+<span class="hljs-keyword">jnz</span>     1f
+orb     <span class="hljs-number">$0</span>x02, %al      # 設 bit1=<span class="hljs-number">1</span>：開啟 A20
+andb    <span class="hljs-number">$0</span>xFE, %al      # ★清 bit0=<span class="hljs-number">0</span>：避免不小心觸發 port <span class="hljs-number">0x92</span> 的「fast reset」
+outb    %al, <span class="hljs-number">$0</span>x92
+<span class="hljs-number">1</span>:
+</code></pre>
+<blockquote>
+<p>⚠️ <strong>port 0x92 的 bit0 是「fast system reset」</strong>。如果寫值時不小心把 bit0 設成 1，
+機器會立刻重開機。所以一定要 <code>and $0xFE</code> 把它清掉。</p>
+</blockquote>
+<hr>
+<h2 id="3-gdt-描述符的-bit-佈局">3. GDT 描述符的 bit 佈局</h2>
+<p>每個描述符 8 bytes，欄位被拆得很零碎（為了相容 80286 的歷史包袱）：</p>
+<pre><code> byte:  0     1     2     3      4      5      6     7
+       └limit└limit└base └base  └base  access flags└base
+        15:0       15:0  23:16         +limit      31:24
+                                        19:16
+</code></pre>
+<p>以本檔的 <strong>code 描述符</strong> 為例：</p>
+<pre><code class="language-asm"><span class="hljs-meta">.word</span> <span class="hljs-number">0xFFFF</span>   # limit[<span class="hljs-number">15</span>:<span class="hljs-number">0</span>]  = <span class="hljs-number">0xFFFF</span>
+<span class="hljs-meta">.word</span> <span class="hljs-number">0x0000</span>   # base[<span class="hljs-number">15</span>:<span class="hljs-number">0</span>]   = <span class="hljs-number">0</span>
+<span class="hljs-meta">.byte</span> <span class="hljs-number">0x00</span>     # base[<span class="hljs-number">23</span>:<span class="hljs-number">16</span>]  = <span class="hljs-number">0</span>
+<span class="hljs-meta">.byte</span> <span class="hljs-number">0x9A</span>     # access <span class="hljs-built_in">byte</span>
+<span class="hljs-meta">.byte</span> <span class="hljs-number">0xCF</span>     # flags(高<span class="hljs-number">4</span>位) + limit[<span class="hljs-number">19</span>:<span class="hljs-number">16</span>](低<span class="hljs-number">4</span>位)
+<span class="hljs-meta">.byte</span> <span class="hljs-number">0x00</span>     # base[<span class="hljs-number">31</span>:<span class="hljs-number">24</span>]  = <span class="hljs-number">0</span>
+</code></pre>
+<p><strong>access byte <code>0x9A</code> = <code>1001 1010</code>：</strong></p>
+<table>
+<thead>
+<tr>
+<th align="center">bit</th>
+<th align="center">值</th>
+<th>意義</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="center">7 (P)</td>
+<td align="center">1</td>
+<td>Present，描述符有效</td>
+</tr>
+<tr>
+<td align="center">6-5 (DPL)</td>
+<td align="center">00</td>
+<td>特權等級 0（kernel）</td>
+</tr>
+<tr>
+<td align="center">4 (S)</td>
+<td align="center">1</td>
+<td>一般區段（非系統段）</td>
+</tr>
+<tr>
+<td align="center">3-0 (type)</td>
+<td align="center">1010</td>
+<td>可執行 + 可讀的程式碼段</td>
+</tr>
+</tbody></table>
+<p>data 描述符的 access 是 <code>0x92 = 1001 0010</code>，type=<code>0010</code>＝可讀寫的資料段。</p>
+<p><strong>flags+limit <code>0xCF</code> = <code>1100 1111</code>：</strong></p>
+<table>
+<thead>
+<tr>
+<th align="center">bit</th>
+<th align="center">值</th>
+<th>意義</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="center">7 (G)</td>
+<td align="center">1</td>
+<td>Granularity=4KB：limit 以 4KB 為單位 → 0xFFFFF×4KB = <strong>4GB</strong></td>
+</tr>
+<tr>
+<td align="center">6 (D/B)</td>
+<td align="center">1</td>
+<td>預設運算/位址大小 = <strong>32-bit</strong></td>
+</tr>
+<tr>
+<td align="center">5 (L)</td>
+<td align="center">0</td>
+<td>非 64-bit 模式</td>
+</tr>
+<tr>
+<td align="center">4 (AVL)</td>
+<td align="center">0</td>
+<td>保留</td>
+</tr>
+<tr>
+<td align="center">3-0</td>
+<td align="center">1111</td>
+<td>limit[19:16]</td>
+</tr>
+</tbody></table>
+<p>最後 <code>lgdt</code> 載入的是一個 6-byte 結構：<strong>limit(2 bytes) + base(4 bytes)</strong>：</p>
+<pre><code class="language-asm"><span class="hljs-symbol">gdt_descriptor:</span>
+<span class="hljs-meta">    .word</span> gdt_end - gdt_start - <span class="hljs-number">1</span>   # limit = 表總大小 - <span class="hljs-number">1</span>
+<span class="hljs-meta">    .long</span> gdt_start                 # base  = GDT 的線性位址
+</code></pre>
+<blockquote>
+<p>💡 <strong>為什麼 <code>.long gdt_start</code> 直接就是對的線性位址？</strong>
+因為 <code>stage2.ld</code> 把整個 stage2 連結在 <code>0x7E00</code>，所以 <code>gdt_start</code> 這個符號的值
+已經是「0x7E00 + 段內偏移」的絕對位址。又因為我們的 base 都是 0（flat / identity），
+線性位址 = 實體位址，剛好吻合 Stage 1 把我們載入的位置。</p>
+<p>（補充：在 real mode 執行 <code>lgdt</code> 時只會載入 24-bit 的 base，但我們的 GDT 在 0x7Exx，
+遠小於 2²⁴，所以完全沒問題。）</p>
+</blockquote>
+<hr>
+<h2 id="4-逐段解析-stage2s">4. 逐段解析 <code>stage2.S</code></h2>
+<h3 id="4-1-切換流程16-bit-段">4-1 切換流程（16-bit 段）</h3>
+<pre><code class="language-asm"><span class="hljs-symbol">_stage2:</span>
+    movw  $msg_rm, %si
+    <span class="hljs-keyword">call</span>  rm_print          # 最後一則 real-mode 訊息（之後就不能用 <span class="hljs-keyword">int</span> <span class="hljs-number">0x10</span> 了）
+    <span class="hljs-keyword">call</span>  enable_a20        # ① 開 A20
+    <span class="hljs-keyword">cli</span>                     # 關中斷：還沒有 IDT，來中斷會直接當機
+    <span class="hljs-keyword">lgdt</span>  gdt_descriptor    # ② 載入 GDT
+    movl  %cr0, %eax
+    orl   <span class="hljs-number">$0</span>x1, %eax        # ③ 設 PE 位元
+    movl  %eax, %cr0
+    ljmp  $CODE_SEL, $protected_mode_entry   # <span class="hljs-built_in">far</span> jump：換 <span class="hljs-built_in">CS</span>、清 pipeline、進 <span class="hljs-number">32</span>-bit
+</code></pre>
+<h3 id="4-2-進入-32-bitcode32-段">4-2 進入 32-bit（<code>.code32</code> 段）</h3>
+<pre><code class="language-asm"><span class="hljs-meta">.code32</span>
+<span class="hljs-symbol">protected_mode_entry:</span>
+    movw  $DATA_SEL, %ax    # <span class="hljs-built_in">far</span> jump 只換了 <span class="hljs-built_in">CS</span>，其餘段暫存器要全部重設
+    movw  %ax, %ds
+    movw  %ax, %es
+    movw  %ax, %fs
+    movw  %ax, %gs
+    movw  %ax, %ss
+    movl  <span class="hljs-number">$0</span>x90000, %esp    # 設 <span class="hljs-number">32</span>-bit 堆疊
+</code></pre>
+<blockquote>
+<p>⚠️ <strong>far jump 只重設了 <code>CS</code></strong>。<code>ds/es/fs/gs/ss</code> 還是 real-mode 的舊值，若不重設，
+接下來任何記憶體存取或 <code>push</code> 都會用到錯誤的段 → 立刻爆。這是最常見的踩雷點。</p>
+</blockquote>
+<h3 id="4-3-證明存活寫-vga-序列埠">4-3 證明存活：寫 VGA + 序列埠</h3>
+<pre><code class="language-asm">    movl  $msg_pm, %esi
+    movl  <span class="hljs-number">$0</span>xB8000, %edi    # VGA 文字緩衝區
+<span class="hljs-number">1</span>:
+    movb  (%esi), %al
+    testb %al, %al
+    <span class="hljs-keyword">jz</span>    2f
+    movb  %al, (%edi)       # VGA：偶數 <span class="hljs-built_in">byte</span> = 字元
+    movb  <span class="hljs-number">$0</span>x0F, <span class="hljs-number">1</span>(%edi)    # VGA：奇數 <span class="hljs-built_in">byte</span> = 屬性（亮白字黑底）
+    addl  <span class="hljs-number">$2</span>, %edi
+    movw  <span class="hljs-number">$0</span>x3F8, %dx       # COM1
+    outb  %al, %dx          # 序列埠：同一個字元（給無圖形介面驗證）
+    incl  %esi
+    <span class="hljs-keyword">jmp</span>   <span class="hljs-number">1b</span>
+<span class="hljs-number">2</span>:
+    <span class="hljs-keyword">hlt</span>                     # 停在這；Step <span class="hljs-number">4</span> 會從這裡接到 C kernel
+    <span class="hljs-keyword">jmp</span>   2b
+</code></pre>
+<hr>
+<h2 id="5-怎麼證明切換成功">5. 怎麼證明切換成功？</h2>
+<p>進 32-bit 後 BIOS <code>int 0x10</code> 不能用了，所以用兩條路輸出同一行字：</p>
+<table>
+<thead>
+<tr>
+<th>輸出</th>
+<th>位址</th>
+<th>在哪看得到</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>VGA 文字緩衝區</td>
+<td><code>0xB8000</code></td>
+<td>有螢幕的 QEMU 視窗</td>
+<td>視覺證明，也預習 Step 5</td>
+</tr>
+<tr>
+<td>序列埠 COM1</td>
+<td>port <code>0x3F8</code></td>
+<td><code>-nographic</code> 的 terminal / log</td>
+<td><strong>無圖形介面也能擷取</strong></td>
+</tr>
+</tbody></table>
+<p>只要看到 <code>[PM] 32-bit protected mode active!</code>，就代表 far jump 之後的 32-bit 程式碼真的執行了
+（這行是用 32-bit 指令 <code>outb</code> 一個一個字元寫出去的）。</p>
+<blockquote>
+<p>💡 想在「圖形視窗」裡親眼看到 VGA 那行字，可以改用有顯示的方式跑 QEMU（拿掉 <code>-nographic</code>）。
+在無顯示的環境裡，序列埠那條路就是我們的驗證依據。</p>
+</blockquote>
+<hr>
+<h2 id="6-驗證qemu-headless">6. 驗證（QEMU headless）</h2>
+<pre><code class="language-bash">make
+<span class="hljs-built_in">timeout</span> 8 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic -serial mon:stdio
+</code></pre>
+<p>輸出：</p>
+<pre><code>Stage1: reading kernel from disk...
+Stage1: read OK, jumping to stage2.
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode...
+[PM] 32-bit protected mode active!
+</code></pre>
+<ul>
+<li>前三行：real mode 一路到「準備切換」。</li>
+<li><strong><code>[PM]</code> 那行由 32-bit 程式碼寫出 → Protected Mode 切換確認成功。</strong> ✓</li>
+</ul>
+<hr>
+<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
+<table>
+<thead>
+<tr>
+<th>錯誤</th>
+<th>後果</th>
+<th>正解</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>設 PE 後忘了 far jump</td>
+<td>還在跑舊的 16-bit CS，行為錯亂</td>
+<td><code>ljmp $CODE_SEL, $entry</code></td>
+</tr>
+<tr>
+<td>切換後沒重設 <code>ds/es/ss/fs/gs</code></td>
+<td>用到舊段值，記憶體存取/堆疊爆掉</td>
+<td>進 32-bit 馬上把它們設成 DATA_SEL</td>
+</tr>
+<tr>
+<td>GDT 描述符 base/limit/granularity/32-bit 位元擺錯</td>
+<td>區段大小或模式不對，跳進去就爆</td>
+<td>對照第 3 節 bit 表逐欄檢查</td>
+</tr>
+<tr>
+<td><code>lgdt</code> 給錯線性位址</td>
+<td>CPU 讀到垃圾描述符</td>
+<td>確認 stage2 連結在 0x7E00、base 用絕對符號</td>
+</tr>
+<tr>
+<td>沒開 A20</td>
+<td>1MB 以上位址繞回，高位資料讀寫錯亂</td>
+<td>進 PM 前先 <code>enable_a20</code></td>
+</tr>
+<tr>
+<td>開 A20 時 port 0x92 的 bit0 沒清</td>
+<td>觸發 fast reset，機器立刻重開</td>
+<td><code>and $0xFE</code> 清掉 bit0</td>
+</tr>
+<tr>
+<td>切換期間沒 <code>cli</code></td>
+<td>還沒 IDT 就來中斷 → 直接當機</td>
+<td><code>cli</code>，等 Step 6 建好 IDT 再開</td>
+</tr>
+<tr>
+<td>第一個描述符不是 null</td>
+<td>CPU 規定違反，載入失敗</td>
+<td>GDT[0] 必須全 0</td>
+</tr>
+</tbody></table>
+<hr>
+<h2 id="8-小結與下一步">8. 小結與下一步</h2>
+<p>這一步 CPU 正式從 16-bit Real Mode 進化到 32-bit Protected Mode，你理解了：</p>
+<ol>
+<li>GDT 與 flat model（null/code/data 三個描述符、選擇子、描述符 bit 佈局）</li>
+<li>A20 line 的由來與 Fast A20 開法（以及 bit0 fast-reset 陷阱）</li>
+<li>設 <code>CR0.PE</code> 後為何<strong>必須</strong> far jump，以及切換後要重設所有段暫存器</li>
+</ol>
+<p><strong>限制</strong>：現在是「手寫 32-bit 組語」，還沒有 C 環境。
+→ <strong>Step 4</strong> 要設好 stack、寫 linker script，把控制權交給用 C 寫的 kernel。</p>
+
+<footer><nav class="pagenav"><span><a href="step2-detail.html">← Step 2</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step4-detail.html">Step 4 →</a></span></nav>
+<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+</main>
+</body>
+</html>
