@@ -99,6 +99,13 @@ isr_common:
     movw    %ax, %fs
     movw    %ax, %gs
 
+    /* System V ABI 規定：進入任何 C 函式時方向旗標 DF 必須為 0（字串指令往
+     * 位址遞增方向走）。gcc -O2 會放心地用 rep movs/stos 展開結構複製，
+     * 而中斷可能落在被打斷程式「std 之後、cld 之前」的任何一條指令上——
+     * 若不清 DF 就 call C，rep 會反向寫記憶體，造成極難追查的資料損毀。
+     * 被打斷程式的 DF 不必手動救回：它存在 CPU 推的 eflags 裡，iret 會還原。 */
+    cld
+
     movl    %esp, %eax          /* 此刻 esp 指向框架最低處 = struct regs 的起點 */
     pushl   %eax                /* cdecl：參數（regs*）推上堆疊 */
     call    isr_handler         /* → C 的世界（kernel/isr.c）*/

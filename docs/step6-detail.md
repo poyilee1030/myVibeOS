@@ -135,6 +135,7 @@ isr_common:
     movw  $DATA_SEL, %ax    /* 切到 kernel 資料段(0x10) */
     movw  %ax, %ds
     ...
+    cld                     /* SysV ABI:進 C 前 DF 必須為 0(原值在 eflags,iret 會還原) */
     movl  %esp, %eax        /* esp 此刻指向框架最低處 = struct regs* */
     pushl %eax
     call  isr_handler       /* → C */
@@ -195,12 +196,14 @@ void isr_install(void) {
 
 ## 5. Makefile 與 boot.S 的配套修改
 
-- kernel 第一次出現**組語檔**(`isr_stubs.S`)，新增一條 pattern rule 用 cross-assembler 組譯：
+- kernel 第一次出現**組語檔**(`isr_stubs.S`)，新增一條 pattern rule。用 `$(CC)` 而不是
+  `$(AS)`：大寫 `.S` 慣例上代表「要先過 C preprocessor」，gcc 會自動先 cpp 再組譯，
+  將來 `.S` 才能 `#include` 共用常數：
 
 ```makefile
 build/%.o: kernel/%.S
 	@mkdir -p build
-	$(AS) -o $@ $<
+	$(CC) $(CFLAGS) -c -o $@ $<
 ```
 
 - IDT 表(256×8=2KB)放 `.bss`，不佔映像大小（由 stage2 開機清零）；但 stub+處理碼
@@ -234,7 +237,7 @@ EXC 0x00000003: Breakpoint (#BP)  err=0x00000000  eip=0x00007F94
 [test 2] trigger divide-by-zero (a fault; handler will halt)
 EXC 0x00000000: Divide Error (#DE)  err=0x00000000  eip=0x00007FCB
   eax=0x00000001  ebx=0x00007E00  ecx=0x00000000  edx=0x00000000
-  esi=0x00007F1E  edi=0x000097E0  ebp=0x0008FFF8  esp=0x0008FFCC
+  esi=0x00007F1E  edi=0x000097E0  ebp=0x0008FFF8  esp=0x0008FFE0
   cs =0x00000008  eflags=0x00000046
 Unrecoverable fault. System halted.
 ```
@@ -245,7 +248,9 @@ Unrecoverable fault. System halted.
 - **test 2 停在 handler**：除零後印出現場、`NOT REACHED` **沒有**出現 → fault 的
   「不能返回」處理正確。
 - **dump 的值對得上**：`eax=1、ecx=0、edx=0` 正是我們塞的除法運算元；`cs=0x08` 是
-  GDT code 段；`esp≈0x8FFCC` 在 stage2 設的 0x90000 堆疊下方。
+  GDT code 段；`esp=0x8FFE0` 在 stage2 設的 0x90000 堆疊下方、且低於 `ebp=0x8FFF8`
+  （dump 印的是「被中斷程式當下」的 esp：`pusha` 存的值指向例外框架本身，
+  isr.c 會加回 int_no/err_code/eip/cs/eflags 共 20 bytes 再印）。
 
 ---
 
@@ -259,6 +264,7 @@ Unrecoverable fault. System halted.
 | `lidt` 給錯位址或 limit 沒減 1 | 中斷一來就 triple fault 重開機 | `limit = sizeof(idt) - 1`、base 給線性位址 |
 | `struct idt_entry` 沒 `packed` | 編譯器塞 padding，descriptor bytes 全歪 | `__attribute__((packed))` |
 | fault 處理完直接返回 | eip 還指著出事指令，無限重複觸發 | trap 才能返回；fault 要修好原因或停機 |
+| 進 C handler 前忘記 `cld` | 中斷若落在 DF=1 的窗口，gcc 的 `rep movs/stos` 反向寫記憶體，資料損毀極難查 | SysV ABI 要求 DF=0：`call` C 前 `cld`（原值在 eflags，`iret` 自動還原）|
 | IDT 沒建好就 `sti` | 第一個中斷直接 triple fault | 這步全程 IF=0；`sti` 留到 Step 7 |
 
 ---

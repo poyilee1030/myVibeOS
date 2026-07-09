@@ -92,10 +92,11 @@ build/%.o: kernel/%.c $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-# kernel 裡的組語檔（如 isr_stubs.S）也用 cross-assembler 編成 build/*.o
+# kernel 裡的組語檔（如 isr_stubs.S）。大寫 .S 慣例上代表「要先過 C preprocessor」，
+# 所以用 $(CC) 而不是 $(AS)：gcc 會自動先 cpp 再組譯，將來 .S 才能 #include 共用常數。
 build/%.o: kernel/%.S
 	@mkdir -p build
-	$(AS) -o $@ $<
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJS) boot/stage2.ld
 	$(LD) $(LDFLAGS) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJS)

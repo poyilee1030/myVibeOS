@@ -93,7 +93,10 @@ void isr_handler(struct regs *r) {
     vga_putchar('\n');
     vga_write("  ");
     print_reg("esi", r->esi); print_reg("  edi", r->edi);
-    print_reg("  ebp", r->ebp); print_reg("  esp", r->esp);
+    /* pusha 存的 esp 指向例外框架本身（int_no 處），對讀 dump 的人沒意義；
+     * 被中斷程式當下的 esp 要再跳過 int_no/err_code/eip/cs/eflags 共 20 bytes。
+     * （ring0 內例外沒有特權切換，CPU 不推 useresp/ss；有 user mode 後這裡要改。）*/
+    print_reg("  ebp", r->ebp); print_reg("  esp", r->esp + 20);
     vga_putchar('\n');
     vga_write("  ");
     print_reg("cs ", r->cs);  print_reg("  eflags", r->eflags);
