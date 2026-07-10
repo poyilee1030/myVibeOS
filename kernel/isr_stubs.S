@@ -1,5 +1,5 @@
 /* =============================================================================
- * isr_stubs.S — 32 個 CPU 例外的組語 stub（Step 6）
+ * isr_stubs.S — CPU 例外（Step 6）與硬體中斷 IRQ（Step 7）的組語 stub
  * =============================================================================
  *
  * 【為什麼一定要有組語 stub？C 不能直接當中斷處理函式嗎？】
@@ -84,9 +84,44 @@ ISR_NOERR 30
 ISR_NOERR 31
 
 /* -----------------------------------------------------------------------------
- * isr_common：所有例外共同的「存 → 呼叫 C → 還原 → iret」流程
+ * 16 條硬體中斷線（IRQ 0~15）的 stub（Step 7）
+ *   PIC remap 後 IRQ n 走「向量 32+n」。IRQ 一律沒有 error code，
+ *   所以框架手法與 ISR_NOERR 完全相同：補 0、推向量、跳共同流程。
+ *   差別只有一個——匯流到 irq_common，改呼叫 C 的 irq_handler
+ *  （例外要判 trap/fault，硬體中斷要查分派表 + 送 EOI，兩套邏輯分開）。
  * --------------------------------------------------------------------------- */
-isr_common:
+.macro IRQ n
+    .global irq\n
+irq\n:
+    pushl   $0                  /* IRQ 沒有 error code，補 0 統一堆疊框架 */
+    pushl   $(32 + \n)          /* 向量編號 = PIC remap 基底 32 + 線號 */
+    jmp     irq_common
+.endm
+
+IRQ  0      /* PIT 計時器（本步的主角）*/
+IRQ  1      /* PS/2 鍵盤（Step 8 的主角）*/
+IRQ  2      /* cascade：從 PIC 接在這條線上，本身不會發中斷 */
+IRQ  3      /* COM2 */
+IRQ  4      /* COM1 */
+IRQ  5
+IRQ  6      /* 軟碟 */
+IRQ  7      /* LPT1（spurious IRQ 也走這條）*/
+IRQ  8      /* RTC 即時鐘 */
+IRQ  9
+IRQ 10
+IRQ 11
+IRQ 12      /* PS/2 滑鼠 */
+IRQ 13      /* FPU */
+IRQ 14      /* 主 ATA */
+IRQ 15      /* 次 ATA（spurious IRQ 也走這條）*/
+
+/* -----------------------------------------------------------------------------
+ * 共同流程：「存暫存器 → 切 kernel 資料段 → cld → call C → 逆序還原 → iret」
+ *   例外與 IRQ 的這段一模一樣，只差要呼叫哪個 C 函式，
+ *   所以寫成巨集生兩份：isr_common → isr_handler、irq_common → irq_handler。
+ * --------------------------------------------------------------------------- */
+.macro INT_COMMON label, c_handler
+\label:
     pusha                       /* 存 8 個通用暫存器（eax~edi）*/
     push    %ds                 /* 段暫存器也要存：中斷打斷的程式碼 */
     push    %es                 /*   將來可能跑在別的資料段（user mode）*/
@@ -108,7 +143,7 @@ isr_common:
 
     movl    %esp, %eax          /* 此刻 esp 指向框架最低處 = struct regs 的起點 */
     pushl   %eax                /* cdecl：參數（regs*）推上堆疊 */
-    call    isr_handler         /* → C 的世界（kernel/isr.c）*/
+    call    \c_handler          /* → C 的世界（isr.c 或 irq.c）*/
     addl    $4, %esp            /* 丟掉參數 */
 
     pop     %gs                 /* 以下嚴格逆序還原 */
@@ -118,14 +153,24 @@ isr_common:
     popa
     addl    $8, %esp            /* 丟掉 int_no + err_code（stub/CPU 推的）*/
     iret                        /* 彈回 eip/cs/eflags——不是 ret！ */
+.endm
+
+INT_COMMON isr_common, isr_handler      /* CPU 例外 0~31 → kernel/isr.c */
+INT_COMMON irq_common, irq_handler      /* 硬體中斷 32~47 → kernel/irq.c */
 
 /* -----------------------------------------------------------------------------
- * isr_stub_table：32 個 stub 的位址表。
- *   C 那邊（isr.c）直接迴圈讀這張表填 IDT，免得寫 32 行 extern 宣告。
+ * stub 位址表：C 那邊直接迴圈讀表填 IDT，免得寫幾十行 extern 宣告。
  * --------------------------------------------------------------------------- */
 .global isr_stub_table
 .align 4
 isr_stub_table:
 .irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
     .long isr\n
+.endr
+
+.global irq_stub_table
+.align 4
+irq_stub_table:
+.irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+    .long irq\n
 .endr

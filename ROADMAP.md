@@ -105,7 +105,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
   - **三大觀念**：①IDT 256 個 gate descriptor　②CPU 例外（exception）vs 硬體中斷　③ISR stub 要保存暫存器、用 `iret` 返回
   - **常見錯誤**：用 `ret` 而非 `iret`；某些例外會 push error code 造成 stack 對位不一致；ISR 沒保存/還原暫存器；`lidt` 位址錯。
 
-- [ ] **PR #7 — 重新映射 PIC + PIT 計時器（接上第一個硬體中斷）**　`M`　← 合併原 Step 7 + 8
+- [x] **PR #7 — 重新映射 PIC + PIT 計時器（接上第一個硬體中斷）**　`M`　← 合併原 Step 7 + 8
   > PIC remap 後，用 PIT 的 IRQ0 當作「第一個真正會週期觸發的中斷」來驗證整條中斷鏈通了。
   - **三大觀念（PIC）**：①8259 PIC 主從架構　②把 IRQ remap 到 `0x20–0x2F`（避開 CPU 例外向量）　③EOI（End Of Interrupt）
   - **三大觀念（PIT）**：①PIT 8254 與 `1193182 Hz` 基頻分頻　②IRQ0 週期性 tick　③`divisor = 1193182 / 目標頻率`

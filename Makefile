@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 6：IDT 與中斷處理框架）
+# Makefile — 建置 bootloader + C kernel（Step 7：PIC remap + PIT 計時器）
 # =============================================================================
 #
 # 【建置流程】
@@ -51,7 +51,8 @@ STAGE2_BIN = build/stage2.bin
 
 # C kernel：每多一個 .c（或 kernel/*.S）就在這行加一個對應的 build/*.o
 KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
-              build/idt.o build/isr.o build/isr_stubs.o
+              build/idt.o build/isr.o build/isr_stubs.o \
+              build/pic.o build/irq.o build/pit.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
