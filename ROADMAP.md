@@ -14,7 +14,7 @@
 
 ### 每個 step 的標準流程
 1. **開分支**：`git switch -c step-NN-<short-name>`（例：`step-03-protected-mode`）
-2. **實作 + 寫文件**：程式碼 + `docs/stepNN-detail.md`（沿用舊 repo 的詳解風格：三大觀念 → 逐段解析 → 常見錯誤 → 驗證）
+2. **實作 + 寫文件**：程式碼 + `docs/stepNN-detail.html`（手工設計的圖解教學頁，單檔離線可讀；風格沿用既有章節：為什麼 → 全景圖 → 逐段解析＋圖解 → 驗證 → 常見錯誤）
 3. **本機驗證**（見下方）
 4. **勾掉本檔對應的 checkbox**，一起進這個 PR
 5. **開 PR**：標題 `Step NN: <做了什麼>`，內文附上 QEMU 驗證輸出
@@ -23,7 +23,7 @@
 ### PR「完成定義」（Definition of Done）
 - [ ] `make` 能成功 build，無 error
 - [ ] QEMU 開機並印出預期輸出（截圖或貼文字）
-- [ ] 新增 `docs/stepNN-detail.md`
+- [ ] 新增 `docs/stepNN-detail.html`（並在 `docs/index.html` 加上章節卡片與前後頁導覽鏈）
 - [ ] 勾掉 ROADMAP 對應項目
 - [ ] PR 內文寫清楚「這步新增了什麼、怎麼驗證的、目前限制」
 
@@ -71,19 +71,19 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
 - [x] **PR #0 — 工具鏈準備**　`M`
   - 安裝 `nasm`、依賴套件（`libgmp/mpfr/mpc/isl-dev`, `texinfo`）
   - **建立 cross-compiler `i686-elf-gcc`**（binutils 先、gcc 後；只 build `all-gcc` + `all-target-libgcc`）← 整個專案最重要的前置
-  - 產出：建置腳本 `build-gcc.sh` + `docs/step0-detail.md`
+  - 產出：建置腳本 `build-gcc.sh` + `docs/step0-detail.html`
   - **常見錯誤**：用 host `gcc` 編 kernel（會連到 host libc，裸機必爆）；編 gcc 前 PATH 沒含剛裝的 binutils；漏掉 `all-target-libgcc`（日後 64-bit 運算連結失敗）。
 
 - [x] **PR #1 — Real Mode Bootloader**　`M`
   - **三大觀念**：①BIOS 把 MBR 載到 `0x7C00` 並驗證 `0xAA55` 簽名　②Real Mode「區段:偏移」定址（段×16+偏移）　③BIOS 中斷服務（`int 0x10` 印字）
   - **常見錯誤**：沒初始化 `DS/ES/SS` 就讀資料；設 `SS:SP` 中間被中斷打斷（要先 `cli`）；忘記填到 510 bytes 導致簽名位置跑掉。
-  - 產出：`boot/boot.S`、`boot/boot.ld`、`Makefile`、`docs/step1-detail.md`
+  - 產出：`boot/boot.S`、`boot/boot.ld`、`Makefile`、`docs/step1-detail.html`
 
 - [x] **PR #2 — Bootloader 從磁碟讀取 Stage 2（`int 0x13`）**　`M`
   > kernel 一定大於 512 bytes，bootloader 必須把它從磁碟讀進記憶體。
   - **三大觀念**：①`int 0x13` BIOS 磁碟讀取（AH=02h 讀、AH=00h 重置）　②CHS vs LBA 定址（讀第一條磁軌 C=0,H=0 不受磁碟幾何影響）　③開機磁碟號碼由 BIOS 放在 `DL`
   - **常見錯誤**：寫死磁碟號碼 `0x80`（應直接用 `DL`）；沒檢查 carry flag 與重試；把 kernel 載到會覆蓋 IVT/BDA 或 bootloader 自己的位址；一次讀取跨越 64KB 段邊界。
-  - 產出：`boot/stage2.S`、`boot/stage2.ld`、更新 `boot.S`/`Makefile`、`docs/step2-detail.md`
+  - 產出：`boot/stage2.S`、`boot/stage2.ld`、更新 `boot.S`/`Makefile`、`docs/step2-detail.html`
 
 - [x] **PR #3 — 開 A20、切換到 Protected Mode**　`L`（較大，不可分割）
   - **三大觀念**：①GDT（null/code/data 三個 flat descriptor）　②A20 line（不開的話 1MB 以上位址會 wrap around）　③設 `CR0.PE` 後必須 **far jump** 才能 flush pipeline、真正換到 32-bit CS

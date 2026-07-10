@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- hand-crafted: 本頁為手工設計的章節頁;內容與版面直接在此維護。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -6,483 +7,812 @@
 <title>Step 1 詳解 — 最小 Real Mode Bootloader | myVibeOS</title>
 <style>
 :root{
-  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
+  --cpu:#bc8cff;      /* 硬體 / BIOS 自動做的事 */
+  --stub:#e3b341;     /* 我們的 bootloader 程式碼 */
+  --cee:#58a6ff;      /* 工具鏈 / 檔案 */
+  --trap:#3fb950;     /* 好結果 / 可用區 */
+  --fault:#f85149;    /* 壞結果 */
+  --abort:#ff7b72;
+  --rsv:#6e7681;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
+html{color-scheme:dark;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
        "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
-h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
-   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
-h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
-   border-bottom:1px solid var(--border)}
-h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
-p{margin:.8rem 0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 strong{color:#fff}
-hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace}
+code{font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.7;margin:1rem 0;font-size:.85rem}
+pre .cm{color:#8b949e}
+pre .num{color:#79c0ff}
+pre .lbl{color:#7ee787}
+pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
+         border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
+
+/* ---- 版面:側欄目錄 + 主欄 ---- */
+.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
+        justify-content:center;padding:1rem 1.5rem 4rem}
+aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
+aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+aside li{margin:0}
+aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
+           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a:hover{color:var(--fg);text-decoration:none}
+aside li a.on{color:var(--fg);border-left-color:var(--accent)}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  aside{position:static;order:-1}
+  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
+  aside li a{border-left:none;padding:.1rem 0}
+}
+
+h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
+h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
+   border-bottom:1px solid var(--border)}
+h2 .no{color:var(--accent);font-family:ui-monospace,monospace;margin-right:.55rem;font-size:.95em}
+h3{font-size:1.1rem;margin:1.9rem 0 .6rem;color:#79c0ff}
+p{margin:.8rem 0}
 ul,ol{padding-left:1.7em;margin:.8rem 0}
 li{margin:.3rem 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em}
-:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
-pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
-    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
-pre code{font-size:.85rem}
-blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
-    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
-blockquote p{margin:.35rem 0}
-table{border-collapse:collapse;margin:1.1rem 0;display:block;
-      width:max-content;max-width:100%;overflow-x:auto}
-th,td{border:1px solid var(--border);padding:.45rem .85rem}
-th{background:var(--bg-soft)}
-tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
-nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
-    font-size:.92rem;color:var(--muted);
-    border:1px solid var(--border);border-radius:8px;
-    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;
+    color:var(--muted);border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--panel)}
 nav.pagenav span{min-width:6rem}
 nav.pagenav .next{text-align:right}
 nav.pagenav .home{text-align:center}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+
+/* ---- hero ---- */
+.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
+      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:1.2rem 0 2rem}
+.hero .step-badge{display:inline-block;font:700 .78rem/1 ui-monospace,monospace;
+      letter-spacing:.14em;color:#0d1117;background:var(--accent);
+      border-radius:999px;padding:.4em .9em;margin-bottom:.8rem}
+.hero p.lead{color:#c9d1d9;margin:.4rem 0 1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.2rem 0 0}
+.chips code{background:#0d1117;border:1px solid var(--border);padding:.25em .6em;
+      border-radius:999px;font-size:.78rem;color:#9fc4ff}
+.chips code.new{border-color:#2ea04366;color:#7ee787}
+
+/* ---- 圖框 ---- */
+.fig{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1.1rem 1.2rem;margin:1.3rem 0;overflow-x:auto}
+.fig .cap{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.fig .cap b{color:#c9d1d9}
+
+/* 圖例 */
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.8rem;color:var(--muted);margin-top:.7rem}
+.legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
+          vertical-align:-.08em;margin-right:.4em;font-style:normal}
+
+/* ---- 流程圖(全景旅程)---- */
+.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
+.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
+.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
+.flow .st small{color:var(--muted)}
+a.st:hover{text-decoration:none;background:#22303f}
+.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
+.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
+.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
+.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
+.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
+.flow2 .sp{flex:4}
+.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
+.flow2 .out b{display:block;font-size:.84rem}
+.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
+.flow2 .ok b{color:var(--trap)}
+.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
+.flow2 .bad b{color:var(--fault)}
+
+/* ---- triple fault 連鎖 ---- */
+.chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
+.chain .n{border:1.5px solid var(--fault);border-radius:8px;background:rgba(248,81,73,.06);
+          padding:.4rem .8rem;line-height:1.5}
+.chain .n small{display:block;color:var(--muted);font-size:.76rem}
+.chain .n.dead{background:var(--fault);color:#0d1117;font-weight:700;border-color:var(--fault)}
+.chain .a{color:var(--muted)}
+
+/* ---- gate descriptor 位元組格 ---- */
+.bytegrid{display:grid;grid-template-columns:repeat(8,minmax(4.6rem,1fr));gap:.3rem;min-width:42rem}
+.bytegrid .b{border-radius:7px;padding:.45rem .3rem .5rem;text-align:center;
+     font-size:.76rem;line-height:1.5;border:1.5px solid var(--border);background:var(--panel2)}
+.bytegrid .b i{display:block;font-style:normal;color:var(--muted);font-size:.68rem}
+.bytegrid .b b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.bytegrid .off{border-color:#388bfd88}  .bytegrid .off b{color:#79c0ff}
+.bytegrid .sel{border-color:#3fb95088}  .bytegrid .sel b{color:#7ee787}
+.bytegrid .z  {border-color:#6e768188}  .bytegrid .z b{color:var(--rsv)}
+.bytegrid .ta {border-color:#e3b34188}  .bytegrid .ta b{color:var(--stub)}
+
+.bitrow{display:grid;grid-template-columns:repeat(8,3.2rem);gap:.25rem;margin:.9rem 0 .2rem}
+.bitrow .bit{text-align:center;border-radius:6px;padding:.3rem 0;
+     font:700 .95rem/1.3 ui-monospace,monospace;border:1.5px solid var(--border)}
+.bitrow .bit small{display:block;font-weight:400;font-size:.62rem;color:var(--muted)}
+.bit.p  {border-color:var(--trap);color:var(--trap)}
+.bit.dpl{border-color:var(--cpu);color:var(--cpu)}
+.bit.s  {border-color:var(--rsv);color:var(--muted)}
+.bit.ty {border-color:var(--stub);color:var(--stub)}
+
+/* ---- 向量 0~31 全表 ---- */
+.vgrid{display:grid;grid-template-columns:repeat(8,minmax(5rem,1fr));gap:.3rem;min-width:44rem}
+.vgrid .v{border:1.5px solid var(--border);border-radius:7px;background:var(--panel2);
+     padding:.35rem .4rem;font-size:.72rem;line-height:1.45;position:relative}
+.vgrid .v b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.vgrid .v small{color:var(--muted)}
+.vgrid .fault{border-color:#f8514966} .vgrid .fault b{color:var(--fault)}
+.vgrid .trap {border-color:#3fb95088} .vgrid .trap b{color:var(--trap)}
+.vgrid .abort{border-color:var(--abort);background:rgba(248,81,73,.12)} .vgrid .abort b{color:var(--abort)}
+.vgrid .nmi  {border-color:#bc8cff88} .vgrid .nmi b{color:var(--cpu)}
+.vgrid .rsv  {opacity:.45}
+.vgrid .e{position:absolute;top:.25rem;right:.3rem;font:700 .62rem/1.5 ui-monospace,monospace;
+     color:#0d1117;background:var(--stub);border-radius:4px;padding:0 .32em}
+
+/* ---- 互動式堆疊框架 ---- */
+.stackwrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;min-width:46rem}
+.stk{border-collapse:collapse;font-size:.8rem}
+.stk td{border:1px solid var(--border);padding:.22rem .7rem;line-height:1.5}
+.stk td.addr{border:none;color:var(--muted);font-family:ui-monospace,monospace;
+     font-size:.72rem;text-align:right;padding-right:.6rem;white-space:nowrap}
+.stk td.cell{font-family:ui-monospace,monospace;min-width:7.5rem;text-align:center;background:var(--panel2)}
+.stk td.who{border:none;font-size:.72rem;white-space:nowrap;padding-left:.6rem;color:var(--muted)}
+.stk tr.cpu  td.cell{border-left:3px solid var(--cpu)}   .stk tr.cpu  td.who{color:var(--cpu)}
+.stk tr.stub td.cell{border-left:3px solid var(--stub)}  .stk tr.stub td.who{color:var(--stub)}
+.stk tr.gap td{border:none;color:var(--muted);font-size:.72rem;text-align:center;padding:.05rem}
+.stk [data-k].hl, pre [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+.stk td.cell[data-k]{cursor:default}
+pre [data-k]{cursor:default}
+.stknote{font-size:.8rem;color:var(--muted);line-height:1.9}
+.stknote b{color:#c9d1d9}
+.stknote .k{font-family:ui-monospace,monospace;color:#79c0ff}
+
+/* ---- trap vs fault 對照 ---- */
+.tvf{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:40rem}
+.tvf .half{border:1.5px solid var(--border);border-radius:10px;padding:.8rem 1rem;font-size:.82rem}
+.tvf .half.ok {border-color:#3fb95066}
+.tvf .half.bad{border-color:#f8514966}
+.tvf h4{margin:.1rem 0 .6rem;font-size:.92rem}
+.tvf .ok h4{color:var(--trap)} .tvf .bad h4{color:var(--fault)}
+.tvf .ins{display:flex;flex-direction:column;gap:.3rem;font-family:ui-monospace,monospace;font-size:.78rem}
+.tvf .ins span{border:1px solid var(--border);border-radius:6px;padding:.2rem .6rem;background:var(--panel2)}
+.tvf .ins span.pt{border-style:dashed}
+.tvf .ok  .ins span.pt{border-color:var(--trap)}
+.tvf .bad .ins span.pt{border-color:var(--fault)}
+.tvf .eip{font-size:.74rem;font-family:ui-monospace,monospace;font-weight:400}
+.tvf .ok .eip{color:var(--trap)} .tvf .bad .eip{color:var(--fault)}
+.tvf p{font-size:.8rem;color:var(--muted);margin:.6rem 0 0;line-height:1.7}
+
+/* ---- 磁碟版圖 ---- */
+.disk{display:flex;min-width:40rem;font-size:.74rem;line-height:1.5;text-align:center}
+.disk .seg{border:1.5px solid var(--border);padding:.5rem .3rem}
+.disk .seg b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.disk small{color:var(--muted)}
+.disk .s1{flex:0 0 6rem;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .s1 b{color:#79c0ff}
+.disk .s2{flex:5;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s2 b{color:#7ee787}
+.disk .s3{flex:5;border-left:2px dashed var(--stub);border-radius:0 8px 8px 0;
+          border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s3 b{color:#7ee787}
+
+/* ---- 標注版終端輸出 ---- */
+pre.term{background:#010409;border-color:#21262d}
+pre.term .dim{color:#6e7681}
+pre.term .g{color:#3fb950}
+pre.term .r{color:#f85149}
+pre.term .y{color:#e3b341}
+.mk{color:#0d1117;background:var(--accent);border-radius:999px;
+     font-size:.72rem;padding:0 .42em;font-weight:700}
+pre.term .mk{margin-left:.5em}
+ol.notes{font-size:.86rem;list-style:none;padding-left:0}
+ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
+ol.notes .mk{margin-right:.5em}
+
+/* ---- callout 與 pitfalls ---- */
+.callout{margin:1.1rem 0;padding:.6rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9;font-size:.92rem}
+.callout.warn{border-left-color:var(--stub);background:rgba(227,179,65,.07)}
+.pits{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+@media(max-width:720px){.pits{grid-template-columns:1fr}.tvf{grid-template-columns:1fr;min-width:0}}
+.pit{border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:.75rem .95rem;font-size:.84rem}
+.pit h4{margin:0 0 .4rem;font-size:.9rem;color:#ffa198}
+.pit p{margin:.25rem 0;line-height:1.65}
+.pit .bad::before{content:"後果 ";color:var(--fault);font-weight:700;font-size:.76rem}
+.pit .fix::before{content:"正解 ";color:var(--trap);font-weight:700;font-size:.76rem}
+
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
-.toc{list-style:none;padding:0}
-.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
-    border:1px solid var(--border);border-radius:8px}
-.toc a{font-size:1.08rem;font-weight:600}
-.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
-/* highlight.js — GitHub Dark 配色(節選) */
-.hljs-comment,.hljs-quote{color:#8b949e}
-.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
-.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
-.hljs-number,.hljs-literal{color:#79c0ff}
-.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
-.hljs-title,.hljs-title.function_{color:#d2a8ff}
-.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
-.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
-.hljs-section,.hljs-name{color:#7ee787}
-.hljs-symbol,.hljs-bullet{color:#79c0ff}
-.hljs-emphasis{font-style:italic}
-.hljs-strong{font-weight:bold}
+
+/* ---- Step 1 章節專用元件 ---- */
+/* 通用小表格(暫存器約定、語法速記、工具鏈) */
+.regtab{border-collapse:collapse;font-size:.85rem}
+.regtab th,.regtab td{border:1px solid var(--border);padding:.42rem .85rem;
+     line-height:1.6;text-align:left}
+.regtab th{background:var(--panel2);color:#c9d1d9;font-weight:600;font-size:.8rem}
+
+/* Real Mode 1MB 記憶體地圖 */
+.mem{border-collapse:collapse;font-size:.82rem;min-width:36rem}
+.mem td{border:1px solid var(--border);padding:.34rem .8rem;line-height:1.55}
+.mem td.a{border:none;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+     font-size:.74rem;text-align:right;padding-right:.7rem;white-space:nowrap}
+.mem td.r{background:var(--panel2);min-width:17rem}
+.mem td.r small{color:var(--muted)}
+.mem td.w{border:none;color:var(--muted);font-size:.74rem;white-space:nowrap;padding-left:.7rem}
+.mem tr.bios td.r{border-left:3px solid var(--cpu)}
+.mem tr.free td.r{border-left:3px solid var(--trap)}
+.mem tr.boot td.r{border-left:3px solid var(--stub);background:rgba(227,179,65,.10)}
+.mem tr.boot td.r b{color:var(--stub)}
+.mem tr.hw td.r{border-left:3px solid var(--rsv);opacity:.85}
+
+/* 區段:偏移 定址圖解 */
+.segoff{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:42rem}
+.segoff .ex{border:1.5px solid var(--border);border-radius:10px;background:var(--panel2);
+     padding:.75rem .9rem}
+.segoff .ex>b{display:block;font-size:.84rem;margin-bottom:.55rem;
+     font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.segoff .row{display:grid;grid-template-columns:8.5rem repeat(5,2.1rem);gap:.25rem;
+     align-items:center;margin:.3rem 0}
+.segoff .op{font-size:.7rem;color:var(--muted);text-align:right;padding-right:.45rem;line-height:1.35}
+.segoff .d{text-align:center;border:1.5px solid var(--border);border-radius:6px;background:var(--panel);
+     font:700 .88rem/2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.segoff .d.sg{border-color:#bc8cff88;color:var(--cpu)}
+.segoff .d.of{border-color:#3fb95088;color:var(--trap)}
+.segoff .d.ph{border-style:dashed;opacity:.4;font-weight:400}
+.segoff .sum .d{border-color:#e3b34188;color:var(--stub)}
+@media(max-width:720px){.segoff{grid-template-columns:1fr;min-width:0}}
+
+/* 512-byte 開機磁區版圖(本章的四段切分) */
+.disk .c1{flex:3;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .c1 b{color:#79c0ff}
+.disk .c2{flex:2;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .c2 b{color:#7ee787}
+.disk .c3{flex:6;border-left:none;border-color:var(--border)}
+.disk .c3 b{color:var(--muted)}
+.disk .c4{flex:0 0 6.2rem;border-color:#e3b34188;border-left:2px dashed var(--stub);
+     background:rgba(227,179,65,.07);border-radius:0 8px 8px 0}
+.disk .c4 b{color:var(--stub)}
 </style>
 </head>
 <body>
+<div class="layout">
+
+<aside>
+<p class="side-title">STEP 1 目錄</p>
+<ol id="toc">
+<li><a href="#why">0. 什麼是 Bootloader</a></li>
+<li><a href="#chain">1. 開機鏈:通電到 0x7C00</a></li>
+<li><a href="#realmode">2. Real Mode 與記憶體地圖</a></li>
+<li><a href="#att">3. AT&amp;T 語法速記</a></li>
+<li><a href="#boots">4. 逐段解析 boot.S</a></li>
+<li><a href="#linker">5. boot.ld 與 0x7C00</a></li>
+<li><a href="#build">6. Makefile 建置流程</a></li>
+<li><a href="#verify">7. 驗證:hex dump 與 QEMU</a></li>
+<li><a href="#pitfalls">8. 常見錯誤</a></li>
+<li><a href="#wrap">9. 小結與下一步</a></li>
+</ol>
+</aside>
+
 <main>
 <nav class="pagenav"><span><a href="step0-detail.html">← Step 0</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step2-detail.html">Step 2 →</a></span></nav>
-<h1 id="step-1-詳解-最小-real-mode-bootloader">Step 1 詳解 — 最小 Real Mode Bootloader</h1>
-<blockquote>
-<p>本文詳解 vibeOS 的第一個可執行成品：一個 512-byte 的 x86 real-mode bootloader，
-開機後在螢幕印出 <code>Hello, OS!</code> 並停機。
-對應檔案：<code>boot/boot.S</code>、<code>boot/boot.ld</code>、<code>Makefile</code>。</p>
-</blockquote>
-<blockquote>
-<p><strong>📌 注意</strong>：本文記錄的是 <strong>Step 1 完成時</strong> 的狀態——<code>boot.S</code> 只印一行字就停機。
-<code>boot.S</code> 與 <code>Makefile</code> 會在下一步（Step 2 / PR #2）擴充為「用 <code>int 0x13</code> 從磁碟
-載入 Stage 2」，屆時詳見 <code>docs/step2-detail.md</code>。本文的概念（開機鏈、Real Mode、
-區段:偏移、MBR 簽名、建置流程）是後續所有步驟的基礎。</p>
-</blockquote>
-<hr>
-<h2 id="0-什麼是-bootloader">0. 什麼是 Bootloader？</h2>
-<p>電腦開機後，硬體無法直接「執行你的作業系統」——它只懂一套固定的開機流程。
-<strong>Bootloader</strong> 就是這條流程的第一棒：一段被韌體載入並執行的小程式，負責把控制權一步步交給更大的系統。</p>
-<p>它是整個 OS 的起點，所以要先理解開機這條鏈是怎麼接的。</p>
-<hr>
-<h2 id="1-開機流程從通電到我們的程式碼">1. 開機流程：從通電到我們的程式碼</h2>
-<pre><code>通電
-  │
-  ▼
-CPU 從 0xFFFF0 開始執行 BIOS（韌體）
-  │
-  ▼
-BIOS 做 POST（硬體自我測試）
-  │
-  ▼
-BIOS 讀磁碟第一個磁區（512 bytes）→ 載入到記憶體 0x7C00
-  │
-  ▼
-檢查該磁區最後兩 byte 是否為 0x55 0xAA（開機簽名）
-  │
-  ├─ 不是 → 換下一個開機裝置 / 報錯
-  │
-  ▼ 是
-BIOS 執行 jmp 0x7C00 → 控制權交給我們的 bootloader ★
-</code></pre>
-<p><strong>關鍵數字 <code>0x7C00</code></strong>：IBM PC 自 1981 年起的歷史慣例，BIOS 固定把開機磁區（MBR）載到這裡。
-我們的程式碼必須假設自己在 <code>0x7C00</code> 執行，否則程式內所有標籤位址都會算錯。</p>
-<hr>
-<h2 id="2-real-mode-是什麼">2. Real Mode 是什麼？</h2>
-<p>CPU 開機後預設處於 <strong>16-bit Real Mode</strong>，特性：</p>
-<table>
-<thead>
-<tr>
-<th>特性</th>
-<th>說明</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>定址上限 1MB</td>
-<td>早期只有 20 條位址線，2²⁰ = 1,048,576 bytes</td>
-</tr>
-<tr>
-<td>無記憶體保護</td>
-<td>任何程式都能讀寫任意位址（方便但危險）</td>
-</tr>
-<tr>
-<td>可呼叫 BIOS 中斷</td>
-<td>用 <code>int</code> 指令呼叫韌體服務（印字、讀磁碟…）</td>
-</tr>
-</tbody></table>
-<h3 id="區段偏移定址">「區段:偏移」定址</h3>
-<p>Real Mode 用兩個 16-bit 值合成實體位址：</p>
-<pre><code>實體位址 = 區段暫存器(segment) × 16 + 偏移(offset)
-</code></pre>
-<p>例如 <code>DS = 0x07C0</code>、偏移 <code>0x0000</code> → 實體 <code>0x07C0 × 16 = 0x7C00</code>。
-我們的做法是把所有區段設為 0，偏移直接用 <code>0x7C00</code>，比較直觀。</p>
-<blockquote>
-<p>⚠️ 這也是為什麼進來第一件事要初始化 <code>DS/ES/SS</code>：BIOS 跳進來時這些暫存器值不確定，不清零就可能算出錯誤位址。</p>
-</blockquote>
-<hr>
-<h2 id="3-att-組譯語法速記gas">3. AT&amp;T 組譯語法速記（GAS）</h2>
-<p>本專案用 GNU Assembler 的 AT&amp;T 語法：</p>
-<table>
-<thead>
-<tr>
-<th>規則</th>
-<th>範例</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>暫存器加 <code>%</code></td>
-<td><code>%ax</code>、<code>%si</code></td>
-</tr>
-<tr>
-<td>立即數加 <code>$</code></td>
-<td><code>$0x10</code>、<code>$0x7C00</code></td>
-</tr>
-<tr>
-<td>順序是「來源, 目的」</td>
-<td><code>movw %ax, %ds</code> 代表 <code>ds = ax</code>（與 Intel 相反）</td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="4-逐段解析-boots">4. 逐段解析 <code>boot.S</code></h2>
-<h3 id="4-1-組譯指示">4-1 組譯指示</h3>
-<pre><code class="language-asm"><span class="hljs-meta">.code16</span>          # 產生 <span class="hljs-number">16</span>-bit 機器碼（Real Mode）
-<span class="hljs-meta">.org</span> <span class="hljs-number">0x0000</span>      # 從 <span class="hljs-meta">section</span> 起點 offset <span class="hljs-number">0</span> 開始（搭配 linker 的 <span class="hljs-number">0x7C00</span>）
-<span class="hljs-meta">.global</span> _start   # 宣告進入點
-</code></pre>
-<h3 id="4-2-初始化區段與堆疊">4-2 初始化區段與堆疊</h3>
-<pre><code class="language-asm"><span class="hljs-symbol">_start:</span>
-    <span class="hljs-keyword">cli</span>                  # 關中斷，避免初始化堆疊時被打斷
-    xorw  %ax, %ax       # <span class="hljs-built_in">ax</span> = <span class="hljs-number">0</span>（<span class="hljs-keyword">xor</span> 自己 = 清零，省 <span class="hljs-number">1</span> <span class="hljs-built_in">byte</span>）
-    movw  %ax, %ds       # <span class="hljs-built_in">DS</span> = <span class="hljs-number">0</span>
-    movw  %ax, %es       # <span class="hljs-built_in">ES</span> = <span class="hljs-number">0</span>
-    movw  %ax, %ss       # <span class="hljs-built_in">SS</span> = <span class="hljs-number">0</span>
-    movw  <span class="hljs-number">$0</span>x7C00, %sp   # <span class="hljs-built_in">SP</span> = <span class="hljs-number">0x7C00</span>，堆疊從這裡往「低位址」長
-    <span class="hljs-keyword">sti</span>                  # 重開中斷
-</code></pre>
-<ul>
-<li><strong>為何先 <code>cli</code> 再設 <code>SS:SP</code>？</strong> 設定堆疊的兩步（SS、SP）之間若被中斷打斷，中斷會用到半成品堆疊而崩潰。先關中斷可避免。</li>
-<li><strong>堆疊往下長</strong>：<code>push</code> 時 SP 減 2，<code>pop</code> 時 SP 加 2。SP 設在 0x7C00，堆疊向下延伸不會踩到 bootloader 本身（它在 0x7C00 往上）。</li>
-</ul>
-<h3 id="4-3-印字主迴圈">4-3 印字主迴圈</h3>
-<pre><code class="language-asm">    movw  $msg, %si      # <span class="hljs-built_in">SI</span> = 字串起始位址
-<span class="hljs-symbol">
-print_loop:</span>
-    <span class="hljs-keyword">lodsb</span>                # <span class="hljs-built_in">AL</span> = [<span class="hljs-built_in">DS</span>:<span class="hljs-built_in">SI</span>]，然後 <span class="hljs-built_in">SI</span>++
-    testb %al, %al       # <span class="hljs-built_in">AL</span> == <span class="hljs-number">0</span> ?（字串結尾的 null）
-    <span class="hljs-keyword">jz</span>    halt           # 是 → 結束
-    movb  <span class="hljs-number">$0</span>x0E, %<span class="hljs-number">ah</span>     # BIOS 功能 <span class="hljs-number">0x0E</span>：Teletype Output
-    movw  <span class="hljs-number">$0</span>x0007, %bx   # <span class="hljs-number">BH</span>=<span class="hljs-number">0</span> 頁碼，<span class="hljs-built_in">BL</span>=<span class="hljs-number">0x07</span> 白字黑底
-    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x10          # 呼叫 BIOS 螢幕服務，印出 <span class="hljs-built_in">AL</span>
-    <span class="hljs-keyword">jmp</span>   print_loop     # 下一個字元
-</code></pre>
-<p><strong>BIOS <code>int 0x10</code> 印字參數：</strong></p>
-<table>
-<thead>
-<tr>
-<th>暫存器</th>
-<th>值</th>
-<th>意義</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>AH</td>
-<td>0x0E</td>
-<td>Teletype Output 功能</td>
-</tr>
-<tr>
-<td>AL</td>
-<td>字元</td>
-<td>要印的 ASCII</td>
-</tr>
-<tr>
-<td>BH</td>
-<td>0x00</td>
-<td>顯示頁碼</td>
-</tr>
-<tr>
-<td>BL</td>
-<td>0x07</td>
-<td>顏色（文字模式：白字黑底）</td>
-</tr>
-</tbody></table>
-<p><code>lodsb</code>（LOaD String Byte）一次讀一個 byte 到 AL 並自動 <code>SI++</code>，配合迴圈正好逐字印出。</p>
-<h3 id="4-4-停機">4-4 停機</h3>
-<pre><code class="language-asm"><span class="hljs-symbol">halt:</span>
-    <span class="hljs-keyword">cli</span>                  # 關中斷
-    <span class="hljs-keyword">hlt</span>                  # <span class="hljs-meta">CPU</span> 停止，等待中斷（但已 <span class="hljs-keyword">cli</span>，故永久停住）
-    <span class="hljs-keyword">jmp</span> halt             # 保底：某些環境 <span class="hljs-keyword">hlt</span> 後仍可能繼續，無限迴圈攔住
-</code></pre>
-<h3 id="4-5-資料與-mbr-簽名">4-5 資料與 MBR 簽名</h3>
-<pre><code class="language-asm"><span class="hljs-symbol">msg:</span>
-<span class="hljs-meta">    .asciz</span> <span class="hljs-string">&quot;Hello, OS!\r\n&quot;</span>          # 以 null(<span class="hljs-number">0x00</span>) 結尾的字串；\r\n = 回車+換行
-<span class="hljs-meta">
-.fill</span> <span class="hljs-number">510</span> - (. - _start), <span class="hljs-number">1</span>, <span class="hljs-number">0</span>       # 用 <span class="hljs-number">0</span> 填到第 <span class="hljs-number">510</span> <span class="hljs-built_in">byte</span>
-<span class="hljs-meta">.word</span> <span class="hljs-number">0xAA55</span>                         # offset <span class="hljs-number">510</span>~<span class="hljs-number">511</span>：開機簽名（小端序存成 <span class="hljs-number">55</span> AA）
-</code></pre>
-<ul>
-<li><code>.</code> 是目前位址計數器，<code>(. - _start)</code> = 目前用掉的 byte 數。</li>
-<li><code>510 - (. - _start)</code> 算出要補幾個 0，讓簽名剛好落在 offset 510–511。</li>
-</ul>
-<hr>
-<h2 id="5-bootld-linker-script">5. <code>boot.ld</code> — Linker Script</h2>
-<p>組譯器只產生相對位址，linker script 負責告訴 linker「把程式放到哪個實體位址」。</p>
-<pre><code class="language-ld">SECTIONS {
-    . = 0x7C00;                  /* 起始位址 = BIOS 載入 MBR 的位置 */
-    .text : { *(.text) }         /* 機器碼（msg 字串其實也在這，見下方說明）*/
-    .data : { *(.data) }         /* 有初值的全域變數（目前為空）*/
-    .bss  : { *(.bss)  }         /* 未初始化的全域變數（目前為空）*/
-}
-</code></pre>
-<blockquote>
-<p><strong>⚠️ 注意：<code>msg</code> 其實落在 <code>.text</code>，不在 <code>.data</code>。</strong>
-因為 <code>boot.S</code> 全程沒有用 <code>.section .data</code> 指示切換 section，GAS 會把所有東西
-（含結尾的 <code>msg</code> 字串）都放進預設的 <code>.text</code>。可用 <code>readelf -S build/boot.elf</code> 驗證：
-這顆 ELF 只有一個 <code>.text</code> section（512 bytes），<code>msg</code> 符號就位於其中（位址 <code>0x7C22</code>）。
-上面 <code>.data</code>／<code>.bss</code> 兩條規則目前是空的，先保留作為模板——等 Step 4 接上 C kernel 後才會真正用到。</p>
-</blockquote>
-<p><strong>為什麼一定要 0x7C00？</strong> 程式內的 <code>msg</code>、<code>print_loop</code> 等標籤位址都是基於這個基底計算。
-若連結位址錯了，<code>movw $msg, %si</code> 會載入錯誤位址，印出亂碼或跳錯地方。</p>
-<h3 id="real-mode-1mb-記憶體佈局參考">Real Mode 1MB 記憶體佈局參考</h3>
-<pre><code>0x00000–0x003FF  中斷向量表 (IVT)        BIOS 建立
-0x00400–0x004FF  BIOS 資料區 (BDA)
-0x00500–0x07BFF  可用（堆疊向下長到這）
-0x07C00–0x07DFF  ← Bootloader（512 bytes）
-0x07E00–0x9FFFF  可用（之後載入 kernel）
-0xA0000–0xFFFFF  硬體保留（顯卡、BIOS ROM）
-</code></pre>
-<hr>
-<h2 id="6-makefile-建置流程">6. <code>Makefile</code> — 建置流程</h2>
-<pre><code>boot.S
-  │ as --32              組譯
-  ▼
-boot.o（ELF，位址從 0 起）
-  │ ld + boot.ld         連結並重定位到 0x7C00
-  ▼
-boot.elf（ELF，含 metadata）
-  │ objcopy -O binary    只取純機器碼
-  ▼
-boot.bin（512 bytes 純二進位）→ 交給 QEMU
-</code></pre>
-<table>
-<thead>
-<tr>
-<th>工具</th>
-<th>旗標</th>
-<th>作用</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>as</code></td>
-<td><code>--32</code></td>
-<td>產生 32-bit ELF 目的檔承載 16-bit 程式碼</td>
-</tr>
-<tr>
-<td><code>ld</code></td>
-<td><code>-m elf_i386 -T boot/boot.ld</code></td>
-<td>i386 格式 + 套用我們的 linker script</td>
-</tr>
-<tr>
-<td><code>objcopy</code></td>
-<td><code>-O binary</code></td>
-<td>去掉 ELF header，只留可開機的純機器碼</td>
-</tr>
-</tbody></table>
-<p><code>make</code> 最後會驗證輸出<strong>剛好 512 bytes</strong>，否則報錯——這是 MBR 的硬性規格。</p>
-<h3 id="常用指令">常用指令</h3>
-<pre><code class="language-bash">make         <span class="hljs-comment"># 建置，產生 build/boot.bin</span>
-make run     <span class="hljs-comment"># 建置後用 QEMU 執行</span>
-make clean   <span class="hljs-comment"># 清除 build/</span>
-</code></pre>
-<blockquote>
-<p>QEMU 用 <code>-nographic</code> 讓輸出直接進 terminal。離開：先按 <code>Ctrl-A</code>，再按 <code>X</code>。</p>
-</blockquote>
-<hr>
-<h2 id="7-驗證">7. 驗證</h2>
-<h3 id="7-1-檢視產物hex-dump">7-1 檢視產物（hex dump）</h3>
-<pre><code>00000000: fa31 c08e d88e c08e d0bc 007c fbbe 227c
-00000010: ac84 c074 09b4 0ebb 0700 cd10 ebf2 faf4
-00000020: ebfc 4865 6c6c 6f2c 204f 5321 0d0a 0000
-...
-000001f0: 0000 0000 0000 0000 0000 0000 0000 55aa
-</code></pre>
-<p>把開頭機器碼對回組語，會發現完全吻合：</p>
-<table>
-<thead>
-<tr>
-<th>bytes</th>
-<th>指令</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>fa</code></td>
-<td><code>cli</code></td>
-</tr>
-<tr>
-<td><code>31 c0</code></td>
-<td><code>xor %ax, %ax</code></td>
-</tr>
-<tr>
-<td><code>8e d8</code></td>
-<td><code>mov %ax, %ds</code></td>
-</tr>
-<tr>
-<td><code>8e c0</code></td>
-<td><code>mov %ax, %es</code></td>
-</tr>
-<tr>
-<td><code>8e d0</code></td>
-<td><code>mov %ax, %ss</code></td>
-</tr>
-<tr>
-<td><code>bc 00 7c</code></td>
-<td><code>mov $0x7c00, %sp</code></td>
-</tr>
-<tr>
-<td><code>fb</code></td>
-<td><code>sti</code></td>
-</tr>
-<tr>
-<td><code>be 22 7c</code></td>
-<td><code>mov $0x7c22, %si</code>（msg 在 0x7C22）</td>
-</tr>
-<tr>
-<td><code>ac</code></td>
-<td><code>lodsb</code></td>
-</tr>
-<tr>
-<td><code>84 c0</code></td>
-<td><code>test %al, %al</code></td>
-</tr>
-<tr>
-<td><code>74 09</code></td>
-<td><code>jz halt</code></td>
-</tr>
-<tr>
-<td><code>b4 0e</code></td>
-<td><code>mov $0x0e, %ah</code></td>
-</tr>
-<tr>
-<td><code>bb 07 00</code></td>
-<td><code>mov $0x0007, %bx</code></td>
-</tr>
-<tr>
-<td><code>cd 10</code></td>
-<td><code>int $0x10</code></td>
-</tr>
-<tr>
-<td><code>eb f2</code></td>
-<td><code>jmp print_loop</code></td>
-</tr>
-<tr>
-<td><code>fa f4</code></td>
-<td><code>cli; hlt</code></td>
-</tr>
-<tr>
-<td><code>eb fc</code></td>
-<td><code>jmp halt</code></td>
-</tr>
-<tr>
-<td><code>4865 6c6c 6f2c…0d0a 00</code></td>
-<td><code>&quot;Hello, OS!\r\n\0&quot;</code></td>
-</tr>
-<tr>
-<td>末尾 <code>55aa</code></td>
-<td>MBR 開機簽名 ✓</td>
-</tr>
-</tbody></table>
-<p>字串 <code>Hello</code>（<code>48 65 6c 6c 6f</code>）出現在 offset <code>0x22</code>，正好對應 <code>mov $0x7c22, %si</code>。</p>
-<h3 id="7-2-在-qemu-執行">7-2 在 QEMU 執行</h3>
-<pre><code>SeaBIOS (version ...)
-Booting from Hard Disk...
-Hello, OS!
-</code></pre>
-<p>✓ 成功印出，bootloader 接管後印字並停機。</p>
-<hr>
-<h2 id="8-常見錯誤總整理">8. 常見錯誤總整理</h2>
-<table>
-<thead>
-<tr>
-<th>錯誤</th>
-<th>後果</th>
-<th>正解</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>沒初始化 <code>DS/ES/SS</code> 就讀資料</td>
-<td>算出錯誤實體位址、印出亂碼</td>
-<td>進來先把區段暫存器清零</td>
-</tr>
-<tr>
-<td>設 <code>SS:SP</code> 中間沒關中斷</td>
-<td>中斷用到半成品堆疊而崩潰</td>
-<td>先 <code>cli</code>，設完再 <code>sti</code></td>
-</tr>
-<tr>
-<td>忘記填到 510 bytes</td>
-<td>簽名位置錯，BIOS 不認、不開機</td>
-<td><code>.fill 510 - (. - _start), 1, 0</code></td>
-</tr>
-<tr>
-<td>漏掉 <code>0xAA55</code> 簽名</td>
-<td>BIOS 跳過此裝置</td>
-<td>最後 <code>.word 0xAA55</code></td>
-</tr>
-<tr>
-<td>linker 位址不是 0x7C00</td>
-<td>標籤位址全錯，跳錯/亂碼</td>
-<td>linker script <code>. = 0x7C00</code></td>
-</tr>
-<tr>
-<td>用 <code>ret</code> 想結束</td>
-<td>real mode 無處可返回，行為未定義</td>
-<td>用 <code>cli; hlt</code> 停機</td>
-</tr>
-<tr>
-<td>輸出不是 512 bytes</td>
-<td>不符 MBR 規格</td>
-<td>Makefile 已自動檢查大小</td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="9-小結與下一步">9. 小結與下一步</h2>
-<p>這一步你得到一個<strong>真正能開機</strong>的 512-byte 程式，並理解了：</p>
-<ol>
-<li>開機鏈：通電 → BIOS → <code>0x7C00</code> → 我們的程式碼</li>
-<li>Real Mode 的區段:偏移定址與 BIOS 中斷</li>
-<li>MBR 結構（512 bytes + <code>0xAA55</code> 簽名）與完整建置流程</li>
-</ol>
-<p><strong>限制</strong>：512 bytes 太小，塞不下真正的 kernel。
-→ <strong>Step 2</strong> 要讓 bootloader 學會用 <code>int 0x13</code> 從磁碟讀取更多磁區，把較大的 kernel 載入記憶體。</p>
 
-<footer><nav class="pagenav"><span><a href="step0-detail.html">← Step 0</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step2-detail.html">Step 2 →</a></span></nav>
-<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+<div class="hero">
+<span class="step-badge">STEP 1</span>
+<h1>最小 Real Mode Bootloader</h1>
+<p class="lead">vibeOS 的第一個可執行成品:一個 <strong>512-byte</strong> 的 x86 real-mode
+bootloader,開機後印出 <code>Hello, OS!</code> 並停機。麻雀雖小,
+<strong>開機鏈、區段:偏移定址、MBR 簽名、完整建置流程</strong>全在裡面——
+之後每一步都踩在這塊地基上。</p>
+<div class="chips">
+<code class="new">boot/boot.S</code>
+<code class="new">boot/boot.ld</code>
+<code class="new">Makefile</code>
+</div>
+</div>
+
+<div class="callout warn">📌 <strong>本頁記錄的是 Step 1 完成時的狀態</strong>:
+<code>boot.S</code> 只印一行字就停機。repo 裡的 <code>boot/boot.S</code> 之後會在
+Step 2 擴充成「用 <code>int 0x13</code> 從磁碟載入 Stage 2」——本頁的程式碼一律以
+當時的最小版本為準;而本頁的概念(開機鏈、Real Mode、區段:偏移、MBR 簽名、建置流程)
+是後續所有步驟的基礎。</div>
+
+<h2 id="why"><span class="no">0</span>什麼是 Bootloader?</h2>
+<p>電腦通電的瞬間,硬體並不知道什麼是「作業系統」——它只懂一套<strong>固定的開機流程</strong>。
+<strong>Bootloader</strong> 就是這條流程的第一棒:一段被韌體(BIOS)載入並執行的小程式,
+負責把控制權一步步交給更大的系統。</p>
+<p>它是整個 OS 的起點。所以在看程式碼之前,得先弄清楚:開機這條鏈,是怎麼一站一站接到
+我們手上的。</p>
+
+<h2 id="chain"><span class="no">1</span>開機鏈:從通電到 0x7C00</h2>
+<p>下圖是控制權的完整交棒路線——<strong>顏色代表執行者</strong>:紫色那幾站全是硬體與
+BIOS 自動完成的,我們一行程式碼都不用寫;直到最後一站,舞台才交給我們:</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st cpu"><b>通電 / Reset</b><small>CPU 從 0xFFFF0 取指<br>= BIOS 韌體入口</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>POST</b><small>BIOS 硬體自我測試<br>初始化各裝置</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>讀開機磁區</b><small>第 1 磁區 512 bytes<br>整塊載到 0x7C00</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>驗簽名</b><small>offset 510–511<br>是否 = 0x55 0xAA?</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>jmp 0x7C00</b><small>控制權交棒 ★<br>BIOS 到此退場</small></span>
+<span class="arr">→</span>
+<a class="st stub" href="#boots"><b>我們的 boot.S</b><small>印 Hello, OS!<br>然後停機</small></a>
+</div>
+<div class="flow2">
+<span class="sp"></span>
+<span class="out bad"><b>簽名不對 → 換裝置</b>BIOS 試下一個開機裝置,都沒有就報錯——
+漏簽名的磁區直接被無視</span>
+<span class="out ok"><b>簽名正確 → 交棒</b>jmp 到 0x7C00,從此 CPU 執行的
+就是我們的機器碼</span>
+</div>
+<div class="legend">
+<span><i style="background:var(--cpu)"></i>硬體 / BIOS 自動完成</span>
+<span><i style="background:var(--stub)"></i>我們寫的程式碼(方框可點)</span>
+</div>
+<p class="cap"><b>關鍵數字 0x7C00</b>:IBM PC 自 1981 年起的歷史慣例,BIOS 固定把開機磁區
+(MBR)載到這裡。我們的程式碼必須假設自己在 0x7C00 執行,否則程式內所有標籤位址都會算錯
+(<a href="#linker">§5</a> 的 linker script 就是在處理這件事)。</p>
+</div>
+
+<h2 id="realmode"><span class="no">2</span>Real Mode 是什麼?</h2>
+<p>CPU 開機後預設處於 <strong>16-bit Real Mode</strong>——一個 1980 年代的執行環境,
+三個特性決定了本章程式碼的每個決定:</p>
+
+<div class="fig">
+<table class="regtab">
+<tr><th>特性</th><th>說明</th></tr>
+<tr><td><strong>定址上限 1MB</strong></td><td>早期只有 20 條位址線,2²⁰ = 1,048,576 bytes</td></tr>
+<tr><td><strong>無記憶體保護</strong></td><td>任何程式都能讀寫任意位址(方便但危險)</td></tr>
+<tr><td><strong>可呼叫 BIOS 中斷</strong></td><td>用 <code>int</code> 指令呼叫韌體服務(印字、讀磁碟…)</td></tr>
+</table>
+<p class="cap"><b>Real Mode 三特性</b>:1MB 上限決定了記憶體地圖長什麼樣;
+「可呼叫 BIOS 中斷」則是本章印字(<code>int 0x10</code>)與下一章讀磁碟
+(<code>int 0x13</code>)的靠山。</p>
+</div>
+
+<h3>「區段:偏移」定址</h3>
+<p>16-bit 暫存器最多表示 64KB,要定址 1MB 怎麼辦?Real Mode 的解法是用
+<strong>兩個 16-bit 值合成一個 20-bit 實體位址</strong>:</p>
+
+<pre><code>實體位址 = 區段暫存器(segment) × 16 + 偏移(offset)      <span class="cm"># ×16 = 左移一個十六進位位</span></code></pre>
+
+<p>同一個實體位址因此有很多種寫法。下面兩種都指到 BIOS 載入我們的 0x7C00:</p>
+
+<div class="fig">
+<div class="segoff">
+<div class="ex"><b>0x07C0:0x0000 —— 段扛全部</b>
+<div class="row"><span class="op">segment 0x07C0<br>×16(左移一位)</span><span class="d sg">0</span><span class="d sg">7</span><span class="d sg">C</span><span class="d sg">0</span><span class="d ph">0</span></div>
+<div class="row"><span class="op">+ offset 0x0000</span><span class="d ph">·</span><span class="d of">0</span><span class="d of">0</span><span class="d of">0</span><span class="d of">0</span></div>
+<div class="row sum"><span class="op">= 實體位址</span><span class="d">0</span><span class="d">7</span><span class="d">C</span><span class="d">0</span><span class="d">0</span></div>
+</div>
+<div class="ex"><b>0x0000:0x7C00 —— 偏移扛全部(我們的選擇)</b>
+<div class="row"><span class="op">segment 0x0000<br>×16(左移一位)</span><span class="d sg">0</span><span class="d sg">0</span><span class="d sg">0</span><span class="d sg">0</span><span class="d ph">0</span></div>
+<div class="row"><span class="op">+ offset 0x7C00</span><span class="d ph">·</span><span class="d of">7</span><span class="d of">C</span><span class="d of">0</span><span class="d of">0</span></div>
+<div class="row sum"><span class="op">= 實體位址</span><span class="d">0</span><span class="d">7</span><span class="d">C</span><span class="d">0</span><span class="d">0</span></div>
+</div>
+</div>
+<div class="legend">
+<span><i style="background:var(--cpu)"></i>segment(先 ×16,等於左移一位)</span>
+<span><i style="background:var(--trap)"></i>offset(直接相加)</span>
+<span><i style="background:var(--stub)"></i>合成的 20-bit 實體位址</span>
+<span>虛線格 = 對齊補位</span>
+</div>
+<p class="cap"><b>兩種寫法,同一個 0x07C00</b>——這就是把 20-bit 位址塞進兩個 16-bit
+暫存器的歷史設計。我們把所有區段設為 0,偏移直接用 0x7C00:標籤位址即實體位址,最直觀。</p>
+</div>
+
+<div class="callout warn">⚠️ 這也是為什麼進來第一件事要初始化 <code>DS/ES/SS</code>:
+BIOS 跳進來時這些暫存器的值<strong>不確定</strong>——同一個 <code>movw $msg, %si</code>,
+DS 不同,算出的實體位址就不同。不先清零,就可能從錯的地方讀資料、印出亂碼。</div>
+
+<h3>Real Mode 1MB 記憶體地圖</h3>
+<p>1MB 的世界不大,但每一塊都有主人。我們的 512 bytes 落在哪、堆疊往哪長、之後的
+kernel 要放哪,一張圖看完:</p>
+
+<div class="fig">
+<table class="mem">
+<tr class="bios"><td class="a">0x00000–0x003FF</td><td class="r"><b>IVT</b> 中斷向量表</td><td class="w">1 KB,BIOS 建立</td></tr>
+<tr class="bios"><td class="a">0x00400–0x004FF</td><td class="r"><b>BDA</b> BIOS 資料區</td><td class="w">256 B</td></tr>
+<tr class="free"><td class="a">0x00500–0x07BFF</td><td class="r">可用 RAM<small>——堆疊從 SP=0x7C00 往低位址延伸到這一區(本圖方向:往上)</small></td><td class="w">約 30 KB</td></tr>
+<tr class="boot"><td class="a">0x07C00–0x07DFF</td><td class="r"><b>★ 我們的 bootloader</b>(BIOS 載入 MBR 的固定位置)</td><td class="w">512 B</td></tr>
+<tr class="free"><td class="a">0x07E00–0x9FFFF</td><td class="r">可用 RAM(之後載入 kernel;頂端一小塊 EBDA 由 BIOS 保留)</td><td class="w">約 608 KB</td></tr>
+<tr class="hw"><td class="a">0xA0000–0xFFFFF</td><td class="r">硬體保留:顯示卡記憶體、BIOS ROM<small>(文字模式畫面緩衝 0xB8000 就在這一區,Step 5 的主角)</small></td><td class="w">384 KB</td></tr>
+</table>
+<div class="legend">
+<span><i style="background:var(--cpu)"></i>BIOS 建立 / 管理</span>
+<span><i style="background:var(--trap)"></i>可用 RAM</span>
+<span><i style="background:var(--stub)"></i>我們的 bootloader</span>
+<span><i style="background:var(--rsv)"></i>硬體保留</span>
+</div>
+<p class="cap"><b>Real Mode 1MB 佈局(低位址在上)</b>:SP 設在 0x7C00,
+<code>push</code> 往低位址長,正好長進上方那塊約 30 KB 的可用區,
+<strong>不會踩到 bootloader 本身</strong>(它佔 0x7C00 往上的 512 bytes);
+0x7E00 起的大片可用區,就是 Step 2 之後載入 kernel 的地盤。</p>
+</div>
+
+<h2 id="att"><span class="no">3</span>AT&amp;T 組譯語法速記(GAS)</h2>
+<p>本專案用 GNU Assembler 的 AT&amp;T 語法。四條規則記住,整份 <code>boot.S</code>
+就都讀得懂:</p>
+
+<div class="fig">
+<table class="regtab">
+<tr><th>規則</th><th>範例</th><th>備註</th></tr>
+<tr><td>暫存器加 <code>%</code></td><td><code>%ax</code>、<code>%si</code></td><td>裸名字是符號(標籤),不是暫存器</td></tr>
+<tr><td>立即數加 <code>$</code></td><td><code>$0x10</code>、<code>$0x7C00</code></td><td><code>$msg</code> = msg 的位址;不加 $ 是取內容</td></tr>
+<tr><td>順序是「來源, 目的」</td><td><code>movw %ax, %ds</code></td><td>代表 <code>ds = ax</code>(與 Intel 語法相反)</td></tr>
+<tr><td>後綴標運算元大小</td><td><code>movw</code> / <code>movb</code></td><td>w = 16-bit,b = 8-bit(如 <code>testb</code>、<code>lodsb</code>)</td></tr>
+</table>
+<p class="cap"><b>AT&amp;T 速記</b>:讀組語時最容易絆倒的是「來源, 目的」順序——
+看到 <code>movw %ax, %ds</code>,先在心裡翻成 <code>ds = ax</code> 再往下讀。</p>
+</div>
+
+<h2 id="boots"><span class="no">4</span>逐段解析 boot.S</h2>
+<p>整份 <code>boot.S</code> 不到 40 行,分五段讀:組譯指示 → 初始化 → 印字迴圈 →
+停機 → 資料與簽名。</p>
+
+<h3>4-1 組譯指示</h3>
+<pre><code>.code16          <span class="cm"># 產生 16-bit 機器碼(Real Mode)</span>
+.org 0x0000      <span class="cm"># 從 section 起點 offset 0 開始(搭配 linker 的 0x7C00)</span>
+.global _start   <span class="cm"># 宣告進入點</span></code></pre>
+<p><code>.code16</code> 告訴組譯器:接下來產生的是 16-bit 機器碼——CPU 開機時就在
+Real Mode,餵它 32-bit 指令編碼會直接解錯。<code>.org 0</code> 與 linker script 的
+<code>. = 0x7C00</code> 是一組的:section 內從 0 排,整個 section 再被釘到 0x7C00。</p>
+
+<h3>4-2 初始化區段與堆疊</h3>
+<pre><code><span class="lbl">_start:</span>
+    cli                  <span class="cm"># 關中斷,避免初始化堆疊時被打斷</span>
+    xorw  %ax, %ax       <span class="cm"># ax = 0(xor 自己 = 清零,省 1 byte)</span>
+    movw  %ax, %ds       <span class="cm"># DS = 0</span>
+    movw  %ax, %es       <span class="cm"># ES = 0</span>
+    movw  %ax, %ss       <span class="cm"># SS = 0</span>
+    movw  $<span class="num">0x7C00</span>, %sp   <span class="cm"># SP = 0x7C00,堆疊從這裡往「低位址」長</span>
+    sti                  <span class="cm"># 重開中斷</span></code></pre>
+
+<ul>
+<li><strong>為何先 <code>cli</code> 再設 SS:SP?</strong>設定堆疊要兩步(SS、SP),
+兩步之間若被中斷打斷,中斷會用到半成品堆疊而崩潰。先關中斷,窗口就不存在:</li>
+</ul>
+
+<div class="fig">
+<div class="chain">
+<span class="n">movw %ax, %ss<small>堆疊段設好了</small></span>
+<span class="a">⚠ 若這裡進中斷 →</span>
+<span class="n">CPU 用「新 SS:舊 SP」push<small>半成品堆疊</small></span>
+<span class="a">→</span>
+<span class="n dead">寫進未知位址,崩潰</span>
+</div>
+<p class="cap"><b>SS 與 SP 之間的危險窗口</b>:中斷一來,CPU 會立刻往 SS:SP push
+返回位址——SS 是新值、SP 還是舊的垃圾值,就寫進莫名其妙的地方。
+所以整段初始化用 <code>cli</code> / <code>sti</code> 包起來。</p>
+</div>
+
+<ul>
+<li><strong>堆疊往下長</strong>:<code>push</code> 時 SP 減 2,<code>pop</code> 時
+SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
+(它在 0x7C00 往上,見 <a href="#realmode">§2</a> 的記憶體地圖)。</li>
+</ul>
+
+<h3>4-3 印字主迴圈</h3>
+<pre><code>    movw  $msg, %si      <span class="cm"># SI = 字串起始位址</span>
+
+<span class="lbl">print_loop:</span>
+    lodsb                <span class="cm"># AL = [DS:SI],然後 SI++</span>
+    testb %al, %al       <span class="cm"># AL == 0?(字串結尾的 null)</span>
+    jz    halt           <span class="cm"># 是 → 結束</span>
+    movb  $<span class="num">0x0E</span>, %ah     <span class="cm"># BIOS 功能 0x0E:Teletype Output</span>
+    movw  $<span class="num">0x0007</span>, %bx   <span class="cm"># BH=0 頁碼,BL=0x07 白字黑底</span>
+<span class="hot">    int   $<span class="num">0x10</span>          <span class="cm"># 呼叫 BIOS 螢幕服務,印出 AL</span></span>
+    jmp   print_loop     <span class="cm"># 下一個字元</span></code></pre>
+
+<p><code>lodsb</code>(LOaD String Byte)一次讀一個 byte 到 AL 並自動 <code>SI++</code>,
+配合迴圈正好逐字印出。印字本身則整包外包給 BIOS——呼叫前把參數照約定擺進暫存器:</p>
+
+<div class="fig">
+<table class="regtab">
+<tr><th>暫存器</th><th>值</th><th>意義</th></tr>
+<tr><td><code>AH</code></td><td><code>0x0E</code></td><td>Teletype Output 功能編號</td></tr>
+<tr><td><code>AL</code></td><td>字元</td><td>要印的 ASCII(由 <code>lodsb</code> 填入)</td></tr>
+<tr><td><code>BH</code></td><td><code>0x00</code></td><td>顯示頁碼</td></tr>
+<tr><td><code>BL</code></td><td><code>0x07</code></td><td>顏色(文字模式:白字黑底)</td></tr>
+</table>
+<p class="cap"><b><code>int 0x10</code> AH=0x0E 的暫存器約定</b>:BIOS 服務沒有
+「函式簽名」,約定全靠暫存器——AH 選功能,其餘暫存器帶參數,一次呼叫印一個字元。</p>
+</div>
+
+<p>整個迴圈的形狀長這樣——一圈印一個字元,直到讀出字串結尾的 null:</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st stub"><b>movw $msg, %si</b><small>SI 指向字串開頭<br>(= 0x7C22)</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>lodsb</b><small>AL = [DS:SI]<br>SI 自動 +1</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>testb %al, %al</b><small>AL 是 0 嗎?<br>(null = 結尾)</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>設參數</b><small>AH=0x0E<br>BX=0x0007</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>int $0x10</b><small>BIOS 螢幕服務<br>印出 AL</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>jmp print_loop</b><small>跳回 lodsb<br>下一個字元 ↺</small></span>
+</div>
+<div class="flow2">
+<span class="sp"></span>
+<span class="out bad"><b>AL = 0 → jz halt</b>讀到結尾 null,跳去 halt:
+<code>cli</code> + <code>hlt</code> 永久停機</span>
+<span class="out ok"><b>AL ≠ 0 → 繼續往右</b>設參數、int 0x10 印字、跳回開頭,
+一圈一個字元</span>
+</div>
+<div class="legend">
+<span><i style="background:var(--stub)"></i>我們的迴圈</span>
+<span><i style="background:var(--cpu)"></i>BIOS 韌體服務</span>
+</div>
+<p class="cap"><b>print_loop 一圈的旅程</b>:分支發生在 <code>testb</code> 那站——
+「Hello, OS!\r\n」共 12 個字元,這個迴圈會轉 12 圈,第 13 圈讀到 null 離開。</p>
+</div>
+
+<h3>4-4 停機</h3>
+<pre><code><span class="lbl">halt:</span>
+    cli                  <span class="cm"># 關中斷</span>
+    hlt                  <span class="cm"># CPU 停止,等待中斷(但已 cli,故永久停住)</span>
+    jmp halt             <span class="cm"># 保底:某些環境 hlt 後仍可能繼續,無限迴圈攔住</span></code></pre>
+<p><code>hlt</code> 的語意是「停下來等中斷」——先 <code>cli</code> 把中斷關掉,
+等於永久停住。最後的 <code>jmp halt</code> 是保險絲:萬一某些環境讓 <code>hlt</code>
+醒過來,也只是繞回來再停一次。</p>
+
+<h3>4-5 資料與 MBR 簽名</h3>
+<pre><code><span class="lbl">msg:</span>
+    .asciz "Hello, OS!\r\n"          <span class="cm"># 以 null(0x00)結尾的字串;\r\n = 回車+換行</span>
+
+.fill 510 - (. - _start), 1, 0       <span class="cm"># 用 0 填到第 510 byte</span>
+<span class="hot">.word <span class="num">0xAA55</span>                         <span class="cm"># offset 510~511:開機簽名(小端序存成 55 AA)</span></span></code></pre>
+
+<ul>
+<li><code>.</code> 是目前位址計數器,<code>(. - _start)</code> = 目前用掉的 byte 數。</li>
+<li><code>510 - (. - _start)</code> 算出要補幾個 0,讓簽名剛好落在 offset 510–511。</li>
+</ul>
+
+<p>做完這兩行,整個 512-byte 磁區的版圖就定了:</p>
+
+<div class="fig">
+<div class="disk">
+<span class="seg c1"><b>機器碼</b>0x000–0x021<small>34 bytes,18 條指令</small></span>
+<span class="seg c2"><b>msg 字串</b>0x022–0x02E<small>"Hello, OS!\r\n\0",13 B</small></span>
+<span class="seg c3"><b>補零 padding</b>0x02F–0x1FD<small>.fill 補 0,463 B</small></span>
+<span class="seg c4"><b>55 AA</b>0x1FE–0x1FF<small>開機簽名,2 B</small></span>
+</div>
+<p class="cap"><b>512-byte 開機磁區版圖</b>(寬度為示意,非等比——padding 其實佔了九成)。
+BIOS 只看最後兩格:offset 510(0x1FE)是 0x55、offset 511(0x1FF)是 0xAA 才算
+可開機。<code>.word 0xAA55</code> 因為 x86 是小端序,寫進磁區的順序正好是
+<code>55 AA</code>。</p>
+</div>
+
+<h2 id="linker"><span class="no">5</span>boot.ld:把程式釘在 0x7C00</h2>
+<p>組譯器只產生相對位址,linker script 負責告訴 linker
+「把程式放到哪個實體位址」:</p>
+
+<pre><code>SECTIONS {
+    . = <span class="num">0x7C00</span>;                  <span class="cm">/* 起始位址 = BIOS 載入 MBR 的位置 */</span>
+    .text : { *(.text) }         <span class="cm">/* 機器碼(msg 字串其實也在這,見下方說明)*/</span>
+    .data : { *(.data) }         <span class="cm">/* 有初值的全域變數(目前為空)*/</span>
+    .bss  : { *(.bss)  }         <span class="cm">/* 未初始化的全域變數(目前為空)*/</span>
+}</code></pre>
+
+<div class="callout warn">⚠️ <strong><code>msg</code> 其實落在 <code>.text</code>,不在
+<code>.data</code>。</strong>因為 <code>boot.S</code> 全程沒有用
+<code>.section .data</code> 切換 section,GAS 會把所有東西(含結尾的 msg 字串)都放進
+預設的 <code>.text</code>。可用 <code>readelf -S build/boot.elf</code> 驗證:這顆 ELF
+只有一個 <code>.text</code> section(512 bytes),<code>msg</code> 符號就位於其中
+(位址 <code>0x7C22</code>)。上面 <code>.data</code>/<code>.bss</code> 兩條規則目前是
+空模板——等 Step 4 接上 C kernel 後才會真正用到。</div>
+
+<p><strong>為什麼一定要 0x7C00?</strong>程式內的 <code>msg</code>、<code>print_loop</code>
+等標籤位址都是基於這個基底計算的。若連結位址錯了,<code>movw $msg, %si</code> 會載入
+錯誤位址——印出亂碼,或跳到不知道哪裡去。<a href="#verify">§7</a> 的 hex dump 會親眼
+驗證:<code>msg</code> 的操作數就是 <code>0x7C22</code>。</p>
+
+<h2 id="build"><span class="no">6</span>Makefile:從 boot.S 到能開機的 boot.bin</h2>
+<p>建置是三段流水線:<strong>組譯 → 連結(重定位到 0x7C00)→ 剝殼取純二進位</strong>。
+藍色是產物檔案,黃色是工具動作:</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st cee"><b>boot.S</b><small>16-bit 組語<br>原始碼</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>as --32</b><small>組譯</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>boot.o</b><small>ELF 目的檔<br>位址從 0 起</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>ld -T boot.ld</b><small>連結,重定位<br>到 0x7C00</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>boot.elf</b><small>含 ELF<br>metadata</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>objcopy -O binary</b><small>去掉 ELF header<br>只留機器碼</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>boot.bin</b><small>512 B 純二進位<br>→ 交給 QEMU</small></span>
+</div>
+<div class="legend">
+<span><i style="background:var(--cee)"></i>產物檔案</span>
+<span><i style="background:var(--stub)"></i>工具動作</span>
+</div>
+<p class="cap"><b>建置流水線</b>:<code>make</code> 最後會驗證輸出<strong>剛好
+512 bytes</strong>,否則報錯——這是 MBR 的硬性規格,寧可建置失敗也不要做出
+BIOS 不認的映像。</p>
+</div>
+
+<div class="fig">
+<table class="regtab">
+<tr><th>工具</th><th>旗標</th><th>作用</th></tr>
+<tr><td><code>as</code></td><td><code>--32</code></td><td>產生 32-bit ELF 目的檔承載 16-bit 程式碼</td></tr>
+<tr><td><code>ld</code></td><td><code>-m elf_i386 -T boot/boot.ld</code></td><td>i386 格式 + 套用我們的 linker script</td></tr>
+<tr><td><code>objcopy</code></td><td><code>-O binary</code></td><td>去掉 ELF header,只留可開機的純機器碼</td></tr>
+</table>
+<p class="cap"><b>三個工具的分工</b>:ELF 只是開發期的載體(方便 linker 與除錯工具),
+BIOS 不懂 ELF——所以最後一步一定要 <code>objcopy</code> 剝掉外殼。</p>
+</div>
+
+<pre><code>make         <span class="cm"># 建置,產生 build/boot.bin</span>
+make run     <span class="cm"># 建置後用 QEMU 執行</span>
+make clean   <span class="cm"># 清除 build/</span></code></pre>
+
+<div class="callout">💡 QEMU 用 <code>-nographic</code> 讓輸出直接進 terminal。
+離開:先按 <code>Ctrl-A</code>,再按 <code>X</code>。</div>
+
+<h2 id="verify"><span class="no">7</span>驗證:hex dump 與 QEMU 實測</h2>
+
+<h3>7-1 檢視產物:機器碼 ↔ 組語對照(互動)</h3>
+<p>512 bytes 的成品,每一個 byte 都解釋得出來。<strong>把滑鼠移到上方任一段
+hex,或下方任一行組語</strong>,對應的另一半會同步點亮:</p>
+
+<pre class="term"><code><span class="dim">$ xxd build/boot.bin    (節錄)</span>
+<span class="dim">00000000:</span> <span data-k="cli">fa</span><span data-k="xor">31 c0</span><span data-k="ds">8e d8</span><span data-k="es">8e c0</span><span data-k="ss">8e d0</span><span data-k="sp">bc 007c</span> <span data-k="sti">fb</span><span data-k="si" class="y">be 227c</span> <span class="mk">1</span>
+<span class="dim">00000010:</span> <span data-k="lodsb">ac</span><span data-k="test">84 c0</span><span data-k="jz">74 09</span><span data-k="ah">b4 0e</span><span data-k="bx">bb 0700</span> <span data-k="int10">cd10</span> <span data-k="loop">ebf2</span> <span data-k="hlt">faf4</span>
+<span class="dim">00000020:</span> <span data-k="jmphalt">ebfc</span> <span data-k="msg" class="g">4865 6c6c 6f2c 204f 5321 0d0a 00</span><span class="dim">00</span> <span class="mk">2</span>
+<span class="dim">00000030: 0000 0000 0000 0000 0000 0000 0000 0000</span>
+<span class="dim">   ⋮     (.fill 一路補 0 到 offset 0x1FD)</span> <span class="mk">3</span>
+<span class="dim">000001f0: 0000 0000 0000 0000 0000 0000 0000</span> <span data-k="sig" class="y">55aa</span> <span class="mk">4</span></code></pre>
+
+<pre><code><span class="cm"># 反組譯視角:左欄 = 實體位址(linker 已把 _start 釘在 0x7C00)</span>
+<span class="lbl">_start:</span>
+<span class="cm">7C00</span>  <span data-k="cli">cli</span>                     <span class="cm"># fa</span>
+<span class="cm">7C01</span>  <span data-k="xor">xorw  %ax, %ax</span>          <span class="cm"># 31 c0</span>
+<span class="cm">7C03</span>  <span data-k="ds">movw  %ax, %ds</span>          <span class="cm"># 8e d8</span>
+<span class="cm">7C05</span>  <span data-k="es">movw  %ax, %es</span>          <span class="cm"># 8e c0</span>
+<span class="cm">7C07</span>  <span data-k="ss">movw  %ax, %ss</span>          <span class="cm"># 8e d0</span>
+<span class="cm">7C09</span>  <span data-k="sp">movw  $0x7C00, %sp</span>      <span class="cm"># bc 00 7c</span>
+<span class="cm">7C0C</span>  <span data-k="sti">sti</span>                     <span class="cm"># fb</span>
+<span class="cm">7C0D</span>  <span data-k="si">movw  $msg, %si</span>         <span class="cm"># be 22 7c ← msg = 0x7C22</span>
+<span class="lbl">print_loop:</span>
+<span class="cm">7C10</span>  <span data-k="lodsb">lodsb</span>                   <span class="cm"># ac</span>
+<span class="cm">7C11</span>  <span data-k="test">testb %al, %al</span>          <span class="cm"># 84 c0</span>
+<span class="cm">7C13</span>  <span data-k="jz">jz    halt</span>              <span class="cm"># 74 09:0x7C15 + 0x09 = 0x7C1E</span>
+<span class="cm">7C15</span>  <span data-k="ah">movb  $0x0E, %ah</span>        <span class="cm"># b4 0e</span>
+<span class="cm">7C17</span>  <span data-k="bx">movw  $0x0007, %bx</span>      <span class="cm"># bb 07 00</span>
+<span class="cm">7C1A</span>  <span data-k="int10">int   $0x10</span>             <span class="cm"># cd 10</span>
+<span class="cm">7C1C</span>  <span data-k="loop">jmp   print_loop</span>        <span class="cm"># eb f2:f2 = −14,0x7C1E − 14 = 0x7C10</span>
+<span class="lbl">halt:</span>
+<span class="cm">7C1E</span>  <span data-k="hlt">cli</span>                     <span class="cm"># fa</span>
+<span class="cm">7C1F</span>  <span data-k="hlt">hlt</span>                     <span class="cm"># f4</span>
+<span class="cm">7C20</span>  <span data-k="jmphalt">jmp   halt</span>              <span class="cm"># eb fc:fc = −4,0x7C22 − 4 = 0x7C1E</span>
+<span class="lbl">msg:</span>
+<span class="cm">7C22</span>  <span data-k="msg">.asciz "Hello, OS!\r\n"</span> <span class="cm"># 48 65 6c 6c 6f 2c 20 4f 53 21 0d 0a 00</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span>開頭 34 bytes 是全部機器碼,與下方組語逐條吻合。行尾的
+<code>be 22 7c</code> 是 <code>movw $msg, %si</code>:操作數 0x7C22 = 0x7C00 + 0x22——
+<strong>linker 真的把程式釘在 0x7C00</strong> 的第一手證據。</li>
+<li><span class="mk">2</span>offset 0x22 起是 ASCII 字串:<code>48 65 6c 6c 6f</code> =
+「Hello」,結尾 <code>0d 0a 00</code> = <code>\r\n</code> 加 null——正好接在
+<code>jmp halt</code>(<code>eb fc</code>)後面,位置與上一條的操作數對得上。</li>
+<li><span class="mk">3</span>中間 463 bytes 全 0:<code>.fill 510 - (. - _start), 1, 0</code>
+補的 padding,作用只有一個——把簽名精準推到最後兩格。</li>
+<li><span class="mk">4</span>offset 0x1FE–0x1FF = <code>55 aa</code>:
+<code>.word 0xAA55</code> 以小端序(低位 byte 在前)存放,BIOS 檢查的就是這兩格 ✓。</li>
+</ol>
+
+<h3>7-2 在 QEMU 執行</h3>
+<pre class="term"><code><span class="dim">$ make run</span>
+SeaBIOS (version ...) <span class="mk">1</span>
+Booting from Hard Disk... <span class="mk">2</span>
+<span class="g">Hello, OS!</span> <span class="mk">3</span>
+<span class="dim">(游標停在這裡——CPU 已 cli; hlt 停機)</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span>SeaBIOS 是 QEMU 內建的 BIOS——這行是韌體自己印的,
+還輪不到我們。</li>
+<li><span class="mk">2</span>BIOS 在磁區尾找到 <code>55 AA</code>,宣告從硬碟開機,
+接著 <code>jmp 0x7C00</code> 交棒——<a href="#chain">§1</a> 開機鏈的最後一步。</li>
+<li><span class="mk">3</span>我們的 <code>print_loop</code> 逐字印出;
+<code>\r\n</code> 讓游標回行首並換行。之後永久停機,不再有任何輸出
+(離開 QEMU:<code>Ctrl-A</code> 再 <code>X</code>)。</li>
+</ol>
+
+<h2 id="pitfalls"><span class="no">8</span>常見錯誤:每一條都是一次黑畫面</h2>
+<div class="pits">
+<div class="pit"><h4>沒初始化 DS/ES/SS 就讀資料</h4>
+<p class="bad">BIOS 跳進來時段暫存器值不確定,算出錯誤實體位址、印出亂碼。</p>
+<p class="fix">進來第一件事把區段暫存器清零。</p></div>
+<div class="pit"><h4>設 SS:SP 中間沒關中斷</h4>
+<p class="bad">兩步之間被中斷打斷,中斷用到半成品堆疊而崩潰。</p>
+<p class="fix">先 <code>cli</code>,設完 SS:SP 再 <code>sti</code>。</p></div>
+<div class="pit"><h4>忘記填到 510 bytes</h4>
+<p class="bad">簽名位置錯,BIOS 不認、不開機。</p>
+<p class="fix"><code>.fill 510 - (. - _start), 1, 0</code>。</p></div>
+<div class="pit"><h4>漏掉 0xAA55 簽名</h4>
+<p class="bad">BIOS 認定不可開機,跳過此裝置。</p>
+<p class="fix">最後一定要 <code>.word 0xAA55</code>。</p></div>
+<div class="pit"><h4>簽名位元組序寫反</h4>
+<p class="bad">誤寫 <code>.word 0x55AA</code> 會存成 <code>AA 55</code>,BIOS 一樣不認。</p>
+<p class="fix">x86 是小端序:<code>.word 0xAA55</code> 才會存成 <code>55 AA</code>。</p></div>
+<div class="pit"><h4>linker 位址不是 0x7C00</h4>
+<p class="bad">msg、print_loop 等標籤位址全錯,亂碼或跳飛。</p>
+<p class="fix">linker script 開頭 <code>. = 0x7C00</code>。</p></div>
+<div class="pit"><h4>用 ret 想結束程式</h4>
+<p class="bad">real mode 無處可返回,行為未定義。</p>
+<p class="fix">用 <code>cli; hlt</code> 停機(外加 <code>jmp</code> 保底)。</p></div>
+<div class="pit"><h4>輸出不是 512 bytes</h4>
+<p class="bad">不符 MBR 硬性規格。</p>
+<p class="fix">Makefile 已自動檢查大小,超了直接報錯。</p></div>
+</div>
+
+<h2 id="wrap"><span class="no">9</span>小結與下一步</h2>
+<p>這一步你得到一個<strong>真正能開機</strong>的 512-byte 程式,並理解了:</p>
+<ol>
+<li><strong>開機鏈</strong>:通電 → BIOS(POST、驗 <code>0xAA55</code> 簽名)→
+<code>0x7C00</code> → 我們的程式碼。</li>
+<li><strong>Real Mode</strong>:區段:偏移定址(segment × 16 + offset)、1MB 記憶體地圖,
+以及用 <code>int 0x10</code> 呼叫 BIOS 服務。</li>
+<li><strong>MBR 結構與建置流程</strong>:512 bytes(程式 + 補零 + 簽名)
+與 as → ld → objcopy 三段流水線。</li>
+</ol>
+<p><strong>目前的限制</strong>:512 bytes 太小,塞不下真正的 kernel。<br>
+→ <strong>Step 2</strong> 要讓 bootloader 學會用 <code>int 0x13</code> 從磁碟讀取
+更多磁區,把較大的 kernel 載入記憶體。</p>
+
+<footer>
+<nav class="pagenav"><span><a href="step0-detail.html">← Step 0</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step2-detail.html">Step 2 →</a></span></nav>
+<p>myVibeOS — 手工設計的章節頁(單檔、無外部資源、離線可讀)。</p>
+</footer>
 </main>
+</div>
+
+<script>
+/* hex dump ↔ 組語對照連動:hover 任一 data-k,點亮所有同名元素 */
+document.querySelectorAll('[data-k]').forEach(function (el) {
+  el.addEventListener('mouseenter', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.add('hl'); });
+  });
+  el.addEventListener('mouseleave', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.remove('hl'); });
+  });
+});
+
+/* 側欄目錄 scroll-spy */
+(function () {
+  var links = document.querySelectorAll('#toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (a) { a.classList.remove('on'); });
+        if (map[e.target.id]) map[e.target.id].classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px' });
+  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
 </body>
 </html>

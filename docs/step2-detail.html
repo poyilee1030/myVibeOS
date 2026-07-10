@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- hand-crafted: 本頁為手工設計的章節頁;內容與版面直接在此維護。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -6,407 +7,813 @@
 <title>Step 2 詳解 — Bootloader 從磁碟載入 Stage 2 | myVibeOS</title>
 <style>
 :root{
-  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
+  --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
+  --stub:#e3b341;     /* 組語 stub 做的事 */
+  --cee:#58a6ff;      /* C 程式做的事 */
+  --trap:#3fb950;     /* trap:可返回 */
+  --fault:#f85149;    /* fault:不可返回 */
+  --abort:#ff7b72;
+  --rsv:#6e7681;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
+html{color-scheme:dark;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
        "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
-h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
-   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
-h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
-   border-bottom:1px solid var(--border)}
-h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
-p{margin:.8rem 0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 strong{color:#fff}
-hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace}
+code{font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.7;margin:1rem 0;font-size:.85rem}
+pre .cm{color:#8b949e}
+pre .num{color:#79c0ff}
+pre .lbl{color:#7ee787}
+pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
+         border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
+
+/* ---- 版面:側欄目錄 + 主欄 ---- */
+.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
+        justify-content:center;padding:1rem 1.5rem 4rem}
+aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
+aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+aside li{margin:0}
+aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
+           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a:hover{color:var(--fg);text-decoration:none}
+aside li a.on{color:var(--fg);border-left-color:var(--accent)}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  aside{position:static;order:-1}
+  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
+  aside li a{border-left:none;padding:.1rem 0}
+}
+
+h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
+h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
+   border-bottom:1px solid var(--border)}
+h2 .no{color:var(--accent);font-family:ui-monospace,monospace;margin-right:.55rem;font-size:.95em}
+h3{font-size:1.1rem;margin:1.9rem 0 .6rem;color:#79c0ff}
+p{margin:.8rem 0}
 ul,ol{padding-left:1.7em;margin:.8rem 0}
 li{margin:.3rem 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em}
-:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
-pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
-    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
-pre code{font-size:.85rem}
-blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
-    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
-blockquote p{margin:.35rem 0}
-table{border-collapse:collapse;margin:1.1rem 0;display:block;
-      width:max-content;max-width:100%;overflow-x:auto}
-th,td{border:1px solid var(--border);padding:.45rem .85rem}
-th{background:var(--bg-soft)}
-tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
-nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
-    font-size:.92rem;color:var(--muted);
-    border:1px solid var(--border);border-radius:8px;
-    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;
+    color:var(--muted);border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--panel)}
 nav.pagenav span{min-width:6rem}
 nav.pagenav .next{text-align:right}
 nav.pagenav .home{text-align:center}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+
+/* ---- hero ---- */
+.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
+      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:1.2rem 0 2rem}
+.hero .step-badge{display:inline-block;font:700 .78rem/1 ui-monospace,monospace;
+      letter-spacing:.14em;color:#0d1117;background:var(--accent);
+      border-radius:999px;padding:.4em .9em;margin-bottom:.8rem}
+.hero p.lead{color:#c9d1d9;margin:.4rem 0 1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.2rem 0 0}
+.chips code{background:#0d1117;border:1px solid var(--border);padding:.25em .6em;
+      border-radius:999px;font-size:.78rem;color:#9fc4ff}
+.chips code.new{border-color:#2ea04366;color:#7ee787}
+
+/* ---- 圖框 ---- */
+.fig{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1.1rem 1.2rem;margin:1.3rem 0;overflow-x:auto}
+.fig .cap{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.fig .cap b{color:#c9d1d9}
+
+/* 圖例 */
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.8rem;color:var(--muted);margin-top:.7rem}
+.legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
+          vertical-align:-.08em;margin-right:.4em;font-style:normal}
+
+/* ---- 流程圖(全景旅程)---- */
+.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
+.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
+.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
+.flow .st small{color:var(--muted)}
+a.st:hover{text-decoration:none;background:#22303f}
+.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
+.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
+.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
+.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
+.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
+.flow2 .sp{flex:4}
+.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
+.flow2 .out b{display:block;font-size:.84rem}
+.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
+.flow2 .ok b{color:var(--trap)}
+.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
+.flow2 .bad b{color:var(--fault)}
+
+/* ---- triple fault 連鎖 ---- */
+.chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
+.chain .n{border:1.5px solid var(--fault);border-radius:8px;background:rgba(248,81,73,.06);
+          padding:.4rem .8rem;line-height:1.5}
+.chain .n small{display:block;color:var(--muted);font-size:.76rem}
+.chain .n.dead{background:var(--fault);color:#0d1117;font-weight:700;border-color:var(--fault)}
+.chain .a{color:var(--muted)}
+
+/* ---- gate descriptor 位元組格 ---- */
+.bytegrid{display:grid;grid-template-columns:repeat(8,minmax(4.6rem,1fr));gap:.3rem;min-width:42rem}
+.bytegrid .b{border-radius:7px;padding:.45rem .3rem .5rem;text-align:center;
+     font-size:.76rem;line-height:1.5;border:1.5px solid var(--border);background:var(--panel2)}
+.bytegrid .b i{display:block;font-style:normal;color:var(--muted);font-size:.68rem}
+.bytegrid .b b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.bytegrid .off{border-color:#388bfd88}  .bytegrid .off b{color:#79c0ff}
+.bytegrid .sel{border-color:#3fb95088}  .bytegrid .sel b{color:#7ee787}
+.bytegrid .z  {border-color:#6e768188}  .bytegrid .z b{color:var(--rsv)}
+.bytegrid .ta {border-color:#e3b34188}  .bytegrid .ta b{color:var(--stub)}
+
+.bitrow{display:grid;grid-template-columns:repeat(8,3.2rem);gap:.25rem;margin:.9rem 0 .2rem}
+.bitrow .bit{text-align:center;border-radius:6px;padding:.3rem 0;
+     font:700 .95rem/1.3 ui-monospace,monospace;border:1.5px solid var(--border)}
+.bitrow .bit small{display:block;font-weight:400;font-size:.62rem;color:var(--muted)}
+.bit.p  {border-color:var(--trap);color:var(--trap)}
+.bit.dpl{border-color:var(--cpu);color:var(--cpu)}
+.bit.s  {border-color:var(--rsv);color:var(--muted)}
+.bit.ty {border-color:var(--stub);color:var(--stub)}
+
+/* ---- 向量 0~31 全表 ---- */
+.vgrid{display:grid;grid-template-columns:repeat(8,minmax(5rem,1fr));gap:.3rem;min-width:44rem}
+.vgrid .v{border:1.5px solid var(--border);border-radius:7px;background:var(--panel2);
+     padding:.35rem .4rem;font-size:.72rem;line-height:1.45;position:relative}
+.vgrid .v b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.vgrid .v small{color:var(--muted)}
+.vgrid .fault{border-color:#f8514966} .vgrid .fault b{color:var(--fault)}
+.vgrid .trap {border-color:#3fb95088} .vgrid .trap b{color:var(--trap)}
+.vgrid .abort{border-color:var(--abort);background:rgba(248,81,73,.12)} .vgrid .abort b{color:var(--abort)}
+.vgrid .nmi  {border-color:#bc8cff88} .vgrid .nmi b{color:var(--cpu)}
+.vgrid .rsv  {opacity:.45}
+.vgrid .e{position:absolute;top:.25rem;right:.3rem;font:700 .62rem/1.5 ui-monospace,monospace;
+     color:#0d1117;background:var(--stub);border-radius:4px;padding:0 .32em}
+
+/* ---- 互動式堆疊框架 ---- */
+.stackwrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;min-width:46rem}
+.stk{border-collapse:collapse;font-size:.8rem}
+.stk td{border:1px solid var(--border);padding:.22rem .7rem;line-height:1.5}
+.stk td.addr{border:none;color:var(--muted);font-family:ui-monospace,monospace;
+     font-size:.72rem;text-align:right;padding-right:.6rem;white-space:nowrap}
+.stk td.cell{font-family:ui-monospace,monospace;min-width:7.5rem;text-align:center;background:var(--panel2)}
+.stk td.who{border:none;font-size:.72rem;white-space:nowrap;padding-left:.6rem;color:var(--muted)}
+.stk tr.cpu  td.cell{border-left:3px solid var(--cpu)}   .stk tr.cpu  td.who{color:var(--cpu)}
+.stk tr.stub td.cell{border-left:3px solid var(--stub)}  .stk tr.stub td.who{color:var(--stub)}
+.stk tr.gap td{border:none;color:var(--muted);font-size:.72rem;text-align:center;padding:.05rem}
+.stk [data-k].hl, pre [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+.stk td.cell[data-k]{cursor:default}
+pre [data-k]{cursor:default}
+.stknote{font-size:.8rem;color:var(--muted);line-height:1.9}
+.stknote b{color:#c9d1d9}
+.stknote .k{font-family:ui-monospace,monospace;color:#79c0ff}
+
+/* ---- trap vs fault 對照 ---- */
+.tvf{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:40rem}
+.tvf .half{border:1.5px solid var(--border);border-radius:10px;padding:.8rem 1rem;font-size:.82rem}
+.tvf .half.ok {border-color:#3fb95066}
+.tvf .half.bad{border-color:#f8514966}
+.tvf h4{margin:.1rem 0 .6rem;font-size:.92rem}
+.tvf .ok h4{color:var(--trap)} .tvf .bad h4{color:var(--fault)}
+.tvf .ins{display:flex;flex-direction:column;gap:.3rem;font-family:ui-monospace,monospace;font-size:.78rem}
+.tvf .ins span{border:1px solid var(--border);border-radius:6px;padding:.2rem .6rem;background:var(--panel2)}
+.tvf .ins span.pt{border-style:dashed}
+.tvf .ok  .ins span.pt{border-color:var(--trap)}
+.tvf .bad .ins span.pt{border-color:var(--fault)}
+.tvf .eip{font-size:.74rem;font-family:ui-monospace,monospace;font-weight:400}
+.tvf .ok .eip{color:var(--trap)} .tvf .bad .eip{color:var(--fault)}
+.tvf p{font-size:.8rem;color:var(--muted);margin:.6rem 0 0;line-height:1.7}
+
+/* ---- 磁碟版圖 ---- */
+.disk{display:flex;min-width:40rem;font-size:.74rem;line-height:1.5;text-align:center}
+.disk .seg{border:1.5px solid var(--border);padding:.5rem .3rem}
+.disk .seg b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.disk small{color:var(--muted)}
+.disk .s1{flex:0 0 6rem;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .s1 b{color:#79c0ff}
+.disk .s2{flex:5;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s2 b{color:#7ee787}
+.disk .s3{flex:5;border-left:2px dashed var(--stub);border-radius:0 8px 8px 0;
+          border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s3 b{color:#7ee787}
+
+/* ---- 標注版終端輸出 ---- */
+pre.term{background:#010409;border-color:#21262d}
+pre.term .dim{color:#6e7681}
+pre.term .g{color:#3fb950}
+pre.term .r{color:#f85149}
+pre.term .y{color:#e3b341}
+.mk{color:#0d1117;background:var(--accent);border-radius:999px;
+     font-size:.72rem;padding:0 .42em;font-weight:700}
+pre.term .mk{margin-left:.5em}
+ol.notes{font-size:.86rem;list-style:none;padding-left:0}
+ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
+ol.notes .mk{margin-right:.5em}
+
+/* ---- callout 與 pitfalls ---- */
+.callout{margin:1.1rem 0;padding:.6rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9;font-size:.92rem}
+.callout.warn{border-left-color:var(--stub);background:rgba(227,179,65,.07)}
+.pits{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+@media(max-width:720px){.pits{grid-template-columns:1fr}.tvf{grid-template-columns:1fr;min-width:0}}
+.pit{border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:.75rem .95rem;font-size:.84rem}
+.pit h4{margin:0 0 .4rem;font-size:.9rem;color:#ffa198}
+.pit p{margin:.25rem 0;line-height:1.65}
+.pit .bad::before{content:"後果 ";color:var(--fault);font-weight:700;font-size:.76rem}
+.pit .fix::before{content:"正解 ";color:var(--trap);font-weight:700;font-size:.76rem}
+
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
-.toc{list-style:none;padding:0}
-.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
-    border:1px solid var(--border);border-radius:8px}
-.toc a{font-size:1.08rem;font-weight:600}
-.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
-/* highlight.js — GitHub Dark 配色(節選) */
-.hljs-comment,.hljs-quote{color:#8b949e}
-.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
-.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
-.hljs-number,.hljs-literal{color:#79c0ff}
-.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
-.hljs-title,.hljs-title.function_{color:#d2a8ff}
-.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
-.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
-.hljs-section,.hljs-name{color:#7ee787}
-.hljs-symbol,.hljs-bullet{color:#79c0ff}
-.hljs-emphasis{font-style:italic}
-.hljs-strong{font-weight:bold}
+
+/* ================= 以下為 Step 2 章節專用的新元件 ================= */
+
+/* ---- 主圖:磁碟 → 記憶體搬運 ---- */
+.d2m{display:grid;grid-template-columns:minmax(17rem,1.2fr) minmax(11rem,auto) minmax(15rem,1fr);
+     gap:1.1rem;align-items:center;min-width:50rem}
+.d2m .coltitle{color:var(--muted);font-size:.76rem;text-align:center;margin:0 0 .5rem;letter-spacing:.05em}
+.disk.mini{min-width:0}
+.xfers{display:flex;flex-direction:column;gap:1.2rem;text-align:center;font-size:.72rem;
+       line-height:1.6;color:var(--muted)}
+.xfers .xfer b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.xfers .xfer .ln{display:block;font-size:1.05rem;letter-spacing:-.08em;white-space:nowrap}
+.xfers .bios b,.xfers .bios .ln{color:var(--cpu)}
+.xfers .i13 b,.xfers .i13 .ln{color:var(--stub)}
+
+/* 記憶體直條(位址往下遞增) */
+table.memt{border-collapse:collapse;font-size:.74rem;line-height:1.5;margin:0 auto}
+.memt td.at{color:var(--muted);font-family:ui-monospace,monospace;font-size:.7rem;
+     text-align:right;padding:.15rem .55rem 0 0;vertical-align:top;white-space:nowrap;border:none}
+.memt td.cell{border:1.5px solid var(--border);background:var(--panel2);text-align:center;
+     padding:.4rem .9rem;min-width:12rem}
+.memt td.cell b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.memt td.cell small{display:block;color:var(--muted)}
+.memt tr.m1 td.cell{border-color:#388bfd88}  .memt tr.m1 b{color:#79c0ff}
+.memt tr.m2 td.cell{border-color:#3fb95088;background:rgba(63,185,80,.05);padding:.8rem .9rem}
+.memt tr.m2 b{color:#7ee787}
+.memt tr.dim td.cell{opacity:.55}
+
+/* ---- int 0x13 暫存器約定表 ---- */
+table.regt{border-collapse:collapse;font-size:.82rem;min-width:42rem;width:100%}
+.regt th{border:1px solid var(--border);background:var(--panel2);padding:.3rem .7rem;
+     text-align:left;font-size:.76rem;color:var(--muted);font-weight:600}
+.regt td{border:1px solid var(--border);padding:.32rem .7rem;line-height:1.6;vertical-align:top}
+.regt td.r{font-family:ui-monospace,monospace;color:#79c0ff;white-space:nowrap}
+.regt td.v{font-family:ui-monospace,monospace;color:var(--stub);white-space:nowrap;font-size:.78rem}
+.regt tr.ret td{background:rgba(63,185,80,.05)}
+.regt [data-k]{cursor:default}
+.regt [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+
+/* ---- CHS ↔ LBA 磁區帶 ---- */
+.lbastrip{display:flex;min-width:40rem;text-align:center;font-size:.72rem;line-height:1.5}
+.lbastrip .s{flex:1;border:1.5px solid var(--border);border-left:none;background:var(--panel2);
+     padding:.4rem .2rem}
+.lbastrip .s:first-child{border-left:1.5px solid var(--border);border-radius:8px 0 0 8px}
+.lbastrip .s:last-child{border-radius:0 8px 8px 0}
+.lbastrip .s b{display:block;font-family:ui-monospace,monospace;font-size:.76rem;color:#79c0ff}
+.lbastrip .s small{color:var(--muted);font-family:ui-monospace,monospace}
+.lbastrip .s.hit{background:rgba(63,185,80,.05)}
+.lbastrip .s.hit b{color:#7ee787}
+
+/* 綠色 flow 站(Stage 2) */
+.flow .st.s2{border-color:var(--trap)}  .flow .st.s2 b{color:var(--trap)}
 </style>
 </head>
 <body>
+<div class="layout">
+
+<aside>
+<p class="side-title">STEP 2 目錄</p>
+<ol id="toc">
+<li><a href="#why">0. 為什麼需要這一步</a></li>
+<li><a href="#journey">1. 開機交棒的全景</a></li>
+<li><a href="#map">2. 磁碟 → 記憶體版圖</a></li>
+<li><a href="#int13">3. int 0x13 磁碟服務</a></li>
+<li><a href="#chs">4. CHS vs LBA 定址</a></li>
+<li><a href="#boot">5. 逐段解析 boot.S</a></li>
+<li><a href="#stage2">6. Stage 2:讀取的自證</a></li>
+<li><a href="#image">7. stage2.ld 與映像組成</a></li>
+<li><a href="#verify">8. 驗證:實測輸出解讀</a></li>
+<li><a href="#pitfalls">9. 常見錯誤</a></li>
+<li><a href="#wrap">10. 小結與下一步</a></li>
+</ol>
+</aside>
+
 <main>
 <nav class="pagenav"><span><a href="step1-detail.html">← Step 1</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step3-detail.html">Step 3 →</a></span></nav>
-<h1 id="step-2-詳解-bootloader-從磁碟載入-stage-2">Step 2 詳解 — Bootloader 從磁碟載入 Stage 2</h1>
-<blockquote>
-<p>本文詳解 vibeOS 的第二個里程碑：讓 bootloader 學會用 BIOS <code>int 0x13</code>
-把磁碟上「第一個磁區之外」的程式（Stage 2）讀進記憶體並跳過去執行。
-對應檔案：<code>boot/boot.S</code>（Stage 1）、<code>boot/stage2.S</code>、<code>boot/stage2.ld</code>、<code>Makefile</code>。</p>
-</blockquote>
-<hr>
-<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
-<p>Step 1 的 bootloader 只有 512 bytes，開機印一行字就停機。但問題很現實：</p>
-<blockquote>
-<p><strong>真正的 kernel 一定大於 512 bytes，塞不進唯一的開機磁區。</strong></p>
-</blockquote>
-<p>所以 bootloader 的真正職責不是「當作業系統」，而是當<strong>第一棒</strong>：
-用 BIOS 提供的磁碟服務，把後面更大的程式從磁碟搬進記憶體，再把控制權交出去。</p>
-<p>這個「後面更大的程式」這一步先用一個小小的 <strong>Stage 2</strong> 代打（仍是 real-mode 組語），
-等 Step 3、4 才會把它換成「切到 Protected Mode + C 寫的 kernel」。</p>
-<pre><code>磁碟佈局                         記憶體（開機後）
-┌─────────────┐ 磁區1            0x7C00 ┌──────────────┐
-│ boot.bin    │ ──BIOS自動載入──▶       │ Stage 1      │ 512B
-│ (Stage 1)   │                         ├──────────────┤
-├─────────────┤ 磁區2            0x7E00 │ Stage 2      │ ← Stage 1 用 int 0x13
-│ stage2.bin  │ ──int 0x13──────▶       │ (1024B/2磁區)│   讀進來，再 ljmp 跳入
-│ (Stage 2)   │ 磁區3                    └──────────────┘
-└─────────────┘
-</code></pre>
-<hr>
-<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
-<h3 id="①-int-0x13-bios-磁碟服務">① <code>int 0x13</code> — BIOS 磁碟服務</h3>
-<p>跟 <code>int 0x10</code>（螢幕）一樣，<code>int 0x13</code> 也是用 <code>AH</code> 選功能：</p>
-<table>
-<thead>
-<tr>
-<th>功能</th>
-<th>AH</th>
-<th>用途</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>Read Sectors</td>
-<td><code>0x02</code></td>
-<td>把磁區從磁碟讀進 <code>ES:BX</code> 指向的緩衝區</td>
-</tr>
-<tr>
-<td>Reset Disk System</td>
-<td><code>0x00</code></td>
-<td>重置磁碟控制器（讀取失敗時先重置再重試）</td>
-</tr>
-</tbody></table>
-<p><strong>AH=02h（讀磁區）的暫存器約定：</strong></p>
-<table>
-<thead>
-<tr>
-<th>暫存器</th>
-<th>意義</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>AH</code></td>
-<td><code>0x02</code></td>
-</tr>
-<tr>
-<td><code>AL</code></td>
-<td>要讀的磁區數量</td>
-</tr>
-<tr>
-<td><code>CH</code></td>
-<td>磁柱(cylinder) 低 8 位</td>
-</tr>
-<tr>
-<td><code>CL</code></td>
-<td>bit0-5 = 磁區號(sector, <strong>1-based</strong>)；bit6-7 = 磁柱高 2 位</td>
-</tr>
-<tr>
-<td><code>DH</code></td>
-<td>磁頭(head)</td>
-</tr>
-<tr>
-<td><code>DL</code></td>
-<td>磁碟號碼</td>
-</tr>
-<tr>
-<td><code>ES:BX</code></td>
-<td>讀進來要放的記憶體位址</td>
-</tr>
-<tr>
-<td><strong>回傳</strong></td>
-<td>成功 → CF=0、AL=實際讀到的磁區數；失敗 → <strong>CF=1</strong>、AH=錯誤碼</td>
-</tr>
-</tbody></table>
-<blockquote>
-<p>🔑 <strong>一定要檢查 Carry Flag (CF)</strong>。磁碟是機械/模擬裝置，讀取可能暫時失敗；
-正確做法是「失敗 → 重置(AH=00h) → 重試」，重試數次仍失敗才報錯。</p>
-</blockquote>
-<h3 id="②-chs-vs-lba-定址">② CHS vs LBA 定址</h3>
-<p>磁碟上的磁區有兩種定位方式：</p>
-<table>
-<thead>
-<tr>
-<th>方式</th>
-<th>說明</th>
-<th>用在</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><strong>CHS</strong></td>
-<td>用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標</td>
-<td><code>int 0x13</code> AH=02h（傳統、相容性最好）</td>
-</tr>
-<tr>
-<td><strong>LBA</strong></td>
-<td>把磁碟看成一條線性陣列，用單一編號 0,1,2,…</td>
-<td><code>int 0x13</code> AH=42h（擴充功能，支援大磁碟）</td>
-</tr>
-</tbody></table>
-<p>本步驟用最經典的 <strong>CHS（AH=02h）</strong>。兩者的換算公式：</p>
+
+<div class="hero">
+<span class="step-badge">STEP 2</span>
+<h1>Bootloader 從磁碟載入 Stage 2</h1>
+<p class="lead">讓 bootloader 學會用 BIOS 的 <strong>int 0x13</strong> 磁碟服務,
+把「第一個磁區之外」的程式(<strong>Stage 2</strong>)從磁碟搬進 <strong>0x7E00</strong>,
+再 far jump 跳過去執行。這是多階段開機的第一次交棒——Step 3(Protected Mode)
+與 Step 4(C kernel)都踩在這條載入路徑上。</p>
+<div class="chips">
+<code>boot/boot.S</code>
+<code class="new">boot/stage2.S</code>
+<code class="new">boot/stage2.ld</code>
+<code>Makefile</code>
+</div>
+</div>
+
+<h2 id="why"><span class="no">0</span>為什麼需要這一步?</h2>
+<p>Step 1 的 bootloader 只有 512 bytes,開機印一行字就停機。但問題很現實:
+<strong>真正的 kernel 一定大於 512 bytes,塞不進唯一的開機磁區</strong>——
+而且這 512 bytes 還得扣掉結尾 2 bytes 的 <code>0xAA55</code> 簽名。</p>
+
+<div class="fig">
+<div class="chain">
+<span class="n">真正的 kernel<small>一定 &gt; 512 B,而且會一直長大</small></span>
+<span class="a">塞不進 →</span>
+<span class="n">開機磁區只有 512 B<small>BIOS 只搬這一個磁區</small></span>
+<span class="a">所以 →</span>
+<span class="n dead" style="background:var(--accent);border-color:var(--accent)">bootloader 當「第一棒」:搬運工</span>
+</div>
+<p class="cap"><b>bootloader 的真正職責不是「當作業系統」</b>,而是用 BIOS 提供的磁碟服務,
+把後面更大的程式從磁碟搬進記憶體,再把控制權交出去。這個「更大的程式」本章先用一個
+1024 bytes 的小 <b>Stage 2</b> 代打(仍是 real-mode 組語),等 Step 3、4 才換成
+「切到 Protected Mode + C 寫的 kernel」。</p>
+</div>
+
+<h2 id="journey"><span class="no">1</span>開機交棒的全景</h2>
+<p>先看全景。從按下電源到 Stage 2 在螢幕上「自證清白」,一共交棒兩次——
+<strong>顏色代表執行者</strong>,後面各節就是沿著這條路逐站放大講解(方框可點,跳到對應小節):</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st"><b>按下電源</b><small>CPU reset,<br>先由 BIOS(韌體)開跑</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>BIOS:搬磁區 1</b><small>載到 0x7C00,驗 0xAA55<br>DL=開機磁碟號</small></span>
+<span class="arr">→</span>
+<a class="st cee" href="#boot"><b>Stage 1:初始化</b><small>DS/ES/SS/SP 設好<br>馬上把 DL 存起來</small></a>
+<span class="arr">→</span>
+<a class="st stub" href="#int13"><b>int 0x13 讀磁碟</b><small>磁區 2~3 → 0x7E00<br>查 CF,最多重試 3 次</small></a>
+<span class="arr">→</span>
+<a class="st cee" href="#boot"><b>Stage 1:ljmp</b><small>far jump<br>$0x0000:$0x7E00</small></a>
+<span class="arr">→</span>
+<a class="st s2" href="#stage2"><b>Stage 2:自證</b><small>印兩行訊息,<br>第 2 行住在第 2 磁區</small></a>
+</div>
+<div class="flow2">
+<span class="sp"></span>
+<span class="out ok"><b>看到第 2 行 → 多磁區讀取 OK</b>Step 3、4 把 Stage 2 換成「切 PM + C kernel」</span>
+<span class="out bad"><b>重試 3 次都失敗 → 報錯</b>印 <code>DISK READ ERROR!</code>,停機</span>
+</div>
+<div class="legend">
+<span><i style="background:var(--cpu)"></i>BIOS 韌體自動完成</span>
+<span><i style="background:var(--stub)"></i>BIOS 磁碟服務(Stage 1 發起的 int 0x13)</span>
+<span><i style="background:var(--cee)"></i>Stage 1(boot.S)</span>
+<span><i style="background:var(--trap)"></i>Stage 2(stage2.S)</span>
+</div>
+<p class="cap"><b>兩次交棒</b>:BIOS → Stage 1 是硬體規矩(Step 1 講過);
+Stage 1 → Stage 2 是本章要自己動手的部分——讀磁碟、檢查結果、far jump。</p>
+</div>
+
+<h2 id="map"><span class="no">2</span>本章主圖:磁碟 → 記憶體的搬運版圖</h2>
+<p>整章只做一件事,就是下面這張圖:磁碟上緊挨著的三個磁區,搬進記憶體之後
+<strong>仍然緊挨著</strong>。磁區 1 由 BIOS 自動搬(0x7C00),磁區 2~3 由 Stage 1 用
+<code>int 0x13</code> 搬到緊接自己之後的 0x7E00:</p>
+
+<div class="fig">
+<div class="d2m">
+<div>
+<p class="coltitle">磁碟 os.img(1536 B,每磁區 512 B)</p>
+<div class="disk mini">
+<span class="seg s1"><b>磁區 1</b>boot.bin<small>Stage 1,512 B</small></span>
+<span class="seg s2"><b>磁區 2</b>stage2 前半<small>程式 + 第一行訊息</small></span>
+<span class="seg s3"><b>磁區 3</b>stage2 後半<small>藏著自證字串</small></span>
+</div>
+</div>
+<div class="xfers">
+<span class="xfer bios"><b>BIOS 韌體</b>開機自動搬磁區 1<span class="ln">─────────▶</span><small>→ 0x7C00</small></span>
+<span class="xfer i13"><b>int 0x13 AH=0x02</b>Stage 1 讀磁區 2~3<span class="ln">─────────▶</span><small>→ 0x7E00(ES:BX)</small></span>
+</div>
+<div>
+<p class="coltitle">記憶體(位址往下遞增)</p>
+<table class="memt">
+<tr class="dim"><td class="at">0x0000</td><td class="cell">IVT + BDA<small>BIOS 的資料區,別覆蓋</small></td></tr>
+<tr class="dim"><td class="at"></td><td class="cell">…(堆疊由 0x7C00 往低位址長)</td></tr>
+<tr class="m1"><td class="at">0x7C00</td><td class="cell"><b>Stage 1</b><small>512 B,BIOS 放的</small></td></tr>
+<tr class="m2"><td class="at">0x7E00</td><td class="cell"><b>Stage 2</b><small>1024 B,int 0x13 讀進來<br>0x8000 起是它的第 2 磁區</small></td></tr>
+<tr class="dim"><td class="at">0x8200</td><td class="cell">(空)<small>這次讀取止於此</small></td></tr>
+<tr class="dim"><td class="at">0x10000</td><td class="cell">64KB 段邊界<small>單次 int 0x13 不可跨越;<br>這次離得遠,安全</small></td></tr>
+</table>
+</div>
+</div>
+<div class="legend">
+<span><i style="background:#79c0ff"></i>Stage 1(boot.bin)</span>
+<span><i style="background:#7ee787"></i>Stage 2(stage2.bin)</span>
+<span><i style="background:var(--cpu)"></i>BIOS 自動搬運</span>
+<span><i style="background:var(--stub)"></i>本章新學的 int 0x13 搬運</span>
+</div>
+<p class="cap"><b>為什麼是 0x7E00?</b>因為 0x7C00 + 512 = 0x7E00——緊接在 bootloader 之後,
+既不會覆蓋低位址的 IVT/BDA,也不會蓋到自己。讀 2 個磁區(1024 B)落在
+0x7E00~0x8200,離 64KB 段邊界(0x10000)遠得很。堆疊設在 0x7C00 往下長,
+跟 Stage 2 的 0x7E00 方向相反,互不打架。</p>
+</div>
+
+<h2 id="int13"><span class="no">3</span>int 0x13:BIOS 磁碟服務</h2>
+<p>跟 <code>int 0x10</code>(螢幕)一樣,<code>int 0x13</code> 也是用 <code>AH</code> 點菜:
+<code>AH=0x02</code> 是 <strong>Read Sectors</strong>(把磁區讀進 <code>ES:BX</code> 指向的緩衝區),
+<code>AH=0x00</code> 是 <strong>Reset Disk System</strong>(重置磁碟控制器,讀取失敗時先重置再重試)。
+下面是讀磁區的完整暫存器約定——<strong>把滑鼠移到表格任一列</strong>,上方程式碼的對應指令會同步點亮:</p>
+
+<div class="fig">
+<pre style="margin:0 0 1rem"><code><span data-k="bx">    movw    $LOAD_OFF, %bx      <span class="cm">/* ES:BX = 0x0000:0x7E00 ← 讀進來放這裡 */</span></span>
+<span data-k="ah">    movb    $0x02, %ah          <span class="cm">/* AH=0x02:Read Sectors */</span></span>
+<span data-k="al">    movb    $KERNEL_SECTORS, %al<span class="cm">/* AL:要讀 2 個磁區 */</span></span>
+<span data-k="ch">    movb    $0, %ch             <span class="cm">/* CH:磁柱(cylinder)低 8 位 = 0 */</span></span>
+<span data-k="cl">    movb    $START_SECTOR, %cl  <span class="cm">/* CL:磁區號 = 2(1-based!) */</span></span>
+<span data-k="dh">    movb    $0, %dh             <span class="cm">/* DH:磁頭(head)= 0 */</span></span>
+<span data-k="dl">    movb    boot_drive, %dl     <span class="cm">/* DL:先前保存的開機磁碟號 */</span></span>
+    int     $0x13               <span class="cm">/* 呼叫 BIOS 磁碟服務 */</span>
+<span data-k="cf">    jnc     read_ok             <span class="cm">/* CF=0 → 讀取成功 */</span></span></code></pre>
+<table class="regt">
+<tr><th>暫存器</th><th>我們填的值</th><th>白話說明</th></tr>
+<tr><td class="r"><span data-k="ah">AH</span></td><td class="v">0x02</td>
+<td>選功能:Read Sectors。<code>int 0x13</code> 跟 <code>int 0x10</code> 一樣,用 AH 決定要點哪道菜。</td></tr>
+<tr><td class="r"><span data-k="al">AL</span></td><td class="v">2</td>
+<td>一次要讀幾個磁區。成功返回時 AL 會變成「實際讀到的磁區數」。</td></tr>
+<tr><td class="r"><span data-k="ch">CH</span></td><td class="v">0</td>
+<td>磁柱(cylinder)編號的低 8 位。我們待在第 0 磁柱,不必動。</td></tr>
+<tr><td class="r"><span data-k="cl">CL</span></td><td class="v">2</td>
+<td>一個 byte 擠兩件事:bit0-5 = 磁區號(<strong>1-based</strong>);bit6-7 = 磁柱高 2 位。見下方位元圖。</td></tr>
+<tr><td class="r"><span data-k="dh">DH</span></td><td class="v">0</td>
+<td>磁頭(head)編號。我們只用第 0 面。</td></tr>
+<tr><td class="r"><span data-k="dl">DL</span></td><td class="v">boot_drive</td>
+<td>磁碟號碼。用 BIOS 給的值,千萬別寫死 <code>0x80</code>(見 <a href="#boot">§5</a>)。</td></tr>
+<tr><td class="r"><span data-k="bx">ES:BX</span></td><td class="v">0x0000:0x7E00</td>
+<td>資料的目的地緩衝區。實體位址 = ES×16 + BX = 0x7E00。</td></tr>
+<tr class="ret"><td class="r"><span data-k="cf">回傳</span></td><td class="v">CF / AH / AL</td>
+<td>成功:CF=0、AL=實際讀到的磁區數;失敗:<strong>CF=1</strong>、AH=錯誤碼——所以讀完的第一件事是查 CF。</td></tr>
+</table>
+<p class="cap"><b>int 0x13 AH=0x02 的呼叫約定(互動)</b>:六個暫存器指定「讀哪裡」,
+ES:BX 指定「放哪裡」,CF 回報「成沒成」。</p>
+</div>
+
+<div class="fig">
+<div class="bitrow">
+<span class="bit dpl">0<small>bit7 C9</small></span>
+<span class="bit dpl">0<small>bit6 C8</small></span>
+<span class="bit ty">0<small>bit5 S5</small></span>
+<span class="bit ty">0<small>bit4 S4</small></span>
+<span class="bit ty">0<small>bit3 S3</small></span>
+<span class="bit ty">0<small>bit2 S2</small></span>
+<span class="bit ty">1<small>bit1 S1</small></span>
+<span class="bit ty">0<small>bit0 S0</small></span>
+</div>
+<p class="cap"><b>CL=0x02 的位元拆解</b>:bit0-5 是磁區號(1~63,<b>1-based</b>),
+bit6-7 是磁柱編號的高 2 位——跟 CH 的 8 位拼成 10 bits,最多定址 1024 個磁柱。
+這是 16-bit BIOS 介面「一個 byte 都不浪費」的年代風格。我們的值:磁柱高位 = 0,磁區 = 2。</p>
+</div>
+
+<div class="callout">🔑 <strong>一定要檢查 Carry Flag(CF)</strong>。磁碟是機械/模擬裝置,
+讀取可能暫時失敗;正確做法是「失敗 → 重置(AH=0x00)→ 重試」,重試數次仍失敗才報錯。
+<a href="#boot">§5</a> 的重試迴圈就是這個套路。</div>
+
+<h2 id="chs"><span class="no">4</span>CHS vs LBA:兩種磁區定位法</h2>
+<p>磁碟上的磁區有兩種定位方式——一種照著實體構造給三維座標,一種把磁碟攤平成線性陣列:</p>
+
+<div class="fig">
+<div class="tvf">
+<div class="half">
+<h4 style="color:#79c0ff">CHS — 實體幾何座標(本章用這套)</h4>
+<ul style="margin:.2rem 0 .5rem;font-size:.8rem;line-height:1.8">
+<li><strong>C</strong>ylinder 磁柱:第幾圈同心圓(CH + CL 高 2 位)</li>
+<li><strong>H</strong>ead 磁頭:哪一個盤面(DH)</li>
+<li><strong>S</strong>ector 磁區:該圈上第幾塊,<strong>1-based</strong>(CL 低 6 位)</li>
+</ul>
+<p>軟碟時代的實體構造直接變成定址方式。<code>int 0x13</code> AH=0x02 用它,
+傳統、相容性最好,每台 BIOS 都支援。</p>
+</div>
+<div class="half">
+<h4 style="color:#7ee787">LBA — 線性編號(AH=0x42 擴充功能)</h4>
+<p style="margin:.2rem 0 .5rem;color:var(--fg);font-size:.82rem;line-height:1.8">
+把整顆磁碟看成一條線性陣列,磁區用單一編號 <code>0, 1, 2, …</code>,
+完全不管幾何長怎樣。</p>
+<p>擴充功能,支援大磁碟,是現代系統的主流。我們的映像只有 3 個磁區,用不上。</p>
+</div>
+</div>
+<div class="lbastrip" style="margin-top:1rem">
+<span class="s"><b>LBA 0</b><small>C0·H0·S1</small>磁區 1:boot</span>
+<span class="s hit"><b>LBA 1</b><small>C0·H0·S2</small>磁區 2:stage2 起點</span>
+<span class="s hit"><b>LBA 2</b><small>C0·H0·S3</small>磁區 3:stage2 後半</span>
+<span class="s"><b>LBA 3</b><small>C0·H0·S4</small>(空)</span>
+<span class="s"><b>…</b><small>…</small>同一磁軌接著排</span>
+</div>
+<p class="cap"><b>同一顆磁碟、兩套座標</b>:待在第一條磁軌(C=0、H=0)時,
+兩套定位法只差「S 從 1 起算、LBA 從 0 起算」——LBA = S − 1。</p>
+</div>
+
+<p><strong>為什麼我們不用擔心磁碟幾何(geometry)?</strong>兩者的換算公式長這樣,
+帶入我們只讀第一條磁軌的條件(C=0、H=0):</p>
+
 <pre><code>LBA = (C × 每磁柱磁頭數 + H) × 每磁軌磁區數 + (S − 1)
-</code></pre>
-<p><strong>為什麼我們不用擔心磁碟幾何（geometry）？</strong>
-我們只讀「第一條磁軌」：<code>C=0, H=0</code>。代進公式：</p>
-<pre><code>LBA = (0 × ? + 0) × ? + (S − 1) = S − 1
-</code></pre>
-<p>幾何參數全被乘上 0 消掉了！所以 <code>C=0,H=0,S=2</code> 永遠等於 LBA 1（第 2 個磁區），
-與磁碟被認定成什麼幾何無關。這就是為什麼一顆只有 1536 bytes 的小映像也能正確讀取。</p>
-<blockquote>
-<p>⚠️ 磁區號是 <strong>1-based</strong>：磁區 1 是 bootloader 自己，所以 Stage 2 從 <strong>磁區 2</strong> 開始。</p>
-</blockquote>
-<h3 id="③-開機磁碟號碼由-bios-放在-dl">③ 開機磁碟號碼由 BIOS 放在 <code>DL</code></h3>
-<p>BIOS 跳進 <code>0x7C00</code> 時，會把「這次從哪顆磁碟開機」的號碼放在 <code>DL</code>：</p>
-<ul>
-<li>硬碟通常是 <code>0x80</code>、<code>0x81</code>…</li>
-<li>軟碟是 <code>0x00</code>、<code>0x01</code>…</li>
-</ul>
-<p><strong>千萬不要寫死 <code>0x80</code></strong>。直接用 BIOS 給的 <code>DL</code>，程式才能同時支援從硬碟或軟碟開機。
-做法是進入點一開始就把 <code>DL</code> 存進記憶體變數 <code>boot_drive</code>，之後讀磁碟時再拿出來用。</p>
-<hr>
-<h2 id="2-逐段解析-bootsstage-1">2. 逐段解析 <code>boot.S</code>（Stage 1）</h2>
-<h3 id="2-1-可調參數">2-1 可調參數</h3>
-<pre><code class="language-asm"><span class="hljs-meta">.set</span> KERNEL_SECTORS, <span class="hljs-number">2</span>      # 要讀幾個磁區（Stage2 目前佔 <span class="hljs-number">2</span> 個）
-<span class="hljs-meta">.set</span> START_SECTOR,   <span class="hljs-number">2</span>      # 從磁區 <span class="hljs-number">2</span> 開始（磁區 <span class="hljs-number">1</span> = 本 bootloader）
-<span class="hljs-meta">.set</span> LOAD_SEG,       <span class="hljs-number">0x0000</span> # 載入位址的段
-<span class="hljs-meta">.set</span> LOAD_OFF,       <span class="hljs-number">0x7E00</span> # 載入位址的偏移（緊接 bootloader 之後）
-</code></pre>
-<p>把這些抽成常數，之後 kernel 變大只要改 <code>KERNEL_SECTORS</code>。</p>
-<h3 id="2-2-保存開機磁碟號碼">2-2 保存開機磁碟號碼</h3>
-<pre><code class="language-asm"><span class="hljs-symbol">_start:</span>
-    <span class="hljs-keyword">cli</span>
-    xorw  %ax, %ax
-    movw  %ax, %ds          # <span class="hljs-built_in">DS</span> = <span class="hljs-number">0</span>（之後 boot_drive 才能正確定址）
-    movw  %ax, %es
-    movw  %ax, %ss
-    movw  <span class="hljs-number">$0</span>x7C00, %sp
-    <span class="hljs-keyword">sti</span>
-    movb  %dl, boot_drive   # ★ 保存 BIOS 給的磁碟號碼
-</code></pre>
-<ul>
-<li>為什麼能先設區段再存 <code>DL</code>？因為設定 <code>DS/ES/SS/SP</code> 的指令都不會碰到 <code>DL</code>，
-此刻 <code>DL</code> 仍是 BIOS 的原值。先把 <code>DS</code> 設成 0，<code>boot_drive</code> 這個記憶體變數才指得對。</li>
-<li>為什麼要存進記憶體？之後呼叫 <code>int 0x10</code>、<code>int 0x13</code> 都可能弄髒暫存器；存進 RAM 最保險。</li>
-</ul>
-<h3 id="2-3-設定緩衝區並讀取含重試">2-3 設定緩衝區並讀取（含重試）</h3>
-<pre><code class="language-asm">    movw  $LOAD_SEG, %ax
-    movw  %ax, %es
-    movw  $LOAD_OFF, %bx    # <span class="hljs-built_in">ES</span>:<span class="hljs-built_in">BX</span> = <span class="hljs-number">0x0000</span>:<span class="hljs-number">0x7E00</span> ← 讀進來放這裡
 
-    movb  <span class="hljs-number">$3</span>, retry_count   # 最多試 <span class="hljs-number">3</span> 次
-<span class="hljs-symbol">read_retry:</span>
-    movb  <span class="hljs-number">$0</span>x02, %<span class="hljs-number">ah</span>        # 讀磁區
-    movb  $KERNEL_SECTORS, %al
-    movb  <span class="hljs-number">$0</span>, %<span class="hljs-number">ch</span>           # 磁柱 <span class="hljs-number">0</span>
-    movb  $START_SECTOR, %cl# 磁區 <span class="hljs-number">2</span>
-    movb  <span class="hljs-number">$0</span>, %<span class="hljs-number">dh</span>           # 磁頭 <span class="hljs-number">0</span>
-    movb  boot_drive, %dl   # 磁碟號碼
-    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x13
-    <span class="hljs-keyword">jnc</span>   read_ok           # CF=<span class="hljs-number">0</span> → 成功
+<span class="cm">帶入 C=0、H=0:</span>
+LBA = (<span class="num">0</span> × <span class="cm">?</span> + <span class="num">0</span>) × <span class="cm">?</span> + (S − 1)
+    =  S − 1                <span class="cm">← 兩個「?」(幾何參數)全被乘上 0 消掉了!</span></code></pre>
 
-    decb  retry_count
-    <span class="hljs-keyword">jz</span>    read_fail         # 試完還是失敗 → 放棄
-    xorb  %<span class="hljs-number">ah</span>, %<span class="hljs-number">ah</span>          # <span class="hljs-number">AH</span>=<span class="hljs-number">00h</span>：重置磁碟
-    movb  boot_drive, %dl
-    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x13
-    movw  $LOAD_OFF, %bx    # 保險：重設 <span class="hljs-built_in">BX</span> 再試
-    <span class="hljs-keyword">jmp</span>   read_retry
-</code></pre>
-<ul>
-<li><code>jnc</code>（Jump if No Carry）就是在檢查 ②提到的 Carry Flag。</li>
-<li>讀 2 個磁區 = 1024 bytes，落在 <code>0x7E00 ~ 0x8200</code>，<strong>沒有跨越 64KB 段邊界</strong>（下一個邊界在 0x10000），安全。</li>
-</ul>
-<h3 id="2-4-跳進-stage-2">2-4 跳進 Stage 2</h3>
-<pre><code class="language-asm"><span class="hljs-symbol">read_ok:</span>
-    movw  $msg_ok, %si
-    <span class="hljs-keyword">call</span>  print_string
-    ljmp  $LOAD_SEG, $LOAD_OFF   # <span class="hljs-built_in">far</span> jump：同時設 <span class="hljs-built_in">CS</span>=<span class="hljs-number">0</span>、<span class="hljs-built_in">IP</span>=<span class="hljs-number">0x7E00</span>
-</code></pre>
-<p>用 <strong>far jump</strong> 同時設定 <code>CS</code> 與 <code>IP</code>，乾淨地把執行流交給 0x7E00 的 Stage 2。</p>
-<h3 id="2-5-可重用的字串輸出副程式">2-5 可重用的字串輸出副程式</h3>
-<pre><code class="language-asm"><span class="hljs-symbol">print_string:</span>
-    <span class="hljs-keyword">pusha</span>                  # 保護所有暫存器，呼叫端不必擔心被破壞
-<span class="hljs-number">1</span>:  <span class="hljs-keyword">lodsb</span>
-    testb %al, %al
-    <span class="hljs-keyword">jz</span>    2f
-    movb  <span class="hljs-number">$0</span>x0E, %<span class="hljs-number">ah</span>
-    movw  <span class="hljs-number">$0</span>x0007, %bx
-    <span class="hljs-keyword">int</span>   <span class="hljs-number">$0</span>x10
-    <span class="hljs-keyword">jmp</span>   <span class="hljs-number">1b</span>
-<span class="hljs-number">2</span>:  <span class="hljs-keyword">popa</span>
-    <span class="hljs-keyword">ret</span>
-</code></pre>
-<p>因為現在要印好幾條訊息，把印字邏輯抽成可 <code>call</code> 的副程式（<code>1:</code>/<code>2:</code> 是 GAS 的數字區域標籤，<code>1b</code>=往回、<code>2f</code>=往前）。</p>
-<hr>
-<h2 id="3-stage2s-怎麼證明真的讀了不只一個磁區">3. <code>stage2.S</code> — 怎麼證明「真的讀了不只一個磁區」？</h2>
-<p>關鍵技巧在這兩行：</p>
-<pre><code class="language-asm"><span class="hljs-meta">.org</span> <span class="hljs-number">512</span>                   # 把位置計數器推進到 offset <span class="hljs-number">512</span>（Stage2 的第 <span class="hljs-number">2</span> 個磁區）
-<span class="hljs-symbol">msg_sector2:</span>
-<span class="hljs-meta">    .asciz</span> <span class="hljs-string">&quot;Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n&quot;</span>
-</code></pre>
-<ul>
-<li><code>.org 512</code> 強制把 <code>msg_sector2</code> 這個字串放在 Stage 2 的<strong>第二個磁區</strong>（offset 512 起）。</li>
-<li>如果 Stage 1 只讀了 1 個磁區，這塊記憶體會是全 0，<code>s2_print</code> 一進去就遇到 null、什麼都印不出來。</li>
-<li>所以——<strong>螢幕上能看到這行字，就證明多磁區讀取確實成功</strong>。</li>
-</ul>
-<p>Stage 2 進來時 <code>CS=0</code>、<code>DS/ES/SS=0</code>、<code>SP</code> 仍是 Stage 1 設好的 <code>0x7C00</code>（堆疊向下長，不會踩到 0x7E00），可直接沿用。</p>
-<hr>
-<h2 id="4-stage2ld-為什麼連結在-0x7e00">4. <code>stage2.ld</code> — 為什麼連結在 <code>0x7E00</code>？</h2>
-<pre><code class="language-ld">SECTIONS {
-    . = 0x7E00;
+<p>BIOS 對同一顆映像可能認定不同的幾何(每磁柱幾個磁頭、每磁軌幾個磁區),
+但只要待在 C=0、H=0,這些參數全被乘上 0——<code>C=0, H=0, S=2</code> 永遠等於
+LBA 1(第 2 個磁區),與磁碟被認定成什麼幾何無關。這就是為什麼一顆只有
+1536 bytes 的小映像也能正確讀取。</p>
+
+<div class="callout warn">⚠️ 磁區號是 <strong>1-based</strong>:磁區 1 是 bootloader 自己,
+所以 Stage 2 從<strong>磁區 2</strong> 開始。用 0 當磁區號是常見的第一個 bug(見 <a href="#pitfalls">§9</a>)。</div>
+
+<h2 id="boot"><span class="no">5</span>逐段解析 boot.S(Stage 1)</h2>
+
+<h3>5-1 可調參數:改一個數字就能載更大的 kernel</h3>
+<pre><code>.set KERNEL_SECTORS, <span class="num">2</span>      <span class="cm"># 要讀幾個磁區(Stage 2 目前佔 2 個)</span>
+.set START_SECTOR,   <span class="num">2</span>      <span class="cm"># 從磁區 2 開始(磁區 1 = 本 bootloader)</span>
+.set LOAD_SEG,       <span class="num">0x0000</span> <span class="cm"># 載入位址的段</span>
+.set LOAD_OFF,       <span class="num">0x7E00</span> <span class="cm"># 載入位址的偏移(緊接 bootloader 之後)</span></code></pre>
+<p>把這些抽成常數,之後 kernel 變大只要改 <code>KERNEL_SECTORS</code>。</p>
+<div class="callout">💡 這個數字會跟著專案長大:本章是 2;後來 kernel 超過 8 磁區,
+現行 repo 已調到 16——但「boot.S 與 Makefile 兩邊要一起改」的耦合原則
+(<a href="#image">§7</a>)從這一步就定下來了。</div>
+
+<h3>5-2 保存開機磁碟號碼(DL)</h3>
+<pre><code><span class="lbl">_start:</span>
+    cli
+    xorw    %ax, %ax
+    movw    %ax, %ds            <span class="cm"># DS = 0(之後 boot_drive 才能正確定址)</span>
+    movw    %ax, %es
+    movw    %ax, %ss
+    movw    $<span class="num">0x7C00</span>, %sp
+    sti
+<span class="hot">    movb    %dl, boot_drive     <span class="cm"># ★ 保存 BIOS 給的磁碟號碼</span></span></code></pre>
+
+<div class="callout">💡 <strong>DL 是 BIOS 交棒時附的「隨身字條」</strong>:
+BIOS 跳進 0x7C00 時,會把「這次從哪顆磁碟開機」的號碼放在 DL——硬碟通常是
+<code>0x80</code>、<code>0x81</code>…,軟碟是 <code>0x00</code>、<code>0x01</code>…。
+<strong>千萬不要寫死 0x80</strong>:直接用 BIOS 給的 DL,程式才能同時支援從硬碟或軟碟開機。
+兩個細節:① 為什麼能先設區段再存 DL?因為設定 DS/ES/SS/SP 的指令都不會碰到 DL,
+此刻 DL 仍是 BIOS 的原值;而 DS 必須先設成 0,<code>boot_drive</code> 這個記憶體變數才指得對。
+② 為什麼要存進記憶體?之後呼叫 <code>int 0x10</code>、<code>int 0x13</code> 都可能弄髒暫存器,
+存進 RAM 最保險。</div>
+
+<h3>5-3 讀取與重試:CF 檢查 + AH=0x00 重置</h3>
+<p>設定好緩衝區與暫存器(<a href="#int13">§3</a> 的那段)之後,呼叫、檢查、失敗就重試:</p>
+<pre><code>    movb    $<span class="num">3</span>, retry_count     <span class="cm"># 最多試 3 次</span>
+<span class="lbl">read_retry:</span>
+    <span class="cm">…(照 §3 填好 AH/AL/CH/CL/DH/DL)…</span>
+    int     $<span class="num">0x13</span>
+<span class="hot">    jnc     read_ok             <span class="cm"># CF=0 → 成功;jnc = Jump if No Carry</span></span>
+
+    decb    retry_count
+    jz      read_fail           <span class="cm"># 3 次用完還是失敗 → 放棄</span>
+    xorb    %ah, %ah            <span class="cm"># AH=0x00:Reset Disk System</span>
+    movb    boot_drive, %dl
+    int     $<span class="num">0x13</span>
+    movw    $LOAD_OFF, %bx      <span class="cm"># 保險:重設 BX 再試</span>
+    jmp     read_retry</code></pre>
+
+<div class="fig">
+<div class="flow" style="min-width:44rem">
+<span class="st"><b>準備</b><small>ES:BX = 0x7E00<br>retry_count = 3</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>int 0x13 AH=0x02</b><small>讀磁區 2~3<br>→ 0x7E00</small></span>
+<span class="arr">→</span>
+<span class="st"><b>jnc:查 CF</b><small>BIOS 用 carry flag<br>回報成敗</small></span>
+</div>
+<div class="flow2" style="min-width:44rem">
+<span class="sp"></span>
+<span class="out ok"><b>CF=0 → read_ok</b>印 "read OK",<code>ljmp</code> 跳進 Stage 2</span>
+<span class="out bad"><b>CF=1 → 重試路線(↓)</b><code>retry_count</code> 減 1,還有額度就走下面這圈</span>
+</div>
+<div class="chain" style="margin-top:.9rem">
+<span class="n">AH=0x00 重置磁碟<small>再叫一次 int 0x13</small></span>
+<span class="a">→</span>
+<span class="n">重設 ES:BX<small>保險:BX 回 0x7E00</small></span>
+<span class="a">→ ↺ 回到讀取(最多 3 次);全失敗 →</span>
+<span class="n dead">DISK READ ERROR! 停機</span>
+</div>
+<p class="cap"><b>讀取重試流程</b>:磁碟是機械/模擬裝置,偶發失敗是正常的;
+先 AH=0x00 重置控制器再重讀,連續 3 次都 CF=1 才印錯誤訊息放棄。
+「不檢查 CF 直接往下跑」是 bootloader 最經典的偶發性 bug 來源。</p>
+</div>
+
+<p>另外一個安靜的安全條件:讀 2 個磁區 = 1024 bytes,落在 0x7E00~0x8200,
+<strong>沒有跨越 64KB 段邊界</strong>(下一個邊界在 0x10000)——單次 <code>int 0x13</code>
+讀取跨過段邊界時,部分 BIOS 的行為是未定義的。</p>
+
+<h3>5-4 跳進 Stage 2:far jump 交棒</h3>
+<pre><code><span class="lbl">read_ok:</span>
+    movw    $msg_ok, %si
+    call    print_string
+    ljmp    $LOAD_SEG, $LOAD_OFF   <span class="cm"># far jump:同時設 CS=0、IP=0x7E00</span></code></pre>
+<p>用 <strong>far jump</strong> 同時設定 <code>CS</code> 與 <code>IP</code>,
+乾淨地把執行流交給 0x7E00 的 Stage 2——不留下任何「CS 還是舊值」的曖昧狀態。</p>
+
+<h3>5-5 print_string:可重用的字串輸出副程式</h3>
+<pre><code><span class="lbl">print_string:</span>
+    pusha                  <span class="cm"># 保護所有暫存器,呼叫端不必擔心被破壞</span>
+<span class="lbl">1:</span>  lodsb
+    testb   %al, %al
+    jz      2f
+    movb    $<span class="num">0x0E</span>, %ah
+    movw    $<span class="num">0x0007</span>, %bx
+    int     $<span class="num">0x10</span>
+    jmp     1b
+<span class="lbl">2:</span>  popa
+    ret</code></pre>
+<p>因為現在要印好幾條訊息,把印字邏輯抽成可 <code>call</code> 的副程式。
+<code>1:</code>/<code>2:</code> 是 GAS 的<strong>數字區域標籤</strong>:純數字標籤可以重複使用,
+跳躍時用方向後綴指定要找哪一個——<code>1b</code> = 往回(backward)找最近的 <code>1:</code>,
+<code>2f</code> = 往前(forward)找最近的 <code>2:</code>。小迴圈不必另外取名,也不怕撞名。</p>
+
+<h2 id="stage2"><span class="no">6</span>Stage 2:怎麼證明「真的讀了不只一個磁區」?</h2>
+<p>Stage 2 這一步只有一個任務:<strong>自證清白</strong>——證明 Stage 1 的多磁區讀取
+真的成功了。關鍵技巧就在這兩行:</p>
+
+<pre><code><span class="hot">.org <span class="num">512</span>                   <span class="cm"># 把位置計數器推進到 offset 512(Stage 2 的第 2 個磁區)</span></span>
+<span class="lbl">msg_sector2:</span>
+    .asciz "Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n"</code></pre>
+
+<p><code>.org 512</code> 強制把 <code>msg_sector2</code> 這個字串放在 Stage 2 的
+<strong>第二個磁區</strong>(offset 512 起,載入後在記憶體 0x8000)。於是螢幕就成了測謊機:</p>
+
+<div class="fig">
+<div class="tvf">
+<div class="half ok">
+<h4>讀滿 2 個磁區(正確)</h4>
+<div class="ins">
+<span>0x7E00~0x7FFF 程式 + 第一行訊息</span>
+<span class="pt">0x8000~0x81FF msg_sector2 <b class="eip">← 字串真的在這</b></span>
+</div>
+<p><code>s2_print</code> 從 0x8000 一路印到字串的 null 結尾——
+螢幕出現那行 "2nd sector" 訊息,就是鐵證。</p>
+</div>
+<div class="half bad">
+<h4>只讀 1 個磁區(bug)</h4>
+<div class="ins">
+<span>0x7E00~0x7FFF 程式 + 第一行訊息</span>
+<span class="pt">0x8000 起…全是 0 <b class="eip">← 沒被載入</b></span>
+</div>
+<p>這塊記憶體是全 0,<code>s2_print</code> 一進去就遇到 null、
+什麼都印不出來——那行字消失,一眼看穿。</p>
+</div>
+</div>
+<p class="cap"><b>用記憶體內容自證</b>:把證據(字串)釘在「只有多磁區讀取成功才會存在」的位置,
+輸出本身就是測試結果。這是貫穿整個專案的驗證哲學:每一步都要能在螢幕上證明自己。</p>
+</div>
+
+<p>還有一個省事的細節:Stage 2 進來時 <code>CS=0</code>(<code>ljmp</code> 設的)、
+<code>DS/ES/SS=0</code>、<code>SP</code> 仍是 Stage 1 設好的 <code>0x7C00</code>
+(堆疊向下長,不會踩到 0x7E00 的程式)——全部直接沿用,不必重新初始化。</p>
+
+<h2 id="image"><span class="no">7</span>stage2.ld 與 Makefile:映像怎麼組成</h2>
+
+<h3>stage2.ld — 為什麼連結在 0x7E00?</h3>
+<pre><code>SECTIONS {
+<span class="hot">    . = <span class="num">0x7E00</span>;</span>
     .text : { *(.text) *(.rodata) *(.data) *(.bss) }
-}
-</code></pre>
-<p>Stage 1 把 stage2 載到實體 <code>0x7E00</code> 後跳進去，所以 stage2 內所有標籤（<code>msg_hello</code>…）
-都必須以 <code>0x7E00</code> 為基底計算，位址才會對。基底錯了 → <code>movw $msg_hello, %si</code> 載到錯位址 → 印亂碼。</p>
-<blockquote>
-<p>注意：<code>.org 512</code>／<code>.org 1024</code> 是<strong>段內相對偏移</strong>（組譯時段從 0 起算），
-連結後才整段平移到 0x7E00。所以 <code>.org 512</code> 對應的物理位址是 0x7E00+512 = 0x8000。</p>
-</blockquote>
-<hr>
-<h2 id="5-makefile-磁碟映像怎麼組成">5. <code>Makefile</code> — 磁碟映像怎麼組成</h2>
-<pre><code>boot.S   → boot.bin   (512 bytes，磁區 1)
-stage2.S → stage2.bin (1024 bytes = 2 磁區，磁區 2~3)
+}</code></pre>
+<p>Stage 1 把 stage2 載到實體 0x7E00 後跳進去,所以 stage2 內所有標籤
+(<code>msg_hello</code>…)都必須以 0x7E00 為基底計算,位址才會對。
+基底錯了 → <code>movw $msg_hello, %si</code> 載到錯的位址 → 印亂碼。</p>
 
-os.img = cat boot.bin stage2.bin     ← 依磁區順序串接成一顆原始磁碟
-</code></pre>
-<ul>
-<li><code>boot.bin</code> 驗證必須剛好 <strong>512 bytes</strong>（MBR 規格）。</li>
-<li><code>stage2.bin</code> 驗證必須是 <strong>512 的非零倍數</strong>，且要與 <code>boot.S</code> 的 <code>KERNEL_SECTORS</code> 一致
-（目前 stage2 用 <code>.org 1024</code> 補到 2 個磁區）。</li>
-<li><code>cat</code> 串接後，<code>os.img</code> 的 byte 512<del>1535 正好是 stage2，對應磁區 2</del>3，
-與 Stage 1 「從磁區 2 讀 2 個磁區」完全吻合。</li>
-</ul>
-<blockquote>
-<p>⚠️ <strong>耦合點</strong>：<code>boot.S</code> 的 <code>KERNEL_SECTORS</code> 必須 ≥ <code>stage2.bin</code> 的磁區數。
-Stage 2 變大時，兩邊要一起改（boot.S 調 <code>KERNEL_SECTORS</code>、stage2.S 調尾端 <code>.org</code>）。</p>
-</blockquote>
-<hr>
-<h2 id="6-驗證">6. 驗證</h2>
-<h3 id="6-1-檢查產出物">6-1 檢查產出物</h3>
-<pre><code>build/boot.bin   = 512 bytes      (結尾 55aa = MBR 簽名)
-build/stage2.bin = 1024 bytes     (offset 512 起就是第 2 磁區的字串)
-build/os.img     = 1536 bytes
-</code></pre>
-<h3 id="6-2-在-qemu-執行make-run">6-2 在 QEMU 執行（<code>make run</code>）</h3>
-<pre><code>SeaBIOS (version ...)
-Booting from Hard Disk...
-Stage1: reading kernel from disk...
-Stage1: read OK, jumping to stage2.
-Stage2: running! loaded from disk via int 0x13.
-Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!
-</code></pre>
-<ul>
-<li>前兩行 Stage1 訊息 → bootloader 接管、開始讀磁碟。</li>
-<li><code>read OK</code> 且沒有出現 <code>DISK READ ERROR!</code> → <code>int 0x13</code> 回傳 CF=0，讀取成功。</li>
-<li>兩行 Stage2 訊息 → 成功跳進 0x7E00 執行。</li>
-<li><strong>第二行（住在第 2 磁區的字串）印出來 → 多磁區讀取確認無誤。</strong> ✓</li>
-</ul>
-<hr>
-<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
-<table>
-<thead>
-<tr>
-<th>錯誤</th>
-<th>後果</th>
-<th>正解</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>寫死磁碟號碼 <code>0x80</code></td>
-<td>從軟碟/其他裝置開機時讀錯磁碟</td>
-<td>用 BIOS 給的 <code>DL</code>，開頭就存進 <code>boot_drive</code></td>
-</tr>
-<tr>
-<td>不檢查 Carry Flag、不重試</td>
-<td>偶發讀取失敗就直接跑爛</td>
-<td><code>jnc</code> 檢查 CF；失敗先 <code>AH=00h</code> 重置再重試</td>
-</tr>
-<tr>
-<td>磁區號用 0 或從 1 開始算錯</td>
-<td>讀到 bootloader 自己或讀失敗</td>
-<td>磁區號 <strong>1-based</strong>，Stage 2 從磁區 <strong>2</strong> 起</td>
-</tr>
-<tr>
-<td>把 kernel 載到 0x0000/0x0500 等</td>
-<td>覆蓋 IVT / BDA / bootloader 自己</td>
-<td>載到 <code>0x7E00</code>（緊接 bootloader 之後）</td>
-</tr>
-<tr>
-<td>一次讀取跨越 64KB 段邊界</td>
-<td>BIOS 讀取行為異常/出錯</td>
-<td>控制單次讀取量；本例 1024B 不跨邊界</td>
-</tr>
-<tr>
-<td><code>KERNEL_SECTORS</code> 比實際 kernel 小</td>
-<td>只讀到一半，跳進去就崩</td>
-<td>讓它涵蓋 stage2.bin 的完整磁區數</td>
-</tr>
-<tr>
-<td>stage2 連結位址不是 0x7E00</td>
-<td>標籤位址全錯、印亂碼</td>
-<td><code>stage2.ld</code> 設 <code>. = 0x7E00</code></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="8-小結與下一步">8. 小結與下一步</h2>
-<p>這一步 bootloader 從「只會印字」進化成「能把磁碟上更大的程式載入並執行」，你理解了：</p>
-<ol>
-<li><code>int 0x13</code> 磁碟讀取（AH=02h）與失敗重試（AH=00h 重置 + 檢查 CF）</li>
-<li>CHS 定址、磁區 1-based，以及為何讀第一條磁軌不受磁碟幾何影響</li>
-<li>用 BIOS 給的 <code>DL</code> 而非寫死磁碟號碼</li>
-<li>多階段（Stage 1 → Stage 2）的記憶體/磁碟佈局與 <code>ljmp</code> 交棒</li>
+<div class="callout">💡 <code>.org 512</code>/<code>.org 1024</code> 是<strong>段內相對偏移</strong>:
+組譯時段從 0 起算,連結後才整段平移到 0x7E00。所以 <code>.org 512</code> 對應的物理位址是
+0x7E00 + 512 = <strong>0x8000</strong>——正好就是磁區 3 被搬進記憶體的地方,
+跟 <a href="#map">§2</a> 主圖對得起來。</div>
+
+<h3>Makefile — 依磁區順序串接成一顆磁碟</h3>
+<pre><code>boot.S   → boot.bin   (512 bytes,磁區 1)
+stage2.S → stage2.bin (1024 bytes = 2 磁區,磁區 2~3)
+
+os.img = cat boot.bin stage2.bin     <span class="cm">← 依磁區順序串接成一顆原始磁碟</span></code></pre>
+
+<div class="fig">
+<div class="disk">
+<span class="seg s1"><b>byte 0~511</b>boot.bin<small>磁區 1;結尾 55 AA</small></span>
+<span class="seg s2"><b>byte 512~1023</b>stage2.bin 前半<small>磁區 2</small></span>
+<span class="seg s3"><b>byte 1024~1535</b>stage2.bin 後半<small>磁區 3;用 .org 1024 補滿</small></span>
+</div>
+<p class="cap"><b>os.img 的位元組版圖(共 1536 B)</b>:<code>cat</code> 串接後,
+byte 512~1535 正好是 stage2,對應磁區 2~3,與 Stage 1「從磁區 2 讀 2 個磁區」完全吻合。
+Makefile 同時把關:<code>boot.bin</code> 必須剛好 512 bytes(MBR 規格),
+<code>stage2.bin</code> 必須是 512 的非零倍數。</p>
+</div>
+
+<div class="callout warn">⚠️ <strong>耦合點</strong>:<code>boot.S</code> 的
+<code>KERNEL_SECTORS</code> 必須 ≥ <code>stage2.bin</code> 的磁區數。
+Stage 2 變大時,兩邊要<strong>一起</strong>改(boot.S 調 <code>KERNEL_SECTORS</code>、
+stage2.S 調尾端 <code>.org</code>)。這條耦合會一路跟著專案長大——
+到 Step 6 它已經變成 <code>KERNEL_SECTORS=16</code> ↔ Makefile 的
+<code>STAGE2_SECTORS</code>,原則從沒變過。</div>
+
+<h2 id="verify"><span class="no">8</span>驗證:實測輸出逐行解讀</h2>
+
+<h3>8-1 檢查產出物</h3>
+<pre><code>build/boot.bin   = <span class="num">512</span> bytes      <span class="cm">(結尾 55 aa = MBR 簽名)</span>
+build/stage2.bin = <span class="num">1024</span> bytes     <span class="cm">(offset 512 起就是第 2 磁區的字串)</span>
+build/os.img     = <span class="num">1536</span> bytes     <span class="cm">(= 512 + 1024,磁區 1~3)</span></code></pre>
+
+<h3>8-2 在 QEMU 執行(make run)</h3>
+<pre class="term"><code><span class="dim">$ make run
+SeaBIOS (version ...)
+Booting from Hard Disk...</span>
+<span class="y">Stage1: reading kernel from disk...</span> <span class="mk">1</span>
+<span class="y">Stage1: read OK, jumping to stage2.</span> <span class="mk">2</span>
+<span class="g">Stage2: running! loaded from disk via int 0x13.</span> <span class="mk">3</span>
+<span class="g">Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!</span> <span class="mk">4</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span>Stage 1 接管:BIOS 只負責搬磁區 1,此刻 DL 已經存進
+<code>boot_drive</code>,接著發出 <code>int 0x13</code> 開始讀磁碟。</li>
+<li><span class="mk">2</span>印出 <code>read OK</code> 且沒有出現 <code>DISK READ ERROR!</code>
+→ <code>int 0x13</code> 回傳 CF=0,讀取成功;下一步 <code>ljmp</code> 交棒。</li>
+<li><span class="mk">3</span>第一行 Stage 2 訊息 → 成功跳進 0x7E00,stage2
+<strong>第 1 磁區</strong>的程式在跑,連結位址(0x7E00 基底)也對,否則會是亂碼。</li>
+<li><span class="mk">4</span>這行字住在 stage2 的<strong>第 2 磁區</strong>(記憶體 0x8000 起)
+——它印得出來,就是「多磁區讀取確實成功」的鐵證(<a href="#stage2">§6</a> 的
+<code>.org 512</code> 手法)。✓</li>
 </ol>
-<p><strong>限制</strong>：現在仍在 16-bit Real Mode，只能定址 1MB、沒有記憶體保護。
-→ <strong>Step 3</strong> 要開啟 A20 線、建立 GDT，切換到 32-bit Protected Mode。</p>
 
-<footer><nav class="pagenav"><span><a href="step1-detail.html">← Step 1</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step3-detail.html">Step 3 →</a></span></nav>
-<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+<h2 id="pitfalls"><span class="no">9</span>常見錯誤:每一條都讓開機卡在半路</h2>
+<div class="pits">
+<div class="pit"><h4>寫死磁碟號碼 0x80</h4>
+<p class="bad">從軟碟/其他裝置開機時讀錯磁碟。</p>
+<p class="fix">用 BIOS 給的 <code>DL</code>,進入點開頭就存進 <code>boot_drive</code>。</p></div>
+<div class="pit"><h4>不檢查 Carry Flag、不重試</h4>
+<p class="bad">偶發讀取失敗就直接跑爛,而且很難重現。</p>
+<p class="fix"><code>jnc</code> 檢查 CF;失敗先 AH=0x00 重置再重試。</p></div>
+<div class="pit"><h4>磁區號用 0 或從 1 開始算錯</h4>
+<p class="bad">讀到 bootloader 自己,或直接讀失敗。</p>
+<p class="fix">磁區號 <strong>1-based</strong>,Stage 2 從磁區 <strong>2</strong> 起。</p></div>
+<div class="pit"><h4>把 kernel 載到 0x0000/0x0500 等</h4>
+<p class="bad">覆蓋 IVT / BDA / bootloader 自己。</p>
+<p class="fix">載到 <code>0x7E00</code>(緊接 bootloader 之後)。</p></div>
+<div class="pit"><h4>一次讀取跨越 64KB 段邊界</h4>
+<p class="bad">部分 BIOS 讀取行為異常/出錯。</p>
+<p class="fix">控制單次讀取量;本例 1024 B 離 0x10000 遠得很。</p></div>
+<div class="pit"><h4>KERNEL_SECTORS 比實際 kernel 小</h4>
+<p class="bad">只讀到一半,跳進去就崩。</p>
+<p class="fix">讓它涵蓋 stage2.bin 的完整磁區數,兩邊一起改。</p></div>
+<div class="pit"><h4>stage2 連結位址不是 0x7E00</h4>
+<p class="bad">標籤位址全錯,印出亂碼。</p>
+<p class="fix"><code>stage2.ld</code> 設 <code>. = 0x7E00</code>。</p></div>
+</div>
+
+<h2 id="wrap"><span class="no">10</span>小結與下一步</h2>
+<p>這一步 bootloader 從「只會印字」進化成「能把磁碟上更大的程式載入並執行」,你理解了:</p>
+<ol>
+<li><strong><code>int 0x13</code> 磁碟讀取</strong>(AH=0x02)與失敗重試
+(AH=0x00 重置 + 檢查 CF)。</li>
+<li><strong>CHS 定址</strong>:磁區 1-based,以及為何讀第一條磁軌(C=0、H=0)
+不受磁碟幾何影響——幾何參數全被乘上 0 消掉。</li>
+<li><strong>用 BIOS 給的 <code>DL</code></strong> 而非寫死磁碟號碼,
+開頭就存進記憶體變數。</li>
+<li><strong>多階段開機的佈局</strong>:磁碟(磁區 1|2~3)↔ 記憶體(0x7C00|0x7E00)
+的對應、<code>ljmp</code> 交棒,以及用 <code>.org 512</code> 讓輸出自證讀取成功。</li>
+</ol>
+<p><strong>目前的限制</strong>:仍在 16-bit Real Mode——只能定址 1MB、沒有記憶體保護,
+C 語言的世界還進不來。<br>
+→ <strong>Step 3</strong> 要開啟 A20 線、建立 GDT,切換到 32-bit Protected Mode。</p>
+
+<footer>
+<nav class="pagenav"><span><a href="step1-detail.html">← Step 1</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step3-detail.html">Step 3 →</a></span></nav>
+<p>myVibeOS — 手工設計的章節頁(單檔、無外部資源、離線可讀)。</p>
+</footer>
 </main>
+</div>
+
+<script>
+/* int 0x13 暫存器表 ↔ 程式碼連動:hover 任一 data-k,點亮所有同名元素 */
+document.querySelectorAll('[data-k]').forEach(function (el) {
+  el.addEventListener('mouseenter', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.add('hl'); });
+  });
+  el.addEventListener('mouseleave', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.remove('hl'); });
+  });
+});
+
+/* 側欄目錄 scroll-spy */
+(function () {
+  var links = document.querySelectorAll('#toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (a) { a.classList.remove('on'); });
+        if (map[e.target.id]) map[e.target.id].classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px' });
+  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
 </body>
 </html>

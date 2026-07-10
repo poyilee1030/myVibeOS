@@ -1,306 +1,776 @@
 <!DOCTYPE html>
+<!-- hand-crafted: 本頁為手工設計的章節頁;內容與版面直接在此維護。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Step 4 詳解 — 設好 stack，跳進 C kernel | myVibeOS</title>
+<title>Step 4 詳解 — 設好 stack,跳進 C kernel | myVibeOS</title>
 <style>
 :root{
-  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
+  --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
+  --stub:#e3b341;     /* 組語 stub 做的事 */
+  --cee:#58a6ff;      /* C 程式做的事 */
+  --trap:#3fb950;     /* trap:可返回 */
+  --fault:#f85149;    /* fault:不可返回 */
+  --abort:#ff7b72;
+  --rsv:#6e7681;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
+html{color-scheme:dark;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
        "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
-h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
-   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
-h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
-   border-bottom:1px solid var(--border)}
-h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
-p{margin:.8rem 0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 strong{color:#fff}
-hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace}
+code{font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.7;margin:1rem 0;font-size:.85rem}
+pre .cm{color:#8b949e}
+pre .num{color:#79c0ff}
+pre .lbl{color:#7ee787}
+pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
+         border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
+
+/* ---- 版面:側欄目錄 + 主欄 ---- */
+.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
+        justify-content:center;padding:1rem 1.5rem 4rem}
+aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
+aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+aside li{margin:0}
+aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
+           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a:hover{color:var(--fg);text-decoration:none}
+aside li a.on{color:var(--fg);border-left-color:var(--accent)}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  aside{position:static;order:-1}
+  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
+  aside li a{border-left:none;padding:.1rem 0}
+}
+
+h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
+h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
+   border-bottom:1px solid var(--border)}
+h2 .no{color:var(--accent);font-family:ui-monospace,monospace;margin-right:.55rem;font-size:.95em}
+h3{font-size:1.1rem;margin:1.9rem 0 .6rem;color:#79c0ff}
+p{margin:.8rem 0}
 ul,ol{padding-left:1.7em;margin:.8rem 0}
 li{margin:.3rem 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em}
-:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
-pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
-    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
-pre code{font-size:.85rem}
-blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
-    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
-blockquote p{margin:.35rem 0}
-table{border-collapse:collapse;margin:1.1rem 0;display:block;
-      width:max-content;max-width:100%;overflow-x:auto}
-th,td{border:1px solid var(--border);padding:.45rem .85rem}
-th{background:var(--bg-soft)}
-tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
-nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
-    font-size:.92rem;color:var(--muted);
-    border:1px solid var(--border);border-radius:8px;
-    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;
+    color:var(--muted);border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--panel)}
 nav.pagenav span{min-width:6rem}
 nav.pagenav .next{text-align:right}
 nav.pagenav .home{text-align:center}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+
+/* ---- hero ---- */
+.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
+      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:1.2rem 0 2rem}
+.hero .step-badge{display:inline-block;font:700 .78rem/1 ui-monospace,monospace;
+      letter-spacing:.14em;color:#0d1117;background:var(--accent);
+      border-radius:999px;padding:.4em .9em;margin-bottom:.8rem}
+.hero p.lead{color:#c9d1d9;margin:.4rem 0 1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.2rem 0 0}
+.chips code{background:#0d1117;border:1px solid var(--border);padding:.25em .6em;
+      border-radius:999px;font-size:.78rem;color:#9fc4ff}
+.chips code.new{border-color:#2ea04366;color:#7ee787}
+
+/* ---- 圖框 ---- */
+.fig{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1.1rem 1.2rem;margin:1.3rem 0;overflow-x:auto}
+.fig .cap{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.fig .cap b{color:#c9d1d9}
+
+/* 圖例 */
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.8rem;color:var(--muted);margin-top:.7rem}
+.legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
+          vertical-align:-.08em;margin-right:.4em;font-style:normal}
+
+/* ---- 流程圖(全景旅程)---- */
+.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
+.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
+.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
+.flow .st small{color:var(--muted)}
+a.st:hover{text-decoration:none;background:#22303f}
+.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
+.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
+.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
+.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
+.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
+.flow2 .sp{flex:4}
+.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
+.flow2 .out b{display:block;font-size:.84rem}
+.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
+.flow2 .ok b{color:var(--trap)}
+.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
+.flow2 .bad b{color:var(--fault)}
+
+/* ---- triple fault 連鎖 ---- */
+.chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
+.chain .n{border:1.5px solid var(--fault);border-radius:8px;background:rgba(248,81,73,.06);
+          padding:.4rem .8rem;line-height:1.5}
+.chain .n small{display:block;color:var(--muted);font-size:.76rem}
+.chain .n.dead{background:var(--fault);color:#0d1117;font-weight:700;border-color:var(--fault)}
+.chain .a{color:var(--muted)}
+
+/* ---- gate descriptor 位元組格 ---- */
+.bytegrid{display:grid;grid-template-columns:repeat(8,minmax(4.6rem,1fr));gap:.3rem;min-width:42rem}
+.bytegrid .b{border-radius:7px;padding:.45rem .3rem .5rem;text-align:center;
+     font-size:.76rem;line-height:1.5;border:1.5px solid var(--border);background:var(--panel2)}
+.bytegrid .b i{display:block;font-style:normal;color:var(--muted);font-size:.68rem}
+.bytegrid .b b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.bytegrid .off{border-color:#388bfd88}  .bytegrid .off b{color:#79c0ff}
+.bytegrid .sel{border-color:#3fb95088}  .bytegrid .sel b{color:#7ee787}
+.bytegrid .z  {border-color:#6e768188}  .bytegrid .z b{color:var(--rsv)}
+.bytegrid .ta {border-color:#e3b34188}  .bytegrid .ta b{color:var(--stub)}
+
+.bitrow{display:grid;grid-template-columns:repeat(8,3.2rem);gap:.25rem;margin:.9rem 0 .2rem}
+.bitrow .bit{text-align:center;border-radius:6px;padding:.3rem 0;
+     font:700 .95rem/1.3 ui-monospace,monospace;border:1.5px solid var(--border)}
+.bitrow .bit small{display:block;font-weight:400;font-size:.62rem;color:var(--muted)}
+.bit.p  {border-color:var(--trap);color:var(--trap)}
+.bit.dpl{border-color:var(--cpu);color:var(--cpu)}
+.bit.s  {border-color:var(--rsv);color:var(--muted)}
+.bit.ty {border-color:var(--stub);color:var(--stub)}
+
+/* ---- 向量 0~31 全表 ---- */
+.vgrid{display:grid;grid-template-columns:repeat(8,minmax(5rem,1fr));gap:.3rem;min-width:44rem}
+.vgrid .v{border:1.5px solid var(--border);border-radius:7px;background:var(--panel2);
+     padding:.35rem .4rem;font-size:.72rem;line-height:1.45;position:relative}
+.vgrid .v b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.vgrid .v small{color:var(--muted)}
+.vgrid .fault{border-color:#f8514966} .vgrid .fault b{color:var(--fault)}
+.vgrid .trap {border-color:#3fb95088} .vgrid .trap b{color:var(--trap)}
+.vgrid .abort{border-color:var(--abort);background:rgba(248,81,73,.12)} .vgrid .abort b{color:var(--abort)}
+.vgrid .nmi  {border-color:#bc8cff88} .vgrid .nmi b{color:var(--cpu)}
+.vgrid .rsv  {opacity:.45}
+.vgrid .e{position:absolute;top:.25rem;right:.3rem;font:700 .62rem/1.5 ui-monospace,monospace;
+     color:#0d1117;background:var(--stub);border-radius:4px;padding:0 .32em}
+
+/* ---- 互動式堆疊框架 ---- */
+.stackwrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;min-width:46rem}
+.stk{border-collapse:collapse;font-size:.8rem}
+.stk td{border:1px solid var(--border);padding:.22rem .7rem;line-height:1.5}
+.stk td.addr{border:none;color:var(--muted);font-family:ui-monospace,monospace;
+     font-size:.72rem;text-align:right;padding-right:.6rem;white-space:nowrap}
+.stk td.cell{font-family:ui-monospace,monospace;min-width:7.5rem;text-align:center;background:var(--panel2)}
+.stk td.who{border:none;font-size:.72rem;white-space:nowrap;padding-left:.6rem;color:var(--muted)}
+.stk tr.cpu  td.cell{border-left:3px solid var(--cpu)}   .stk tr.cpu  td.who{color:var(--cpu)}
+.stk tr.stub td.cell{border-left:3px solid var(--stub)}  .stk tr.stub td.who{color:var(--stub)}
+.stk tr.gap td{border:none;color:var(--muted);font-size:.72rem;text-align:center;padding:.05rem}
+.stk [data-k].hl, pre [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+.stk td.cell[data-k]{cursor:default}
+pre [data-k]{cursor:default}
+.stknote{font-size:.8rem;color:var(--muted);line-height:1.9}
+.stknote b{color:#c9d1d9}
+.stknote .k{font-family:ui-monospace,monospace;color:#79c0ff}
+
+/* ---- trap vs fault 對照 ---- */
+.tvf{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:40rem}
+.tvf .half{border:1.5px solid var(--border);border-radius:10px;padding:.8rem 1rem;font-size:.82rem}
+.tvf .half.ok {border-color:#3fb95066}
+.tvf .half.bad{border-color:#f8514966}
+.tvf h4{margin:.1rem 0 .6rem;font-size:.92rem}
+.tvf .ok h4{color:var(--trap)} .tvf .bad h4{color:var(--fault)}
+.tvf .ins{display:flex;flex-direction:column;gap:.3rem;font-family:ui-monospace,monospace;font-size:.78rem}
+.tvf .ins span{border:1px solid var(--border);border-radius:6px;padding:.2rem .6rem;background:var(--panel2)}
+.tvf .ins span.pt{border-style:dashed}
+.tvf .ok  .ins span.pt{border-color:var(--trap)}
+.tvf .bad .ins span.pt{border-color:var(--fault)}
+.tvf .eip{font-size:.74rem;font-family:ui-monospace,monospace;font-weight:400}
+.tvf .ok .eip{color:var(--trap)} .tvf .bad .eip{color:var(--fault)}
+.tvf p{font-size:.8rem;color:var(--muted);margin:.6rem 0 0;line-height:1.7}
+
+/* ---- 磁碟版圖 ---- */
+.disk{display:flex;min-width:40rem;font-size:.74rem;line-height:1.5;text-align:center}
+.disk .seg{border:1.5px solid var(--border);padding:.5rem .3rem}
+.disk .seg b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.disk small{color:var(--muted)}
+.disk .s1{flex:0 0 6rem;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .s1 b{color:#79c0ff}
+.disk .s2{flex:5;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s2 b{color:#7ee787}
+.disk .s3{flex:5;border-left:2px dashed var(--stub);border-radius:0 8px 8px 0;
+          border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s3 b{color:#7ee787}
+
+/* ---- 標注版終端輸出 ---- */
+pre.term{background:#010409;border-color:#21262d}
+pre.term .dim{color:#6e7681}
+pre.term .g{color:#3fb950}
+pre.term .r{color:#f85149}
+pre.term .y{color:#e3b341}
+.mk{color:#0d1117;background:var(--accent);border-radius:999px;
+     font-size:.72rem;padding:0 .42em;font-weight:700}
+pre.term .mk{margin-left:.5em}
+ol.notes{font-size:.86rem;list-style:none;padding-left:0}
+ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
+ol.notes .mk{margin-right:.5em}
+
+/* ---- callout 與 pitfalls ---- */
+.callout{margin:1.1rem 0;padding:.6rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9;font-size:.92rem}
+.callout.warn{border-left-color:var(--stub);background:rgba(227,179,65,.07)}
+.pits{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+@media(max-width:720px){.pits{grid-template-columns:1fr}.tvf{grid-template-columns:1fr;min-width:0}}
+.pit{border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:.75rem .95rem;font-size:.84rem}
+.pit h4{margin:0 0 .4rem;font-size:.9rem;color:#ffa198}
+.pit p{margin:.25rem 0;line-height:1.65}
+.pit .bad::before{content:"後果 ";color:var(--fault);font-weight:700;font-size:.76rem}
+.pit .fix::before{content:"正解 ";color:var(--trap);font-weight:700;font-size:.76rem}
+
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
-.toc{list-style:none;padding:0}
-.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
-    border:1px solid var(--border);border-radius:8px}
-.toc a{font-size:1.08rem;font-weight:600}
-.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
-/* highlight.js — GitHub Dark 配色(節選) */
-.hljs-comment,.hljs-quote{color:#8b949e}
-.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
-.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
-.hljs-number,.hljs-literal{color:#79c0ff}
-.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
-.hljs-title,.hljs-title.function_{color:#d2a8ff}
-.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
-.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
-.hljs-section,.hljs-name{color:#7ee787}
-.hljs-symbol,.hljs-bullet{color:#79c0ff}
-.hljs-emphasis{font-style:italic}
-.hljs-strong{font-weight:bold}
+
+/* ================= Step 4 新增元件 ================= */
+
+/* ---- 建置管線圖(本章主圖)---- */
+.pipe{display:grid;grid-template-columns:repeat(9,auto);
+  grid-template-areas:
+    "s1 a1 o1 j1 .  .  .  .  ."
+    ".  .  .  ld el a3 bn a4 im"
+    "s2 a2 o2 j2 .  .  bb a5 .";
+  gap:.5rem .3rem;align-items:center;justify-content:start;
+  min-width:60rem;font-size:.78rem}
+.pipe .f{border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+  padding:.4rem .7rem;text-align:center;line-height:1.5}
+.pipe .f b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.pipe .f small{color:var(--muted);font-size:.7rem}
+.pipe .f.src{border-style:dashed}
+.pipe .f.img{border-color:var(--accent);background:rgba(88,166,255,.08)}
+.pipe .f.img b{color:var(--accent)}
+.pipe .t{text-align:center;font-family:ui-monospace,monospace;font-size:.72rem;
+  line-height:1.4;white-space:nowrap;padding:0 .15rem}
+.pipe .t b{display:block;font-size:.72rem}
+.pipe .t.as{color:var(--stub)}
+.pipe .t.cc{color:var(--cee)}
+.pipe .t.ld{color:var(--trap)}
+.pipe .t.oc{color:var(--cpu)}
+.pipe .j{font-family:ui-monospace,monospace;color:var(--muted);text-align:center;line-height:1.2}
+.pipe .j.ldc{color:var(--trap)}
+.pipe .j.occ{color:var(--cpu)}
+
+/* ---- 記憶體佈局直圖 ---- */
+.mem{display:grid;grid-template-columns:minmax(16rem,20rem) minmax(0,1fr);
+  gap:3px 1rem;min-width:34rem;font-size:.78rem;align-items:stretch}
+.mem .c{border:1px solid var(--border);border-radius:6px;background:var(--panel2);
+  padding:.32rem .7rem;line-height:1.55}
+.mem .c b{font-family:ui-monospace,monospace;font-size:.8rem}
+.mem .c small{color:var(--muted)}
+.mem .c.free{border-style:dashed;background:transparent;color:var(--muted);
+  text-align:center;font-size:.72rem}
+.mem .c.vga{border-color:#bc8cff88}  .mem .c.vga b{color:var(--cpu)}
+.mem .c.sp {border-color:#58a6ff88}  .mem .c.sp b{color:var(--accent)}
+.mem .c.file{border-color:#3fb95066;background:rgba(63,185,80,.05)} .mem .c.file b{color:#7ee787}
+.mem .c.bss{border-color:#e3b34188;background:rgba(227,179,65,.06)} .mem .c.bss b{color:var(--stub)}
+.mem .c.tb{border-width:2px;border-color:var(--trap)}
+.mem .c.mbr{border-color:#388bfd66} .mem .c.mbr b{color:#79c0ff}
+.mem .n{color:var(--muted);line-height:1.55;font-size:.74rem;align-self:center}
+.mem [data-k]{cursor:default}
+
+/* ---- section 表格 ---- */
+.tbl{border-collapse:collapse;font-size:.82rem;min-width:42rem;width:100%}
+.tbl th{text-align:left;color:var(--muted);font-size:.75rem;font-weight:600;
+  border-bottom:1.5px solid var(--border);padding:.4rem .8rem;white-space:nowrap}
+.tbl td{border-bottom:1px solid var(--border);padding:.45rem .8rem;line-height:1.6;vertical-align:top}
+.tbl tr:last-child td{border-bottom:none}
+.tbl td:first-child{font-family:ui-monospace,monospace;white-space:nowrap}
+.tbl .init-load{color:#7ee787}
+.tbl .init-zero{color:var(--stub)}
+.tbl [data-k]{cursor:default}
+
+/* data-k 高亮延伸到本章新元件(樣式同 .stk/pre 的 hl) */
+.mem [data-k].hl, .tbl [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+
+/* freestanding 對照卡裡的條列 */
+.tvf ul{margin:.45rem 0 0;padding-left:1.25em;font-size:.8rem;line-height:1.75}
+.tvf ul li{margin:.28rem 0}
 </style>
 </head>
 <body>
+<div class="layout">
+
+<aside>
+<p class="side-title">STEP 4 目錄</p>
+<ol id="toc">
+<li><a href="#why">0. 為什麼需要這一步</a></li>
+<li><a href="#pipeline">1. 全景:連結管線</a></li>
+<li><a href="#freestanding">2. freestanding 環境</a></li>
+<li><a href="#layout">3. linker script 與記憶體佈局</a></li>
+<li><a href="#trampoline">4. trampoline 的三件事</a></li>
+<li><a href="#cdecl">5. cdecl 呼叫慣例</a></li>
+<li><a href="#make">6. Makefile 與磁區配套</a></li>
+<li><a href="#verify">7. 驗證:實測輸出解讀</a></li>
+<li><a href="#pitfalls">8. 常見錯誤</a></li>
+<li><a href="#wrap">9. 小結與下一步</a></li>
+</ol>
+</aside>
+
 <main>
 <nav class="pagenav"><span><a href="step3-detail.html">← Step 3</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step5-detail.html">Step 5 →</a></span></nav>
-<h1 id="step-4-詳解-設好-stack跳進-c-kernel">Step 4 詳解 — 設好 stack，跳進 C kernel</h1>
-<blockquote>
-<p>本文詳解 vibeOS 的第四個里程碑：在 Protected Mode 之上建立一個 <strong>freestanding C 環境</strong>，
-把控制權從手寫組語交給用 C 寫的 <code>kernel_main()</code>。從這一步開始，kernel 主要用 C 來寫。
-對應檔案：<code>kernel/kernel.c</code>（新增）、<code>boot/stage2.S</code>、<code>boot/stage2.ld</code>、<code>boot/boot.S</code>、<code>Makefile</code>。</p>
-</blockquote>
-<hr>
-<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
-<p>Step 3 結束時我們在 32-bit Protected Mode，但還是<strong>手寫組語</strong>。組語適合做硬體切換這種底層動作，
-但要寫一個有結構的作業系統（驅動、資料結構、邏輯），用 C 會輕鬆太多。</p>
-<p>問題是：C 程式平常跑在「hosted 環境」——背後有作業系統、有 libc、有 crt0 啟動碼幫忙鋪好一切。
-我們的 kernel 底下<strong>什麼都沒有</strong>，所以必須自己把 C 需要的最小環境鋪好，才能安全地呼叫第一個 C 函式。</p>
-<hr>
-<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
-<h3 id="①-freestanding-環境無-libc無-crt0需自備一切">① freestanding 環境（無 libc、無 crt0，需自備一切）</h3>
-<ul>
-<li><strong>freestanding</strong> = 不假設有作業系統/標準函式庫。用 <code>-ffreestanding</code> 編譯。</li>
-<li>不能 <code>#include &lt;stdio.h&gt;</code>，連 <code>uint8_t</code> 都要自己 <code>typedef</code>。</li>
-<li>進入點不是 <code>main()</code>，而是我們自己約定、由組語呼叫的 <code>kernel_main()</code>。</li>
-<li>沒有 crt0 幫忙，所以 <strong><code>.bss</code> 要自己清零、堆疊要自己設</strong>。</li>
-</ul>
-<h3 id="②-linker-script-把-kernel-放到固定位址">② linker script 把 kernel 放到固定位址</h3>
-<ul>
-<li>組語器只產生相對位址；linker script 決定「程式放到哪個位址、各 section 怎麼排」。</li>
-<li>本步把 <code>stage2.o</code>（trampoline）+ <code>kernel.o</code>（C）用 <strong>同一個 linker script</strong> 連結成一塊：
-stage2 的進入點排在最前面（<code>0x7E00</code>），C kernel 緊接在後。</li>
-<li>好處：Stage 1 一次就把整塊載入，<strong>不必分開載入、也不必手動算 kernel 的位址</strong>——
-<code>call kernel_main</code> 的位址交給 linker 解析。</li>
-</ul>
-<blockquote>
-<p>💡 <strong>為什麼放在 0x7E00 附近，而不是課本常見的 0x100000（1MB）？</strong>
-載入到 1MB 以上需要額外機制（real mode 的 <code>int 0x13</code> 緩衝區是 20-bit，搆不到 1MB 以上，
-得先載到低位再搬上去）。那是「磁碟載入」的議題，會模糊掉本步的重點（C 環境）。
-所以這裡先把 kernel 接在 Stage 2 之後一起載入；等之後基礎設施更完整再搬到高位也不遲。</p>
-</blockquote>
-<h3 id="③-組語與-c-的呼叫慣例cdecl">③ 組語與 C 的呼叫慣例（cdecl）</h3>
-<ul>
-<li>i386 的 C 用 <strong>cdecl</strong>：參數由右往左 push 到堆疊、呼叫端負責清理、返回值放 <code>eax</code>。</li>
-<li>我們的 <code>kernel_main(void)</code> 沒有參數，所以組語端只要把堆疊設好，<code>call kernel_main</code> 即可。</li>
-<li>呼叫前 CPU 狀態要正確：<strong>段暫存器、堆疊指標 <code>esp</code>、方向旗標 <code>DF=0</code></strong> 都要就緒。</li>
-</ul>
-<hr>
-<h2 id="2-freestanding-的-kernelc">2. freestanding 的 <code>kernel.c</code></h2>
-<pre><code class="language-c"><span class="hljs-keyword">typedef</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">char</span>  <span class="hljs-type">uint8_t</span>;
-<span class="hljs-keyword">typedef</span> <span class="hljs-type">unsigned</span> <span class="hljs-type">short</span> <span class="hljs-type">uint16_t</span>;
 
-<span class="hljs-type">static</span> <span class="hljs-keyword">inline</span> <span class="hljs-type">void</span> <span class="hljs-title function_">outb</span><span class="hljs-params">(<span class="hljs-type">uint16_t</span> port, <span class="hljs-type">uint8_t</span> val)</span> {
-    __asm__ <span class="hljs-title function_">volatile</span> <span class="hljs-params">(<span class="hljs-string">&quot;outb %0, %1&quot;</span> : : <span class="hljs-string">&quot;a&quot;</span>(val), <span class="hljs-string">&quot;Nd&quot;</span>(port))</span>;
+<div class="hero">
+<span class="step-badge">STEP 4</span>
+<h1>設好 stack,跳進 C kernel</h1>
+<p class="lead">在 Protected Mode 之上鋪好一個 <strong>freestanding C 環境</strong>——
+設好堆疊、清空 <code>.bss</code>、用 cdecl 呼叫 <code>kernel_main()</code>,
+把控制權從手寫組語交給 C。從這一步開始,kernel 主要用 C 來寫。</p>
+<div class="chips">
+<code class="new">kernel/kernel.c</code>
+<code>boot/stage2.S</code>
+<code>boot/stage2.ld</code>
+<code>boot/boot.S</code>
+<code>Makefile</code>
+</div>
+</div>
+
+<h2 id="why"><span class="no">0</span>為什麼需要這一步?</h2>
+<p>Step 3 結束時我們站在 32-bit Protected Mode,但仍在手寫組語。組語適合做「切模式」這種
+貼著硬體的動作;要寫有結構的作業系統——驅動、資料結構、邏輯——用 C 會輕鬆太多。
+所以這一步的目標只有一句話:<strong>安全地呼叫第一個 C 函式</strong>。</p>
+<p>難就難在,C 程式平常活在「hosted 環境」:背後有作業系統、有 libc,而且 <code>main()</code>
+開跑之前還有一段 <strong>crt0 啟動碼</strong>默默把堆疊、<code>.bss</code>、程式參數都鋪好。
+我們的 kernel 底下<strong>什麼都沒有</strong>,這些「理所當然」得全部自己來。整章其實就是在回答:
+「C 到底需要哪些東西才能跑?」答案出乎意料地短——
+一支指向合法記憶體的 <code>esp</code>、一塊清成 0 的 <code>.bss</code>、一個位址正確的 <code>call</code>。</p>
+
+<div class="callout">💡 一句話記住本章:<strong>trampoline(stage2.S)就是我們手寫的迷你 crt0</strong>。
+它做的每一件事,都是 hosted 環境裡 crt0 在 <code>main()</code> 之前替你做掉的事。</div>
+
+<h2 id="pipeline"><span class="no">1</span>全景:兩個 .o 連結成一塊</h2>
+<p>先看建置全景。這一步 repo 第一次出現「組語 + C 混合連結」:<code>stage2.o</code> 與
+<code>kernel.o</code> 由<strong>同一份 linker script</strong> 連成一個 binary,
+stage2 的進入點排最前面(0x7E00),C kernel 緊接在後——<strong>箭頭顏色代表工具</strong>:</p>
+
+<div class="fig">
+<div class="pipe">
+<span class="f src" style="grid-area:s1"><b>boot/stage2.S</b><small>trampoline(組語)</small></span>
+<span class="t as" style="grid-area:a1"><b>as</b>──▶</span>
+<span class="f" style="grid-area:o1"><b>stage2.o</b><small>位址未定</small></span>
+<span class="j ldc" style="grid-area:j1">───┐</span>
+<span class="f src" style="grid-area:s2"><b>kernel/kernel.c</b><small>C kernel(本步新增)</small></span>
+<span class="t cc" style="grid-area:a2"><b>cc -ffreestanding</b>──▶</span>
+<span class="f" style="grid-area:o2"><b>kernel.o</b><small>位址未定</small></span>
+<span class="j ldc" style="grid-area:j2">───┘</span>
+<span class="t ld" style="grid-area:ld"><b>ld -T stage2.ld</b>├──▶</span>
+<span class="f" style="grid-area:el"><b>stage2.elf</b><small>位址已定(0x7E00 起)</small></span>
+<span class="t oc" style="grid-area:a3"><b>objcopy -O binary</b>──▶</span>
+<span class="f" style="grid-area:bn"><b>stage2.bin</b><small>truncate 補零到 8 磁區</small></span>
+<span class="t oc" style="grid-area:a4"><b>cat</b>──▶</span>
+<span class="f img" style="grid-area:im"><b>os.img</b><small>可開機磁碟映像</small></span>
+<span class="f src" style="grid-area:bb"><b>boot.bin</b><small>Stage 1(512 B)</small></span>
+<span class="j occ" style="grid-area:a5">───┘</span>
+</div>
+<div class="legend">
+<span><i style="background:var(--stub)"></i>as:組譯器</span>
+<span><i style="background:var(--cee)"></i>cc:i686-elf-gcc(C 編譯器)</span>
+<span><i style="background:var(--trap)"></i>ld:連結器(吃 stage2.ld)</span>
+<span><i style="background:var(--cpu)"></i>objcopy / cat:映像處理</span>
+</div>
+<p class="cap"><b>本章的建置管線</b>:兩個 <code>.o</code> 都只有「相對位址」,唯一知道最終位址的人是
+<code>ld</code>——它按 stage2.ld 的規則把 section 排進 0x7E00 起的空間,順手把
+<code>stage2.o</code> 裡 <code>call kernel_main</code> 的「洞」填上。
+<code>boot.bin</code> 走自己的小管線(Step 1~2),最後 <code>cat</code> 串接成磁碟映像。
+全程使用 Step 0 自建的 i686-elf cross-compiler,不碰系統工具鏈。</p>
+</div>
+
+<p>「連成一塊」的設計一次解決兩個問題:</p>
+<ol>
+<li><strong>不必分開載入</strong>:Stage 1 用 <code>int 0x13</code> 從磁區 2 起一次讀滿,
+stage2 和 kernel 一起進記憶體,載入流程完全不用改。</li>
+<li><strong>不必手動算 kernel 的位址</strong>:<code>call kernel_main</code> 在組譯當下還是待填空,
+ld 排完版自然知道 <code>kernel_main</code> 落在哪。組語與 C 之間的黏合,交給 linker。</li>
+</ol>
+
+<h2 id="freestanding"><span class="no">2</span>freestanding:C 少了什麼,就補什麼</h2>
+<p>gcc 加上 <code>-ffreestanding</code> 之後,不再假設任何作業系統與標準函式庫存在。
+先把兩個世界並排看清楚:</p>
+
+<div class="fig">
+<div class="tvf">
+<div class="half">
+<h4 style="color:#79c0ff">hosted C —— 平常寫的程式</h4>
+<ul>
+<li><strong>libc 招之即來</strong>:<code>printf</code>、<code>malloc</code>、<code>memcpy</code>。</li>
+<li><strong>crt0 先跑</strong>:設堆疊、清 <code>.bss</code>、備好 <code>argc/argv</code>,
+才呼叫你的 <code>main</code>。</li>
+<li><code>main</code> 是語言欽定的<strong>特殊進入點</strong>。</li>
+<li>底下有 OS:出錯有訊號、結束有 <code>exit</code>。</li>
+</ul>
+</div>
+<div class="half ok">
+<h4>freestanding C —— kernel 的世界(本章)</h4>
+<ul>
+<li><code>-ffreestanding</code>:gcc 不假設任何函式庫與環境。</li>
+<li>不能 <code>#include &lt;stdio.h&gt;</code>,連 <code>uint8_t</code> 都要自己 <code>typedef</code>。</li>
+<li><strong>沒有 crt0</strong>:堆疊自己設、<code>.bss</code> 自己清(→ <a href="#trampoline">§4</a>)。</li>
+<li><code>kernel_main</code> 只是普通函式,「進入點」是我們與組語的<strong>私下約定</strong>。</li>
+</ul>
+</div>
+</div>
+<p class="cap"><b>hosted vs freestanding</b>:左邊每一項「理所當然」,在右邊都變成一件要自己動手的工。
+本章的所有程式碼,就是把左欄缺的最小集合補齊。</p>
+</div>
+
+<p>補齊之後,第一個 C 檔案 <code>kernel/kernel.c</code> 長這樣——不含任何標準標頭,全部自給自足:</p>
+
+<pre><code>typedef unsigned char  uint8_t;     <span class="cm">/* 型別自己定義,不靠任何標頭 */</span>
+typedef unsigned short uint16_t;
+
+<span class="cm">/* x86 的 I/O port 指令(out)C 沒有對應語法,用 inline 組語包一層 */</span>
+static inline void outb(uint16_t port, uint8_t val) {
+    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
-<span class="hljs-type">void</span> <span class="hljs-title function_">kernel_main</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span> {
-    <span class="hljs-type">const</span> <span class="hljs-type">char</span> *msg = <span class="hljs-string">&quot;[C] kernel_main running -- we are in C now!&quot;</span>;
-    <span class="hljs-keyword">volatile</span> <span class="hljs-type">uint16_t</span> *vga = (<span class="hljs-keyword">volatile</span> <span class="hljs-type">uint16_t</span> *)<span class="hljs-number">0xB8000</span> + <span class="hljs-number">80</span>;  <span class="hljs-comment">/* 第 2 列 */</span>
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; msg[i]; i++) {
-        vga[i] = ((<span class="hljs-type">uint16_t</span>)<span class="hljs-number">0x0F</span> &lt;&lt; <span class="hljs-number">8</span>) | (<span class="hljs-type">uint8_t</span>)msg[i];   <span class="hljs-comment">/* VGA：屬性&lt;&lt;8 | 字元 */</span>
-        outb(<span class="hljs-number">0x3F8</span>, (<span class="hljs-type">uint8_t</span>)msg[i]);                       <span class="hljs-comment">/* 序列埠 */</span>
+void kernel_main(void) {
+    const char *msg = "[C] kernel_main running -- we are in C now!";
+<span class="hot">    volatile uint16_t *vga = (volatile uint16_t *)0xB8000 + 80;  <span class="cm">/* 第 2 列 */</span></span>
+    for (int i = 0; msg[i]; i++) {
+        vga[i] = ((uint16_t)0x0F &lt;&lt; 8) | (uint8_t)msg[i];   <span class="cm">/* VGA:屬性&lt;&lt;8 | 字元 */</span>
+        outb(0x3F8, (uint8_t)msg[i]);                       <span class="cm">/* 同步送序列埠 */</span>
     }
-}
-</code></pre>
+}</code></pre>
+
 <ul>
-<li><strong>沒有任何標準標頭</strong>，型別自己定義。</li>
-<li>I/O 指令 C 沒有，用 inline 組語 <code>outb</code>（<code>&quot;a&quot;</code>=AL、<code>&quot;Nd&quot;</code>=DX/立即數）。</li>
-<li>VGA 用 <code>volatile uint16_t *</code> 直接寫記憶體映射的文字緩衝區（<code>volatile</code> 防止編譯器把寫入最佳化掉）。</li>
+<li><strong><code>outb</code> 的 constraint</strong>:<code>"a"</code> = 值放 AL、
+<code>"Nd"</code> = port 放 DX 或當 8-bit 立即數——這是 C 與硬體 I/O 之間僅存的一道組語小門。</li>
+<li><strong><code>volatile</code> 是關鍵字裡的關鍵</strong>(上方高亮行):0xB8000 是顯示卡的記憶體窗口,
+「寫了沒人讀」的寫入在 <code>-O2</code> 下會被編譯器合併或刪除;<code>volatile</code>
+告訴它每次寫入都有副作用,一個都不准省。</li>
+<li><strong>每個字元同時寫 VGA 和序列埠(0x3F8)</strong>:headless 測試(<code>-nographic</code>)
+只看得到序列埠,這是 <a href="#verify">§7</a> 驗證能自動化的原因。</li>
 </ul>
-<hr>
-<h2 id="3-把-trampoline-kernel-連結成一塊stage2ld">3. 把 trampoline + kernel 連結成一塊（<code>stage2.ld</code>）</h2>
-<pre><code class="language-ld">ENTRY(_stage2)
+
+<h2 id="layout"><span class="no">3</span>linker script 與記憶體佈局</h2>
+<p>組譯器/編譯器只產生相對位址;「程式放到哪個位址、各 section 怎麼排」由
+<strong>linker script</strong> 決定。<code>boot/stage2.ld</code> 全文不長,
+兩個關鍵設計都在裡面(<strong>把滑鼠移到 section 名稱</strong>,下方兩張圖會同步點亮):</p>
+
+<pre><code>ENTRY(_stage2)
 SECTIONS {
-    . = 0x7E00;
+    . = <span class="num">0x7E00</span>;             <span class="cm">/* 一切從 Stage 1 ljmp 的目標位址排起 */</span>
     .text : {
-        *(.text.boot)       /* stage2 進入點，必須在最前面 → 落在 0x7E00 */
-        *(.text)            /* 其餘程式碼，含 C kernel */
+        <span data-k="tb">*(.text.boot)</span>       <span class="cm">/* stage2 進入點,必須在最前面 → 落在 0x7E00 */</span>
+        <span data-k="tx">*(.text)</span>            <span class="cm">/* 其餘程式碼,含 C kernel */</span>
     }
-    .rodata : { *(.rodata) *(.rodata.*) }
-    .data   : { *(.data) }
-    .bss : {
-        __bss_start = .;
+    <span data-k="ro">.rodata</span> : { *(.rodata) *(.rodata.*) }
+    <span data-k="da">.data</span>   : { *(.data) }
+    <span data-k="bss">.bss</span> : {
+        __bss_start = .;    <span class="cm">/* 匯出邊界符號,給 stage2.S 清零用 */</span>
         *(.bss) *(COMMON)
         __bss_end = .;
     }
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame) }
-}
-</code></pre>
-<p>兩個關鍵設計：</p>
-<ol>
-<li><p><strong><code>.text.boot</code> 排最前面</strong>：Stage 1 是 <code>ljmp</code> 到「0x7E00 這個位址」，所以 0x7E00 的第一個 byte
-一定要是 <code>_stage2</code>。<code>stage2.S</code> 把進入點放進 <code>.text.boot</code> 這個專屬 section，linker script 再把它
-列在 <code>.text</code> 之前，就能保證它落在 0x7E00。（可用 <code>i686-elf-nm -n</code> 確認 <code>_stage2</code> 是位址最小的符號。）</p>
-</li>
-<li><p><strong>匯出 <code>__bss_start</code> / <code>__bss_end</code></strong>：讓組語知道 <code>.bss</code> 的範圍，才能把它清零。</p>
-</li>
-</ol>
-<blockquote>
-<p><code>/DISCARD/</code> 把編譯器附帶、開機用不到的 section（<code>.eh_frame</code>、<code>.comment</code>…）丟掉，
-讓 <code>objcopy -O binary</code> 出來的純二進位乾淨。</p>
-</blockquote>
-<hr>
-<h2 id="4-trampoline-的三件準備事stage2s">4. trampoline 的三件準備事（<code>stage2.S</code>）</h2>
-<p>切到 32-bit 之後（Step 3 已完成段暫存器重設），多做三件事把棒子交給 C：</p>
-<pre><code class="language-asm">    movl  <span class="hljs-number">$0</span>x90000, %esp        # ① 設 <span class="hljs-number">32</span>-bit 堆疊
+}</code></pre>
 
-    # ...（寫 [PM] 到 VGA + 序列埠，證明 protected mode）...
+<div class="fig">
+<div class="mem">
+<div class="c vga"><b>0xB8000</b> VGA 文字緩衝區<small>(記憶體映射 I/O)</small></div>
+<span class="n"><code>kernel_main</code> 把「[C] …」直接寫進這裡——它是顯示卡的窗口,不是一般 RAM</span>
+<div class="c free">⋮ 自由空間 ⋮</div><span class="n"></span>
+<div class="c sp"><b>0x90000</b> ← esp 初值(堆疊頂)<br>▼&nbsp;&nbsp;堆疊向<strong>低位址</strong>生長&nbsp;&nbsp;▼</div>
+<span class="n">trampoline 第 ① 件事;push/call/區域變數全靠它</span>
+<div class="c free">⋮ 自由空間(堆疊的成長餘裕)⋮</div>
+<span class="n">堆疊往下長、kernel 往上排,相向而行,中間隔約 540 KB——這一步絕對撞不到</span>
+<div class="c bss" data-k="bss"><b>.bss</b>(含 COMMON)<small>&nbsp;&nbsp;__bss_start ~ __bss_end</small></div>
+<span class="n">不佔映像;stage2 開機用 <code>rep stosb</code> 清零(第 ② 件事)</span>
+<div class="c file" data-k="da"><b>.data</b><small>&nbsp;&nbsp;有初值的全域變數</small></div>
+<span class="n">本章剛好沒有,但位置先留好</span>
+<div class="c file" data-k="ro"><b>.rodata</b><small>&nbsp;&nbsp;唯讀資料</small></div>
+<span class="n"><code>msg</code> 字串常數住這裡</span>
+<div class="c file" data-k="tx"><b>.text</b><small>&nbsp;&nbsp;其餘程式碼</small></div>
+<span class="n">所有 C 函式(<code>kernel_main</code>、<code>outb</code>)都在這</span>
+<div class="c file tb" data-k="tb"><b>0x7E00</b> .text.boot<small>&nbsp;&nbsp;★ 第一個 byte 必須是 _stage2</small></div>
+<span class="n">Stage 1 是 <code>ljmp</code> 到「0x7E00 這個位址」,不是跳到符號——排錯就跳飛</span>
+<div class="c mbr"><b>0x7C00</b> Stage 1(MBR,512 B)</div>
+<span class="n">BIOS 放的;它把磁區 2 起整塊讀到 0x7E00 再跳過來</span>
+<div class="c free">⋮ 低位記憶體(IVT/BIOS 資料等 real-mode 遺留)⋮</div><span class="n"></span>
+</div>
+<div class="legend">
+<span><i style="background:var(--trap)"></i>映像內容:Stage 1 從磁碟載入</span>
+<span><i style="background:var(--stub)"></i>.bss:不在映像裡,stage2 清零</span>
+<span><i style="background:var(--accent)"></i>堆疊:esp 指過去就是</span>
+<span><i style="background:var(--cpu)"></i>硬體映射(MMIO)</span>
+</div>
+<p class="cap"><b>Step 4 的實體記憶體版圖</b>(上高下低,非等比例)。兩個重點:
+<b>.text.boot 必須是 0x7E00 的第一個 byte</b>(綠色粗框),這由 linker script 的排序保證;
+堆疊從 0x90000 <b>向下</b>生長,kernel 映像(≤ 8 磁區 = 4 KB,到 0x8E00 為止)離它遠得很。</p>
+</div>
 
-    <span class="hljs-keyword">cld</span>                         # ② 清 .bss：<span class="hljs-keyword">rep</span> <span class="hljs-keyword">stosb</span> 需要 DF=<span class="hljs-number">0</span>
-    movl  $__bss_start, %edi
+<p>每個 section 是什麼、由誰負責「初始化」,一張表分清楚——這正是 <code>.bss</code>
+需要特殊對待的原因:</p>
+
+<div class="fig">
+<table class="tbl">
+<tr><th>section</th><th>放什麼</th><th>本章的例子</th><th>初始化由誰負責</th></tr>
+<tr><td><span data-k="tb">.text.boot</span></td><td>stage2 進入點 <code>_stage2</code></td>
+<td>「0x7E00 的第一個 byte」,Stage 1 ljmp 的目標</td>
+<td><span class="init-load">映像內容 → Stage 1 載入</span></td></tr>
+<tr><td><span data-k="tx">.text</span></td><td>其餘程式碼</td>
+<td>所有 C 函式(<code>kernel_main</code>、<code>outb</code>)</td>
+<td><span class="init-load">映像內容 → Stage 1 載入</span></td></tr>
+<tr><td><span data-k="ro">.rodata</span></td><td>唯讀資料</td>
+<td><code>msg</code> 字串常數</td>
+<td><span class="init-load">映像內容 → Stage 1 載入</span></td></tr>
+<tr><td><span data-k="da">.data</span></td><td>有初值的全域變數</td>
+<td>本章沒有</td>
+<td><span class="init-load">映像內容 → Stage 1 載入</span></td></tr>
+<tr><td><span data-k="bss">.bss</span> + COMMON</td><td>未初始化(初值 0)的全域變數</td>
+<td>本章長度 0,清零程式先就位</td>
+<td><span class="init-zero">不在映像裡 → stage2 開機清零</span></td></tr>
+</table>
+<p class="cap"><b>誰負責初始化</b>:前四個 section 的 bytes 實際存在於 stage2.bin 裡,
+Stage 1 從磁碟讀進來就是初始化;<code>.bss</code> 只在 ELF 裡佔「大小」不佔「內容」,
+<code>objcopy -O binary</code> 之後根本不存在——所以必須有人開機時把那塊記憶體清零。</p>
+</div>
+
+<div class="callout">💡 <strong>想親眼確認 <code>_stage2</code> 真的在最前面?</strong>
+<code>i686-elf-nm -n build/stage2.elf</code> 會依位址排序列出符號,
+<code>_stage2</code> 應該是位址最小的那一個(0x7E00)。</div>
+
+<div class="callout warn">⚠️ <strong>為什麼放 0x7E00 附近,而不是課本常見的 0x100000(1MB)?</strong>
+載到 1MB 以上需要額外機制——real mode 的 <code>int 0x13</code> 緩衝區是 20-bit,搆不到 1MB 以上,
+得先載到低位再搬上去。那是「磁碟載入」的議題,會模糊掉本步的重點(C 環境)。
+先把 kernel 接在 Stage 2 之後一起載,等基礎設施更完整再搬家也不遲。</div>
+
+<h2 id="trampoline"><span class="no">4</span>trampoline 的三件事</h2>
+<p>Step 3 的模式切換完成後(段暫存器已全部重設),stage2.S 再做三件事把棒子交給 C。
+<strong>每一站都在補 crt0 替 hosted 程式做掉的事</strong>:</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st stub"><b>① 設堆疊</b><small><code>movl $0x90000, %esp</code><br>
+C 的呼叫、參數、區域變數全靠堆疊;沒有 esp 連 <code>call</code> 都不行</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>② 清 .bss</b><small><code>cld</code> + <code>rep stosb</code><br>
+C 保證未初始化全域 = 0;範圍來自 linker 匯出的 __bss_start/__bss_end</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>③ call kernel_main</b><small>cdecl,無參數直接 call<br>
+位址由 ld 解析,返回位址推上剛設好的堆疊</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>kernel_main(C)</b><small>從此進入 C 的世界<br>
+(若它返回 → <code>cli</code> + <code>hlt</code> 迴圈停機)</small></span>
+</div>
+<div class="legend">
+<span><i style="background:var(--stub)"></i>組語(stage2.S)</span>
+<span><i style="background:var(--cee)"></i>C(kernel.c)</span>
+</div>
+<p class="cap"><b>trampoline 三部曲</b>:順序不能換——②的 <code>rep stosb</code> 不用堆疊所以可先可後,
+但③一定要在①②之後:<code>call</code> 本身就要 push,而 C 一進門就假設全域變數是 0。</p>
+</div>
+
+<pre><code>    movl  $<span class="num">0x90000</span>, %esp        <span class="cm">/* ① 設 32-bit 堆疊(向低位址生長)*/</span>
+
+    <span class="cm">/* ...(寫 [PM] 到 VGA + 序列埠,證明 protected mode,Step 3 的部分)... */</span>
+
+<span class="hot">    cld                         <span class="cm">/* ② rep stosb 往位址遞增方向寫,需要 DF=0 */</span></span>
+    movl  $__bss_start, %edi    <span class="cm">/*    兩個邊界符號都由 stage2.ld 匯出 */</span>
     movl  $__bss_end, %ecx
-    subl  %edi, %ecx            #   <span class="hljs-built_in">ecx</span> = bss <span class="hljs-built_in">byte</span> 數
+    subl  %edi, %ecx            <span class="cm">/*    ecx = .bss 的 byte 數 */</span>
     xorl  %eax, %eax
-    <span class="hljs-keyword">rep</span>   <span class="hljs-keyword">stosb</span>                 #   把 [<span class="hljs-built_in">edi</span>..edi+<span class="hljs-built_in">ecx</span>) 全寫 <span class="hljs-number">0</span>
+    rep   stosb                 <span class="cm">/*    把 [edi..edi+ecx) 全部寫 0 */</span>
 
-    <span class="hljs-keyword">call</span>  kernel_main           # ③ cdecl 呼叫 C（無參數，直接 <span class="hljs-keyword">call</span>）
+    call  kernel_main           <span class="cm">/* ③ cdecl 呼叫 C(無參數,直接 call)*/</span>
 
-    <span class="hljs-keyword">cli</span>                         # kernel_main 返回的話就停機（這一步它不會返回）
-<span class="hljs-number">3</span>:  <span class="hljs-keyword">hlt</span>
-    <span class="hljs-keyword">jmp</span>   3b
-</code></pre>
-<blockquote>
-<p>⚠️ <strong>不清 .bss 的後果</strong>：C 標準保證未初始化的全域變數一開始是 0。hosted 環境由 crt0 負責，
-但裸機沒人做。若不清，那塊記憶體會是開機時的殘值，全域變數的「初值」變成垃圾 → 詭異的 bug。
-（本步的 <code>kernel.c</code> 剛好沒有全域變數，bss 長度為 0，但清零程式碼先就位，之後就不必再補。）</p>
-</blockquote>
-<hr>
-<h2 id="5-建置流程的改變makefile">5. 建置流程的改變（<code>Makefile</code>）</h2>
-<table>
-<thead>
-<tr>
-<th>改變</th>
-<th>內容</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>改用 cross-compiler</td>
-<td><code>as</code>→<code>i686-elf-as</code>、<code>ld</code>→<code>i686-elf-ld</code>、新增 <code>i686-elf-gcc</code>（不再用系統工具）</td>
-</tr>
-<tr>
-<td>編譯 C</td>
-<td><code>i686-elf-gcc -ffreestanding -O2 -Wall -Wextra -c</code></td>
-</tr>
-<tr>
-<td>連結兩個 .o</td>
-<td><code>stage2.o</code> + <code>kernel.o</code> 一起餵給 <code>ld -T stage2.ld</code></td>
-</tr>
-<tr>
-<td>補零到固定磁區</td>
-<td><code>objcopy</code> 後用 <code>truncate</code> 把 <code>stage2.bin</code> 補到 <code>STAGE2_SECTORS</code>(=8) 個磁區</td>
-</tr>
-</tbody></table>
-<blockquote>
-<p>⚠️ <strong>耦合點</strong>：Makefile 的 <code>STAGE2_SECTORS</code> 必須與 <code>boot/boot.S</code> 的 <code>KERNEL_SECTORS</code> 一致
-（都設 8）。stage2 映像被補零到 8 磁區、boot.S 也讀 8 磁區。kernel 變大超過 4KB 時兩邊一起調大。
-選 8 磁區（讀磁區 2~9）還有個好處：仍在磁碟第一條磁軌內，避開 CHS 跨磁軌的幾何問題。</p>
-</blockquote>
-<hr>
-<h2 id="6-驗證qemu-headless">6. 驗證（QEMU headless）</h2>
-<pre><code class="language-bash">make
-<span class="hljs-built_in">timeout</span> 8 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic -serial mon:stdio
-</code></pre>
-<p>輸出：</p>
-<pre><code>Stage1: reading kernel from disk...
-Stage1: read OK, jumping to stage2.
-Stage2 (real mode): enabling A20, loading GDT, entering protected mode...
-[PM] 32-bit protected mode active!
-[C] kernel_main running -- we are in C now!
-</code></pre>
+    cli                         <span class="cm">/* kernel_main 返回的話就停機(這一步它不會返回)*/</span>
+<span class="lbl">3:</span>  hlt
+    jmp   3b</code></pre>
+
+<div class="callout warn">⚠️ <strong>不清 <code>.bss</code> 的後果</strong>:C 標準保證未初始化的全域變數
+一開始是 0——hosted 環境由 crt0 負責,裸機沒人做。不清的話,那塊記憶體是開機時的殘值,
+全域變數的「初值」變成垃圾 → 詭異到極難追的 bug。本步的 kernel.c 剛好沒有全域變數
+(bss 長度 0),但清零程式先就位;<strong>Step 6 的 2 KB IDT 表就放在 .bss</strong>,
+靠的正是這段程式。</div>
+
+<div class="callout">💡 高亮的 <code>cld</code> 一石二鳥:<code>rep stosb</code> 需要 DF=0 才會往
+位址遞增方向寫;而 System V ABI 也規定「進入任何 C 函式時 DF=0」。
+Step 6 的 <code>isr_common</code> 在 call C 前也有一個 <code>cld</code>——同一個道理。</div>
+
+<h2 id="cdecl"><span class="no">5</span>cdecl:組語與 C 的握手協議</h2>
+<p>i386 的 C 用 <strong>cdecl</strong> 呼叫慣例:參數由右往左 push、呼叫端負責清理、
+返回值放 <code>eax</code>。以假想的 <code>f(a, b)</code> 為例
+(<strong>滑鼠移到堆疊格或程式行</strong>,兩邊會同步點亮):</p>
+
+<div class="fig">
+<div class="stackwrap">
+<table class="stk">
+<tr class="gap"><td></td><td>↑ 高位址(caller 原本的資料)</td><td></td></tr>
+<tr class="stub"><td class="addr">esp+8</td><td class="cell" data-k="argb">b(第 2 參數)</td><td class="who">caller 先推(最右邊先)</td></tr>
+<tr class="stub"><td class="addr">esp+4</td><td class="cell" data-k="arga">a(第 1 參數)</td><td class="who">caller 後推</td></tr>
+<tr class="cpu"><td class="addr">esp+0</td><td class="cell" data-k="ret">返回位址</td><td class="who">call 指令自動推</td></tr>
+<tr class="gap"><td></td><td>↑ esp(進入 f 的那一刻)</td><td></td></tr>
+</table>
+<div>
+<pre style="margin:0"><code><span class="cm"># caller 這一側(組語視角)</span>
+<span data-k="argb">pushl   b</span>           <span class="cm"># 參數由「右」往左推</span>
+<span data-k="arga">pushl   a</span>           <span class="cm"># 最左的參數最後推(離 esp 最近)</span>
+<span data-k="ret">call    f</span>           <span class="cm"># 推返回位址 + 跳進 f</span>
+addl    $<span class="num">8</span>, %esp    <span class="cm"># caller 負責清掉參數</span>
+<span class="cm"># 返回值(若有)在 %eax</span></code></pre>
+<p class="stknote" style="margin-top:1rem">
+<b>為什麼右往左?</b>這樣第 1 個參數永遠在 <span class="k">esp+4</span>,
+可變參數函式(如 printf)才有辦法定位。<br>
+<b>為什麼 caller 清理?</b>只有 caller 知道自己推了幾個參數——
+這也是可變參數能成立的另一半。<br>
+<b>本章的情況:</b><code>kernel_main(void)</code> 沒有參數,
+trampoline 只需要一句 <code>call</code>;但 call 也得 push 返回位址,
+所以 <span class="k">esp</span> 必須先就緒——這就是 ① 排在 ③ 前面的原因。</p>
+</div>
+</div>
+<p class="cap"><b>cdecl 堆疊快照</b>:黃色是 caller 用指令推的、紫色是 <code>call</code> 硬體行為推的。
+組語照這份協議擺好堆疊,gcc 編出來的函式就能無縫接手——這是兩個世界的握手。</p>
+</div>
+
+<p>整理一下「呼叫 C 之前」CPU 狀態的三個就緒條件,trampoline 全數達成:</p>
 <ul>
-<li><code>[PM]</code> 由組語寫出（Step 3）。</li>
-<li><strong><code>[C]</code> 由 C 函式 <code>kernel_main</code> 寫出 → 組語成功把控制權交給 C，freestanding 環境建立完成。</strong> ✓</li>
+<li><strong>段暫存器</strong>:ds/es/fs/gs/ss 全指向 flat data segment(Step 3 已重設)。</li>
+<li><strong>esp</strong>:指向合法記憶體(① 的 <code>0x90000</code>)。</li>
+<li><strong>DF=0</strong>:ABI 要求(② 的 <code>cld</code> 順手達成)。</li>
 </ul>
-<hr>
-<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
-<table>
-<thead>
-<tr>
-<th>錯誤</th>
-<th>後果</th>
-<th>正解</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>沒加 <code>-ffreestanding</code></td>
-<td>gcc 假設有 hosted 環境、可能引入 libc 假設</td>
-<td>CFLAGS 加 <code>-ffreestanding</code></td>
-</tr>
-<tr>
-<td>用系統 <code>gcc</code> 編 kernel</td>
-<td>連到 host libc，裸機上爆</td>
-<td>用 Step 0 的 <code>i686-elf-gcc</code></td>
-</tr>
-<tr>
-<td>呼叫 C 前沒設好 <code>esp</code></td>
-<td>push/call 寫到亂七八糟的位址</td>
-<td>進 32-bit 先 <code>movl $0x90000, %esp</code></td>
-</tr>
-<tr>
-<td>假設 <code>.bss</code> 已清零</td>
-<td>全域變數初值是垃圾</td>
-<td>組語用 <code>__bss_start/end</code> 自己 <code>rep stosb</code> 清</td>
-</tr>
-<tr>
-<td><code>rep stosb</code> 前沒 <code>cld</code></td>
-<td>DF=1 時往回寫，清錯範圍</td>
-<td>清 bss 前先 <code>cld</code></td>
-</tr>
-<tr>
-<td>進入點沒排在 0x7E00</td>
-<td>Stage 1 ljmp 跳到的不是 <code>_stage2</code></td>
-<td>用 <code>.text.boot</code> + linker script 排最前面</td>
-</tr>
-<tr>
-<td><code>STAGE2_SECTORS</code> 與 <code>KERNEL_SECTORS</code> 不一致</td>
-<td>只載入一半 kernel，跳進去就崩</td>
-<td>兩邊同步；Makefile 超大小時會報錯提醒</td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="8-小結與下一步">8. 小結與下一步</h2>
-<p>這一步從「手寫 32-bit 組語」進化到「能跑 C」，你理解了：</p>
-<ol>
-<li>freestanding 環境（無 libc/crt0，型別自定義、<code>kernel_main</code> 取代 <code>main</code>、自己清 bss）</li>
-<li>用 linker script 把 trampoline + C kernel 連結成一塊、控制 section 排列與進入點位址</li>
-<li>組語與 C 的 cdecl 銜接（設 esp、清 bss、<code>call</code>）</li>
-</ol>
-<p><strong>限制</strong>：現在印字是「直接硬寫 VGA 記憶體 + 序列埠」，沒有座標、不會捲動、沒有游標。
-→ <strong>Step 5</strong> 要寫一個正式的 VGA 文字模式驅動（<code>putchar</code>、座標、捲動、硬體游標），讓 kernel 有真正的螢幕輸出能力。</p>
 
-<footer><nav class="pagenav"><span><a href="step3-detail.html">← Step 3</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step5-detail.html">Step 5 →</a></span></nav>
-<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+<h2 id="make"><span class="no">6</span>Makefile 與磁區配套</h2>
+<p>建置系統這一步有四個改變,對應 <a href="#pipeline">§1</a> 管線圖上的四種箭頭:</p>
+<ul>
+<li><strong>全面改用 cross-compiler</strong>:<code>as</code>→<code>i686-elf-as</code>、
+<code>ld</code>→<code>i686-elf-ld</code>,新增 <code>i686-elf-gcc</code>——不再用系統工具。</li>
+<li><strong>編 C 的規則</strong>:<code>i686-elf-gcc -ffreestanding -O2 -Wall -Wextra -c</code>。</li>
+<li><strong>連結兩個 .o</strong>:<code>stage2.o</code> + <code>kernel.o</code> 一起餵給
+<code>ld -T stage2.ld</code>。</li>
+<li><strong>補零到固定磁區</strong>:<code>objcopy</code> 之後用 <code>truncate</code> 把
+<code>stage2.bin</code> 補到 <code>STAGE2_SECTORS</code>(= 8)個磁區。</li>
+</ul>
+
+<div class="fig">
+<div class="disk">
+<span class="seg s1"><b>磁區 1</b>boot.bin<small>512 B,MBR</small></span>
+<span class="seg s2"><b>磁區 2 ~ 9 前段</b>stage2 + kernel 實際內容<small>trampoline 在最前(0x7E00)</small></span>
+<span class="seg s3"><b>~ 磁區 9 結尾</b>truncate 補零<small>湊滿 8 磁區 = 4096 B</small></span>
+</div>
+<p class="cap"><b>磁碟版圖(每磁區 512 bytes)</b>:boot.S 固定讀磁區 2~9 共 8 個磁區,
+映像就補零到剛好 8 磁區,兩邊尺寸永遠對得上。選 8 還有個好處:磁區 9 仍在磁碟第一條磁軌內,
+避開 CHS 跨磁軌的幾何問題。kernel 超過 4 KB 時要一起調大(Step 6 就會遇到,調成 16)。</p>
+</div>
+
+<div class="callout warn">⚠️ <strong>耦合點</strong>:Makefile 的 <code>STAGE2_SECTORS</code> 必須與
+boot/boot.S 的 <code>KERNEL_SECTORS</code> 一致(都設 8)。兩邊不一致 = 只載入半個 kernel,
+跳進去就崩。Makefile 內建大小檢查:映像超過 8 磁區會直接報錯,提醒你兩邊同步調大。</div>
+
+<h2 id="verify"><span class="no">7</span>驗證:實測輸出逐行解讀</h2>
+<p>兩行指令,整條鏈的每一棒都會在序列埠留下一句話(標記對應下方解讀):</p>
+
+<pre class="term"><code><span class="dim">$ make
+$ timeout 8 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic -serial mon:stdio</span>
+Stage1: reading kernel from disk... <span class="mk">1</span>
+Stage1: read OK, jumping to stage2. <span class="mk">1</span>
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode... <span class="mk">2</span>
+<span class="y">[PM] 32-bit protected mode active!</span> <span class="mk">3</span>
+<span class="g">[C] kernel_main running -- we are in C now!</span> <span class="mk">4</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span>Step 2 的地盤:BIOS <code>int 0x13</code> 從磁區 2 讀滿 8 磁區(含補零)
+到 0x7E00——stage2 和 C kernel <strong>一起</strong>進了記憶體,然後 ljmp 過去。</li>
+<li><span class="mk">2</span>stage2 在 real mode 的最後一句 BIOS <code>int 0x10</code> 輸出;
+切進 protected mode 之後,BIOS 服務就再也不能用了。</li>
+<li><span class="mk">3</span>組語在 protected mode 直接寫 VGA + 序列埠(Step 3 的成果),
+證明模式切換與段設定正確。</li>
+<li><span class="mk">4</span><strong>這一行出自 C</strong>:<code>kernel_main</code> 逐字寫 VGA 第 2 列
+並鏡射到序列埠。它能印出來 = esp 已就緒、.bss 已清、cdecl call 成功——
+<strong>freestanding 環境宣告成立</strong>。</li>
+</ol>
+
+<div class="callout">💡 <code>-nographic</code> 下看不到 VGA 畫面,只看得到序列埠——
+所以 kernel.c 對每個字元都同時 <code>outb</code> 到 0x3F8。要親眼看 VGA 上的兩行字
+([PM] 在第 1 列、[C] 在第 2 列),用有視窗的方式跑 <code>make run</code>。</div>
+
+<h2 id="pitfalls"><span class="no">8</span>常見錯誤:C 環境沒鋪好的各種死法</h2>
+<div class="pits">
+<div class="pit"><h4>沒加 -ffreestanding</h4>
+<p class="bad">gcc 假設 hosted 環境,可能引入 libc 假設、對 main 做特殊處理。</p>
+<p class="fix">CFLAGS 加 <code>-ffreestanding</code>。</p></div>
+<div class="pit"><h4>用系統 gcc 編 kernel</h4>
+<p class="bad">連到 host 的 libc/啟動碼,產物在裸機上直接爆。</p>
+<p class="fix">用 Step 0 自建的 <code>i686-elf-gcc</code> 全套工具鏈。</p></div>
+<div class="pit"><h4>呼叫 C 前沒設好 esp</h4>
+<p class="bad">call/push 寫到亂七八糟的位址,隨機炸。</p>
+<p class="fix">進 32-bit 先 <code>movl $0x90000, %esp</code>。</p></div>
+<div class="pit"><h4>假設 .bss 已清零</h4>
+<p class="bad">全域變數初值是開機殘值,bug 詭異到難以重現。</p>
+<p class="fix">用 <code>__bss_start/__bss_end</code> 自己 <code>rep stosb</code> 清。</p></div>
+<div class="pit"><h4>rep stosb 前沒 cld</h4>
+<p class="bad">DF=1 時往低位址回寫,清錯範圍還連 ABI 一起違反。</p>
+<p class="fix">清 bss 前先 <code>cld</code>(進 C 前 DF 也必須為 0)。</p></div>
+<div class="pit"><h4>進入點沒排在 0x7E00</h4>
+<p class="bad">Stage 1 ljmp 跳到的不是 <code>_stage2</code>,直接跳飛。</p>
+<p class="fix"><code>.text.boot</code> + linker script 排最前面,用 <code>nm -n</code> 驗證。</p></div>
+<div class="pit"><h4>STAGE2_SECTORS ≠ KERNEL_SECTORS</h4>
+<p class="bad">只載入一半 kernel,跳進去就崩。</p>
+<p class="fix">兩邊同步(都 8);Makefile 超過大小會報錯提醒。</p></div>
+<div class="pit"><h4>VGA 指標沒加 volatile</h4>
+<p class="bad"><code>-O2</code> 把「寫了沒人讀」的寫入最佳化掉,螢幕沒字。</p>
+<p class="fix"><code>volatile uint16_t *</code>——告訴編譯器每次寫入都有副作用。</p></div>
+</div>
+
+<h2 id="wrap"><span class="no">9</span>小結與下一步</h2>
+<p>這一步從「手寫 32-bit 組語」進化到「能跑 C」,你理解了:</p>
+<ol>
+<li><strong>freestanding 環境</strong>:無 libc/crt0——型別自己定義、<code>kernel_main</code>
+取代 <code>main</code>、堆疊與 <code>.bss</code> 自己來;trampoline 就是手寫的迷你 crt0。</li>
+<li><strong>linker script 的角色</strong>:控制 section 排列與進入點位址
+(<code>.text.boot</code> 落在 0x7E00),並匯出 <code>__bss_start/__bss_end</code>
+這種「給組語看的符號」,讓兩個 .o 連結成一塊、位址全交給 ld。</li>
+<li><strong>組語與 C 的 cdecl 銜接</strong>:設 esp、DF=0、<code>call</code>——
+堆疊是兩個世界之間的交接棒。</li>
+</ol>
+<p><strong>目前的限制</strong>:印字還是「直接硬寫 VGA 記憶體 + 序列埠」,
+沒有座標、不會捲動、沒有游標。<br>
+→ <strong>Step 5</strong> 要寫正式的 VGA 文字模式驅動(<code>putchar</code>、座標、捲動、硬體游標),
+讓 kernel 有真正的螢幕輸出能力。</p>
+
+<footer>
+<nav class="pagenav"><span><a href="step3-detail.html">← Step 3</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step5-detail.html">Step 5 →</a></span></nav>
+<p>myVibeOS — 手工設計的章節頁(單檔、無外部資源、離線可讀)。</p>
+</footer>
 </main>
+</div>
+
+<script>
+/* 記憶體圖 ↔ section 表 ↔ linker script、cdecl 堆疊 ↔ 程式碼 連動:
+   hover 任一 data-k,點亮所有同名元素 */
+document.querySelectorAll('[data-k]').forEach(function (el) {
+  el.addEventListener('mouseenter', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.add('hl'); });
+  });
+  el.addEventListener('mouseleave', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.remove('hl'); });
+  });
+});
+
+/* 側欄目錄 scroll-spy */
+(function () {
+  var links = document.querySelectorAll('#toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (a) { a.classList.remove('on'); });
+        if (map[e.target.id]) map[e.target.id].classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px' });
+  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
 </body>
 </html>

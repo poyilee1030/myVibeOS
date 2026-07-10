@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- hand-crafted: 本頁為手工設計的章節頁;內容與版面直接在此維護。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -6,314 +7,849 @@
 <title>Step 5 詳解 — VGA 文字模式驅動 | myVibeOS</title>
 <style>
 :root{
-  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
+  --cpu:#bc8cff;      /* 本章:記憶體映射 I/O(直接寫 0xB8000) */
+  --stub:#e3b341;     /* 本章:I/O 埠指令(outb/inb) */
+  --cee:#58a6ff;      /* 本章:純 C 邏輯 */
+  --trap:#3fb950;     /* trap:可返回 */
+  --fault:#f85149;    /* fault:不可返回 */
+  --abort:#ff7b72;
+  --rsv:#6e7681;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
+html{color-scheme:dark;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
        "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
-h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
-   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
-h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
-   border-bottom:1px solid var(--border)}
-h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
-p{margin:.8rem 0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 strong{color:#fff}
-hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace}
+code{font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.7;margin:1rem 0;font-size:.85rem}
+pre .cm{color:#8b949e}
+pre .num{color:#79c0ff}
+pre .lbl{color:#7ee787}
+pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
+         border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
+
+/* ---- 版面:側欄目錄 + 主欄 ---- */
+.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
+        justify-content:center;padding:1rem 1.5rem 4rem}
+aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
+aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+aside li{margin:0}
+aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
+           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a:hover{color:var(--fg);text-decoration:none}
+aside li a.on{color:var(--fg);border-left-color:var(--accent)}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  aside{position:static;order:-1}
+  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
+  aside li a{border-left:none;padding:.1rem 0}
+}
+
+h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
+h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
+   border-bottom:1px solid var(--border)}
+h2 .no{color:var(--accent);font-family:ui-monospace,monospace;margin-right:.55rem;font-size:.95em}
+h3{font-size:1.1rem;margin:1.9rem 0 .6rem;color:#79c0ff}
+p{margin:.8rem 0}
 ul,ol{padding-left:1.7em;margin:.8rem 0}
 li{margin:.3rem 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em}
-:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
-pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
-    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
-pre code{font-size:.85rem}
-blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
-    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
-blockquote p{margin:.35rem 0}
-table{border-collapse:collapse;margin:1.1rem 0;display:block;
-      width:max-content;max-width:100%;overflow-x:auto}
-th,td{border:1px solid var(--border);padding:.45rem .85rem}
-th{background:var(--bg-soft)}
-tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
-nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
-    font-size:.92rem;color:var(--muted);
-    border:1px solid var(--border);border-radius:8px;
-    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;
+    color:var(--muted);border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--panel)}
 nav.pagenav span{min-width:6rem}
 nav.pagenav .next{text-align:right}
 nav.pagenav .home{text-align:center}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+
+/* ---- hero ---- */
+.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
+      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:1.2rem 0 2rem}
+.hero .step-badge{display:inline-block;font:700 .78rem/1 ui-monospace,monospace;
+      letter-spacing:.14em;color:#0d1117;background:var(--accent);
+      border-radius:999px;padding:.4em .9em;margin-bottom:.8rem}
+.hero p.lead{color:#c9d1d9;margin:.4rem 0 1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.2rem 0 0}
+.chips code{background:#0d1117;border:1px solid var(--border);padding:.25em .6em;
+      border-radius:999px;font-size:.78rem;color:#9fc4ff}
+.chips code.new{border-color:#2ea04366;color:#7ee787}
+
+/* ---- 圖框 ---- */
+.fig{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1.1rem 1.2rem;margin:1.3rem 0;overflow-x:auto}
+.fig .cap{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.fig .cap b{color:#c9d1d9}
+
+/* 圖例 */
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.8rem;color:var(--muted);margin-top:.7rem}
+.legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
+          vertical-align:-.08em;margin-right:.4em;font-style:normal}
+
+/* ---- 流程圖(全景旅程)---- */
+.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
+.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
+.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
+.flow .st small{color:var(--muted)}
+a.st:hover{text-decoration:none;background:#22303f}
+.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
+.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
+.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
+.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
+.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
+.flow2 .sp{flex:4}
+.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
+.flow2 .out b{display:block;font-size:.84rem}
+.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
+.flow2 .ok b{color:var(--trap)}
+.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
+.flow2 .bad b{color:var(--fault)}
+
+/* ---- triple fault 連鎖 ---- */
+.chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
+.chain .n{border:1.5px solid var(--fault);border-radius:8px;background:rgba(248,81,73,.06);
+          padding:.4rem .8rem;line-height:1.5}
+.chain .n small{display:block;color:var(--muted);font-size:.76rem}
+.chain .n.dead{background:var(--fault);color:#0d1117;font-weight:700;border-color:var(--fault)}
+.chain .a{color:var(--muted)}
+
+/* ---- gate descriptor 位元組格 ---- */
+.bytegrid{display:grid;grid-template-columns:repeat(8,minmax(4.6rem,1fr));gap:.3rem;min-width:42rem}
+.bytegrid .b{border-radius:7px;padding:.45rem .3rem .5rem;text-align:center;
+     font-size:.76rem;line-height:1.5;border:1.5px solid var(--border);background:var(--panel2)}
+.bytegrid .b i{display:block;font-style:normal;color:var(--muted);font-size:.68rem}
+.bytegrid .b b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.bytegrid .off{border-color:#388bfd88}  .bytegrid .off b{color:#79c0ff}
+.bytegrid .sel{border-color:#3fb95088}  .bytegrid .sel b{color:#7ee787}
+.bytegrid .z  {border-color:#6e768188}  .bytegrid .z b{color:var(--rsv)}
+.bytegrid .ta {border-color:#e3b34188}  .bytegrid .ta b{color:var(--stub)}
+
+.bitrow{display:grid;grid-template-columns:repeat(8,3.2rem);gap:.25rem;margin:.9rem 0 .2rem}
+.bitrow .bit{text-align:center;border-radius:6px;padding:.3rem 0;
+     font:700 .95rem/1.3 ui-monospace,monospace;border:1.5px solid var(--border)}
+.bitrow .bit small{display:block;font-weight:400;font-size:.62rem;color:var(--muted)}
+.bit.p  {border-color:var(--trap);color:var(--trap)}
+.bit.dpl{border-color:var(--cpu);color:var(--cpu)}
+.bit.s  {border-color:var(--rsv);color:var(--muted)}
+.bit.ty {border-color:var(--stub);color:var(--stub)}
+
+/* ---- 向量 0~31 全表 ---- */
+.vgrid{display:grid;grid-template-columns:repeat(8,minmax(5rem,1fr));gap:.3rem;min-width:44rem}
+.vgrid .v{border:1.5px solid var(--border);border-radius:7px;background:var(--panel2);
+     padding:.35rem .4rem;font-size:.72rem;line-height:1.45;position:relative}
+.vgrid .v b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.vgrid .v small{color:var(--muted)}
+.vgrid .fault{border-color:#f8514966} .vgrid .fault b{color:var(--fault)}
+.vgrid .trap {border-color:#3fb95088} .vgrid .trap b{color:var(--trap)}
+.vgrid .abort{border-color:var(--abort);background:rgba(248,81,73,.12)} .vgrid .abort b{color:var(--abort)}
+.vgrid .nmi  {border-color:#bc8cff88} .vgrid .nmi b{color:var(--cpu)}
+.vgrid .rsv  {opacity:.45}
+.vgrid .e{position:absolute;top:.25rem;right:.3rem;font:700 .62rem/1.5 ui-monospace,monospace;
+     color:#0d1117;background:var(--stub);border-radius:4px;padding:0 .32em}
+
+/* ---- 互動式堆疊框架 ---- */
+.stackwrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;min-width:46rem}
+.stk{border-collapse:collapse;font-size:.8rem}
+.stk td{border:1px solid var(--border);padding:.22rem .7rem;line-height:1.5}
+.stk td.addr{border:none;color:var(--muted);font-family:ui-monospace,monospace;
+     font-size:.72rem;text-align:right;padding-right:.6rem;white-space:nowrap}
+.stk td.cell{font-family:ui-monospace,monospace;min-width:7.5rem;text-align:center;background:var(--panel2)}
+.stk td.who{border:none;font-size:.72rem;white-space:nowrap;padding-left:.6rem;color:var(--muted)}
+.stk tr.cpu  td.cell{border-left:3px solid var(--cpu)}   .stk tr.cpu  td.who{color:var(--cpu)}
+.stk tr.stub td.cell{border-left:3px solid var(--stub)}  .stk tr.stub td.who{color:var(--stub)}
+.stk tr.gap td{border:none;color:var(--muted);font-size:.72rem;text-align:center;padding:.05rem}
+.stk [data-k].hl, pre [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+.stk td.cell[data-k]{cursor:default}
+pre [data-k]{cursor:default}
+.stknote{font-size:.8rem;color:var(--muted);line-height:1.9}
+.stknote b{color:#c9d1d9}
+.stknote .k{font-family:ui-monospace,monospace;color:#79c0ff}
+
+/* ---- trap vs fault 對照 ---- */
+.tvf{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:40rem}
+.tvf .half{border:1.5px solid var(--border);border-radius:10px;padding:.8rem 1rem;font-size:.82rem}
+.tvf .half.ok {border-color:#3fb95066}
+.tvf .half.bad{border-color:#f8514966}
+.tvf h4{margin:.1rem 0 .6rem;font-size:.92rem}
+.tvf .ok h4{color:var(--trap)} .tvf .bad h4{color:var(--fault)}
+.tvf .ins{display:flex;flex-direction:column;gap:.3rem;font-family:ui-monospace,monospace;font-size:.78rem}
+.tvf .ins span{border:1px solid var(--border);border-radius:6px;padding:.2rem .6rem;background:var(--panel2)}
+.tvf .ins span.pt{border-style:dashed}
+.tvf .ok  .ins span.pt{border-color:var(--trap)}
+.tvf .bad .ins span.pt{border-color:var(--fault)}
+.tvf .eip{font-size:.74rem;font-family:ui-monospace,monospace;font-weight:400}
+.tvf .ok .eip{color:var(--trap)} .tvf .bad .eip{color:var(--fault)}
+.tvf p{font-size:.8rem;color:var(--muted);margin:.6rem 0 0;line-height:1.7}
+
+/* ---- 磁碟版圖 ---- */
+.disk{display:flex;min-width:40rem;font-size:.74rem;line-height:1.5;text-align:center}
+.disk .seg{border:1.5px solid var(--border);padding:.5rem .3rem}
+.disk .seg b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.disk small{color:var(--muted)}
+.disk .s1{flex:0 0 6rem;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .s1 b{color:#79c0ff}
+.disk .s2{flex:5;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s2 b{color:#7ee787}
+.disk .s3{flex:5;border-left:2px dashed var(--stub);border-radius:0 8px 8px 0;
+          border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s3 b{color:#7ee787}
+
+/* ---- 標注版終端輸出 ---- */
+pre.term{background:#010409;border-color:#21262d}
+pre.term .dim{color:#6e7681}
+pre.term .g{color:#3fb950}
+pre.term .r{color:#f85149}
+pre.term .y{color:#e3b341}
+.mk{color:#0d1117;background:var(--accent);border-radius:999px;
+     font-size:.72rem;padding:0 .42em;font-weight:700}
+pre.term .mk{margin-left:.5em}
+ol.notes{font-size:.86rem;list-style:none;padding-left:0}
+ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
+ol.notes .mk{margin-right:.5em}
+
+/* ---- callout 與 pitfalls ---- */
+.callout{margin:1.1rem 0;padding:.6rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9;font-size:.92rem}
+.callout.warn{border-left-color:var(--stub);background:rgba(227,179,65,.07)}
+.pits{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+@media(max-width:720px){.pits{grid-template-columns:1fr}.tvf{grid-template-columns:1fr;min-width:0}}
+.pit{border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:.75rem .95rem;font-size:.84rem}
+.pit h4{margin:0 0 .4rem;font-size:.9rem;color:#ffa198}
+.pit p{margin:.25rem 0;line-height:1.65}
+.pit .bad::before{content:"後果 ";color:var(--fault);font-weight:700;font-size:.76rem}
+.pit .fix::before{content:"正解 ";color:var(--trap);font-weight:700;font-size:.76rem}
+
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
-.toc{list-style:none;padding:0}
-.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
-    border:1px solid var(--border);border-radius:8px}
-.toc a{font-size:1.08rem;font-weight:600}
-.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
-/* highlight.js — GitHub Dark 配色(節選) */
-.hljs-comment,.hljs-quote{color:#8b949e}
-.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
-.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
-.hljs-number,.hljs-literal{color:#79c0ff}
-.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
-.hljs-title,.hljs-title.function_{color:#d2a8ff}
-.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
-.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
-.hljs-section,.hljs-name{color:#7ee787}
-.hljs-symbol,.hljs-bullet{color:#79c0ff}
-.hljs-emphasis{font-style:italic}
-.hljs-strong{font-weight:bold}
+
+/* ==================== Step 5 新增元件 ==================== */
+
+/* 窄版流程圖(4~5 站) */
+.flow.mini{min-width:38rem}
+
+/* 0xB8000 螢幕格狀圖 */
+.vga{display:grid;grid-template-columns:2.4rem repeat(6,2.1rem) 2.2rem 2.6rem;gap:3px;
+     font-family:ui-monospace,monospace;width:max-content;margin:0 auto}
+.vga .h{color:var(--muted);font-size:.66rem;text-align:center;align-self:end;line-height:1.5}
+.vga .yl{color:var(--muted);font-size:.66rem;text-align:right;padding-right:.4rem;
+         align-self:center;line-height:1.5}
+.vga .c{border:1px solid var(--border);background:#010409;border-radius:4px;text-align:center;
+        font-size:.8rem;line-height:1.75;min-height:1.75em;color:#AAAAAA}
+.vga .c.tgt{border-color:var(--accent);box-shadow:0 0 0 1.5px var(--accent)}
+.vga .dots{border:none;background:none;color:var(--muted);text-align:center;
+           font-size:.8rem;line-height:1.75}
+.formula{text-align:center;font-family:ui-monospace,monospace;font-size:.86rem;
+         color:#c9d1d9;margin:.9rem 0 .2rem;line-height:1.9}
+.formula b{color:#79c0ff}
+
+/* 一格 2 bytes 放大圖 */
+.zoom{display:flex;align-items:center;justify-content:center;gap:.55rem;
+      flex-wrap:wrap;margin-top:.9rem}
+.zoom .zb{border:1.5px solid var(--border);border-radius:8px;padding:.4rem 1rem;
+          text-align:center;font-size:.72rem;line-height:1.55}
+.zoom .zb b{display:block;font:700 1rem/1.5 ui-monospace,monospace}
+.zoom .zb i{display:block;font-style:normal;color:var(--muted);font-size:.66rem}
+.zoom .ch{border-color:#388bfd88} .zoom .ch b{color:#79c0ff}
+.zoom .at{border-color:#e3b34188} .zoom .at b{color:var(--stub)}
+.zoom .zeq{font-size:.78rem;color:var(--muted)}
+
+/* 屬性 byte 位元列的 hover 高亮 */
+.bitrow [data-k]{cursor:default}
+.bitrow [data-k].hl{background:rgba(88,166,255,.28)}
+
+/* 16 色調色盤 */
+.pal{display:grid;grid-template-columns:repeat(8,minmax(5.2rem,1fr));gap:.35rem;min-width:44rem}
+.pal .sw{border-radius:7px;padding:.4rem .55rem;font-size:.7rem;line-height:1.5;
+         border:1px solid var(--border)}
+.pal .sw b{font-family:ui-monospace,monospace;font-size:.8rem;margin-right:.3em}
+.pal .sw i{display:block;font-style:normal;font-size:.62rem;opacity:.85;
+           font-family:ui-monospace,monospace}
+.pal .sw.used{outline:2px solid var(--accent);outline-offset:1px}
+
+/* 通用小卡片格(CRTC 暫存器、模組一覽) */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.35rem}
+.cards .cd{border:1.5px solid var(--border);border-radius:8px;background:var(--panel2);
+           padding:.45rem .65rem;font-size:.76rem;line-height:1.55}
+.cards .cd b{display:block;font-family:ui-monospace,monospace;color:#79c0ff}
+.cards .cd i{display:block;font-style:normal;color:var(--muted);font-size:.7rem}
+
+/* 捲動前後對照 */
+.scrollwrap{display:grid;grid-template-columns:1fr auto 1fr;gap:.9rem;align-items:stretch;
+            min-width:46rem;font-family:ui-monospace,monospace}
+.scr{border:1.5px solid var(--border);border-radius:9px;background:#010409;
+     padding:.5rem .65rem;font-size:.72rem;line-height:1.8}
+.scr .t{display:block;font-family:system-ui,sans-serif;color:var(--muted);font-size:.72rem;
+        text-align:center;margin:0 0 .35rem}
+.scr .r{white-space:nowrap;padding:0 .35rem;border-radius:4px}
+.scr .r .yn{color:#6e7681;margin-right:.6em}
+.scr .r.out{background:rgba(248,81,73,.15);color:#ffa198}
+.scr .r.mv{background:rgba(63,185,80,.08)}
+.scr .r.new{border:1px dashed var(--trap);color:var(--trap)}
+.scrollarr{align-self:center;text-align:center;color:var(--muted);font-size:.76rem;line-height:1.9;
+           font-family:system-ui,sans-serif}
+.scrollarr b{color:#c9d1d9;font-size:.84rem}
+
+/* 序列埠鏡像分岔圖 */
+.mirror{display:grid;grid-template-columns:auto 1fr;gap:.5rem 1rem;align-items:center;
+        font-size:.8rem;min-width:32rem}
+.mirror .src{grid-row:1/3;border:1.5px solid var(--cee);border-radius:9px;
+             padding:.55rem .9rem;text-align:center;line-height:1.55;background:var(--panel2)}
+.mirror .src b{display:block;color:var(--cee);font-family:ui-monospace,monospace;font-size:.84rem}
+.mirror .src small{color:var(--muted)}
+.mirror .arm{border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+             padding:.4rem .75rem;line-height:1.65}
+.mirror .arm b{font-family:ui-monospace,monospace}
+.mirror .arm.scrn{border-color:#bc8cff88} .mirror .arm.scrn b{color:var(--cpu)}
+.mirror .arm.com {border-color:#e3b34188} .mirror .arm.com b{color:var(--stub)}
 </style>
 </head>
 <body>
+<div class="layout">
+
+<aside>
+<p class="side-title">STEP 5 目錄</p>
+<ol id="toc">
+<li><a href="#why">0. 為什麼需要這一步</a></li>
+<li><a href="#journey">1. 一個字元的旅程</a></li>
+<li><a href="#screen">2. 0xB8000 螢幕即記憶體</a></li>
+<li><a href="#cell">3. 一格 2 bytes 解剖</a></li>
+<li><a href="#palette">4. 16 色調色盤</a></li>
+<li><a href="#cursor">5. 硬體游標(CRTC)</a></li>
+<li><a href="#putchar">6. vga_putchar 與捲動</a></li>
+<li><a href="#modules">7. 模組化與 Makefile</a></li>
+<li><a href="#serial">8. 序列埠鏡像</a></li>
+<li><a href="#verify">9. 驗證:headless 看畫面</a></li>
+<li><a href="#pitfalls">10. 常見錯誤</a></li>
+<li><a href="#wrap">11. 小結與下一步</a></li>
+</ol>
+</aside>
+
 <main>
 <nav class="pagenav"><span><a href="step4-detail.html">← Step 4</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step6-detail.html">Step 6 →</a></span></nav>
-<h1 id="step-5-詳解-vga-文字模式驅動">Step 5 詳解 — VGA 文字模式驅動</h1>
-<blockquote>
-<p>本文詳解 vibeOS 的第五個里程碑：寫一個正式的 <strong>VGA 文字模式驅動</strong>，讓 kernel 能像
-終端機一樣印字——支援座標、自動換行、捲動(scroll)、硬體游標。
-對應檔案：<code>kernel/vga.h</code>、<code>kernel/vga.c</code>（新增）、<code>kernel/io.h</code>、<code>kernel/types.h</code>（新增）、
-<code>kernel/serial.h</code>、<code>kernel/serial.c</code>（新增）、<code>kernel/kernel.c</code>、<code>Makefile</code>。</p>
-</blockquote>
-<hr>
-<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
-<p>Step 4 我們已經能跑 C，但「印字」是直接硬寫 <code>0xB8000</code>：沒有游標、不會換行、寫到第 25 列以後
-就掉出畫面。要做互動式終端機（最終目標），必須先有一個像樣的螢幕輸出層，把這些細節包起來，
+
+<div class="hero">
+<span class="step-badge">STEP 5</span>
+<h1>VGA 文字模式驅動</h1>
+<p class="lead">寫一個正式的 <strong>VGA 文字模式驅動</strong>,讓 kernel 能像終端機一樣印字——
+座標定位、自動換行、捲動(scroll)、硬體游標,而且每個字元都同步鏡像到序列埠,
+headless 環境也看得到。kernel 也在這一步第一次拆成多個模組。</p>
+<div class="chips">
+<code class="new">kernel/vga.{h,c}</code>
+<code class="new">kernel/serial.{h,c}</code>
+<code class="new">kernel/io.h</code>
+<code class="new">kernel/types.h</code>
+<code>kernel/kernel.c</code>
+<code>Makefile</code>
+</div>
+</div>
+
+<h2 id="why"><span class="no">0</span>為什麼需要這一步?</h2>
+<p>Step 4 我們已經能跑 C,但「印字」是直接硬寫 <code>0xB8000</code>:沒有游標、不會換行,
+寫到第 25 列以後就掉出畫面。想印第 26 行的下場是這樣:</p>
+
+<div class="fig">
+<div class="chain">
+<span class="n">硬寫 0xB8000<small>Step 4 的印字方式</small></span>
+<span class="a">印滿 25 列 →</span>
+<span class="n">沒有捲動<small>row 只會一直加</small></span>
+<span class="a">繼續寫 →</span>
+<span class="n dead">字「消失」在畫面外</span>
+</div>
+<p class="cap"><b>沒有驅動層的窘境</b>:80×25 的畫面只對應 4000 bytes,寫超過就落在
+畫面之外的記憶體——字還在,但誰也看不到。要做互動式終端機(最終目標),
+必須先有一個像樣的螢幕輸出層把座標、屬性、捲動這些細節包起來,
 之後鍵盤、shell 才能單純地呼叫「印一個字」。</p>
-<hr>
-<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
-<h3 id="①-0xb8000-記憶體映射的文字緩衝區">① <code>0xB8000</code> — 記憶體映射的文字緩衝區</h3>
-<p>顯示卡開機預設是 80×25 文字模式，畫面內容直接對應到實體記憶體 <code>0xB8000</code> 起。
-<strong>寫這塊記憶體，畫面就立刻變</strong>——不需要呼叫任何函式，這叫 memory-mapped I/O。</p>
-<h3 id="②-每格-2-bytes字元屬性8025">② 每格 2 bytes＝字元＋屬性，80×25</h3>
-<ul>
-<li>一格(cell) = 2 bytes：低 byte 是字元 ASCII、高 byte 是 <strong>屬性(attribute)</strong>。</li>
-<li>屬性 byte：低 4 bits 前景色、高 4 bits 背景色（共 16 色）。</li>
-<li>畫面 = 80 行 × 25 列 = 2000 格 = 4000 bytes。</li>
-<li><strong>座標換算</strong>：第 <code>y</code> 列、第 <code>x</code> 行那一格的索引 = <code>y*80 + x</code>（單位是「格」）。
-用 <code>uint16_t*</code> 指 <code>0xB8000</code>，一次剛好讀寫一格，索引就是格號，最直覺。</li>
-</ul>
-<h3 id="③-捲動與硬體游標">③ 捲動與硬體游標</h3>
-<ul>
-<li><strong>捲動</strong>：寫到超過第 25 列時，把每一列往上搬一列、最後一列清空（像終端機那樣）。</li>
-<li><strong>硬體游標</strong>：那個閃爍的方塊由顯示卡畫，位置要透過 <strong>CRTC 控制埠 <code>0x3D4</code>/<code>0x3D5</code></strong> 設定。</li>
-</ul>
-<hr>
-<h2 id="2-屬性-byte-與顏色">2. 屬性 byte 與顏色</h2>
-<pre><code>屬性 byte:  bit7 .... bit4   bit3 .... bit0
-            └─ 背景色(4) ─┘   └─ 前景色(4) ─┘
-</code></pre>
-<p>16 色：0=黑 1=藍 2=綠 3=青 4=紅 5=洋紅 6=棕 7=淺灰 8=深灰 9=亮藍 … 15=白。</p>
-<p>組一格內容：</p>
-<pre><code class="language-c"><span class="hljs-type">uint8_t</span>  color = fg | (bg &lt;&lt; <span class="hljs-number">4</span>);                 <span class="hljs-comment">/* 屬性 byte */</span>
-<span class="hljs-type">uint16_t</span> cell  = (<span class="hljs-type">uint8_t</span>)c | ((<span class="hljs-type">uint16_t</span>)color &lt;&lt; <span class="hljs-number">8</span>);  <span class="hljs-comment">/* 低 byte 字元、高 byte 屬性 */</span>
-</code></pre>
-<blockquote>
-<p>⚠️ <strong>忘了設屬性 → 黑字黑底看不到</strong>。屬性 byte 若是 0（前景黑、背景黑），字寫上去也看不見。
-所以 <code>vga_init</code> 一開始就設成「淺灰字、黑底」。</p>
-</blockquote>
-<hr>
-<h2 id="3-硬體游標crtc-0x3d4-0x3d5">3. 硬體游標（CRTC 0x3D4 / 0x3D5）</h2>
-<p>CRTC 有一堆內部暫存器，存取方式是「<strong>先把暫存器編號寫到 <code>0x3D4</code>(index)，再從 <code>0x3D5</code>(data)
-讀/寫那個暫存器</strong>」。游標相關的：</p>
-<table>
-<thead>
-<tr>
-<th align="center">暫存器</th>
-<th>用途</th>
-</tr>
-</thead>
-<tbody><tr>
-<td align="center"><code>0x0A</code></td>
-<td>游標起始掃描線；bit5=1 代表「關閉游標」</td>
-</tr>
-<tr>
-<td align="center"><code>0x0B</code></td>
-<td>游標結束掃描線</td>
-</tr>
-<tr>
-<td align="center"><code>14</code></td>
-<td>游標位置的高 byte</td>
-</tr>
-<tr>
-<td align="center"><code>15</code></td>
-<td>游標位置的低 byte</td>
-</tr>
-</tbody></table>
-<p>移動游標到 (row, col)：</p>
-<pre><code class="language-c"><span class="hljs-type">uint16_t</span> pos = row * <span class="hljs-number">80</span> + col;        <span class="hljs-comment">/* 游標位置一樣用「格號」表示 */</span>
-outb(<span class="hljs-number">0x3D4</span>, <span class="hljs-number">14</span>); outb(<span class="hljs-number">0x3D5</span>, pos &gt;&gt; <span class="hljs-number">8</span>);    <span class="hljs-comment">/* 高 byte */</span>
-outb(<span class="hljs-number">0x3D4</span>, <span class="hljs-number">15</span>); outb(<span class="hljs-number">0x3D5</span>, pos &amp; <span class="hljs-number">0xFF</span>);  <span class="hljs-comment">/* 低 byte */</span>
-</code></pre>
-<p>開啟游標（清掉 <code>0x0A</code> 的 bit5，並設掃描線形狀）：</p>
-<pre><code class="language-c">outb(<span class="hljs-number">0x3D4</span>, <span class="hljs-number">0x0A</span>); outb(<span class="hljs-number">0x3D5</span>, (inb(<span class="hljs-number">0x3D5</span>) &amp; <span class="hljs-number">0xC0</span>) | <span class="hljs-number">14</span>);
-outb(<span class="hljs-number">0x3D4</span>, <span class="hljs-number">0x0B</span>); outb(<span class="hljs-number">0x3D5</span>, (inb(<span class="hljs-number">0x3D5</span>) &amp; <span class="hljs-number">0xE0</span>) | <span class="hljs-number">15</span>);
-</code></pre>
-<hr>
-<h2 id="4-逐段解析-vgac">4. 逐段解析 <code>vga.c</code></h2>
-<p><strong>內部狀態</strong>：游標在哪一格 + 目前顏色。</p>
-<pre><code class="language-c"><span class="hljs-type">static</span> <span class="hljs-type">size_t</span>  cursor_row, cursor_col;
-<span class="hljs-type">static</span> <span class="hljs-type">uint8_t</span> cur_color;
-</code></pre>
-<p><strong><code>vga_putchar</code></strong> 是核心——分類處理特殊字元，再處理換行與捲動：</p>
-<pre><code class="language-c"><span class="hljs-keyword">switch</span> (c) {
-<span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;\n&#x27;</span>: cursor_col = <span class="hljs-number">0</span>; cursor_row++;            <span class="hljs-keyword">break</span>;  <span class="hljs-comment">/* 換行 */</span>
-<span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;\r&#x27;</span>: cursor_col = <span class="hljs-number">0</span>;                          <span class="hljs-keyword">break</span>;  <span class="hljs-comment">/* 歸位 */</span>
-<span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;\b&#x27;</span>: <span class="hljs-keyword">if</span> (cursor_col) cursor_col--;            <span class="hljs-keyword">break</span>;  <span class="hljs-comment">/* 退格（不抹字）*/</span>
-<span class="hljs-keyword">case</span> <span class="hljs-string">&#x27;\t&#x27;</span>: cursor_col = (cursor_col + <span class="hljs-number">8</span>) &amp; ~<span class="hljs-number">7</span>;      <span class="hljs-keyword">break</span>;  <span class="hljs-comment">/* 跳到下個 8 的倍數欄 */</span>
-<span class="hljs-keyword">default</span>:                                                    <span class="hljs-comment">/* 一般字元 */</span>
-    VGA_MEM[cursor_row*<span class="hljs-number">80</span> + cursor_col] = make_entry(c, cur_color);
+</div>
+
+<h2 id="journey"><span class="no">1</span>一個字元的旅程</h2>
+<p>先看全景。kernel 任何模組想輸出,最後都會走到 <code>vga_putchar</code>;
+從「一個 char 進來」到「畫面與游標都更新完」,每一站做什麼——
+<strong>顏色代表 I/O 的形態</strong>,後面各節沿著這條路逐站放大(方框可點,跳到對應小節):</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st cee"><b>vga_putchar('q')</b><small>唯一輸出入口<br><code>vga_write</code> 逐字呼叫</small></span>
+<span class="arr">→</span>
+<a class="st stub" href="#serial"><b>鏡像到 COM1</b><small>serial_putchar(c)<br>headless 也看得到</small></a>
+<span class="arr">→</span>
+<a class="st cee" href="#putchar"><b>特殊字元?</b><small>\n \r \b \t 只動游標<br>一般字元才寫畫面</small></a>
+<span class="arr">→</span>
+<a class="st cpu" href="#screen"><b>寫 VGA_MEM</b><small>[y*80+x] = 字元+屬性<br>寫了畫面立刻變</small></a>
+<span class="arr">→</span>
+<a class="st cee" href="#putchar"><b>邊界處理</b><small>col≥80 → 自動換行<br>row≥25 → scroll()</small></a>
+<span class="arr">→</span>
+<a class="st stub" href="#cursor"><b>同步硬體游標</b><small>outb 0x3D4/0x3D5<br>閃爍方塊跟上來</small></a>
+</div>
+<div class="legend">
+<span><i style="background:var(--cee)"></i>純 C 邏輯(vga.c)</span>
+<span><i style="background:var(--cpu)"></i>記憶體映射 I/O(直接寫 0xB8000)</span>
+<span><i style="background:var(--stub)"></i>I/O 埠指令(outb/inb)</span>
+</div>
+<p class="cap"><b>每印一個字元都走完整條線</b>。注意本章同時出現 x86 的兩種 I/O 形態:
+畫面內容用<strong>記憶體映射</strong>(寫記憶體 = 寫畫面),游標與序列埠用
+<strong>I/O 埠</strong>(專用的 <code>in</code>/<code>out</code> 指令)——這是理解一切周邊硬體的起點。</p>
+</div>
+
+<h2 id="screen"><span class="no">2</span>0xB8000:整個畫面就是一塊記憶體</h2>
+<p>顯示卡開機預設是 80×25 文字模式,畫面內容直接對應到實體記憶體 <code>0xB8000</code> 起的
+4000 bytes。<strong>寫這塊記憶體,畫面就立刻變</strong>——不需要呼叫任何函式,
+這叫 memory-mapped I/O。每格 2 bytes,第 <code>y</code> 列第 <code>x</code> 行的格號是
+<code>y*80 + x</code>:</p>
+
+<div class="fig">
+<div class="vga">
+<span class="h">y\x</span><span class="h">0</span><span class="h">1</span><span class="h">2</span><span class="h">3</span><span class="h">4</span><span class="h">5</span><span class="h">⋯</span><span class="h">79</span>
+<span class="yl">0</span><span class="c" style="color:#55FFFF">v</span><span class="c" style="color:#55FFFF">i</span><span class="c" style="color:#55FFFF">b</span><span class="c" style="color:#55FFFF">e</span><span class="c" style="color:#55FFFF">O</span><span class="c" style="color:#55FFFF">S</span><span class="dots">⋯</span><span class="c"></span>
+<span class="yl">1</span><span class="c" style="color:#555555">=</span><span class="c" style="color:#555555">=</span><span class="c" style="color:#555555">=</span><span class="c" style="color:#555555">=</span><span class="c" style="color:#555555">=</span><span class="c" style="color:#555555">=</span><span class="dots">⋯</span><span class="c"></span>
+<span class="yl">2</span><span class="c">l</span><span class="c">i</span><span class="c">n</span><span class="c tgt">e</span><span class="c"> </span><span class="c">1</span><span class="dots">⋯</span><span class="c"></span>
+<span class="yl">⋮</span><span class="dots">⋮</span><span class="dots">⋮</span><span class="dots">⋮</span><span class="dots">⋮</span><span class="dots">⋮</span><span class="dots">⋮</span><span class="dots">⋱</span><span class="dots">⋮</span>
+<span class="yl">24</span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c"></span><span class="c"></span><span class="dots">⋯</span><span class="c"></span>
+</div>
+<p class="formula">藍框那格 (x=3, y=2):格號 = y×80 + x = 2×80 + 3 = <b>163</b><br>
+byte 位移 = 163 × 2 = 326 = <b>0x146</b> → 實體位址 = 0xB8000 + 0x146 = <b>0xB8146</b></p>
+<div class="zoom">
+<span class="zb ch"><i>0xB8146(低 byte)</i><b>0x65</b><i>字元 'e' 的 ASCII</i></span>
+<span class="zb at"><i>0xB8147(高 byte)</i><b>0x07</b><i>屬性:淺灰字、黑底</i></span>
+<span class="zeq">= 以 <code>uint16_t</code> 讀 <code>VGA_MEM[163]</code> 得 <b style="color:#79c0ff">0x0765</b>(little-endian,低 byte 在前)</span>
+</div>
+<p class="cap"><b>80×25 = 2000 格 = 4000 bytes 的螢幕地圖</b>(第 0 列是開機 banner,
+第 2 列是 demo 印的 "line 1: ...")。程式裡用 <code>uint16_t*</code> 指
+<code>0xB8000</code>,一次剛好讀寫一格(2 bytes),<strong>索引就是格號</strong>,
+最直覺——byte 位移的 ×2 讓指標型別替你算。</p>
+</div>
+
+<pre><code>#define VGA_MEM   ((<span data-k="vol">volatile</span> uint16_t *)<span class="num">0xB8000</span>)  <span class="cm">/* 文字緩衝區起點 */</span>
+#define VGA_COLS  <span class="num">80</span>
+#define VGA_ROWS  <span class="num">25</span></code></pre>
+
+<div class="callout">💡 <strong>為什麼要 <code>volatile</code>?</strong>對編譯器來說
+「重複寫同一個位址、又沒人讀」看起來是白工,最佳化可能把寫入合併或刪掉。
+但這塊記憶體的讀寫方是<strong>顯示卡</strong>,每一次寫入都有意義——
+<code>volatile</code> 就是告訴編譯器「這不是普通記憶體,一個都不准省」。</div>
+
+<h2 id="cell"><span class="no">3</span>一格的解剖:字元 byte + 屬性 byte</h2>
+<p>每格的低 byte 是字元 ASCII,高 byte 是<strong>屬性(attribute)</strong>:
+低 4 bits 前景色、高 4 bits 背景色。組一格內容只要兩行位元運算:</p>
+
+<pre><code>uint8_t  color = <span data-k="fg">fg</span> | (<span data-k="bg">bg</span> &lt;&lt; <span class="num">4</span>);                 <span class="cm">/* 屬性 byte */</span>
+uint16_t cell  = (uint8_t)c | ((uint16_t)color &lt;&lt; <span class="num">8</span>);  <span class="cm">/* 低 byte 字元、高 byte 屬性 */</span></code></pre>
+
+<p>拿 banner 那行實際用的顏色當例子——亮青字(<code>VGA_LIGHT_CYAN</code>=11)、
+黑底(<code>VGA_BLACK</code>=0),屬性 byte = <code>0x0B</code>
+(把滑鼠移到位元格或上面程式碼的 <code>fg</code>/<code>bg</code>,會互相點亮):</p>
+
+<div class="fig">
+<div class="bitrow">
+<span class="bit dpl" data-k="bk">0<small>blink*</small></span>
+<span class="bit ty" data-k="bg">0<small>bg bit2</small></span>
+<span class="bit ty" data-k="bg">0<small>bg bit1</small></span>
+<span class="bit ty" data-k="bg">0<small>bg bit0</small></span>
+<span class="bit p" data-k="fg">1<small>fg bit3</small></span>
+<span class="bit p" data-k="fg">0<small>fg bit2</small></span>
+<span class="bit p" data-k="fg">1<small>fg bit1</small></span>
+<span class="bit p" data-k="fg">1<small>fg bit0</small></span>
+</div>
+<p class="cap"><b>屬性 byte 0x0B = 0000_1011</b>:前景 <span style="color:var(--trap)">1011</span> = 11(亮青)、
+背景 <span style="color:var(--stub)">000</span> = 0(黑)、<span style="color:var(--cpu)">blink</span> = 0。
+demo 其他幾行的屬性同理:<code>0x08</code> 深灰分隔線、<code>0x07</code> 淺灰內文、
+<code>0x0E</code> 黃色 WRAP 示範、<code>0x0A</code> 亮綠 OK 訊息——全部黑底,只換前景。</p>
+</div>
+
+<div class="callout warn">⚠️ <strong>*bit7 的小陷阱</strong>:「高 4 bits 背景」是驅動的簡化視角。
+VGA 開機預設其實是 <em>blink 模式</em>——bit7 是「閃爍」位,背景真正可用的只有 0~7 這 8 色;
+背景填 8~15 會變成「閃爍 + 暗色背景」。我們全程黑底(bg=0)踩不到這顆雷,
+將來想用亮色背景,得先透過另一組 I/O 埠關掉 blink 模式。</div>
+
+<div class="callout warn">⚠️ <strong>忘了設屬性 → 黑字黑底看不到</strong>。屬性 byte 若是 0
+(前景黑、背景黑),字寫上去也看不見,畫面「看起來沒輸出」。
+所以 <code>vga_init</code> 一開始就設成「淺灰字、黑底」(<code>0x07</code>)。</div>
+
+<h2 id="palette"><span class="no">4</span>16 色調色盤</h2>
+<p>4 bits 能編碼 16 色,編號 0~15。這張表 md 只能用文字描述,HTML 可以直接
+「用那個顏色」畫給你看(RGB 為 VGA 慣用近似值);
+<strong>藍色外框的 5 色是 <code>kernel.c</code> demo 實際用到的</strong>:</p>
+
+<div class="fig">
+<div class="pal">
+<span class="sw" style="background:#000000;color:#f0f6fc"><b>0</b>黑<i>VGA_BLACK</i></span>
+<span class="sw" style="background:#0000AA;color:#f0f6fc"><b>1</b>藍<i>VGA_BLUE</i></span>
+<span class="sw" style="background:#00AA00;color:#0d1117"><b>2</b>綠<i>VGA_GREEN</i></span>
+<span class="sw" style="background:#00AAAA;color:#0d1117"><b>3</b>青<i>VGA_CYAN</i></span>
+<span class="sw" style="background:#AA0000;color:#f0f6fc"><b>4</b>紅<i>VGA_RED</i></span>
+<span class="sw" style="background:#AA00AA;color:#f0f6fc"><b>5</b>洋紅<i>VGA_MAGENTA</i></span>
+<span class="sw" style="background:#AA5500;color:#f0f6fc"><b>6</b>棕<i>VGA_BROWN</i></span>
+<span class="sw used" style="background:#AAAAAA;color:#0d1117"><b>7</b>淺灰<i>VGA_LIGHT_GREY</i></span>
+<span class="sw used" style="background:#555555;color:#f0f6fc"><b>8</b>深灰<i>VGA_DARK_GREY</i></span>
+<span class="sw" style="background:#5555FF;color:#f0f6fc"><b>9</b>亮藍<i>VGA_LIGHT_BLUE</i></span>
+<span class="sw used" style="background:#55FF55;color:#0d1117"><b>10</b>亮綠<i>VGA_LIGHT_GREEN</i></span>
+<span class="sw used" style="background:#55FFFF;color:#0d1117"><b>11</b>亮青<i>VGA_LIGHT_CYAN</i></span>
+<span class="sw" style="background:#FF5555;color:#0d1117"><b>12</b>亮紅<i>VGA_LIGHT_RED</i></span>
+<span class="sw" style="background:#FF55FF;color:#0d1117"><b>13</b>亮洋紅<i>VGA_LIGHT_MAGENTA</i></span>
+<span class="sw used" style="background:#FFFF55;color:#0d1117"><b>14</b>黃<i>VGA_YELLOW</i></span>
+<span class="sw" style="background:#FFFFFF;color:#0d1117"><b>15</b>白<i>VGA_WHITE</i></span>
+</div>
+<p class="cap"><b>下排 = 上排 + 8</b>:編號差 8 的兩色互為「暗/亮」版本——加的正是 bit3 亮度位。
+名稱取自 <code>vga.h</code> 的 <code>enum vga_color</code>;
+搭配上一節的 blink 陷阱,背景安全可用的是上排 0~7。</p>
+</div>
+
+<h2 id="cursor"><span class="no">5</span>硬體游標:CRTC 的 index/data 協議</h2>
+<p>那個閃爍的方塊不是字元,是<strong>顯示卡畫的</strong>,位置要透過 CRTC(CRT Controller)
+設定。CRTC 有一堆內部暫存器,但只佔用兩個 I/O 埠,存取方式是「<strong>先把暫存器編號寫到
+<code>0x3D4</code>(index),再從 <code>0x3D5</code>(data)讀/寫那個暫存器</strong>」。
+游標相關的四個暫存器:</p>
+
+<div class="fig">
+<div class="cards">
+<span class="cd"><b>0x0A</b>游標起始掃描線<i>bit5=1 代表「關閉游標」</i></span>
+<span class="cd"><b>0x0B</b>游標結束掃描線<i>決定游標形狀的下緣</i></span>
+<span class="cd"><b>14(0x0E)</b>游標位置 高 byte<i>pos &gt;&gt; 8</i></span>
+<span class="cd"><b>15(0x0F)</b>游標位置 低 byte<i>pos &amp; 0xFF</i></span>
+</div>
+<p class="cap"><b>游標位置一樣用「格號」表示</b>:pos = y×80 + x,跟畫面定址同一套公式,
+只是 16-bit 的值要拆成高/低兩個 byte 分兩次寫。</p>
+</div>
+
+<p>把游標移到 (row, col) 是四次 <code>outb</code> 的固定節奏——
+以 demo 結束時游標停在 (24, 0) 為例,pos = 24×80+0 = 1920 = <code>0x780</code>:</p>
+
+<div class="fig">
+<div class="flow mini">
+<span class="st cee"><b>算出 pos</b><small>pos = y×80 + x<br>(24,0) → 0x780</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>outb(0x3D4, 14)</b><small>選「位置高 byte」<br>暫存器</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>outb(0x3D5, 0x07)</b><small>寫入 pos &gt;&gt; 8</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>outb(0x3D4, 15)</b><small>選「位置低 byte」<br>暫存器</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>outb(0x3D5, 0x80)</b><small>寫入 pos &amp; 0xFF</small></span>
+</div>
+<p class="cap"><b>index → data、index → data 的節奏</b>:順序斷掉或顛倒,值就寫進錯的暫存器,
+游標亂跳或直接消失(見 <a href="#pitfalls">§10</a>)。</p>
+</div>
+
+<pre><code>uint16_t pos = row * <span class="num">80</span> + col;        <span class="cm">/* 游標位置一樣用「格號」表示 */</span>
+outb(<span class="num">0x3D4</span>, <span class="num">14</span>); outb(<span class="num">0x3D5</span>, pos &gt;&gt; <span class="num">8</span>);    <span class="cm">/* 高 byte */</span>
+outb(<span class="num">0x3D4</span>, <span class="num">15</span>); outb(<span class="num">0x3D5</span>, pos &amp; <span class="num">0xFF</span>);  <span class="cm">/* 低 byte */</span></code></pre>
+
+<p>開機時還要「開啟」游標:CRTC 暫存器 <code>0x0A</code> 的 bit5=1 代表關閉,
+要把它清掉,順便設定游標形狀(掃描線 14~15 = 字格底部一條橫線)。
+注意這裡用了<strong>讀-改-寫</strong>:先 <code>inb</code> 讀回舊值、
+只改該改的位元——這也是 <code>io.h</code> 需要 <code>inb</code> 的原因:</p>
+
+<pre><code>outb(<span class="num">0x3D4</span>, <span class="num">0x0A</span>); outb(<span class="num">0x3D5</span>, (inb(<span class="num">0x3D5</span>) &amp; <span class="num">0xC0</span>) | <span class="num">14</span>);  <span class="cm">/* 起始掃描線,並清掉「關閉」位 */</span>
+outb(<span class="num">0x3D4</span>, <span class="num">0x0B</span>); outb(<span class="num">0x3D5</span>, (inb(<span class="num">0x3D5</span>) &amp; <span class="num">0xE0</span>) | <span class="num">15</span>);  <span class="cm">/* 結束掃描線 */</span></code></pre>
+
+<div class="callout">💡 <strong>兩個「14/15」不是同一件事</strong>:上面移動游標寫的 14/15 是
+<em>CRTC 暫存器編號</em>(位置高/低 byte),這裡形狀用的 14~15 是<em>掃描線編號</em>
+(一個字格有 16 條掃描線,14~15 是最底下兩條)。<code>vga.c</code> 為此分別取名
+<code>CRTC_CURSOR_HIGH/LOW</code> 與 <code>CURSOR_SCANLINE_START/END</code>,以免混淆。</div>
+
+<h2 id="putchar"><span class="no">6</span>vga_putchar 與捲動</h2>
+<p>驅動的內部狀態只有三個變數:游標在哪一格、目前用什麼顏色。
+<code>vga_putchar</code> 是核心——先分類處理特殊字元,再統一處理換行與捲動:</p>
+
+<pre><code>static size_t  cursor_row, cursor_col;      <span class="cm">/* 游標在哪一格 */</span>
+static uint8_t cur_color;                   <span class="cm">/* 目前的屬性 byte */</span>
+
+switch (c) {
+case <span class="num">'\n'</span>: cursor_col = <span class="num">0</span>; cursor_row++;            break;  <span class="cm">/* 換行 */</span>
+case <span class="num">'\r'</span>: cursor_col = <span class="num">0</span>;                          break;  <span class="cm">/* 歸位 */</span>
+case <span class="num">'\b'</span>: if (cursor_col) cursor_col--;            break;  <span class="cm">/* 退格(不抹字)*/</span>
+case <span class="num">'\t'</span>: cursor_col = (cursor_col + <span class="num">8</span>) &amp; ~<span class="num">7</span>;      break;  <span class="cm">/* 跳到下個 8 的倍數欄 */</span>
+default:                                                    <span class="cm">/* 一般字元 */</span>
+    VGA_MEM[cursor_row*<span class="num">80</span> + cursor_col] = make_entry(c, cur_color);
     cursor_col++;
 }
-<span class="hljs-keyword">if</span> (cursor_col &gt;= <span class="hljs-number">80</span>) { cursor_col = <span class="hljs-number">0</span>; cursor_row++; }  <span class="hljs-comment">/* 自動換行 */</span>
-<span class="hljs-keyword">if</span> (cursor_row &gt;= <span class="hljs-number">25</span>) scroll();                          <span class="hljs-comment">/* 滿了就捲動 */</span>
-update_hw_cursor();                                      <span class="hljs-comment">/* 同步硬體游標 */</span>
-</code></pre>
-<p><strong><code>scroll</code></strong> 把第 1~24 列往上搬、最後一列清空：</p>
-<pre><code class="language-c"><span class="hljs-keyword">for</span> (y = <span class="hljs-number">1</span>; y &lt; <span class="hljs-number">25</span>; y++)
-    <span class="hljs-keyword">for</span> (x = <span class="hljs-number">0</span>; x &lt; <span class="hljs-number">80</span>; x++)
-        VGA_MEM[(y<span class="hljs-number">-1</span>)*<span class="hljs-number">80</span> + x] = VGA_MEM[y*<span class="hljs-number">80</span> + x];   <span class="hljs-comment">/* 上移一列 */</span>
-<span class="hljs-keyword">for</span> (x = <span class="hljs-number">0</span>; x &lt; <span class="hljs-number">80</span>; x++)
-    VGA_MEM[<span class="hljs-number">24</span>*<span class="hljs-number">80</span> + x] = make_entry(<span class="hljs-string">&#x27; &#x27;</span>, cur_color); <span class="hljs-comment">/* 清空最後一列 */</span>
-cursor_row = <span class="hljs-number">24</span>;
-</code></pre>
-<hr>
-<h2 id="5-模組化kernel-開始長出結構">5. 模組化：kernel 開始長出結構</h2>
-<p>這一步順手把 kernel 拆成多個檔，建立日後成長的骨架：</p>
-<table>
-<thead>
-<tr>
-<th>檔案</th>
-<th>角色</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>kernel/types.h</code></td>
-<td>共用基本型別（<code>uint8_t</code>/<code>uint16_t</code>/<code>size_t</code>…）</td>
-</tr>
-<tr>
-<td><code>kernel/io.h</code></td>
-<td><code>inb</code>/<code>outb</code>（I/O 埠存取，用 inline 組語）</td>
-</tr>
-<tr>
-<td><code>kernel/vga.h</code> / <code>vga.c</code></td>
-<td>VGA 文字驅動（介面 / 實作）</td>
-</tr>
-<tr>
-<td><code>kernel/serial.h</code> / <code>serial.c</code></td>
-<td>序列埠 (COM1) 輸出，供 headless 觀察</td>
-</tr>
-<tr>
-<td><code>kernel/kernel.c</code></td>
-<td>進入點，呼叫驅動印字</td>
-</tr>
-</tbody></table>
-<p>Makefile 也改成「每個 <code>kernel/*.c</code> 都用一條 pattern rule 編譯」，再把所有 <code>.o</code> 一起連結：</p>
-<pre><code class="language-makefile">KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o
-<span class="hljs-section">build/%.o: kernel/%.c <span class="hljs-variable">$(HEADERS)</span></span>
-	<span class="hljs-variable">$(CC)</span> <span class="hljs-variable">$(CFLAGS)</span> -c -o <span class="hljs-variable">$@</span> <span class="hljs-variable">$&lt;</span>
-</code></pre>
-<blockquote>
-<p>💡 連結時新版 <code>ld</code> 會對「可讀寫又可執行(RWX)的 LOAD segment」發警告。我們的開機映像是
-程式碼+資料同在一塊、整塊載入，RWX 是必然且正確的，所以用 <code>--no-warn-rwx-segments</code> 關掉它。</p>
-</blockquote>
-<hr>
-<h2 id="6-驗證headless-怎麼看vga-畫面">6. 驗證（headless 怎麼「看」VGA 畫面？）</h2>
-<p>進 protected mode 後 VGA 寫的是記憶體 <code>0xB8000</code>，在 <code>-nographic</code> 下看不到。有兩條路：</p>
-<p><strong>(A) 最省事：序列埠鏡像。</strong> <code>vga_putchar</code> 每印一個字都會同步送一份到 COM1（見 <code>serial.c</code>），
-所以把序列埠導到檔案就能直接讀到整串輸出，CI 也能據此驗證：</p>
-<pre><code class="language-bash"><span class="hljs-built_in">timeout</span> 5 qemu-system-x86_64 -drive format=raw,file=build/os.img \
-    -display none -serial file:/tmp/ser.txt
-<span class="hljs-built_in">cat</span> /tmp/ser.txt        <span class="hljs-comment"># 會看到 banner、line 1~40、WRAP/tab/backspace 全部</span>
-</code></pre>
-<blockquote>
-<p>注意序列埠是「邏輯輸出串流」，看不出捲動後畫面「現在長怎樣」（被擠掉的行仍在串流裡）。
-要驗證捲動／換行的最終畫面狀態，用下面 (B)。</p>
-</blockquote>
-<p><strong>(B) 看真正的畫面狀態：<code>pmemsave</code>。</strong> 用 <strong>QEMU monitor 的 <code>pmemsave</code></strong> 把 <code>0xB8000</code> 那
-4000 bytes 倒出來，再每隔一個 byte 取字元，就能把當下畫面「印」出來檢查：</p>
-<pre><code class="language-bash"><span class="hljs-comment"># 背景跑 QEMU，開一個 monitor 的 unix socket</span>
-qemu-system-x86_64 -drive format=raw,file=build/os.img -display none \
-    -serial null -monitor unix:/tmp/q.sock,server,nowait &amp;
-<span class="hljs-built_in">sleep</span> 2
-<span class="hljs-built_in">printf</span> <span class="hljs-string">&#x27;pmemsave 0x000b8000 4000 &quot;/tmp/vga.bin&quot;\nquit\n&#x27;</span> | nc -U /tmp/q.sock
-<span class="hljs-comment"># 然後每 2 bytes 取低 byte（字元），80 個一列印出來</span>
-</code></pre>
-<p>倒出來的畫面（節錄）：</p>
-<pre><code> 0|line 22: the quick brown fox jumps      &lt;- banner 與前 21 行已被捲掉
- ...
-18|line 40: the quick brown fox jumps
-19|WRAP demo -&gt; this single logical line is intentionally wider than eighty columns   &lt;- 第 80 欄
-20| so the driver must wrap it. END        &lt;- 自動換行到下一列
-21|tab:    after-tab                        &lt;- Tab 跳到第 8 欄
-22|backspace!!                              &lt;- backspaceXX\b\b!! 覆寫成 !!
-23|VGA driver OK: 80x25, wrap, scroll, hw-cursor.
-</code></pre>
-<ul>
-<li>上方是 <code>line 22</code>～<code>line 40</code> → <strong>捲動正確</strong>（前面的都被擠掉）。</li>
-<li>第 19/20 列 → <strong>自動換行正確</strong>（剛好在第 80 欄折行）。</li>
-<li>第 21/22 列 → <strong>Tab／退格正確</strong>。 ✓</li>
-</ul>
-<hr>
-<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
-<table>
-<thead>
-<tr>
-<th>錯誤</th>
-<th>後果</th>
-<th>正解</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>offset 公式 <code>y*80+x</code> 算錯</td>
-<td>字印到錯位置</td>
-<td>記得單位是「格」，用 <code>uint16_t*</code> 索引就是格號</td>
-</tr>
-<tr>
-<td>忘了屬性 byte（=0）</td>
-<td>黑字黑底，什麼都看不到</td>
-<td><code>vga_init</code> 設預設色；每格都帶屬性</td>
-</tr>
-<tr>
-<td>寫超出 80×25 邊界</td>
-<td>踩到畫面外的記憶體</td>
-<td><code>col&gt;=80</code> 自動換行、<code>row&gt;=25</code> 捲動</td>
-</tr>
-<tr>
-<td>捲動時搬錯方向/漏清最後一列</td>
-<td>畫面殘影、垃圾</td>
-<td>由上往下搬、最後一列填空白</td>
-</tr>
-<tr>
-<td>沒更新硬體游標</td>
-<td>游標停在原地、與實際輸出不同步</td>
-<td>每次 putchar 後 <code>update_hw_cursor</code></td>
-</tr>
-<tr>
-<td>存取 CRTC 沒「先 index 再 data」</td>
-<td>寫錯暫存器</td>
-<td>先 <code>outb(0x3D4, reg)</code>、再 <code>outb(0x3D5, val)</code></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="8-小結與下一步">8. 小結與下一步</h2>
-<p>這一步 kernel 有了真正的螢幕輸出能力，你理解了：</p>
-<ol>
-<li>VGA 文字模式的記憶體佈局（<code>0xB8000</code>、每格字元+屬性、80×25、座標公式）</li>
-<li>捲動與硬體游標（CRTC <code>0x3D4</code>/<code>0x3D5</code> 的 index/data 存取）</li>
-<li>把 kernel 拆成模組（<code>types.h</code>/<code>io.h</code>/<code>vga.*</code>）並用 pattern rule 建置</li>
-</ol>
-<p><strong>限制</strong>：現在只有「輸出」，還不能對外界事件做反應。
-→ <strong>Step 6</strong> 要建立 IDT 與中斷處理框架，讓 CPU 能處理例外與（之後的）硬體中斷——這是接上鍵盤的前置。</p>
+<span class="hot">if (cursor_col &gt;= <span class="num">80</span>) { cursor_col = <span class="num">0</span>; cursor_row++; }  <span class="cm">/* 自動換行 */</span></span>
+<span class="hot">if (cursor_row &gt;= <span class="num">25</span>) scroll();                          <span class="cm">/* 滿了就捲動 */</span></span>
+update_hw_cursor();                                      <span class="cm">/* 同步硬體游標 */</span></code></pre>
 
-<footer><nav class="pagenav"><span><a href="step4-detail.html">← Step 4</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step6-detail.html">Step 6 →</a></span></nav>
-<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+<p>兩個細節值得停一下:<code>\t</code> 的 <code>(col + 8) &amp; ~7</code> 是「進位到下一個
+8 的倍數」的無分支寫法;<code>\b</code> 只把游標左移、<strong>不抹字元</strong>——
+「退格刪字」的效果是靠上層印 <code>\b</code> 之後再印新字元<em>覆寫</em>出來的
+(demo 的 <code>backspaceXX\b\b!!</code> 正是這樣變成 <code>backspace!!</code>)。</p>
+
+<h3>捲動:滿 25 列之後,畫面怎麼動</h3>
+<p>寫到超過第 25 列時,把整塊畫面往上搬一列、最後一列清空——像終端機那樣。
+以 demo 第一次觸發捲動的瞬間為例(印完 "line 23" 之後):</p>
+
+<div class="fig">
+<div class="scrollwrap">
+<div class="scr">
+<span class="t">捲動前:25 列全滿,line 24 沒地方印</span>
+<div class="r out"><span class="yn"> 0</span>vibeOS -- VGA text-mode…  ✗ 被擠出</div>
+<div class="r mv"><span class="yn"> 1</span>========================  ↑</div>
+<div class="r mv"><span class="yn"> 2</span>line 1: the quick brown…  ↑</div>
+<div class="r mv"><span class="yn"> 3</span>line 2: the quick brown…  ↑</div>
+<div class="r"><span class="yn"> ⋮</span>       ⋮</div>
+<div class="r mv"><span class="yn">23</span>line 22: the quick brow…  ↑</div>
+<div class="r mv"><span class="yn">24</span>line 23: the quick brow…  ↑</div>
+</div>
+<div class="scrollarr">
+<b>scroll()</b><br>
+搬 24 列<br>
+row[y−1] ← row[y]<br>
+(y = 1 → 24)<br>
+━━▶<br>
+再清 1 列
+</div>
+<div class="scr">
+<span class="t">捲動後:整塊上移一列,末列清空</span>
+<div class="r"><span class="yn"> 0</span>========================</div>
+<div class="r"><span class="yn"> 1</span>line 1: the quick brown…</div>
+<div class="r"><span class="yn"> 2</span>line 2: the quick brown…</div>
+<div class="r"><span class="yn"> 3</span>line 3: the quick brown…</div>
+<div class="r"><span class="yn"> ⋮</span>       ⋮</div>
+<div class="r"><span class="yn">23</span>line 23: the quick brow…</div>
+<div class="r new"><span class="yn">24</span>(清成空白)← 游標停在這,line 24 印在這</div>
+</div>
+</div>
+<p class="cap"><b>為什麼是「搬 24 列 + 清 1 列」</b>:第 0 列不用搬——它直接被第 1 列蓋掉,
+這就是「擠出畫面」;第 1~24 列共 24 列(3840 bytes)各上移一列;
+第 24 列殘留的是舊資料,必須用 <code>make_entry(' ', cur_color)</code> 填成空白格
+(帶屬性的空白,不是 0!)。搬移由 y=1 往 y=24 進行,目的列 (y−1) 永遠在來源上方、
+先被讀走才被蓋——這正是 <code>memmove</code> 語意裡「往低位址搬要從前面開始」的情況,
+方向搬反就會整片殘影。</p>
+</div>
+
+<pre><code>for (y = <span class="num">1</span>; y &lt; <span class="num">25</span>; y++)
+    for (x = <span class="num">0</span>; x &lt; <span class="num">80</span>; x++)
+        VGA_MEM[(y-<span class="num">1</span>)*<span class="num">80</span> + x] = VGA_MEM[y*<span class="num">80</span> + x];   <span class="cm">/* 上移一列 */</span>
+for (x = <span class="num">0</span>; x &lt; <span class="num">80</span>; x++)
+    VGA_MEM[<span class="num">24</span>*<span class="num">80</span> + x] = make_entry(<span class="num">' '</span>, cur_color); <span class="cm">/* 清空最後一列 */</span>
+cursor_row = <span class="num">24</span>;                                     <span class="cm">/* 游標停在最後一列 */</span></code></pre>
+
+<h2 id="modules"><span class="no">7</span>模組化:kernel 開始長出結構</h2>
+<p>這一步順手把 kernel 拆成多個檔,建立日後成長的骨架。分層原則:
+<strong>上層只認識介面,細節往下藏</strong>——<code>kernel.c</code> 不認識
+<code>0xB8000</code>,<code>vga.c</code> 不自己寫 inline 組語:</p>
+
+<div class="fig">
+<div class="flow mini">
+<span class="st cee"><b>kernel.c</b><small>只呼叫 vga_* API<br>不認識 0xB8000</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>vga.h / vga.c</b><small>座標、屬性、捲動、<br>游標,細節全包在這</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>io.h</b><small>inb/outb inline 組語<br>(C 沒有 I/O 指令)</small></span>
+<span class="arr">→</span>
+<span class="st cpu"><b>硬體</b><small>0xB8000、CRTC<br>0x3D4/5、COM1 0x3F8</small></span>
+</div>
+<div class="cards" style="margin-top:.8rem">
+<span class="cd"><b>kernel/types.h</b>共用基本型別<i>uint8_t / uint16_t / size_t…</i></span>
+<span class="cd"><b>kernel/io.h</b>inb / outb<i>I/O 埠存取,inline 組語</i></span>
+<span class="cd"><b>kernel/vga.{h,c}</b>VGA 文字驅動<i>介面 / 實作分離</i></span>
+<span class="cd"><b>kernel/serial.{h,c}</b>COM1 輸出<i>供 headless 觀察(§8)</i></span>
+<span class="cd"><b>kernel/kernel.c</b>進入點<i>呼叫驅動印 demo</i></span>
+</div>
+<p class="cap"><b>模組相依方向與各檔角色</b>:之後每一步的新模組(idt、isr、鍵盤…)
+都沿用這個骨架——一個 <code>.h</code> 公開介面、一個 <code>.c</code> 藏實作,
+底層共用 <code>types.h</code> 與 <code>io.h</code>。</p>
+</div>
+
+<p>Makefile 也改成「每個 <code>kernel/*.c</code> 用同一條 pattern rule 編譯」,
+再把所有 <code>.o</code> 一起連結——之後加新模組只要往 <code>KERNEL_OBJS</code> 加一項:</p>
+
+<pre><code>KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o
+build/%.o: kernel/%.c $(HEADERS)
+	$(CC) $(CFLAGS) -c -o $@ $&lt;</code></pre>
+
+<div class="callout">💡 連結時新版 <code>ld</code> 會對「可讀寫又可執行(RWX)的 LOAD segment」發警告。
+我們的開機映像是程式碼+資料同在一塊、整塊載入,RWX 是必然且正確的,
+所以用 <code>--no-warn-rwx-segments</code> 關掉它。</div>
+
+<h2 id="serial"><span class="no">8</span>序列埠鏡像:給 headless 的一條活路</h2>
+<p>進 protected mode 後,VGA 輸出寫的是記憶體 <code>0xB8000</code>——
+QEMU 用 <code>-nographic</code>/<code>-display none</code> 跑時<strong>根本沒有畫面可以呈現它</strong>。
+序列埠則相反:它是純 byte 串流,QEMU 能直接把它導到 stdout 或檔案。
+所以 <code>vga_putchar</code> 的第一行就是把字元<strong>同步送一份到 COM1</strong>,
+一份輸出、兩個出口:</p>
+
+<div class="fig">
+<div class="mirror">
+<span class="src"><b>vga_putchar(c)</b><small>單一輸出入口</small></span>
+<span class="arm scrn">→ <b>畫面</b>:<code>VGA_MEM[y*80+x]</code> ——開視窗跑 QEMU 的人看這裡</span>
+<span class="arm com">→ <b>COM1(0x3F8)</b>:<code>serial_putchar(c)</code> → QEMU <code>-serial file:...</code> ——headless / CI 看這裡</span>
+</div>
+<p class="cap"><b>鏡像設計</b>:同一串輸出永遠同時走兩條路,不必改程式就能在兩種環境驗證;
+<code>vga_init</code> 也順手呼叫 <code>serial_init</code>,上層完全無感。
+這是 md 版沒細講、但 CI 全靠它的關鍵設計。</p>
+</div>
+
+<p><code>serial.c</code> 把 16550 UART 初始化成 38400 bps、8N1(除數 = 3),
+每次送字前都要<strong>等發送保持暫存器(THR)空了</strong>,免得覆蓋掉還沒送出的 byte:</p>
+
+<pre><code>#define COM1 <span class="num">0x3F8</span>                    <span class="cm">/* COM1 的基底 I/O 埠 */</span>
+
+void serial_init(void) {
+    outb(COM1 + <span class="num">1</span>, <span class="num">0x00</span>);   <span class="cm">/* 關掉中斷 */</span>
+    outb(COM1 + <span class="num">3</span>, <span class="num">0x80</span>);   <span class="cm">/* 開 DLAB,準備設鮑率除數 */</span>
+    outb(COM1 + <span class="num">0</span>, <span class="num">0x03</span>);   <span class="cm">/* 除數低 byte = 3 → 38400 bps */</span>
+    outb(COM1 + <span class="num">1</span>, <span class="num">0x00</span>);   <span class="cm">/* 除數高 byte = 0 */</span>
+    outb(COM1 + <span class="num">3</span>, <span class="num">0x03</span>);   <span class="cm">/* 8 bits、無同位、1 stop bit;同時關 DLAB */</span>
+    outb(COM1 + <span class="num">2</span>, <span class="num">0xC7</span>);   <span class="cm">/* 開 FIFO、清空收發、觸發門檻 14 bytes */</span>
+    outb(COM1 + <span class="num">4</span>, <span class="num">0x0B</span>);   <span class="cm">/* 拉起 RTS/DSR、開 OUT2 */</span>
+}
+
+static void serial_write_byte(uint8_t b) {
+<span class="hot">    while ((inb(COM1 + <span class="num">5</span>) &amp; <span class="num">0x20</span>) == <span class="num">0</span>) { }  <span class="cm">/* 等 LSR bit5:THR 已空 */</span></span>
+    outb(COM1, b);
+}
+
+void serial_putchar(char c) {
+    if (c == <span class="num">'\n'</span>) serial_write_byte(<span class="num">'\r'</span>);  <span class="cm">/* \n 補成 \r\n,終端機才會正確換行 */</span>
+    serial_write_byte((uint8_t)c);
+}</code></pre>
+
+<div class="callout">💡 CRTC 用 index/data 兩個埠切換一堆暫存器,UART 則是「基底埠 + 位移」
+直接對應各暫存器(+0 資料、+3 線路控制、+5 線路狀態…)——同樣是 I/O 埠,
+兩種常見的暫存器編排方式在這一章剛好各見一次。</div>
+
+<h2 id="verify"><span class="no">9</span>驗證:headless 怎麼「看」VGA 畫面?</h2>
+<p>demo(<code>kernel.c</code>)印一個 banner、40 行編號文字撐爆畫面,
+再示範超長行折行、Tab、退格——正好把驅動每個功能都操一遍。驗證有兩條路:</p>
+
+<h3>(A) 最省事:讀序列埠鏡像</h3>
+<pre class="term"><code><span class="dim">$ </span>timeout 5 qemu-system-x86_64 -drive format=raw,file=build/os.img \
+      -display none -serial file:/tmp/ser.txt
+<span class="dim">$ </span>cat /tmp/ser.txt
+vibeOS -- VGA text-mode driver (Step 5)
+=======================================
+line 1: the quick brown fox jumps
+<span class="dim">⋮(line 2 ~ line 40、WRAP、tab、backspace 全在串流裡,一行不少)</span>
+<span class="g">VGA driver OK: 80x25, wrap, scroll, hw-cursor.</span></code></pre>
+
+<div class="callout warn">⚠️ 序列埠是「<strong>邏輯輸出串流</strong>」——被捲掉的行仍留在檔案裡,
+看不出畫面「現在長怎樣」。要驗證捲動/換行之後的<strong>最終畫面狀態</strong>,得用 (B)。</div>
+
+<h3>(B) 看真正的畫面狀態:pmemsave</h3>
+<p>用 QEMU monitor 的 <code>pmemsave</code> 把 <code>0xB8000</code> 那 4000 bytes 倒出來,
+再每 2 bytes 取低 byte(字元)、80 個一列,就能把當下畫面「印」出來:</p>
+
+<pre class="term"><code><span class="dim"># 背景跑 QEMU,開一個 monitor 的 unix socket</span>
+<span class="dim">$ </span>qemu-system-x86_64 -drive format=raw,file=build/os.img -display none \
+      -serial null -monitor unix:/tmp/q.sock,server,nowait &amp;
+<span class="dim">$ </span>sleep 2
+<span class="dim">$ </span>printf 'pmemsave 0x000b8000 4000 "/tmp/vga.bin"\nquit\n' | nc -U /tmp/q.sock
+<span class="dim"># 然後每 2 bytes 取低 byte(字元),80 個一列印出來</span></code></pre>
+
+<p>倒出來的最終畫面(節錄),每一行都是一個功能的證據:</p>
+
+<pre class="term"><code><span class="dim"># /tmp/vga.bin 還原出的 80×25 畫面</span>
+ 0| line 22: the quick brown fox jumps <span class="mk">1</span>
+  |   ⋮(line 23 ~ line 39)
+18| line 40: the quick brown fox jumps
+19| <span class="y">WRAP demo -&gt; this single logical line is intentionally wider than eighty columns</span> <span class="mk">2</span>
+20| <span class="y"> so the driver must wrap it. END</span>
+21| tab:    after-tab <span class="mk">3</span>
+22| backspace!! <span class="mk">4</span>
+23| <span class="g">VGA driver OK: 80x25, wrap, scroll, hw-cursor.</span> <span class="mk">5</span>
+24| <span class="dim">(空白列——游標與硬體游標都停在這)</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span>第 0 列是 "line 22" → <strong>捲動正確</strong>:banner 兩列 + line 1~21,
+共 23 列已被依序擠出畫面;47 列邏輯輸出只留最後 24 列 + 1 列空白。</li>
+<li><span class="mk">2</span>這一邏輯行共 112 字元:"columns" 的最後一個 s 恰好落在第 79 欄(0-based)填滿整列,
+第 113 個字元起自動折到第 20 列 → <strong>自動換行正確</strong>,折行點分毫不差。</li>
+<li><span class="mk">3</span>"tab:" 佔第 0~3 欄,<code>\t</code> 依 <code>(4+8)&amp;~7 = 8</code> 跳到第 8 欄
+→ <strong>Tab 正確</strong>。</li>
+<li><span class="mk">4</span>原始輸出是 <code>backspaceXX\b\b!!</code>:兩個 <code>\b</code> 把游標退回,
+<code>!!</code> 覆寫掉 XX → <strong>退格正確</strong>(退格不抹字,靠覆寫)。</li>
+<li><span class="mk">5</span>結尾訊息在第 23 列(實際畫面是亮綠色 0x0A),第 24 列是捲動後清出的空白列,
+游標停在此——與硬體游標位置(pos=1920)一致。</li>
+</ol>
+
+<h2 id="pitfalls"><span class="no">10</span>常見錯誤:每一條都是一片亂碼</h2>
+<div class="pits">
+<div class="pit"><h4>offset 公式的單位搞混</h4>
+<p class="bad">字印到錯的位置,畫面錯亂。</p>
+<p class="fix">索引單位是「格」:用 <code>uint16_t*</code> 指 0xB8000,格號 = <code>y*80+x</code>,
+byte 位移才 ×2。</p></div>
+<div class="pit"><h4>忘了屬性 byte(=0)</h4>
+<p class="bad">前景黑、背景黑,字寫上去也看不見,像沒輸出。</p>
+<p class="fix"><code>vga_init</code> 先設預設色(0x07);每格都帶屬性。</p></div>
+<div class="pit"><h4>寫超出 80×25 邊界</h4>
+<p class="bad">踩到畫面外的記憶體,字憑空消失。</p>
+<p class="fix"><code>col&gt;=80</code> 自動換行、<code>row&gt;=25</code> 呼叫 <code>scroll()</code>。</p></div>
+<div class="pit"><h4>捲動搬錯方向 / 漏清末列</h4>
+<p class="bad">畫面殘影、最後一列留垃圾字。</p>
+<p class="fix">由上往下搬(目的列在來源上方),末列填 <code>' '</code> + 目前屬性。</p></div>
+<div class="pit"><h4>沒更新硬體游標</h4>
+<p class="bad">閃爍方塊停在原地,與實際輸出位置脫節。</p>
+<p class="fix">每次 putchar 後呼叫 <code>update_hw_cursor()</code>。</p></div>
+<div class="pit"><h4>CRTC 沒「先 index 再 data」</h4>
+<p class="bad">值寫進錯的暫存器,游標亂跳或消失。</p>
+<p class="fix">先 <code>outb(0x3D4, 編號)</code>,再 <code>outb(0x3D5, 值)</code>,節奏不能斷。</p></div>
+<div class="pit"><h4>VGA_MEM 沒宣告 volatile</h4>
+<p class="bad">最佳化把「看似多餘」的 MMIO 寫入合併或刪掉,畫面少字。</p>
+<p class="fix"><code>volatile uint16_t*</code>——對硬體的每一次寫入都算數。</p></div>
+<div class="pit"><h4>serial 沒等 THR 空就寫</h4>
+<p class="bad">覆蓋掉還沒送出的 byte,序列輸出隨機掉字。</p>
+<p class="fix">先等 LSR(+5)的 bit5 = 1,再 <code>outb(COM1, b)</code>。</p></div>
+</div>
+
+<h2 id="wrap"><span class="no">11</span>小結與下一步</h2>
+<p>這一步 kernel 有了真正的螢幕輸出能力,你理解了:</p>
+<ol>
+<li><strong>VGA 文字模式的記憶體佈局</strong>:<code>0xB8000</code>、每格「字元 + 屬性」2 bytes、
+80×25、格號公式 <code>y*80+x</code>,以及屬性 byte 的顏色編碼。</li>
+<li><strong>x86 的兩種 I/O 形態</strong>:畫面是記憶體映射(直接寫記憶體),
+游標(CRTC 0x3D4/0x3D5 的 index/data)與序列埠(UART 基底 + 位移)是 I/O 埠——
+之後所有周邊都不出這兩種。</li>
+<li><strong>終端機行為的實作</strong>:特殊字元、自動換行、捲動(搬 24 列 + 清 1 列)、
+硬體游標同步,以及「一份輸出、兩個出口」的序列埠鏡像。</li>
+<li><strong>模組化骨架</strong>:<code>types.h</code>/<code>io.h</code>/<code>vga.*</code>/<code>serial.*</code>
+分層,Makefile 用 pattern rule 一條規則編所有模組。</li>
+</ol>
+<p><strong>目前的限制</strong>:kernel 只會「單向輸出」,還不能對外界事件(例如按鍵)做反應。<br>
+→ <strong>Step 6</strong> 要建立 IDT 與中斷處理框架,讓 CPU 能接住例外與(之後的)硬體中斷——
+這是接上鍵盤的前置。</p>
+
+<footer>
+<nav class="pagenav"><span><a href="step4-detail.html">← Step 4</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step6-detail.html">Step 6 →</a></span></nav>
+<p>myVibeOS — 手工設計的章節頁(單檔、無外部資源、離線可讀)。</p>
+</footer>
 </main>
+</div>
+
+<script>
+/* 屬性 byte 位元 ↔ 程式碼 fg/bg 連動:hover 任一 data-k,點亮所有同名元素 */
+document.querySelectorAll('[data-k]').forEach(function (el) {
+  el.addEventListener('mouseenter', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.add('hl'); });
+  });
+  el.addEventListener('mouseleave', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.remove('hl'); });
+  });
+});
+
+/* 側欄目錄 scroll-spy */
+(function () {
+  var links = document.querySelectorAll('#toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (a) { a.classList.remove('on'); });
+        if (map[e.target.id]) map[e.target.id].classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px' });
+  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
 </body>
 </html>
