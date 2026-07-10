@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 6：IDT 與中斷處理框架）
+# Makefile — 建置 bootloader + C kernel（Step 7：PIC remap + PIT 計時器）
 # =============================================================================
 #
 # 【建置流程】
@@ -51,7 +51,8 @@ STAGE2_BIN = build/stage2.bin
 
 # C kernel：每多一個 .c（或 kernel/*.S）就在這行加一個對應的 build/*.o
 KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
-              build/idt.o build/isr.o build/isr_stubs.o
+              build/idt.o build/isr.o build/isr_stubs.o \
+              build/pic.o build/irq.o build/pit.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
@@ -93,8 +94,9 @@ build/%.o: kernel/%.c $(HEADERS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # kernel 裡的組語檔（如 isr_stubs.S）。大寫 .S 慣例上代表「要先過 C preprocessor」，
-# 所以用 $(CC) 而不是 $(AS)：gcc 會自動先 cpp 再組譯，將來 .S 才能 #include 共用常數。
-build/%.o: kernel/%.S
+# 所以用 $(CC) 而不是 $(AS)：gcc 會自動先 cpp 再組譯，.S 才能 #include 共用常數
+# （isr_stubs.S 就 include 了 pic.h），所以依賴也要掛 $(HEADERS)。
+build/%.o: kernel/%.S $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
