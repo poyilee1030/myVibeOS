@@ -94,8 +94,9 @@ build/%.o: kernel/%.c $(HEADERS)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # kernel 裡的組語檔（如 isr_stubs.S）。大寫 .S 慣例上代表「要先過 C preprocessor」，
-# 所以用 $(CC) 而不是 $(AS)：gcc 會自動先 cpp 再組譯，將來 .S 才能 #include 共用常數。
-build/%.o: kernel/%.S
+# 所以用 $(CC) 而不是 $(AS)：gcc 會自動先 cpp 再組譯，.S 才能 #include 共用常數
+# （isr_stubs.S 就 include 了 pic.h），所以依賴也要掛 $(HEADERS)。
+build/%.o: kernel/%.S $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
 

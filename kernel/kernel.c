@@ -50,14 +50,23 @@ void kernel_main(void) {
     vga_write("pic: IRQ 0..15 remapped to vectors 32..47 (all masked).\n");
 
     pit_init(PIT_HZ);
-    vga_write("pit: channel 0 at 100 Hz, IRQ0 handler hooked & unmasked.\n");
+    vga_write("pit: channel 0 at ");
+    print_dec(PIT_HZ);
+    vga_write(" Hz, IRQ0 handler hooked & unmasked.\n");
 
     /* 到這裡 IDT 有 gate、PIC 搬好家、PIT 在數數——才允許開中斷總開關。
      * （順序反了 = 第一個 tick 直接 triple fault，見 Step 6/7 的常見錯誤。）*/
     __asm__ volatile ("sti");
     vga_write("sti: interrupts enabled -- the timer is now live.\n\n");
 
-    vga_write("[test] counting ticks for 5 seconds (100 Hz => 100 ticks/s):\n");
+    /* 測試說明的數字直接印常數，改 PIT_HZ / DEMO_SECONDS 訊息不會過期 */
+    vga_write("[test] counting ticks for ");
+    print_dec(DEMO_SECONDS);
+    vga_write(" seconds (");
+    print_dec(PIT_HZ);
+    vga_write(" Hz => ");
+    print_dec(PIT_HZ);
+    vga_write(" ticks/s):\n");
 
     /* 主迴圈：hlt 睡到「有中斷」才醒，醒來看 tick 到整秒了沒。
      * pit_ticks() 讀的是 IRQ0 handler 在改的 volatile 計數器——
@@ -65,10 +74,12 @@ void kernel_main(void) {
     uint32_t sec = 0;
     while (sec < DEMO_SECONDS) {
         __asm__ volatile ("hlt");           /* 省電：沒中斷就別空轉 */
-        if (pit_ticks() >= (sec + 1) * PIT_HZ) {
+        uint32_t t = pit_ticks();           /* 讀一次存下來：比較與列印
+                                             * 用同一個值，中間不會被中斷改掉 */
+        if (t >= (sec + 1) * PIT_HZ) {
             sec++;
             vga_write("  tick=");
-            print_dec(pit_ticks());
+            print_dec(t);
             vga_write("  uptime=");
             print_dec(sec);
             vga_write("s\n");

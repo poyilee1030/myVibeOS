@@ -28,10 +28,17 @@ void irq_install(void) {
 }
 
 /* 註冊即開線：填好 handler「之後」才打開遮罩，順序反了會有一小段
- * 「中斷進得來、卻沒人接」的窗口。 */
+ * 「中斷進得來、卻沒人接」的窗口。傳 NULL = 解除註冊：順序整個反過來，
+ * 先關遮罩再清表——讓「開著的線」永遠有人接。 */
 void irq_set_handler(uint8_t irq, irq_handler_t h) {
-    handlers[irq & 15] = h;
-    pic_clear_mask(irq & 15);
+    irq &= 15;
+    if (!h) {
+        pic_set_mask(irq);
+        handlers[irq] = h;
+        return;
+    }
+    handlers[irq] = h;
+    pic_clear_mask(irq);
 }
 
 /* -----------------------------------------------------------------------------
@@ -47,6 +54,11 @@ void irq_handler(struct regs *r) {
     }
 
     /* EOI 統一在這裡送，裝置 handler 不必自己記得。順序上「先處理、後 EOI」：
-     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。 */
+     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。
+     *
+     * ⚠ spurious IRQ（IRQ7/15 的幽靈中斷）暫未處理：它進來時 handler 是
+     * NULL 會被跳過，但這裡照樣送出 non-specific EOI——真硬體上可能誤清
+     * 另一條真正服務中的 in-service bit。目前只開 IRQ0 踩不到；之後開更多
+     * 線時，IRQ7/15 要先讀 ISR 暫存器（OCW3 0x0B）確認不是幽靈才送 EOI。 */
     pic_send_eoi(irq);
 }

@@ -543,7 +543,12 @@ bit 0 = <span style="color:var(--rsv)">0</span> 二進位計數(不用 BCD)。</
 </div>
 
 <pre><code>void pit_init(uint32_t hz) {
-    uint32_t divisor = PIT_BASE_HZ / hz;             <span class="cm">/* 100 Hz → 11931 */</span>
+    uint32_t divisor = (hz != <span class="num">0</span>) ? (PIT_BASE_HZ / hz) : <span class="num">65536u</span>;   <span class="cm">/* 100 Hz → 11931 */</span>
+    if (divisor &gt; <span class="num">65536u</span>) {
+        divisor = <span class="num">65536u</span>;    <span class="cm">/* hz &lt; 19:clamp 到最慢(送 0 = 65536)*/</span>
+    } else if (divisor == <span class="num">0</span>) {
+        divisor = <span class="num">1</span>;         <span class="cm">/* hz &gt; 基頻:clamp 到最快 */</span>
+    }
 
     outb(PIT_CMD, PIT_SET_CH0);                      <span class="cm">/* 0x43 ← 0x34 */</span>
 <span class="hot">    outb(PIT_CH0_DATA, divisor &amp; 0xFF);              <span class="cm">/* 0x40 ← 先低 byte */</span></span>
@@ -579,7 +584,7 @@ stub 統一堆疊框架 → 共同流程存暫存器 → 呼叫 C。IRQ 一律�
 <pre><code>.macro IRQ n
 <span class="lbl">irq\n:</span>
     pushl   $<span class="num">0</span>              <span class="cm">/* IRQ 沒有 error code,補 0 統一堆疊框架 */</span>
-    pushl   $(<span class="num">32</span> + \n)      <span class="cm">/* 向量編號 = PIC remap 基底 32 + 線號 */</span>
+    pushl   $(PIC_IRQ_BASE + \n)   <span class="cm">/* 向量基底 32:#include "pic.h" 與 C 共用 */</span>
     jmp     irq_common
 .endm
 
@@ -663,13 +668,15 @@ Step 12 的 shell 就是它的放大版(中斷收事件、主迴圈慢慢處理)
 
 <pre><code>while (sec &lt; <span class="num">5</span>) {
     __asm__ volatile ("hlt");           <span class="cm">/* 睡到「有中斷」才醒,不空轉燒 CPU */</span>
-    if (pit_ticks() &gt;= (sec + <span class="num">1</span>) * <span class="num">100</span>) {
+    uint32_t t = pit_ticks();           <span class="cm">/* 讀一次存下來:比較與列印用同一個值,
+                                           中間不會被中斷改掉 */</span>
+    if (t &gt;= (sec + <span class="num">1</span>) * <span class="num">100</span>) {
         sec++;
         <span class="cm">/* 印 tick 數與 uptime——慢工作在主迴圈做,不在中斷裡做 */</span>
     }
 }</code></pre>
 
-<p>映像大小:stage2 從 4481 → <strong>5730 bytes</strong>,仍在 Step 6 調好的
+<p>映像大小:stage2 從 4481 → <strong>5915 bytes</strong>,仍在 Step 6 調好的
 16 磁區(8192 bytes)之內,這次<strong>不用</strong>動 <code>STAGE2_SECTORS</code>/
 <code>KERNEL_SECTORS</code>;Makefile 只要把 <code>pic.o irq.o pit.o</code>
 加進 <code>KERNEL_OBJS</code>。</p>

@@ -15,6 +15,7 @@
 typedef void (*irq_handler_t)(struct regs *r);
 
 void irq_install(void);                            /* remap PIC + 填 IDT 32~47（要先 idt_init）*/
-void irq_set_handler(uint8_t irq, irq_handler_t h);/* 註冊第 irq 條線的 handler 並打開遮罩 */
+void irq_set_handler(uint8_t irq, irq_handler_t h);/* 註冊第 irq 條線的 handler 並打開遮罩；
+                                                    * 傳 NULL = 解除註冊並關閉該線 */
 
 #endif /* IRQ_H */

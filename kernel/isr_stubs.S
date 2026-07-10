@@ -29,6 +29,8 @@
  * =============================================================================
  */
 
+#include "pic.h"                /* PIC_IRQ_BASE：與 C 端共用同一份向量基底 */
+
 .set DATA_SEL, 0x10             /* GDT kernel data 段選擇子（見 boot/stage2.S）*/
 
 /* --- 兩個產生 stub 的巨集：一個給「CPU 不推 error code」的例外用（自己補 0），
@@ -94,7 +96,7 @@ ISR_NOERR 31
     .global irq\n
 irq\n:
     pushl   $0                  /* IRQ 沒有 error code，補 0 統一堆疊框架 */
-    pushl   $(32 + \n)          /* 向量編號 = PIC remap 基底 32 + 線號 */
+    pushl   $(PIC_IRQ_BASE + \n)   /* 向量編號 = remap 基底 32 + 線號（pic.h）*/
     jmp     irq_common
 .endm
 

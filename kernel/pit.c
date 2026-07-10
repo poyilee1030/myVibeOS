@@ -45,10 +45,17 @@ uint32_t pit_ticks(void) {
 }
 
 void pit_init(uint32_t hz) {
-    uint32_t divisor = PIT_BASE_HZ / hz;
+    /* divisor 是 16-bit，0 有特殊意義（= 65536，最慢 ≈ 18.2 Hz，正是 DOS
+     * 時代著名的 18.2 ticks/s）。所以能要求的頻率大約是 19 Hz ~ 1193182 Hz，
+     * 超出範圍就 clamp 到極限——若默默截斷成低 16 bit，會設出一個
+     * 完全錯誤又不報錯的頻率（hz=0 更會直接除以零）。 */
+    uint32_t divisor = (hz != 0) ? (PIT_BASE_HZ / hz) : 65536u;
+    if (divisor > 65536u) {
+        divisor = 65536u;           /* hz < 19：clamp 到最慢（送 0 = 65536）*/
+    } else if (divisor == 0) {
+        divisor = 1;                /* hz > 基頻：clamp 到最快（= 1193182 Hz）*/
+    }
 
-    /* divisor 是 16-bit：0 有特殊意義（= 65536，最慢 ≈ 18.2 Hz，
-     * 正是 DOS 時代著名的 18.2 ticks/s）；超過 65535 表示 hz 要得太慢。 */
     outb(PIT_CMD, PIT_SET_CH0);
     outb(PIT_CH0_DATA, (uint8_t)(divisor & 0xFF));          /* 先低 byte */
     outb(PIT_CH0_DATA, (uint8_t)((divisor >> 8) & 0xFF));   /* 後高 byte */
