@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- hand-crafted: 本頁為手工設計的章節頁;內容與版面直接在此維護。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -6,383 +7,779 @@
 <title>Step 0 詳解 — 建立 i686-elf Cross-Compiler | myVibeOS</title>
 <style>
 :root{
-  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
+  --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
+  --stub:#e3b341;     /* 組語 stub 做的事 */
+  --cee:#58a6ff;      /* C 程式做的事 */
+  --trap:#3fb950;     /* trap:可返回 */
+  --fault:#f85149;    /* fault:不可返回 */
+  --abort:#ff7b72;
+  --rsv:#6e7681;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
+html{color-scheme:dark;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
        "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
-h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
-   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
-h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
-   border-bottom:1px solid var(--border)}
-h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
-p{margin:.8rem 0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 strong{color:#fff}
-hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace}
+code{font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.7;margin:1rem 0;font-size:.85rem}
+pre .cm{color:#8b949e}
+pre .num{color:#79c0ff}
+pre .lbl{color:#7ee787}
+pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
+         border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
+
+/* ---- 版面:側欄目錄 + 主欄 ---- */
+.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
+        justify-content:center;padding:1rem 1.5rem 4rem}
+aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
+aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+aside li{margin:0}
+aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
+           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a:hover{color:var(--fg);text-decoration:none}
+aside li a.on{color:var(--fg);border-left-color:var(--accent)}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  aside{position:static;order:-1}
+  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
+  aside li a{border-left:none;padding:.1rem 0}
+}
+
+h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
+h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
+   border-bottom:1px solid var(--border)}
+h2 .no{color:var(--accent);font-family:ui-monospace,monospace;margin-right:.55rem;font-size:.95em}
+h3{font-size:1.1rem;margin:1.9rem 0 .6rem;color:#79c0ff}
+p{margin:.8rem 0}
 ul,ol{padding-left:1.7em;margin:.8rem 0}
 li{margin:.3rem 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em}
-:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
-pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
-    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
-pre code{font-size:.85rem}
-blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
-    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
-blockquote p{margin:.35rem 0}
-table{border-collapse:collapse;margin:1.1rem 0;display:block;
-      width:max-content;max-width:100%;overflow-x:auto}
-th,td{border:1px solid var(--border);padding:.45rem .85rem}
-th{background:var(--bg-soft)}
-tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
-nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
-    font-size:.92rem;color:var(--muted);
-    border:1px solid var(--border);border-radius:8px;
-    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;
+    color:var(--muted);border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--panel)}
 nav.pagenav span{min-width:6rem}
 nav.pagenav .next{text-align:right}
 nav.pagenav .home{text-align:center}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+
+/* ---- hero ---- */
+.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
+      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:1.2rem 0 2rem}
+.hero .step-badge{display:inline-block;font:700 .78rem/1 ui-monospace,monospace;
+      letter-spacing:.14em;color:#0d1117;background:var(--accent);
+      border-radius:999px;padding:.4em .9em;margin-bottom:.8rem}
+.hero p.lead{color:#c9d1d9;margin:.4rem 0 1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.2rem 0 0}
+.chips code{background:#0d1117;border:1px solid var(--border);padding:.25em .6em;
+      border-radius:999px;font-size:.78rem;color:#9fc4ff}
+.chips code.new{border-color:#2ea04366;color:#7ee787}
+
+/* ---- 圖框 ---- */
+.fig{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1.1rem 1.2rem;margin:1.3rem 0;overflow-x:auto}
+.fig .cap{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.fig .cap b{color:#c9d1d9}
+
+/* 圖例 */
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.8rem;color:var(--muted);margin-top:.7rem}
+.legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
+          vertical-align:-.08em;margin-right:.4em;font-style:normal}
+
+/* ---- 流程圖(全景旅程)---- */
+.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
+.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
+.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
+.flow .st small{color:var(--muted)}
+a.st:hover{text-decoration:none;background:#22303f}
+.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
+.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
+.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
+.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
+.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
+.flow2 .sp{flex:4}
+.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
+.flow2 .out b{display:block;font-size:.84rem}
+.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
+.flow2 .ok b{color:var(--trap)}
+.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
+.flow2 .bad b{color:var(--fault)}
+
+/* ---- triple fault 連鎖 ---- */
+.chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
+.chain .n{border:1.5px solid var(--fault);border-radius:8px;background:rgba(248,81,73,.06);
+          padding:.4rem .8rem;line-height:1.5}
+.chain .n small{display:block;color:var(--muted);font-size:.76rem}
+.chain .n.dead{background:var(--fault);color:#0d1117;font-weight:700;border-color:var(--fault)}
+.chain .a{color:var(--muted)}
+
+/* ---- gate descriptor 位元組格 ---- */
+.bytegrid{display:grid;grid-template-columns:repeat(8,minmax(4.6rem,1fr));gap:.3rem;min-width:42rem}
+.bytegrid .b{border-radius:7px;padding:.45rem .3rem .5rem;text-align:center;
+     font-size:.76rem;line-height:1.5;border:1.5px solid var(--border);background:var(--panel2)}
+.bytegrid .b i{display:block;font-style:normal;color:var(--muted);font-size:.68rem}
+.bytegrid .b b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.bytegrid .off{border-color:#388bfd88}  .bytegrid .off b{color:#79c0ff}
+.bytegrid .sel{border-color:#3fb95088}  .bytegrid .sel b{color:#7ee787}
+.bytegrid .z  {border-color:#6e768188}  .bytegrid .z b{color:var(--rsv)}
+.bytegrid .ta {border-color:#e3b34188}  .bytegrid .ta b{color:var(--stub)}
+
+.bitrow{display:grid;grid-template-columns:repeat(8,3.2rem);gap:.25rem;margin:.9rem 0 .2rem}
+.bitrow .bit{text-align:center;border-radius:6px;padding:.3rem 0;
+     font:700 .95rem/1.3 ui-monospace,monospace;border:1.5px solid var(--border)}
+.bitrow .bit small{display:block;font-weight:400;font-size:.62rem;color:var(--muted)}
+.bit.p  {border-color:var(--trap);color:var(--trap)}
+.bit.dpl{border-color:var(--cpu);color:var(--cpu)}
+.bit.s  {border-color:var(--rsv);color:var(--muted)}
+.bit.ty {border-color:var(--stub);color:var(--stub)}
+
+/* ---- 向量 0~31 全表 ---- */
+.vgrid{display:grid;grid-template-columns:repeat(8,minmax(5rem,1fr));gap:.3rem;min-width:44rem}
+.vgrid .v{border:1.5px solid var(--border);border-radius:7px;background:var(--panel2);
+     padding:.35rem .4rem;font-size:.72rem;line-height:1.45;position:relative}
+.vgrid .v b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.vgrid .v small{color:var(--muted)}
+.vgrid .fault{border-color:#f8514966} .vgrid .fault b{color:var(--fault)}
+.vgrid .trap {border-color:#3fb95088} .vgrid .trap b{color:var(--trap)}
+.vgrid .abort{border-color:var(--abort);background:rgba(248,81,73,.12)} .vgrid .abort b{color:var(--abort)}
+.vgrid .nmi  {border-color:#bc8cff88} .vgrid .nmi b{color:var(--cpu)}
+.vgrid .rsv  {opacity:.45}
+.vgrid .e{position:absolute;top:.25rem;right:.3rem;font:700 .62rem/1.5 ui-monospace,monospace;
+     color:#0d1117;background:var(--stub);border-radius:4px;padding:0 .32em}
+
+/* ---- 互動式堆疊框架 ---- */
+.stackwrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;min-width:46rem}
+.stk{border-collapse:collapse;font-size:.8rem}
+.stk td{border:1px solid var(--border);padding:.22rem .7rem;line-height:1.5}
+.stk td.addr{border:none;color:var(--muted);font-family:ui-monospace,monospace;
+     font-size:.72rem;text-align:right;padding-right:.6rem;white-space:nowrap}
+.stk td.cell{font-family:ui-monospace,monospace;min-width:7.5rem;text-align:center;background:var(--panel2)}
+.stk td.who{border:none;font-size:.72rem;white-space:nowrap;padding-left:.6rem;color:var(--muted)}
+.stk tr.cpu  td.cell{border-left:3px solid var(--cpu)}   .stk tr.cpu  td.who{color:var(--cpu)}
+.stk tr.stub td.cell{border-left:3px solid var(--stub)}  .stk tr.stub td.who{color:var(--stub)}
+.stk tr.gap td{border:none;color:var(--muted);font-size:.72rem;text-align:center;padding:.05rem}
+.stk [data-k].hl, pre [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+.stk td.cell[data-k]{cursor:default}
+pre [data-k]{cursor:default}
+.stknote{font-size:.8rem;color:var(--muted);line-height:1.9}
+.stknote b{color:#c9d1d9}
+.stknote .k{font-family:ui-monospace,monospace;color:#79c0ff}
+
+/* ---- trap vs fault 對照 ---- */
+.tvf{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:40rem}
+.tvf .half{border:1.5px solid var(--border);border-radius:10px;padding:.8rem 1rem;font-size:.82rem}
+.tvf .half.ok {border-color:#3fb95066}
+.tvf .half.bad{border-color:#f8514966}
+.tvf h4{margin:.1rem 0 .6rem;font-size:.92rem}
+.tvf .ok h4{color:var(--trap)} .tvf .bad h4{color:var(--fault)}
+.tvf .ins{display:flex;flex-direction:column;gap:.3rem;font-family:ui-monospace,monospace;font-size:.78rem}
+.tvf .ins span{border:1px solid var(--border);border-radius:6px;padding:.2rem .6rem;background:var(--panel2)}
+.tvf .ins span.pt{border-style:dashed}
+.tvf .ok  .ins span.pt{border-color:var(--trap)}
+.tvf .bad .ins span.pt{border-color:var(--fault)}
+.tvf .eip{font-size:.74rem;font-family:ui-monospace,monospace;font-weight:400}
+.tvf .ok .eip{color:var(--trap)} .tvf .bad .eip{color:var(--fault)}
+.tvf p{font-size:.8rem;color:var(--muted);margin:.6rem 0 0;line-height:1.7}
+
+/* ---- 磁碟版圖 ---- */
+.disk{display:flex;min-width:40rem;font-size:.74rem;line-height:1.5;text-align:center}
+.disk .seg{border:1.5px solid var(--border);padding:.5rem .3rem}
+.disk .seg b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.disk small{color:var(--muted)}
+.disk .s1{flex:0 0 6rem;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .s1 b{color:#79c0ff}
+.disk .s2{flex:5;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s2 b{color:#7ee787}
+.disk .s3{flex:5;border-left:2px dashed var(--stub);border-radius:0 8px 8px 0;
+          border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s3 b{color:#7ee787}
+
+/* ---- 標注版終端輸出 ---- */
+pre.term{background:#010409;border-color:#21262d}
+pre.term .dim{color:#6e7681}
+pre.term .g{color:#3fb950}
+pre.term .r{color:#f85149}
+pre.term .y{color:#e3b341}
+.mk{color:#0d1117;background:var(--accent);border-radius:999px;
+     font-size:.72rem;padding:0 .42em;font-weight:700}
+pre.term .mk{margin-left:.5em}
+ol.notes{font-size:.86rem;list-style:none;padding-left:0}
+ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
+ol.notes .mk{margin-right:.5em}
+
+/* ---- callout 與 pitfalls ---- */
+.callout{margin:1.1rem 0;padding:.6rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9;font-size:.92rem}
+.callout.warn{border-left-color:var(--stub);background:rgba(227,179,65,.07)}
+.pits{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+@media(max-width:720px){.pits{grid-template-columns:1fr}.tvf{grid-template-columns:1fr;min-width:0}}
+.pit{border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:.75rem .95rem;font-size:.84rem}
+.pit h4{margin:0 0 .4rem;font-size:.9rem;color:#ffa198}
+.pit p{margin:.25rem 0;line-height:1.65}
+.pit .bad::before{content:"後果 ";color:var(--fault);font-weight:700;font-size:.76rem}
+.pit .fix::before{content:"正解 ";color:var(--trap);font-weight:700;font-size:.76rem}
+
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
-.toc{list-style:none;padding:0}
-.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
-    border:1px solid var(--border);border-radius:8px}
-.toc a{font-size:1.08rem;font-weight:600}
-.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
-/* highlight.js — GitHub Dark 配色(節選) */
-.hljs-comment,.hljs-quote{color:#8b949e}
-.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
-.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
-.hljs-number,.hljs-literal{color:#79c0ff}
-.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
-.hljs-title,.hljs-title.function_{color:#d2a8ff}
-.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
-.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
-.hljs-section,.hljs-name{color:#7ee787}
-.hljs-symbol,.hljs-bullet{color:#79c0ff}
-.hljs-emphasis{font-style:italic}
-.hljs-strong{font-weight:bold}
+
+/* ==== 以下為 Step 0 本章新增(不改動上方既有樣式)==== */
+
+/* ---- target triple 解剖 ---- */
+.triple{display:flex;align-items:stretch;gap:.35rem;min-width:38rem}
+.triple+.triple{margin-top:.55rem}
+.triple .lblr{flex:0 0 7.5rem;align-self:center;text-align:right;color:var(--muted);
+     font-size:.76rem;line-height:1.5;padding-right:.2rem}
+.triple .seg{border:1.5px solid var(--border);border-radius:8px;background:var(--panel2);
+     padding:.5rem .7rem;font-size:.74rem;line-height:1.6;text-align:center}
+.triple .seg b{display:block;font-family:ui-monospace,monospace;font-size:1.02rem;letter-spacing:.03em}
+.triple .seg i{display:block;font-style:normal;color:var(--muted);font-size:.7rem}
+.triple .dash{align-self:center;color:var(--muted);font-weight:700;flex:0 0 auto}
+.triple .arch{flex:2;border-color:#388bfd88}                             .triple .arch b{color:#79c0ff}
+.triple .ven {flex:2;border-style:dashed}                                .triple .ven b{color:var(--rsv)}
+.triple .bare{flex:3;border-color:#3fb95088;background:rgba(63,185,80,.05)} .triple .bare b{color:#7ee787}
+.triple .osy {flex:2;border-color:#f8514966;background:rgba(248,81,73,.05)} .triple .osy b{color:#ffa198}
+
+/* ---- 建置管線的 libgcc 站(綠)---- */
+.flow .st.lib{border-color:var(--trap)} .flow .st.lib b{color:var(--trap)}
+
+/* ---- out-of-tree build 目錄對照 ---- */
+.oot{display:flex;align-items:stretch;gap:.6rem;min-width:42rem;font-size:.8rem}
+.oot .dir{flex:1;border:1.5px solid var(--border);border-radius:10px;background:var(--panel2);
+     padding:.6rem .9rem;line-height:1.7}
+.oot .dir h4{margin:.1rem 0 .35rem;font-size:.86rem;font-family:ui-monospace,monospace}
+.oot .dir.src{border-color:#388bfd88} .oot .dir.src h4{color:#79c0ff}
+.oot .dir.bld{border-color:#3fb95088} .oot .dir.bld h4{color:#7ee787}
+.oot .dir ul{list-style:none;margin:.25rem 0;padding:0;
+     font-family:ui-monospace,monospace;font-size:.74rem;line-height:1.9}
+.oot .dir ul small{color:var(--muted);font-family:system-ui,sans-serif}
+.oot .dir p{margin:.45rem 0 0;color:var(--muted);font-size:.76rem;line-height:1.65}
+.oot .mid{flex:0 0 12.5rem;align-self:center;text-align:center;color:var(--muted);
+     font-size:.74rem;line-height:1.8}
+.oot .mid code{background:#0d1117;border:1px solid var(--border);border-radius:6px;
+     padding:.12em .5em;font-size:.7rem}
+.oot .mid .aw{color:var(--accent);font-size:1rem}
+
+/* ---- configure 旗標對照(與上方 pre 內同名旗標 hover 連動)---- */
+ul.flags{list-style:none;padding-left:0;font-size:.86rem}
+ul.flags li{margin:.5rem 0;line-height:1.75;padding-left:1.2em;text-indent:-1.2em}
+ul.flags .k{font-family:ui-monospace,monospace;font-size:.8em;color:#79c0ff;background:#0d1117;
+     border:1px solid var(--border);border-radius:6px;padding:.14em .55em;margin-right:.55em;
+     white-space:nowrap;cursor:default;text-indent:0;display:inline-block}
+ul.flags [data-k].hl{background:rgba(88,166,255,.28)}
 </style>
 </head>
 <body>
+<div class="layout">
+
+<aside>
+<p class="side-title">STEP 0 目錄</p>
+<ol id="toc">
+<li><a href="#why">0. 為什麼需要 cross-compiler</a></li>
+<li><a href="#triple">1. i686-elf 三元組解剖</a></li>
+<li><a href="#pipeline">2. 建置管線全景</a></li>
+<li><a href="#env">3. 環境與前置依賴</a></li>
+<li><a href="#binutils">4. 編譯 binutils</a></li>
+<li><a href="#gcc">5. 編譯 gcc 與 libgcc</a></li>
+<li><a href="#verify">6. 驗證工具鏈</a></li>
+<li><a href="#result">7. 成果與工具鏈管線</a></li>
+<li><a href="#pitfalls">8. 常見錯誤</a></li>
+<li><a href="#wrap">9. 小結與下一步</a></li>
+</ol>
+</aside>
+
 <main>
 <nav class="pagenav"><span></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step1-detail.html">Step 1 →</a></span></nav>
-<h1 id="step-0-詳解-建立-i686-elf-cross-compiler">Step 0 詳解 — 建立 i686-elf Cross-Compiler</h1>
-<blockquote>
-<p>本文記錄 vibeOS 工具鏈的完整建置過程，可重現。
-成果：<code>binutils 2.45</code> + <code>gcc 15.2.0</code>，安裝在 <code>~/opt/cross</code>，不碰系統目錄、不需 sudo。</p>
-</blockquote>
-<hr>
-<h2 id="0-為什麼需要-cross-compiler">0. 為什麼需要 cross-compiler？</h2>
-<p>系統內建的 <code>gcc</code> 是 <strong>host compiler</strong>：它預設目標是「跑在 Linux 上、有 glibc、有系統呼叫」的程式。
-但我們要寫的是<strong>作業系統本身</strong>——底層沒有任何 OS、沒有 libc、沒有系統呼叫。
-若用 host gcc 編譯，它會偷偷連結 host 的函式庫、植入對 Linux 的假設，產物在裸機上必爆。</p>
-<p>因此我們需要一個 <strong>cross-compiler</strong>：在這台 Linux 上執行，但產生「給 <code>i686-elf</code> 這個沒有作業系統的裸機目標」的程式碼。</p>
-<p><strong><code>i686-elf</code> target 三元組的意義：</strong></p>
-<table>
-<thead>
-<tr>
-<th>部分</th>
-<th>意義</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>i686</code></td>
-<td>32-bit x86 CPU</td>
-</tr>
-<tr>
-<td>（省略 vendor）</td>
-<td>不限定廠商</td>
-</tr>
-<tr>
-<td><code>elf</code></td>
-<td>輸出 ELF 格式，且<strong>底層無作業系統</strong>（bare metal / freestanding）</td>
-</tr>
-</tbody></table>
-<p>對比 <code>i686-linux-gnu</code>（有 Linux + glibc），少了 OS 名稱正是關鍵。</p>
-<hr>
-<h2 id="1-環境前提">1. 環境前提</h2>
+
+<div class="hero">
+<span class="step-badge">STEP 0</span>
+<h1>建立 i686-elf Cross-Compiler</h1>
+<p class="lead">在寫下第一行 OS 程式碼之前,先打造一把專屬的工具:<strong>binutils 2.45 + gcc 15.2.0</strong>,
+目標 <strong>i686-elf</strong>(裸機、freestanding),全部裝進 <code>~/opt/cross</code>——
+不碰系統目錄、不需 sudo、完整可重現。之後每一步的 <code>make</code> 都踩在這塊地基上。</p>
+<div class="chips">
+<code>binutils-2.45</code>
+<code>gcc-15.2.0</code>
+<code>i686-elf</code>
+<code>$HOME/opt/cross</code>
+<code class="new">scripts/build-gcc.sh</code>
+</div>
+</div>
+
+<h2 id="why"><span class="no">0</span>為什麼需要 cross-compiler?</h2>
+<p>系統內建的 <code>gcc</code> 是 <strong>host compiler</strong>:它預設編出來的程式「跑在 Linux 上、
+有 glibc、有系統呼叫」。但我們要寫的是<strong>作業系統本身</strong>——底層沒有任何 OS、沒有 libc、
+沒有系統呼叫。host gcc 會替使用者程式「偷偷做」很多事,而每一件在裸機上都是錯誤假設:</p>
+
+<div class="fig">
+<div class="tvf">
+<div class="half bad">
+<h4>host gcc —— 編「跑在 OS 上」的程式</h4>
 <ul>
-<li>OS：Ubuntu 24.04（Linux 6.17）</li>
-<li>host 編譯器：gcc 13.3.0</li>
-<li>CPU：12 核心</li>
-<li>安裝位置：<code>$HOME/opt/cross</code>（PREFIX）</li>
-<li>工作區：<code>$HOME/src</code></li>
+<li>標頭來自 <code>/usr/include</code>:<code>stdio.h</code> 背後是 glibc</li>
+<li>悄悄連結啟動碼 <code>crt*.o</code>——<code>main()</code> 之前先跑別人寫的初始化</li>
+<li>悄悄連結 <code>-lc</code>:<code>printf</code> 最終落到 Linux 系統呼叫</li>
+<li>產物是 host 格式(64-bit ELF),假設有 loader、有虛擬記憶體</li>
 </ul>
-<h3 id="全程使用的環境變數">全程使用的環境變數</h3>
-<pre><code class="language-bash"><span class="hljs-built_in">export</span> PREFIX=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross&quot;</span>   <span class="hljs-comment"># cross-compiler 安裝位置</span>
-<span class="hljs-built_in">export</span> TARGET=i686-elf            <span class="hljs-comment"># 目標平台三元組</span>
-<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>   <span class="hljs-comment"># 讓後續步驟找得到剛裝的工具</span>
-</code></pre>
-<blockquote>
-<p>⚠️ 注意：每個新開的 shell 都要重設這些變數（除非已寫入 <code>~/.bashrc</code>，見第 6 節）。</p>
-</blockquote>
-<hr>
-<h2 id="2-安裝前置依賴需-sudo在真正的終端機執行">2. 安裝前置依賴（需 sudo，在真正的終端機執行）</h2>
-<pre><code class="language-bash"><span class="hljs-built_in">sudo</span> apt-get install -y libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm
-</code></pre>
-<table>
-<thead>
-<tr>
-<th>套件</th>
-<th>用途</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>libgmp-dev</code></td>
-<td>GMP 大數運算，GCC 內部常數計算必需</td>
-</tr>
-<tr>
-<td><code>libmpfr-dev</code></td>
-<td>高精度浮點運算</td>
-</tr>
-<tr>
-<td><code>libmpc-dev</code></td>
-<td>複數運算</td>
-</tr>
-<tr>
-<td><code>libisl-dev</code></td>
-<td>迴圈最佳化（Graphite），建議裝</td>
-</tr>
-<tr>
-<td><code>texinfo</code></td>
-<td>提供 <code>makeinfo</code>，產生文件時需要</td>
-</tr>
-<tr>
-<td><code>nasm</code></td>
-<td>之後寫 bootloader/kernel 組語用</td>
-</tr>
-</tbody></table>
-<blockquote>
-<p>💡 為什麼不能用 <code>!</code> 在 Claude Code session 裡跑？因為該 session 沒有互動式 TTY，<code>sudo</code> 無法讀密碼。必須在能輸入密碼的真正終端機執行。</p>
-</blockquote>
-<p>驗證已安裝的編譯工具（這些 host 端工具是編 cross-compiler 的前提）：</p>
-<pre><code>gcc g++ make bison flex makeinfo  → 全部就緒
-</code></pre>
-<hr>
-<h2 id="3-編譯-binutils必須先於-gcc">3. 編譯 binutils（必須先於 gcc）</h2>
-<p>binutils 提供 <code>as</code>（組譯器）、<code>ld</code>（連結器）、<code>objcopy</code> 等工具。
-<strong>gcc 編譯時會呼叫這組工具，所以順序不能反。</strong></p>
-<pre><code class="language-bash"><span class="hljs-built_in">export</span> PREFIX=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross&quot;</span>
-<span class="hljs-built_in">export</span> TARGET=i686-elf
-<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>
+<p>這些假設全都以「底下有 Linux」為前提。拿去編 kernel,
+產物在裸機上<strong>必爆</strong>。</p>
+</div>
+<div class="half ok">
+<h4>cross gcc(i686-elf)—— 編「自己就是 OS」的程式</h4>
+<ul>
+<li>沒有系統標頭、沒有 libc(<code>--without-headers</code>)</li>
+<li>不塞任何啟動碼:第一條指令就是你寫的那條</li>
+<li>只帶 <code>libgcc</code>:純算術支援函式,零 OS 假設</li>
+<li>產物固定是 <code>elf32-i386</code>,給 i686 裸機</li>
+</ul>
+<p>少掉的不是功能,而是「對作業系統的假設」——
+這正是寫 OS 需要的<strong>空白畫布</strong>。</p>
+</div>
+</div>
+<p class="cap"><b>host gcc vs cross gcc</b>:host gcc 幫應用程式打點好一切執行環境;
+cross-compiler 的價值就是把這些打點<strong>全部拿掉</strong>,
+「在這台 Linux 上執行,但產生給無作業系統裸機目標的程式碼」。</p>
+</div>
 
-<span class="hljs-built_in">mkdir</span> -p <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/src&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>&quot;</span>
-<span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/src&quot;</span>
+<h2 id="triple"><span class="no">1</span>i686-elf:target 三元組解剖</h2>
+<p>工具鏈用 <strong>target triple(三元組)</strong>描述「產物要跑在什麼世界」,
+一般形式是「架構 − vendor − 系統/ABI」,部分欄位可省略。
+把 <code>i686-elf</code> 逐段拆開,再對照 host 的三元組,關鍵一眼就看出來:</p>
 
-<span class="hljs-comment"># 下載與解壓</span>
+<div class="fig">
+<div class="triple">
+<span class="lblr">我們要建的<br><code>i686-elf</code></span>
+<span class="seg arch"><b>i686</b><i>架構:32-bit x86</i></span>
+<span class="dash">−</span>
+<span class="seg ven"><b>(vendor)</b><i>省略:不限定廠商</i></span>
+<span class="dash">−</span>
+<span class="seg bare"><b>elf</b><i>輸出 ELF 格式;沒有 OS 名 = 裸機 freestanding</i></span>
+</div>
+<div class="triple">
+<span class="lblr">對照 host 的<br><code>i686-linux-gnu</code></span>
+<span class="seg arch"><b>i686</b><i>同一顆 CPU</i></span>
+<span class="dash">−</span>
+<span class="seg osy"><b>linux</b><i>假設底下有 Linux kernel</i></span>
+<span class="dash">−</span>
+<span class="seg osy"><b>gnu</b><i>假設 ABI 是 glibc</i></span>
+</div>
+<div class="legend">
+<span><i style="background:#79c0ff"></i>架構:兩者相同</span>
+<span><i style="background:var(--trap)"></i>只講格式、不帶 OS 假設</span>
+<span><i style="background:var(--fault)"></i>對 OS/libc 的假設(我們要拿掉的)</span>
+<span><i style="background:var(--rsv)"></i>可省略欄位</span>
+</div>
+<p class="cap"><b>兩個三元組只差在後半</b>:<code>elf</code> 只描述「輸出什麼格式」,
+<code>linux-gnu</code> 卻承諾了「底下有誰」。<strong>少了 OS 名稱正是關鍵</strong>——
+configure 一看到 <code>i686-elf</code>,就知道要建一個什麼都不假設的 freestanding 編譯器。
+(vendor 欄的完整寫法如 <code>x86_64-pc-linux-gnu</code> 的 <code>pc</code>,省略表示不限定。)</p>
+</div>
+
+<h2 id="pipeline"><span class="no">2</span>建置管線全景:誰先誰後、為什麼</h2>
+<p>整個 Step 0 是一條四段管線。<strong>箭頭代表「右邊要用到左邊的產物」</strong>,
+所以順序一格都不能換(方框可點,跳到對應小節):</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st cpu"><b>0. host 前置依賴</b><small>apt:GMP/MPFR/MPC/ISL<br>texinfo(makeinfo)</small></span>
+<span class="arr">→</span>
+<a class="st stub" href="#binutils"><b>1. binutils 2.45</b><small>configure --target=i686-elf<br>→ as、ld、objcopy…16 個工具</small></a>
+<span class="arr">→</span>
+<a class="st cee" href="#gcc"><b>2. gcc 15.2.0 本體</b><small>make all-gcc(最久)<br>→ i686-elf-gcc(driver+cc1)</small></a>
+<span class="arr">→</span>
+<a class="st lib" href="#gcc"><b>3. libgcc</b><small>make all-target-libgcc<br>用剛編好的 cross gcc 編</small></a>
+<span class="arr">→</span>
+<a class="st" href="#verify"><b>4. 驗證</b><small>freestanding 編譯<br>→ elf32-i386 ✓</small></a>
+</div>
+<div class="legend">
+<span><i style="background:var(--cpu)"></i>host 既有資源(apt 安裝)</span>
+<span><i style="background:var(--stub)"></i>binutils:第一批 cross 工具</span>
+<span><i style="background:var(--cee)"></i>gcc 編譯器本體</span>
+<span><i style="background:var(--trap)"></i>libgcc:唯一的 target 函式庫</span>
+</div>
+<p class="cap"><b>為什麼 binutils 必須先?</b>gcc 的建置過程會呼叫
+<code>i686-elf-as</code> / <code>i686-elf-ld</code> 來組譯、連結它自己產生的目標碼
+(整包 libgcc 就是這樣編出來的)。所以不只順序要對,<code>PATH</code> 也得先含
+<code>$PREFIX/bin</code>——<code>scripts/build-gcc.sh</code> 開頭的防呆檢查,擋的就是這件事。</p>
+</div>
+
+<h2 id="env"><span class="no">3</span>環境前提與前置依賴</h2>
+<p>實際建置環境:<strong>Ubuntu 24.04</strong>(Linux 6.17)、host 編譯器 gcc 13.3.0、12 核心。
+安裝位置 <code>$HOME/opt/cross</code>(PREFIX),工作區 <code>$HOME/src</code>。
+三個環境變數<strong>全程</strong>都要在:</p>
+
+<pre><code>export PREFIX="$HOME/opt/cross"   <span class="cm"># cross-compiler 安裝位置(家目錄 → 免 sudo)</span>
+export TARGET=i686-elf            <span class="cm"># 目標平台三元組(§1)</span>
+export PATH="$PREFIX/bin:$PATH"   <span class="cm"># 讓後續步驟找得到剛裝的工具</span></code></pre>
+
+<div class="callout warn">⚠️ <strong>每個新開的 shell 都要重設這三個變數</strong>(除非已寫入
+<code>~/.bashrc</code>,見 <a href="#result">§7</a>)。忘了設 PATH 是本章最常見的翻車點——
+症狀從「指令找不到」到「gcc 編到一半噴莫名錯誤」都有,見 <a href="#pitfalls">§8</a>。</div>
+
+<p>接著裝 host 端的建置依賴(需要 sudo,在真正的終端機執行):</p>
+
+<pre><code>sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm</code></pre>
+
+<ul>
+<li><code>libgmp-dev</code>——GMP 大數運算,GCC 內部常數計算必需</li>
+<li><code>libmpfr-dev</code>——高精度浮點運算</li>
+<li><code>libmpc-dev</code>——複數運算</li>
+<li><code>libisl-dev</code>——迴圈最佳化(Graphite),建議裝</li>
+<li><code>texinfo</code>——提供 <code>makeinfo</code>,產生文件時需要</li>
+<li><code>nasm</code>——之後寫 bootloader/kernel 組語用</li>
+</ul>
+
+<div class="callout">💡 GMP/MPFR/MPC 為什麼是 <strong>host 端</strong>依賴?它們是給 gcc
+<em>自己</em>在編譯期做常數運算用的(算給你看的浮點摺疊、大整數),
+不會進到任何產物——所以裝的是 host 的 <code>-dev</code> 套件,跟 target 無關。</div>
+
+<div class="callout warn">⚠️ 為什麼不能用 <code>!</code> 在 Claude Code session 裡跑 sudo?
+因為該 session 沒有互動式 TTY,<code>sudo</code> 無法讀密碼。必須在能輸入密碼的真正終端機執行。
+其餘所有步驟都不需要 sudo。</div>
+
+<p>host 端該有的編譯工具(<code>gcc</code>、<code>g++</code>、<code>make</code>、<code>bison</code>、
+<code>flex</code>、<code>makeinfo</code>)確認全部就緒後,就可以開工。</p>
+
+<h2 id="binutils"><span class="no">4</span>編譯 binutils(必須先於 gcc)</h2>
+<p>binutils 提供 <code>as</code>(組譯器)、<code>ld</code>(連結器)、<code>objcopy</code> 等工具。
+<strong>gcc 編譯時會呼叫這組工具,所以順序不能反</strong>(§2)。指令全貌
+(把滑鼠移到 configure 旗標上,會點亮下方的對應解說):</p>
+
+<pre><code><span class="cm"># 下載與解壓</span>
+mkdir -p "$HOME/src" "$PREFIX"
+cd "$HOME/src"
 curl -O https://ftp.gnu.org/gnu/binutils/binutils-2.45.tar.xz
 tar xf binutils-2.45.tar.xz
 
-<span class="hljs-comment"># out-of-tree build（在獨立目錄編譯，不汙染原始碼）</span>
-<span class="hljs-built_in">rm</span> -rf build-binutils &amp;&amp; <span class="hljs-built_in">mkdir</span> build-binutils &amp;&amp; <span class="hljs-built_in">cd</span> build-binutils
+<span class="cm"># out-of-tree build:在獨立目錄編譯,不汙染原始碼(見下圖)</span>
+rm -rf build-binutils &amp;&amp; mkdir build-binutils &amp;&amp; cd build-binutils
 
 ../binutils-2.45/configure \
-  --target=<span class="hljs-string">&quot;<span class="hljs-variable">$TARGET</span>&quot;</span> \
-  --prefix=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>&quot;</span> \
-  --with-sysroot \
-  --disable-nls \
-  --disable-werror
+  <span data-k="b-target">--target="$TARGET"</span> \
+  <span data-k="b-prefix">--prefix="$PREFIX"</span> \
+  <span data-k="b-sysroot">--with-sysroot</span> \
+  <span data-k="b-nls">--disable-nls</span> \
+  <span data-k="b-werror">--disable-werror</span>
 
-make -j<span class="hljs-string">&quot;<span class="hljs-subst">$(nproc)</span>&quot;</span>
-make install
-</code></pre>
-<h3 id="configure-旗標">configure 旗標</h3>
-<table>
-<thead>
-<tr>
-<th>旗標</th>
-<th>作用</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>--target=i686-elf</code></td>
-<td>產生「輸出 i686-elf 格式」的工具</td>
-</tr>
-<tr>
-<td><code>--prefix=$HOME/opt/cross</code></td>
-<td>裝到家目錄，免 sudo</td>
-</tr>
-<tr>
-<td><code>--with-sysroot</code></td>
-<td>啟用 sysroot 支援</td>
-</tr>
-<tr>
-<td><code>--disable-nls</code></td>
-<td>關多國語言訊息，減依賴、加速</td>
-</tr>
-<tr>
-<td><code>--disable-werror</code></td>
-<td>不把警告當錯誤（新版 host gcc 常有警告，否則中斷）</td>
-</tr>
-</tbody></table>
-<h3 id="驗證">驗證</h3>
-<pre><code class="language-bash">i686-elf-ld --version    <span class="hljs-comment"># → GNU ld (GNU Binutils) 2.45</span>
-i686-elf-as --version    <span class="hljs-comment"># → GNU assembler (GNU Binutils) 2.45</span>
-</code></pre>
-<p>產出 16 個工具：<code>i686-elf-as / ld / objcopy / objdump / readelf / nm / ar / ...</code></p>
-<hr>
-<h2 id="4-編譯-gcc本體-libgcc">4. 編譯 gcc（本體 + libgcc）</h2>
-<p>最耗時的一步。在 12 核心上約 8–15 分鐘。實際用以下腳本（<code>~/src/build-gcc.sh</code>）：</p>
-<pre><code class="language-bash"><span class="hljs-meta">#!/usr/bin/env bash</span>
-<span class="hljs-built_in">set</span> -e
-<span class="hljs-built_in">export</span> PREFIX=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross&quot;</span>
-<span class="hljs-built_in">export</span> TARGET=i686-elf
-<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>   <span class="hljs-comment"># ← 關鍵：gcc 編譯要呼叫 i686-elf-as / ld</span>
+make -j"$(nproc)"
+make install</code></pre>
 
-JOBS=<span class="hljs-string">&quot;<span class="hljs-subst">$(nproc)</span>&quot;</span>
-
-<span class="hljs-comment"># 防呆：確認 binutils 在 PATH</span>
-<span class="hljs-built_in">command</span> -v i686-elf-as &gt;/dev/null || { <span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;FATAL: 找不到 i686-elf-as&quot;</span>; <span class="hljs-built_in">exit</span> 1; }
-
-<span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/src&quot;</span>
-curl -O https://ftp.gnu.org/gnu/gcc/gcc-15.2.0/gcc-15.2.0.tar.xz   <span class="hljs-comment"># 若尚未下載</span>
-tar xf gcc-15.2.0.tar.xz                                          <span class="hljs-comment"># 若尚未解壓</span>
-
-<span class="hljs-built_in">rm</span> -rf build-gcc &amp;&amp; <span class="hljs-built_in">mkdir</span> build-gcc &amp;&amp; <span class="hljs-built_in">cd</span> build-gcc
-
-../gcc-15.2.0/configure \
-  --target=<span class="hljs-string">&quot;<span class="hljs-variable">$TARGET</span>&quot;</span> \
-  --prefix=<span class="hljs-string">&quot;<span class="hljs-variable">$PREFIX</span>&quot;</span> \
-  --disable-nls \
-  --enable-languages=c,c++ \
-  --without-headers
-
-make -j<span class="hljs-string">&quot;<span class="hljs-variable">$JOBS</span>&quot;</span> all-gcc               <span class="hljs-comment"># 編譯器本體（最久）</span>
-make -j<span class="hljs-string">&quot;<span class="hljs-variable">$JOBS</span>&quot;</span> all-target-libgcc     <span class="hljs-comment"># libgcc 支援函式</span>
-make install-gcc
-make install-target-libgcc
-</code></pre>
-<h3 id="configure-旗標gcc-專屬">configure 旗標（gcc 專屬）</h3>
-<table>
-<thead>
-<tr>
-<th>旗標</th>
-<th>作用</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>--without-headers</code></td>
-<td>告訴 gcc「目標無 C 函式庫、無系統標頭」（bare metal 必備）</td>
-</tr>
-<tr>
-<td><code>--enable-languages=c,c++</code></td>
-<td>只建 C/C++ 前端</td>
-</tr>
-<tr>
-<td><code>--disable-nls</code></td>
-<td>關多國語言</td>
-</tr>
-</tbody></table>
-<h3 id="為什麼只建這兩個目標">為什麼只建這兩個目標？</h3>
-<ul>
-<li><code>all-gcc</code> → 編譯器本體 <code>i686-elf-gcc</code>（cc1/cc1plus）</li>
-<li><code>all-target-libgcc</code> → <strong>libgcc</strong>：編譯器會自動呼叫的低階支援函式（如 64-bit 除法 <code>__udivdi3</code>、移位等）。少了它，當下能編成功，但日後 kernel 一用到 64-bit 運算就會 undefined reference 連結失敗。</li>
+<ul class="flags">
+<li><span class="k" data-k="b-target">--target=i686-elf</span>產生「輸出 i686-elf 格式」的工具——
+裝出來的每個執行檔都帶 <code>i686-elf-</code> 前綴,跟 host 工具井水不犯河水。</li>
+<li><span class="k" data-k="b-prefix">--prefix=$HOME/opt/cross</span>裝到家目錄,免 sudo、不碰系統目錄;
+砍掉重練也只是 <code>rm -rf ~/opt/cross</code>。</li>
+<li><span class="k" data-k="b-sysroot">--with-sysroot</span>啟用 sysroot 支援。</li>
+<li><span class="k" data-k="b-nls">--disable-nls</span>關掉多國語言訊息,減少依賴、加速編譯。</li>
+<li><span class="k" data-k="b-werror">--disable-werror</span>不把警告當錯誤——新版 host gcc
+對舊程式碼常有新警告,不關的話建置會中斷。</li>
 </ul>
-<p>裸機上沒有 libc，所以<strong>不能</strong>建整包 gcc（會去編一堆不存在的依賴而失敗）。</p>
-<hr>
-<h2 id="5-驗證-cross-compiler-真的能用">5. 驗證 cross-compiler 真的能用</h2>
-<pre><code class="language-bash"><span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/opt/cross/bin:<span class="hljs-variable">$PATH</span>&quot;</span>
 
-<span class="hljs-comment"># 版本</span>
-i686-elf-gcc --version            <span class="hljs-comment"># → i686-elf-gcc (GCC) 15.2.0</span>
+<p>注意 configure 的呼叫方式:<strong>人站在空的 build 目錄裡,回頭呼叫原始碼裡的
+configure</strong>。這就是 out-of-tree build:</p>
 
-<span class="hljs-comment"># 實際編譯一個 freestanding C（含 64-bit 除法，驗證 libgcc）</span>
-<span class="hljs-built_in">cat</span> &gt; /tmp/test.c &lt;&lt;<span class="hljs-string">&#x27;EOF&#x27;</span>
+<div class="fig">
+<div class="oot">
+<div class="dir src">
+<h4>~/src/binutils-2.45/</h4>
+<ul>
+<li>configure <small>← 只「呼叫」它</small></li>
+<li>bfd/ gas/ ld/ … <small>← 原始碼</small></li>
+</ul>
+<p>解壓出來的<strong>原始碼目錄</strong>:整個建置過程唯讀,一個檔案都不會被改動。</p>
+</div>
+<div class="mid">
+<span class="aw">──▶</span><br>
+① <code>cd build-binutils</code><br>
+② 回頭呼叫<br><code>../binutils-2.45/configure</code><br>
+③ 之後的 make 全在右邊發生
+</div>
+<div class="dir bld">
+<h4>~/src/build-binutils/</h4>
+<ul>
+<li>Makefile <small>← configure 生成</small></li>
+<li>config.status、*.o … <small>← 編譯產物</small></li>
+</ul>
+<p><strong>build 目錄</strong>:所有生成物都長在這。搞砸了就 <code>rm -rf</code>
+整個目錄重來,原始碼毫髮無傷。</p>
+</div>
+</div>
+<p class="cap"><b>out-of-tree build 的三個好處</b>:原始碼永遠乾淨(可比對、可重用);
+失敗了刪 build 目錄就能乾淨重來(gcc 那步的腳本開頭就是 <code>rm -rf build-gcc</code>);
+同一份原始碼可以開好幾個 build 目錄,對不同 target 各編一套。
+gcc 官方文件更明言不支援在原始碼目錄內編譯——把它當鐵律就對了。</p>
+</div>
+
+<p>裝完立刻驗證,兩行版本就夠:</p>
+
+<pre class="term"><code>$ i686-elf-ld --version
+<span class="g">GNU ld (GNU Binutils) 2.45</span>
+<span class="dim">(版權宣告略)</span>
+$ i686-elf-as --version
+<span class="g">GNU assembler (GNU Binutils) 2.45</span></code></pre>
+
+<p>此時 <code>~/opt/cross/bin</code> 已有 <strong>16 個工具</strong>:
+<code>i686-elf-as / ld / objcopy / objdump / readelf / nm / ar / ...</code>——
+它們就是 §2 管線裡,gcc 建置時要呼叫的那批。</p>
+
+<h2 id="gcc"><span class="no">5</span>編譯 gcc 本體與 libgcc</h2>
+<p>最耗時的一步,12 核心上約 8–15 分鐘。本 repo 把這步收錄成
+<code>scripts/build-gcc.sh</code>:<code>set -e</code> 任一步失敗立刻中止;
+下載與解壓做成可重複執行(已有原始碼就跳過,不重抓 ~90MB);
+完整編譯輸出導進 <code>~/src/build-gcc.log</code>,螢幕只留乾淨的進度。
+開頭還有一道防呆——找不到 <code>i686-elf-as</code> 就直接 FATAL 停下,
+比讓 gcc 編到一半噴難懂的錯好得多。核心內容:</p>
+
+<pre><code>../gcc-15.2.0/configure \
+  <span data-k="g-target">--target="$TARGET"</span> \
+  <span data-k="g-prefix">--prefix="$PREFIX"</span> \
+  <span data-k="g-nls">--disable-nls</span> \
+  <span data-k="g-lang">--enable-languages=c,c++</span> \
+  <span data-k="g-hdr">--without-headers</span>
+
+make -j"$JOBS" all-gcc               <span class="cm"># 編譯器本體(最久)</span>
+make -j"$JOBS" all-target-libgcc     <span class="cm"># libgcc 支援函式</span>
+make install-gcc
+make install-target-libgcc</code></pre>
+
+<ul class="flags">
+<li><span class="k" data-k="g-hdr">--without-headers</span>告訴 gcc「目標沒有 C 標準函式庫、
+沒有系統標頭」——<strong>bare metal 必備</strong>,gcc 從此不會去找不存在的 libc。</li>
+<li><span class="k" data-k="g-lang">--enable-languages=c,c++</span>只建 C/C++ 前端,
+其他語言用不到,省下大量編譯時間。</li>
+<li><span class="k" data-k="g-nls">--disable-nls</span>同 binutils:關多國語言。</li>
+<li><span class="k" data-k="g-target">--target=i686-elf</span>與
+<span class="k" data-k="g-prefix">--prefix=$HOME/opt/cross</span>必須和 binutils
+<strong>完全相同</strong>——兩包工具要對準同一個 target、裝進同一個安裝點,才拼得成一套工具鏈。</li>
+</ul>
+
+<p>注意 make 的寫法:<strong>不是整包 <code>make</code>,而是只點名兩個目標</strong>。
+這是本步最重要的觀念:</p>
+
+<div class="fig">
+<div class="chain">
+<span class="n">make(不指定目標)<small>整包全建</small></span>
+<span class="a">會順道去編 →</span>
+<span class="n">libstdc++ 等 target 函式庫<small>它們假設目標有 libc</small></span>
+<span class="a">裸機沒有 libc →</span>
+<span class="n dead">建置失敗</span>
+</div>
+<p class="cap"><b>為什麼不能 make 整包</b>:裸機目標沒有 libc,整包 make 會去編一堆
+「依賴不存在」的東西而失敗。正解是只點名 <code>all-gcc</code>(編譯器本體
+<code>i686-elf-gcc</code>,含 cc1/cc1plus)與 <code>all-target-libgcc</code>
+(唯一不需要 libc 的 target 函式庫)——它們正好就是裸機需要的全部。</p>
+</div>
+
+<div class="callout">💡 <strong>libgcc 是什麼,為什麼不能漏?</strong>
+它是編譯器會<strong>自動</strong>呼叫的低階支援函式庫:32-bit CPU 沒有 64-bit 除法指令,
+<code>uint64_t</code> 的 <code>a / b</code> 會被 gcc 編成呼叫 <code>__udivdi3</code>——
+這函式就住在 <code>libgcc.a</code> 裡(移位等同理)。少了它<strong>當下能編成功</strong>,
+日後 kernel 一用到 64-bit 運算,連結才爆 undefined reference——是顆典型的定時炸彈。</div>
+
+<p>執行 <code>bash scripts/build-gcc.sh</code>,進度長這樣(標記對應下方解讀):</p>
+
+<pre class="term"><code><span class="dim">$ bash scripts/build-gcc.sh</span>
+<span class="dim">([0/5] 下載原始碼——已下載過會自動跳過)</span>
+[1/5] configure gcc...
+      <span class="g">✓ configure 完成</span>
+[2/5] make all-gcc -j12 ... (最久的一步) <span class="mk">1</span>
+      <span class="g">✓ 編譯器本體完成</span>
+[3/5] make all-target-libgcc -j12 ... <span class="mk">2</span>
+      <span class="g">✓ libgcc 完成</span>
+[4/5] make install-gcc...
+      <span class="g">✓ 安裝編譯器到 /home/…/opt/cross</span>
+[5/5] make install-target-libgcc...
+      <span class="g">✓ 安裝 libgcc</span>
+
+=== 全部完成 ===
+<span class="y">i686-elf-gcc (GCC) 15.2.0</span> <span class="mk">3</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span><code>all-gcc</code> 是最久的一步(12 核心約 8–15 分鐘)。
+螢幕只有這幾行進度,完整輸出都在 <code>~/src/build-gcc.log</code>——出錯時去那裡找原因。</li>
+<li><span class="mk">2</span>libgcc 排在 all-gcc <strong>之後</strong>:它是用「剛編好的
+cross gcc + <code>i686-elf-as</code>」編出來的——工具鏈自己編自己的函式庫,
+這也再次解釋了 §2 的依賴順序。</li>
+<li><span class="mk">3</span>腳本最後直接執行 <code>$PREFIX/bin/i686-elf-gcc --version</code>:
+印得出版本,代表編譯器真的裝好、而且可執行。</li>
+</ol>
+
+<h2 id="verify"><span class="no">6</span>驗證:cross-compiler 真的能用</h2>
+<p>「裝好了」不等於「能用」。驗證要一口氣確認三件事:<strong>版本對、產物格式對、libgcc 在</strong>。
+測試檔刻意用 64-bit 除法,逼出對 libgcc 的引用:</p>
+
+<pre><code>cat &gt; /tmp/test.c &lt;&lt;'EOF'
 unsigned long long divtest(unsigned long long a, unsigned long long b) {
-    <span class="hljs-built_in">return</span> a / b;          /* 會用到 libgcc 的 __udivdi3 */
+    return a / b;          <span class="cm">/* 32-bit CPU 沒有 64-bit 除法指令 → 會用到 libgcc 的 __udivdi3 */</span>
 }
-EOF
-i686-elf-gcc -ffreestanding -c /tmp/test.c -o /tmp/test.o
+EOF</code></pre>
 
-<span class="hljs-comment"># 確認目的檔格式</span>
-i686-elf-objdump -f /tmp/test.o   <span class="hljs-comment"># → file format elf32-i386</span>
+<pre class="term"><code><span class="dim">$ export PATH="$HOME/opt/cross/bin:$PATH"</span>
+$ i686-elf-gcc --version
+<span class="g">i686-elf-gcc (GCC) 15.2.0</span> <span class="mk">1</span>
+<span class="dim">(版權宣告略)</span>
 
-<span class="hljs-comment"># 確認 libgcc 就位</span>
-<span class="hljs-built_in">ls</span> ~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a
-</code></pre>
-<p>實測結果：✓ 編譯成功、✓ 格式 <code>elf32-i386</code>、✓ <code>libgcc.a</code> 存在。</p>
-<hr>
-<h2 id="6-把-path-永久寫入">6. 把 PATH 永久寫入</h2>
-<p>讓以後開新終端機就能直接用：</p>
-<pre><code class="language-bash"><span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;&#x27;</span> &gt;&gt; ~/.bashrc
-<span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;# i686-elf cross-compiler (vibeOS)&#x27;</span> &gt;&gt; ~/.bashrc
-<span class="hljs-built_in">echo</span> <span class="hljs-string">&#x27;export PATH=&quot;$HOME/opt/cross/bin:$PATH&quot;&#x27;</span> &gt;&gt; ~/.bashrc
-</code></pre>
-<p>（新終端機自動生效；當前終端機可 <code>source ~/.bashrc</code> 立即生效。）</p>
-<hr>
-<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
-<table>
-<thead>
-<tr>
-<th>錯誤</th>
-<th>後果</th>
-<th>正解</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>直接用 host <code>gcc</code> 編 kernel</td>
-<td>連到 host libc、裸機上爆掉</td>
-<td>一定要用 cross-compiler</td>
-</tr>
-<tr>
-<td><strong>PATH 沒含剛裝的 binutils</strong></td>
-<td>gcc 編譯時找不到 <code>i686-elf-as</code>/<code>ld</code>，噴莫名錯誤</td>
-<td>編 gcc 前先 <code>export PATH=&quot;$PREFIX/bin:$PATH&quot;</code></td>
-</tr>
-<tr>
-<td>先編 gcc 再編 binutils</td>
-<td>gcc 編不起來</td>
-<td>binutils 必須先</td>
-</tr>
-<tr>
-<td>跑 <code>make all</code>（整包）</td>
-<td>去編裸機上不存在的依賴而失敗</td>
-<td>只 <code>make all-gcc</code> + <code>all-target-libgcc</code></td>
-</tr>
-<tr>
-<td>漏掉 <code>all-target-libgcc</code></td>
-<td>當下成功，日後 64-bit 運算連結失敗</td>
-<td>一定要建並安裝 libgcc</td>
-</tr>
-<tr>
-<td>在原始碼目錄裡直接編譯</td>
-<td>汙染原始碼、可能出錯</td>
-<td>out-of-tree build（獨立 build 目錄）</td>
-</tr>
-<tr>
-<td>在 Claude Code session 用 <code>!</code> 跑 sudo</td>
-<td>無 TTY 讀不到密碼</td>
-<td>在真正的終端機執行 sudo</td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="8-成果">8. 成果</h2>
+$ i686-elf-gcc -ffreestanding -c /tmp/test.c -o /tmp/test.o <span class="mk">2</span>
+
+$ i686-elf-objdump -f /tmp/test.o
+/tmp/test.o:     <span class="g">file format elf32-i386</span> <span class="mk">3</span>
+<span class="dim">(architecture 等其餘欄位略)</span>
+
+$ ls ~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a
+<span class="g">/home/…/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a</span> <span class="mk">4</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span>版本 <strong>15.2.0</strong> = 我們剛編的那顆,不是系統的 13.3.0。
+若這裡印出 13.3.0 或「command not found」,代表 PATH 沒設對(§3 的警告)。</li>
+<li><span class="mk">2</span><code>-ffreestanding</code> 靜默編過,一行錯誤都沒有——
+不靠任何 host 標頭、host 函式庫,證明它是真 freestanding。</li>
+<li><span class="mk">3</span><strong><code>elf32-i386</code></strong>:產物是 32-bit ELF 目的檔。
+host gcc 編同一支檔案會得到 64-bit 的 host 格式——這一行是「真的在 cross compile」的鐵證。</li>
+<li><span class="mk">4</span><code>libgcc.a</code> 就位,<code>__udivdi3</code> 有家可歸——
+<code>all-target-libgcc</code> 沒白做。這個引用會在日後 kernel 最終連結時由它補上。</li>
+</ol>
+
+<p>實測結果:✓ 編譯成功、✓ 格式 <code>elf32-i386</code>、✓ <code>libgcc.a</code> 存在。</p>
+
+<h2 id="result"><span class="no">7</span>成果:完整工具鏈與它的管線</h2>
+<p>兩包裝完,<code>~/opt/cross</code> 長這樣:</p>
+
 <pre><code>~/opt/cross/bin/
-├── i686-elf-gcc       ← C/C++ 編譯器（freestanding）
-├── i686-elf-as        ← 組譯器
-├── i686-elf-ld        ← 連結器
-├── i686-elf-objcopy   ← 擷取純二進位
-├── i686-elf-objdump   ← 反組譯/檢視
-└── ... 共 19 個工具
+├── i686-elf-gcc       <span class="cm">← C/C++ 編譯器(freestanding)</span>
+├── i686-elf-as        <span class="cm">← 組譯器</span>
+├── i686-elf-ld        <span class="cm">← 連結器</span>
+├── i686-elf-objcopy   <span class="cm">← 擷取純二進位</span>
+├── i686-elf-objdump   <span class="cm">← 反組譯/檢視</span>
+└── ... <span class="cm">共 19 個工具</span>
 
-~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a   ← 編譯器支援函式庫
-</code></pre>
-<blockquote>
-<p>📜 本步驟的 gcc 建置腳本已收錄於本 repo 的 <a href="../scripts/build-gcc.sh"><code>scripts/build-gcc.sh</code></a>。
-執行前先依第 3 節編好 binutils，並把 gcc 原始碼下載解壓到 <code>~/src</code>，腳本即可直接跑。</p>
-</blockquote>
-<p>至此 Step 0（PR #0）完成，可進入 <strong>PR #1</strong>（鞏固 Real Mode Bootloader）。</p>
+~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a   <span class="cm">← 編譯器支援函式庫</span></code></pre>
 
-<footer><nav class="pagenav"><span></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step1-detail.html">Step 1 →</a></span></nav>
-<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+<p>這 19 個工具不是散裝零件,而是一條完整的生產線。之後每一步的 Makefile,
+走的都是同一條「從 <code>.c</code> 到裸機二進位」的路——<strong>顏色標出每一站來自哪一包</strong>:</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st"><b>kernel.c</b><small>你寫的<br>freestanding C</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>cpp 前處理</b><small>展開 #include<br>與 #define</small></span>
+<span class="arr">→</span>
+<span class="st cee"><b>cc1 編譯</b><small>C → 組語(.s)<br>真正的「編譯器」</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>as 組譯</b><small>.s → .o<br>(ELF 目的檔)</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>ld 連結</b><small>.o + <b style="display:inline;color:var(--trap)">libgcc.a</b><br>→ ELF 執行檔</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>objcopy</b><small>ELF → 純二進位<br>裸機直接載入</small></span>
+</div>
+<div class="legend">
+<span><i style="background:var(--cee)"></i>來自 gcc 那包(§5 裝的)</span>
+<span><i style="background:var(--stub)"></i>來自 binutils 那包(§4 裝的)</span>
+<span><i style="background:var(--trap)"></i>libgcc(§5 與 gcc 一起裝)</span>
+</div>
+<p class="cap"><b>一條命令,橫跨兩個 tarball</b>:平常打的一句
+<code>i686-elf-gcc -ffreestanding -c kernel.c</code>,其實是 driver 依序呼叫
+cpp → cc1 → as;<code>ld</code> 與 <code>objcopy</code> 則由 Makefile 明確呼叫。
+藍色那半自己不會組譯、黃色那半自己不會編譯——這就是 Step 0 必須先後裝兩包、
+而且 target 要對準同一個 <code>i686-elf</code> 的原因。</p>
+</div>
+
+<p>最後把 PATH 永久寫入,讓以後開新終端機就能直接用:</p>
+
+<pre><code>echo '' &gt;&gt; ~/.bashrc
+echo '# i686-elf cross-compiler (vibeOS)' &gt;&gt; ~/.bashrc
+echo 'export PATH="$HOME/opt/cross/bin:$PATH"' &gt;&gt; ~/.bashrc</code></pre>
+
+<p>(新終端機自動生效;當前終端機可 <code>source ~/.bashrc</code> 立即生效。)</p>
+
+<h2 id="pitfalls"><span class="no">8</span>常見錯誤:每一條都會浪費你半小時起跳</h2>
+<div class="pits">
+<div class="pit"><h4>直接用 host gcc 編 kernel</h4>
+<p class="bad">偷偷連到 host libc、植入 Linux 假設,產物在裸機上爆掉。</p>
+<p class="fix">一定要用 cross-compiler:<code>i686-elf-gcc</code>(§0)。</p></div>
+<div class="pit"><h4>PATH 沒含剛裝的 binutils</h4>
+<p class="bad">gcc 編譯途中找不到 <code>i686-elf-as</code>/<code>ld</code>,噴莫名錯誤。</p>
+<p class="fix">編 gcc 前先 <code>export PATH="$PREFIX/bin:$PATH"</code>;
+<code>build-gcc.sh</code> 的防呆會直接擋下。</p></div>
+<div class="pit"><h4>先編 gcc 再編 binutils</h4>
+<p class="bad">gcc 建置要呼叫 as/ld,根本編不起來。</p>
+<p class="fix">binutils 必須先(§2 的依賴箭頭)。</p></div>
+<div class="pit"><h4>跑 make all(整包)</h4>
+<p class="bad">去編裸機上不存在依賴的 target 函式庫而失敗。</p>
+<p class="fix">只 <code>make all-gcc</code> + <code>all-target-libgcc</code>(§5)。</p></div>
+<div class="pit"><h4>漏掉 all-target-libgcc</h4>
+<p class="bad">當下成功;日後 kernel 一用 64-bit 運算,連結爆
+<code>__udivdi3</code> undefined。</p>
+<p class="fix">一定要建並安裝 libgcc——定時炸彈要現在拆。</p></div>
+<div class="pit"><h4>在原始碼目錄裡直接編譯</h4>
+<p class="bad">汙染原始碼、可能出錯,失敗後難以乾淨重來。</p>
+<p class="fix">out-of-tree build:獨立 build 目錄(§4 圖解)。</p></div>
+<div class="pit"><h4>在 Claude Code session 用 ! 跑 sudo</h4>
+<p class="bad">session 沒有互動式 TTY,sudo 讀不到密碼。</p>
+<p class="fix">需要 sudo 的只有裝依賴那一步:去真正的終端機執行。</p></div>
+<div class="pit"><h4>新開 shell 忘了重設環境變數</h4>
+<p class="bad"><code>i686-elf-gcc</code> 找不到、或後續步驟用錯工具。</p>
+<p class="fix">重設 PREFIX/TARGET/PATH,或依 §7 寫入 <code>~/.bashrc</code> 一勞永逸。</p></div>
+</div>
+
+<h2 id="wrap"><span class="no">9</span>小結與下一步</h2>
+<p>這一步沒寫半行 OS 程式碼,卻決定之後每一步的 <code>make</code> 能不能跑。你理解了:</p>
+<ol>
+<li><strong>cross vs host 的本質差異</strong>:差的不是功能而是「對 OS 的假設」;
+<code>i686-elf</code> 少掉的 OS 名稱,就是 freestanding 的宣告(§0、§1)。</li>
+<li><strong>建置順序與依賴</strong>:binutils → gcc 本體 → libgcc,
+每個箭頭都是「右邊要呼叫左邊的產物」;PATH 是這條依賴鏈的隱形環節(§2、§5)。</li>
+<li><strong>裸機的最小集</strong>:不做整包 make,只要 <code>all-gcc</code> +
+<code>all-target-libgcc</code>;libgcc 是唯一帶著走的函式庫,out-of-tree build
+讓一切可以砍掉重練(§4、§5)。</li>
+</ol>
+<p><strong>目前的狀態</strong>:<code>~/opt/cross</code> 裡有一條完整的
+「<code>.c</code> → 純二進位」生產線,但還沒有任何東西可以編。<br>
+→ <strong>Step 1</strong> 鞏固 Real Mode Bootloader——寫出第一個 512-byte 開機磁區,
+讓 BIOS 把我們的程式載進記憶體執行。</p>
+
+<footer>
+<nav class="pagenav"><span></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step1-detail.html">Step 1 →</a></span></nav>
+<p>myVibeOS — 手工設計的章節頁(單檔、無外部資源、離線可讀)。</p>
+</footer>
 </main>
+</div>
+
+<script>
+/* configure 旗標 ↔ 解說連動:hover 任一 data-k,點亮所有同名元素 */
+document.querySelectorAll('[data-k]').forEach(function (el) {
+  el.addEventListener('mouseenter', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.add('hl'); });
+  });
+  el.addEventListener('mouseleave', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.remove('hl'); });
+  });
+});
+
+/* 側欄目錄 scroll-spy */
+(function () {
+  var links = document.querySelectorAll('#toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (a) { a.classList.remove('on'); });
+        if (map[e.target.id]) map[e.target.id].classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px' });
+  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
 </body>
 </html>

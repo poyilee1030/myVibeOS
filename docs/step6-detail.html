@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- hand-crafted: 本頁為手工設計的章節頁;內容與版面直接在此維護。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -6,350 +7,746 @@
 <title>Step 6 詳解 — IDT 與中斷處理框架 | myVibeOS</title>
 <style>
 :root{
-  --bg:#0d1117; --bg-soft:#161b22; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --accent2:#79c0ff;
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
+  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
+  --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
+  --stub:#e3b341;     /* 組語 stub 做的事 */
+  --cee:#58a6ff;      /* C 程式做的事 */
+  --trap:#3fb950;     /* trap:可返回 */
+  --fault:#f85149;    /* fault:不可返回 */
+  --abort:#ff7b72;
+  --rsv:#6e7681;
 }
 *{box-sizing:border-box}
-html{color-scheme:dark}
+html{color-scheme:dark;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
        "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
   -webkit-font-smoothing:antialiased}
-main{max-width:52rem;margin:0 auto;padding:1rem 1.5rem 3rem}
-h1{font-size:1.85rem;line-height:1.4;margin:1.2rem 0 1rem;
-   padding-bottom:.6rem;border-bottom:1px solid var(--border)}
-h2{font-size:1.4rem;margin:2.4rem 0 .9rem;padding-bottom:.4rem;
-   border-bottom:1px solid var(--border)}
-h3{font-size:1.12rem;margin:1.8rem 0 .6rem;color:var(--accent2)}
-p{margin:.8rem 0}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 strong{color:#fff}
-hr{border:none;border-top:1px solid var(--border);margin:2.2rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace}
+code{font-size:.88em}
+:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
+pre{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.7;margin:1rem 0;font-size:.85rem}
+pre .cm{color:#8b949e}
+pre .num{color:#79c0ff}
+pre .lbl{color:#7ee787}
+pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
+         border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
+
+/* ---- 版面:側欄目錄 + 主欄 ---- */
+.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
+        justify-content:center;padding:1rem 1.5rem 4rem}
+aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
+aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+aside li{margin:0}
+aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
+           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a:hover{color:var(--fg);text-decoration:none}
+aside li a.on{color:var(--fg);border-left-color:var(--accent)}
+@media(max-width:1080px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  aside{position:static;order:-1}
+  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
+  aside li a{border-left:none;padding:.1rem 0}
+}
+
+h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
+h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
+   border-bottom:1px solid var(--border)}
+h2 .no{color:var(--accent);font-family:ui-monospace,monospace;margin-right:.55rem;font-size:.95em}
+h3{font-size:1.1rem;margin:1.9rem 0 .6rem;color:#79c0ff}
+p{margin:.8rem 0}
 ul,ol{padding-left:1.7em;margin:.8rem 0}
 li{margin:.3rem 0}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em}
-:not(pre)>code{background:#2d333b;padding:.12em .4em;border-radius:6px}
-pre{background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;
-    padding:.9rem 1.1rem;overflow-x:auto;line-height:1.65;margin:1rem 0}
-pre code{font-size:.85rem}
-blockquote{margin:1rem 0;padding:.55rem 1.1rem;border-left:4px solid var(--accent);
-    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9}
-blockquote p{margin:.35rem 0}
-table{border-collapse:collapse;margin:1.1rem 0;display:block;
-      width:max-content;max-width:100%;overflow-x:auto}
-th,td{border:1px solid var(--border);padding:.45rem .85rem}
-th{background:var(--bg-soft)}
-tr:nth-child(2n) td{background:rgba(110,118,129,.08)}
-nav.pagenav{display:flex;justify-content:space-between;gap:1rem;
-    font-size:.92rem;color:var(--muted);
-    border:1px solid var(--border);border-radius:8px;
-    padding:.5rem 1rem;margin:1.2rem 0;background:var(--bg-soft)}
+
+nav.pagenav{display:flex;justify-content:space-between;gap:1rem;font-size:.92rem;
+    color:var(--muted);border:1px solid var(--border);border-radius:8px;
+    padding:.5rem 1rem;margin:1.2rem 0;background:var(--panel)}
 nav.pagenav span{min-width:6rem}
 nav.pagenav .next{text-align:right}
 nav.pagenav .home{text-align:center}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
+
+/* ---- hero ---- */
+.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
+      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:1.2rem 0 2rem}
+.hero .step-badge{display:inline-block;font:700 .78rem/1 ui-monospace,monospace;
+      letter-spacing:.14em;color:#0d1117;background:var(--accent);
+      border-radius:999px;padding:.4em .9em;margin-bottom:.8rem}
+.hero p.lead{color:#c9d1d9;margin:.4rem 0 1rem}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.2rem 0 0}
+.chips code{background:#0d1117;border:1px solid var(--border);padding:.25em .6em;
+      border-radius:999px;font-size:.78rem;color:#9fc4ff}
+.chips code.new{border-color:#2ea04366;color:#7ee787}
+
+/* ---- 圖框 ---- */
+.fig{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1.1rem 1.2rem;margin:1.3rem 0;overflow-x:auto}
+.fig .cap{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.fig .cap b{color:#c9d1d9}
+
+/* 圖例 */
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;font-size:.8rem;color:var(--muted);margin-top:.7rem}
+.legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
+          vertical-align:-.08em;margin-right:.4em;font-style:normal}
+
+/* ---- 流程圖(全景旅程)---- */
+.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
+.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
+     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
+.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
+.flow .st small{color:var(--muted)}
+a.st:hover{text-decoration:none;background:#22303f}
+.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
+.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
+.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
+.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
+.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
+.flow2 .sp{flex:4}
+.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
+.flow2 .out b{display:block;font-size:.84rem}
+.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
+.flow2 .ok b{color:var(--trap)}
+.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
+.flow2 .bad b{color:var(--fault)}
+
+/* ---- triple fault 連鎖 ---- */
+.chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
+.chain .n{border:1.5px solid var(--fault);border-radius:8px;background:rgba(248,81,73,.06);
+          padding:.4rem .8rem;line-height:1.5}
+.chain .n small{display:block;color:var(--muted);font-size:.76rem}
+.chain .n.dead{background:var(--fault);color:#0d1117;font-weight:700;border-color:var(--fault)}
+.chain .a{color:var(--muted)}
+
+/* ---- gate descriptor 位元組格 ---- */
+.bytegrid{display:grid;grid-template-columns:repeat(8,minmax(4.6rem,1fr));gap:.3rem;min-width:42rem}
+.bytegrid .b{border-radius:7px;padding:.45rem .3rem .5rem;text-align:center;
+     font-size:.76rem;line-height:1.5;border:1.5px solid var(--border);background:var(--panel2)}
+.bytegrid .b i{display:block;font-style:normal;color:var(--muted);font-size:.68rem}
+.bytegrid .b b{display:block;font-family:ui-monospace,monospace;font-size:.8rem}
+.bytegrid .off{border-color:#388bfd88}  .bytegrid .off b{color:#79c0ff}
+.bytegrid .sel{border-color:#3fb95088}  .bytegrid .sel b{color:#7ee787}
+.bytegrid .z  {border-color:#6e768188}  .bytegrid .z b{color:var(--rsv)}
+.bytegrid .ta {border-color:#e3b34188}  .bytegrid .ta b{color:var(--stub)}
+
+.bitrow{display:grid;grid-template-columns:repeat(8,3.2rem);gap:.25rem;margin:.9rem 0 .2rem}
+.bitrow .bit{text-align:center;border-radius:6px;padding:.3rem 0;
+     font:700 .95rem/1.3 ui-monospace,monospace;border:1.5px solid var(--border)}
+.bitrow .bit small{display:block;font-weight:400;font-size:.62rem;color:var(--muted)}
+.bit.p  {border-color:var(--trap);color:var(--trap)}
+.bit.dpl{border-color:var(--cpu);color:var(--cpu)}
+.bit.s  {border-color:var(--rsv);color:var(--muted)}
+.bit.ty {border-color:var(--stub);color:var(--stub)}
+
+/* ---- 向量 0~31 全表 ---- */
+.vgrid{display:grid;grid-template-columns:repeat(8,minmax(5rem,1fr));gap:.3rem;min-width:44rem}
+.vgrid .v{border:1.5px solid var(--border);border-radius:7px;background:var(--panel2);
+     padding:.35rem .4rem;font-size:.72rem;line-height:1.45;position:relative}
+.vgrid .v b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.vgrid .v small{color:var(--muted)}
+.vgrid .fault{border-color:#f8514966} .vgrid .fault b{color:var(--fault)}
+.vgrid .trap {border-color:#3fb95088} .vgrid .trap b{color:var(--trap)}
+.vgrid .abort{border-color:var(--abort);background:rgba(248,81,73,.12)} .vgrid .abort b{color:var(--abort)}
+.vgrid .nmi  {border-color:#bc8cff88} .vgrid .nmi b{color:var(--cpu)}
+.vgrid .rsv  {opacity:.45}
+.vgrid .e{position:absolute;top:.25rem;right:.3rem;font:700 .62rem/1.5 ui-monospace,monospace;
+     color:#0d1117;background:var(--stub);border-radius:4px;padding:0 .32em}
+
+/* ---- 互動式堆疊框架 ---- */
+.stackwrap{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1.4rem;min-width:46rem}
+.stk{border-collapse:collapse;font-size:.8rem}
+.stk td{border:1px solid var(--border);padding:.22rem .7rem;line-height:1.5}
+.stk td.addr{border:none;color:var(--muted);font-family:ui-monospace,monospace;
+     font-size:.72rem;text-align:right;padding-right:.6rem;white-space:nowrap}
+.stk td.cell{font-family:ui-monospace,monospace;min-width:7.5rem;text-align:center;background:var(--panel2)}
+.stk td.who{border:none;font-size:.72rem;white-space:nowrap;padding-left:.6rem;color:var(--muted)}
+.stk tr.cpu  td.cell{border-left:3px solid var(--cpu)}   .stk tr.cpu  td.who{color:var(--cpu)}
+.stk tr.stub td.cell{border-left:3px solid var(--stub)}  .stk tr.stub td.who{color:var(--stub)}
+.stk tr.gap td{border:none;color:var(--muted);font-size:.72rem;text-align:center;padding:.05rem}
+.stk [data-k].hl, pre [data-k].hl{background:rgba(88,166,255,.28);border-radius:3px}
+.stk td.cell[data-k]{cursor:default}
+pre [data-k]{cursor:default}
+.stknote{font-size:.8rem;color:var(--muted);line-height:1.9}
+.stknote b{color:#c9d1d9}
+.stknote .k{font-family:ui-monospace,monospace;color:#79c0ff}
+
+/* ---- trap vs fault 對照 ---- */
+.tvf{display:grid;grid-template-columns:1fr 1fr;gap:1rem;min-width:40rem}
+.tvf .half{border:1.5px solid var(--border);border-radius:10px;padding:.8rem 1rem;font-size:.82rem}
+.tvf .half.ok {border-color:#3fb95066}
+.tvf .half.bad{border-color:#f8514966}
+.tvf h4{margin:.1rem 0 .6rem;font-size:.92rem}
+.tvf .ok h4{color:var(--trap)} .tvf .bad h4{color:var(--fault)}
+.tvf .ins{display:flex;flex-direction:column;gap:.3rem;font-family:ui-monospace,monospace;font-size:.78rem}
+.tvf .ins span{border:1px solid var(--border);border-radius:6px;padding:.2rem .6rem;background:var(--panel2)}
+.tvf .ins span.pt{border-style:dashed}
+.tvf .ok  .ins span.pt{border-color:var(--trap)}
+.tvf .bad .ins span.pt{border-color:var(--fault)}
+.tvf .eip{font-size:.74rem;font-family:ui-monospace,monospace;font-weight:400}
+.tvf .ok .eip{color:var(--trap)} .tvf .bad .eip{color:var(--fault)}
+.tvf p{font-size:.8rem;color:var(--muted);margin:.6rem 0 0;line-height:1.7}
+
+/* ---- 磁碟版圖 ---- */
+.disk{display:flex;min-width:40rem;font-size:.74rem;line-height:1.5;text-align:center}
+.disk .seg{border:1.5px solid var(--border);padding:.5rem .3rem}
+.disk .seg b{display:block;font-family:ui-monospace,monospace;font-size:.78rem}
+.disk small{color:var(--muted)}
+.disk .s1{flex:0 0 6rem;border-radius:8px 0 0 8px;border-color:#388bfd88}
+.disk .s1 b{color:#79c0ff}
+.disk .s2{flex:5;border-left:none;border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s2 b{color:#7ee787}
+.disk .s3{flex:5;border-left:2px dashed var(--stub);border-radius:0 8px 8px 0;
+          border-color:#3fb95088;background:rgba(63,185,80,.05)}
+.disk .s3 b{color:#7ee787}
+
+/* ---- 標注版終端輸出 ---- */
+pre.term{background:#010409;border-color:#21262d}
+pre.term .dim{color:#6e7681}
+pre.term .g{color:#3fb950}
+pre.term .r{color:#f85149}
+pre.term .y{color:#e3b341}
+.mk{color:#0d1117;background:var(--accent);border-radius:999px;
+     font-size:.72rem;padding:0 .42em;font-weight:700}
+pre.term .mk{margin-left:.5em}
+ol.notes{font-size:.86rem;list-style:none;padding-left:0}
+ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
+ol.notes .mk{margin-right:.5em}
+
+/* ---- callout 與 pitfalls ---- */
+.callout{margin:1.1rem 0;padding:.6rem 1.1rem;border-left:4px solid var(--accent);
+    background:rgba(88,166,255,.07);border-radius:0 8px 8px 0;color:#c9d1d9;font-size:.92rem}
+.callout.warn{border-left-color:var(--stub);background:rgba(227,179,65,.07)}
+.pits{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}
+@media(max-width:720px){.pits{grid-template-columns:1fr}.tvf{grid-template-columns:1fr;min-width:0}}
+.pit{border:1px solid var(--border);border-radius:10px;background:var(--panel);padding:.75rem .95rem;font-size:.84rem}
+.pit h4{margin:0 0 .4rem;font-size:.9rem;color:#ffa198}
+.pit p{margin:.25rem 0;line-height:1.65}
+.pit .bad::before{content:"後果 ";color:var(--fault);font-weight:700;font-size:.76rem}
+.pit .fix::before{content:"正解 ";color:var(--trap);font-weight:700;font-size:.76rem}
+
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
-.toc{list-style:none;padding:0}
-.toc li{margin:.9rem 0;padding:.9rem 1.1rem;background:var(--bg-soft);
-    border:1px solid var(--border);border-radius:8px}
-.toc a{font-size:1.08rem;font-weight:600}
-.toc p{margin:.4rem 0 0;font-size:.92rem;color:var(--muted)}
-/* highlight.js — GitHub Dark 配色(節選) */
-.hljs-comment,.hljs-quote{color:#8b949e}
-.hljs-keyword,.hljs-selector-tag,.hljs-doctag{color:#ff7b72}
-.hljs-string,.hljs-regexp,.hljs-char.escape_{color:#a5d6ff}
-.hljs-number,.hljs-literal{color:#79c0ff}
-.hljs-built_in,.hljs-attr,.hljs-attribute,.hljs-operator{color:#79c0ff}
-.hljs-title,.hljs-title.function_{color:#d2a8ff}
-.hljs-type,.hljs-title.class_,.hljs-variable,.hljs-template-variable{color:#ffa657}
-.hljs-meta,.hljs-meta .hljs-keyword{color:#d2a8ff}
-.hljs-section,.hljs-name{color:#7ee787}
-.hljs-symbol,.hljs-bullet{color:#79c0ff}
-.hljs-emphasis{font-style:italic}
-.hljs-strong{font-weight:bold}
 </style>
 </head>
 <body>
+<div class="layout">
+
+<aside>
+<p class="side-title">STEP 6 目錄</p>
+<ol id="toc">
+<li><a href="#why">0. 為什麼需要這一步</a></li>
+<li><a href="#journey">1. 例外的完整旅程</a></li>
+<li><a href="#idt">2. IDT 與 gate descriptor</a></li>
+<li><a href="#stubs">3. 32 個例外 stub</a></li>
+<li><a href="#frame">4. isr_common 與堆疊框架</a></li>
+<li><a href="#handler">5. C handler:trap vs fault</a></li>
+<li><a href="#infra">6. Makefile 與磁區配套</a></li>
+<li><a href="#verify">7. 驗證:實測輸出解讀</a></li>
+<li><a href="#pitfalls">8. 常見錯誤</a></li>
+<li><a href="#wrap">9. 小結與下一步</a></li>
+</ol>
+</aside>
+
 <main>
 <nav class="pagenav"><span><a href="step5-detail.html">← Step 5</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"></span></nav>
-<h1 id="step-6-詳解-idt-與中斷處理框架">Step 6 詳解 — IDT 與中斷處理框架</h1>
-<blockquote>
-<p>本文詳解 vibeOS 的第六個里程碑：建立 <strong>IDT(Interrupt Descriptor Table)與 ISR 中斷處理框架</strong>，
-讓 CPU 遇到例外（除以零、無效指令、page fault…）時不再直接三重錯誤重開機，
-而是跳進我們寫的處理函式——這是日後接上鍵盤（硬體中斷）的地基。
-對應檔案：<code>kernel/idt.h</code>、<code>kernel/idt.c</code>、<code>kernel/isr.h</code>、<code>kernel/isr.c</code>、
-<code>kernel/isr_stubs.S</code>（以上皆新增）、<code>kernel/kernel.c</code>、<code>Makefile</code>、<code>boot/boot.S</code>。</p>
-</blockquote>
-<hr>
-<h2 id="0-為什麼需要這一步">0. 為什麼需要這一步？</h2>
-<p>到 Step 5 為止，kernel 只會「單向輸出」。要做互動式終端機，得能對「事件」做反應——
-鍵盤按鍵就是一種<strong>硬體中斷</strong>。但在接鍵盤之前，CPU 要求你先把「中斷來了要跳去哪」
-的那張表(IDT)建好；而且一旦程式出錯（除以零、跳到垃圾位址），CPU 也是走同一套機制
-發出<strong>例外</strong>。沒有 IDT 的話，任何例外都會演變成 triple fault → 機器直接重開。
-所以這一步就是：<strong>把 256 格的 IDT 建起來、鋪好 0~31 號 CPU 例外的處理框架</strong>。</p>
-<hr>
-<h2 id="1-三大核心觀念">1. 三大核心觀念</h2>
-<h3 id="①-idt256-格的中斷跳轉表">① IDT——256 格的「中斷跳轉表」</h3>
-<p>Protected mode 下，CPU 收到「第 n 號中斷/例外」時，到 IDT 第 n 格(8-byte 的
-<strong>gate descriptor</strong>)查出：處理函式位址(offset)、用哪個 code segment 跑(selector)、
-權限與門的種類(type_attr)。表在哪裡則由 <code>lidt</code> 指令載入的 6-byte 描述(limit+base)
-告訴 CPU——跟 Step 3 的 <code>lgdt</code> 是同一個套路。</p>
-<h3 id="②-例外exceptionvs-硬體中斷irqtrap-vs-fault">② 例外(exception)vs 硬體中斷(IRQ)；trap vs fault</h3>
-<ul>
-<li><strong>例外</strong>：CPU 執行指令時自己發現問題，<strong>同步</strong>發生（除以零、無效指令、#GP、#PF）。
-固定佔用向量 <strong>0~31</strong>，這是 Intel 規定死的。</li>
-<li><strong>硬體中斷</strong>：周邊裝置（PIT、鍵盤…）透過 PIC <strong>非同步</strong>送進來，向量可以重新映射
-（Step 7 會把它們搬到 32~47）。</li>
-<li>例外又分兩種，決定「處理完能不能繼續跑」：<ul>
-<li><strong>trap</strong>（3 號中斷點、4 號溢位）：CPU 推上堆疊的 <code>eip</code> 指向<strong>下一條指令</strong>，
-處理完 <code>iret</code> 回去就繼續跑，像沒事發生一樣。</li>
-<li><strong>fault</strong>（0 號除零、13 號 #GP、14 號 #PF…）：<code>eip</code> 指向<strong>出事的那條指令本身</strong>，
-直接返回會再執行一次、再炸一次、無限輪迴。正經 OS 會先修好原因(如 #PF 把頁
-調進來)再返回；我們現在沒東西可修，所以印出暫存器現場後停機（教學版 panic）。</li>
-</ul>
-</li>
-</ul>
-<h3 id="③-isr-stub-必須用組語保存暫存器-統一堆疊-iret">③ ISR stub 必須用組語：保存暫存器 + 統一堆疊 + <code>iret</code></h3>
-<p>C 函式當不了中斷處理入口，有三個硬理由：</p>
-<ol>
-<li>中斷返回必須用 <strong><code>iret</code></strong>（一次彈回 eip/cs/eflags）；C 的 <code>ret</code> 只彈 eip，堆疊立刻歪掉。</li>
-<li>中斷可能在<strong>任何一條指令之間</strong>發生，<strong>所有</strong>暫存器都要原封不動保存/還原；
-C 只保證保住 callee-saved 那幾個。</li>
-<li>有些例外 CPU 會<strong>多推一個 error code</strong>（8、10、11、12、13、14、17 號），其他不會。
-堆疊長相不一致，C 端沒辦法用同一個結構讀。stub 的招數：沒有 error code 的<strong>補推一個 0</strong>，
-兩種框架從此長一樣。</li>
-</ol>
-<hr>
-<h2 id="2-gate-descriptor-的-8-bytesidtc">2. gate descriptor 的 8 bytes(idt.c)</h2>
-<pre><code>bytes 0-1   offset[15:0]     處理函式位址低 16 bits
-bytes 2-3   selector         code segment 選擇子(我們的 0x08)
-byte  4     zero             保留,必須為 0
-byte  5     type_attr        P(1) DPL(2) S(1) type(4)
-bytes 6-7   offset[31:16]    處理函式位址高 16 bits
-</code></pre>
-<p><code>type_attr = 0x8E = 1000_1110b</code>：P=1（有效）、DPL=00（只許 ring0）、S=0（系統描述符）、
-type=1110（<strong>32-bit interrupt gate</strong>，進門時 CPU 自動清 IF，避免處理到一半又被中斷）。</p>
-<p>C 這邊用 <code>__attribute__((packed))</code> 禁止編譯器塞 padding——這是「照硬體規格擺 bytes」
-的結構，一個 byte 都不能歪：</p>
-<pre><code class="language-c"><span class="hljs-class"><span class="hljs-keyword">struct</span> <span class="hljs-title">idt_entry</span> {</span>
-    <span class="hljs-type">uint16_t</span> offset_low;
-    <span class="hljs-type">uint16_t</span> selector;
-    <span class="hljs-type">uint8_t</span>  zero;
-    <span class="hljs-type">uint8_t</span>  type_attr;
-    <span class="hljs-type">uint16_t</span> offset_high;
+
+<div class="hero">
+<span class="step-badge">STEP 6</span>
+<h1>IDT 與中斷處理框架</h1>
+<p class="lead">建立 256 格的 <strong>IDT</strong> 與 0~31 號 CPU 例外的 <strong>ISR 處理框架</strong>——
+kernel 從此能「接住」除以零、無效指令這類例外,不再 triple fault 重開機。
+這是 Step 7(PIC/PIT)與 Step 8(鍵盤)所有硬體中斷的地基。</p>
+<div class="chips">
+<code class="new">kernel/idt.{h,c}</code>
+<code class="new">kernel/isr.{h,c}</code>
+<code class="new">kernel/isr_stubs.S</code>
+<code>kernel/kernel.c</code>
+<code>Makefile</code>
+<code>boot/boot.S</code>
+</div>
+</div>
+
+<h2 id="why"><span class="no">0</span>為什麼需要這一步?</h2>
+<p>到 Step 5 為止,kernel 只會「單向輸出」。要做互動式終端機,得能對<strong>事件</strong>做反應——
+鍵盤按鍵就是一種硬體中斷。但在接鍵盤之前,CPU 要求你先把「中斷來了要跳去哪」的那張表(IDT)建好;
+而且程式一旦出錯(除以零、跳到垃圾位址),CPU 也是走<strong>同一套機制</strong>發出例外。</p>
+<p>沒有 IDT 時,出一次錯的下場是這樣的連鎖反應:</p>
+
+<div class="fig">
+<div class="chain">
+<span class="n">#DE 除以零<small>CPU 想查 IDT[0]</small></span>
+<span class="a">查無 handler →</span>
+<span class="n">#DF Double Fault<small>CPU 想查 IDT[8]</small></span>
+<span class="a">還是查無 →</span>
+<span class="n dead">Triple Fault</span>
+<span class="a">→</span>
+<span class="n dead">CPU RESET 重開機</span>
+</div>
+<p class="cap"><b>Triple fault 連鎖</b>:處理例外失敗,本身會產生新的例外;連 double fault
+都處理不了時,CPU 直接重置。這就是為什麼沒建 IDT 的 kernel「一出錯就重開機」——
+本步要做的,就是在第一格就把例外接住。</p>
+</div>
+
+<h2 id="journey"><span class="no">1</span>一次例外的完整旅程</h2>
+<p>先看全景。從「某條指令出事」到「kernel 繼續跑或停機」,中間每一站由誰負責、做什麼——
+<strong>顏色代表執行者</strong>,後面各節就是沿著這條路逐站放大講解(方框可點,跳到對應小節):</p>
+
+<div class="fig">
+<div class="flow">
+<span class="st"><b>指令出事</b><small><code>div %ecx</code>(除數 0)<br>或 <code>int $3</code></small></span>
+<span class="arr">→</span>
+<a class="st cpu" href="#idt"><b>CPU:查 IDT[n]</b><small>IDTR → 第 n 格 gate<br>0x8E:切 cs、自動清 IF</small></a>
+<span class="arr">→</span>
+<span class="st cpu"><b>CPU:推框架</b><small>eflags、cs、eip<br>(部分例外 + err code)</small></span>
+<span class="arr">→</span>
+<a class="st stub" href="#stubs"><b>stub isr<i>n</i></b><small>無 err 的補推 $0<br>推向量編號 $n</small></a>
+<span class="arr">→</span>
+<a class="st stub" href="#frame"><b>isr_common</b><small>pusha、存段暫存器<br>切資料段、cld、call C</small></a>
+<span class="arr">→</span>
+<a class="st cee" href="#handler"><b>isr_handler(C)</b><small>印例外名稱/err/eip<br>判斷 trap 或 fault</small></a>
+</div>
+<div class="flow2">
+<span class="sp"></span>
+<span class="out ok"><b>trap(#BP/#OF)→ 返回</b>逆序還原暫存器 → <code>iret</code> → 從下一條指令繼續跑</span>
+<span class="out bad"><b>fault(#DE/#GP/#PF…)→ 停機</b>dump 全暫存器現場 → <code>cli; hlt</code>(教學版 panic)</span>
+</div>
+<div class="legend">
+<span><i style="background:var(--cpu)"></i>CPU 硬體自動完成</span>
+<span><i style="background:var(--stub)"></i>組語 stub(isr_stubs.S)</span>
+<span><i style="background:var(--cee)"></i>C(isr.c)</span>
+</div>
+</div>
+
+<p>整條路的分工原則:<strong>C 做不到的交給組語,組語不必懂的交給 C</strong>。
+stub 負責三件 C 辦不到的事——用 <code>iret</code> 返回、保存<em>全部</em>暫存器、
+把兩種堆疊框架補齊成同一種;而「這個例外該怎麼處理」的決策邏輯,全部集中在 C 的
+<code>isr_handler</code> 一個函式裡。</p>
+
+<h2 id="idt"><span class="no">2</span>IDT:256 格的中斷跳轉表</h2>
+<p>Protected mode 下,CPU 收到第 <code>n</code> 號中斷/例外,就到 IDT 第 <code>n</code> 格查
+「跳去哪、用哪個 code segment、什麼權限」。表在哪裡由 <code>lidt</code> 載入的 6-byte
+描述(limit + base)告訴 CPU——跟 Step 3 的 <code>lgdt</code> 同一個套路。
+每一格是 8 bytes 的 <strong>gate descriptor</strong>:</p>
+
+<div class="fig">
+<div class="bytegrid">
+<span class="b off"><i>byte 0</i><b>offset</b><i>[7:0]</i></span>
+<span class="b off"><i>byte 1</i><b>offset</b><i>[15:8]</i></span>
+<span class="b sel"><i>byte 2</i><b>selector</b><i>= 0x08</i></span>
+<span class="b sel"><i>byte 3</i><b>selector</b><i>(高位)</i></span>
+<span class="b z"><i>byte 4</i><b>zero</b><i>保留 = 0</i></span>
+<span class="b ta"><i>byte 5</i><b>type_attr</b><i>= 0x8E</i></span>
+<span class="b off"><i>byte 6</i><b>offset</b><i>[23:16]</i></span>
+<span class="b off"><i>byte 7</i><b>offset</b><i>[31:24]</i></span>
+</div>
+<div class="bitrow">
+<span class="bit p">1<small>P 有效</small></span>
+<span class="bit dpl">0<small>DPL</small></span>
+<span class="bit dpl">0<small>ring0</small></span>
+<span class="bit s">0<small>S 系統</small></span>
+<span class="bit ty">1<small>type</small></span>
+<span class="bit ty">1<small>=1110</small></span>
+<span class="bit ty">1<small>32-bit</small></span>
+<span class="bit ty">0<small>int gate</small></span>
+</div>
+<p class="cap"><b>上:8 bytes 的欄位切分</b>——handler 位址(offset)被拆成高低兩半、中間夾著
+selector 與屬性,這是 286 時代留下的歷史包袱,照規格擺就對了。
+<b>下:type_attr = 0x8E 的位元拆解</b>——P=1(這格有效)、DPL=00(只許 ring0 觸發)、
+S=0(系統描述符)、type=1110(<strong>32-bit interrupt gate</strong>:進門時 CPU 自動清 IF,
+處理到一半不會又被中斷)。</p>
+</div>
+
+<p>C 這邊的對應結構,用 <code>__attribute__((packed))</code> 禁止編譯器塞 padding——
+這是「照硬體規格擺 bytes」的結構,一個 byte 都不能歪:</p>
+
+<pre><code>struct idt_entry {
+    uint16_t offset_low;      <span class="cm">/* handler 位址 [15:0] */</span>
+    uint16_t selector;        <span class="cm">/* code segment 選擇子 0x08 */</span>
+    uint8_t  zero;            <span class="cm">/* 保留,必須為 0 */</span>
+    uint8_t  type_attr;       <span class="cm">/* 0x8E */</span>
+    uint16_t offset_high;     <span class="cm">/* handler 位址 [31:16] */</span>
 } __attribute__((packed));
-</code></pre>
-<p>載入跟 GDT 一模一樣的配方：<code>limit = sizeof(idt) - 1</code>（<strong>要減 1</strong>）、base 給線性位址，
-然後 <code>lidt</code>：</p>
-<pre><code class="language-c">idtp.limit = <span class="hljs-keyword">sizeof</span>(idt) - <span class="hljs-number">1</span>;
-idtp.base  = (<span class="hljs-type">uint32_t</span>)&amp;idt;
-__asm__ <span class="hljs-title function_">volatile</span> <span class="hljs-params">(<span class="hljs-string">&quot;lidt %0&quot;</span> : : <span class="hljs-string">&quot;m&quot;</span>(idtp))</span>;
-</code></pre>
-<blockquote>
-<p>💡 <code>lidt</code> 只是把「表在哪」記進 IDTR；CPU 每次接到中斷都<strong>即時查記憶體</strong>，
-所以先 <code>lidt</code> 後填格子完全沒問題。清成 0 的格子 P=0（不存在），誤觸會變成
-一個「查得到的例外」而不是亂跳。</p>
-</blockquote>
-<hr>
-<h2 id="3-逐段解析-isrstubss">3. 逐段解析 <code>isr_stubs.S</code></h2>
-<p><strong>兩個巨集，產生 32 個長得幾乎一樣的 stub：</strong></p>
-<pre><code class="language-asm"><span class="hljs-meta">.macro</span> ISR_NOERR n
-<span class="hljs-meta">    .global</span> isr\n
-isr\n:
-    pushl   <span class="hljs-number">$0</span>              /* 補假 error code,統一堆疊框架 */
-    pushl   $\n             /* 向量編號 */
-    <span class="hljs-keyword">jmp</span>     isr_common
-<span class="hljs-meta">.endm</span>
-<span class="hljs-meta">
-.macro</span> ISR_ERR n
-<span class="hljs-meta">    .global</span> isr\n
-isr\n:                      /* <span class="hljs-meta">CPU</span> 已經推了 error code */
+
+idtp.limit = sizeof(idt) - 1;   <span class="cm">/* 256×8−1 = 2047 = 0x7FF,要減 1! */</span>
+idtp.base  = (uint32_t)&amp;idt;
+__asm__ volatile ("lidt %0" : : "m"(idtp));</code></pre>
+
+<div class="callout">💡 <code>lidt</code> 只是把「表在哪」記進 IDTR 暫存器;CPU 每次接到中斷都
+<strong>即時查記憶體</strong>,所以「先 lidt、後填格子」完全沒問題。清成 0 的格子 P=0(不存在),
+誤觸會變成一個「查得到的 #GP」而不是亂跳——這比亂跳好查一百倍。</div>
+
+<div class="callout warn">⚠️ <strong>DPL=0 的伏筆</strong>:所有 gate 都填 0x8E,表示只有 ring0
+能用 <code>int n</code> 軟體指令觸發。日後有 user mode(ring3)時,3 號 #BP 的 gate 得改成
+DPL=3(0xEE),否則使用者程式下中斷點會變成 #GP。<code>idt_set_gate()</code> 現在寫死 0x8E,
+到那一步要加參數。</div>
+
+<h2 id="stubs"><span class="no">3</span>32 個例外 stub:統一兩種堆疊框架</h2>
+<p>0~31 號例外是 Intel 規定死的。麻煩在於它們的堆疊框架<strong>不一致</strong>:
+7 個例外 CPU 會多推一個 error code,其他不會。stub 的招數是——
+<strong>沒有 error code 的例外補推一個 0</strong>,兩種框架從此長一樣,C 端才能用同一個
+<code>struct regs</code> 讀。兩個巨集生出全部 32 個 stub:</p>
+
+<pre><code><span class="cm">/* CPU 不推 error code 的例外用這個:自己補 0 */</span>
+.macro ISR_NOERR n
+<span class="lbl">isr\n:</span>
+    pushl   $<span class="num">0</span>              <span class="cm">/* 補假 error code,統一堆疊框架 */</span>
+    pushl   $\n             <span class="cm">/* 向量編號 */</span>
+    jmp     isr_common
+.endm
+
+<span class="cm">/* CPU 會推 error code 的例外(8/10/11/12/13/14/17)用這個 */</span>
+.macro ISR_ERR n
+<span class="lbl">isr\n:</span>                      <span class="cm">/* CPU 已經替我們推了 error code */</span>
     pushl   $\n
-    <span class="hljs-keyword">jmp</span>     isr_common
-<span class="hljs-meta">.endm</span>
-</code></pre>
-<p>哪些例外有 error code 是手冊規定死的，展開時照表宣告：</p>
-<pre><code class="language-asm">ISR_NOERR  <span class="hljs-number">0</span>    /* #DE 除以零 */
-...
-ISR_ERR    <span class="hljs-number">8</span>    /* #DF double fault */
-ISR_ERR   <span class="hljs-number">10</span>    /* #TS */  ISR_ERR <span class="hljs-number">11</span> /* #NP */  ISR_ERR <span class="hljs-number">12</span> /* #<span class="hljs-built_in">SS</span> */
-ISR_ERR   <span class="hljs-number">13</span>    /* #GP */  ISR_ERR <span class="hljs-number">14</span> /* #PF */
-ISR_ERR   <span class="hljs-number">17</span>    /* #AC */
-...其餘皆 ISR_NOERR
-</code></pre>
-<p><strong>共同出口 <code>isr_common</code>——存、切段、呼叫 C、還原、<code>iret</code>：</strong></p>
-<pre><code class="language-asm"><span class="hljs-symbol">isr_common:</span>
-    <span class="hljs-keyword">pusha</span>                   /* <span class="hljs-number">8</span> 個通用暫存器 */
-    <span class="hljs-keyword">push</span>  %ds
-    <span class="hljs-keyword">push</span>  %es
-    <span class="hljs-keyword">push</span>  %fs
-    <span class="hljs-keyword">push</span>  %gs
-    movw  $DATA_SEL, %ax    /* 切到 kernel 資料段(<span class="hljs-number">0x10</span>) */
-    movw  %ax, %ds
+    jmp     isr_common
+.endm</code></pre>
+
+<p>32 個向量的全貌——哪些有 error code(<span class="mk" style="background:var(--stub)">E</span>
+徽章)、哪些是 trap、哪些是 fault,一張圖看完:</p>
+
+<div class="fig">
+<div class="vgrid">
+<span class="v fault"><b>0 #DE</b><small>除以零</small></span>
+<span class="v fault"><b>1 #DB</b><small>除錯</small></span>
+<span class="v nmi"><b>2 NMI</b><small>不可遮罩</small></span>
+<span class="v trap"><b>3 #BP</b><small>中斷點</small></span>
+<span class="v trap"><b>4 #OF</b><small>溢位 into</small></span>
+<span class="v fault"><b>5 #BR</b><small>BOUND</small></span>
+<span class="v fault"><b>6 #UD</b><small>無效指令</small></span>
+<span class="v fault"><b>7 #NM</b><small>FPU 不可用</small></span>
+<span class="v abort"><b>8 #DF</b><small>double fault</small><span class="e">E</span></span>
+<span class="v fault"><b>9</b><small>協處理器(舊)</small></span>
+<span class="v fault"><b>10 #TS</b><small>無效 TSS</small><span class="e">E</span></span>
+<span class="v fault"><b>11 #NP</b><small>段不存在</small><span class="e">E</span></span>
+<span class="v fault"><b>12 #SS</b><small>堆疊段錯</small><span class="e">E</span></span>
+<span class="v fault"><b>13 #GP</b><small>一般保護</small><span class="e">E</span></span>
+<span class="v fault"><b>14 #PF</b><small>page fault</small><span class="e">E</span></span>
+<span class="v rsv"><b>15</b><small>保留</small></span>
+<span class="v fault"><b>16 #MF</b><small>x87 浮點</small></span>
+<span class="v fault"><b>17 #AC</b><small>對齊檢查</small><span class="e">E</span></span>
+<span class="v abort"><b>18 #MC</b><small>machine chk</small></span>
+<span class="v fault"><b>19 #XM</b><small>SIMD 浮點</small></span>
+<span class="v fault"><b>20 #VE</b><small>虛擬化</small></span>
+<span class="v fault"><b>21 #CP</b><small>CET*</small></span>
+<span class="v rsv"><b>22</b><small>保留</small></span>
+<span class="v rsv"><b>23</b><small>保留</small></span>
+<span class="v rsv"><b>24</b><small>保留</small></span>
+<span class="v rsv"><b>25</b><small>保留</small></span>
+<span class="v rsv"><b>26</b><small>保留</small></span>
+<span class="v rsv"><b>27</b><small>保留</small></span>
+<span class="v rsv"><b>28</b><small>保留</small></span>
+<span class="v rsv"><b>29</b><small>保留</small></span>
+<span class="v rsv"><b>30</b><small>保留</small></span>
+<span class="v rsv"><b>31</b><small>保留</small></span>
+</div>
+<div class="legend">
+<span><i style="background:var(--fault)"></i>fault:eip 指向出事指令</span>
+<span><i style="background:var(--trap)"></i>trap:eip 指向下一條,可返回</span>
+<span><i style="background:var(--abort)"></i>abort:狀態已不可信</span>
+<span><i style="background:var(--cpu)"></i>NMI:硬體送入、不受 IF 遮罩</span>
+<span><span class="mk" style="background:var(--stub)">E</span> CPU 會推 error code</span>
+</div>
+<p class="cap"><b>*21 號 #CP</b> 只有開 CET(Control-flow Enforcement)才會推 error code,
+我們不開,所以照 NOERR 處理。<b>9 號</b>是 386 之前的古董,現代 CPU 不再產生。
+<b>2 號 NMI</b> 其實是硬體中斷不是例外,但佔用例外的向量範圍——它不受 IF 遮罩,
+教學版先一律當 fault 停機。</p>
+</div>
+
+<p>最後用 <code>.irp</code> 把 32 個 stub 位址排成一張表,C 端(isr.c)迴圈讀表填 IDT,
+免寫 32 行 extern 宣告:</p>
+
+<pre><code>.global isr_stub_table
+.align <span class="num">4</span>
+<span class="lbl">isr_stub_table:</span>
+.irp n, <span class="num">0,1,2,3, ... ,31</span>
+    .long isr\n
+.endr
+<span class="cm">
+/* C 端:extern uint32_t isr_stub_table[32];
+ *       for (i = 0; i &lt; 32; i++) idt_set_gate(i, isr_stub_table[i]); */</span></code></pre>
+
+<h2 id="frame"><span class="no">4</span>isr_common 與堆疊框架:組語與 C 的交界</h2>
+<p>所有 stub 匯流到 <code>isr_common</code>:存暫存器 → 切 kernel 資料段 → 呼叫 C →
+嚴格逆序還原 → <code>iret</code>。這段是整個 Step 6 最精密的程式碼:</p>
+
+<pre><code><span class="lbl">isr_common:</span>
+    pusha                       <span class="cm">/* 存 8 個通用暫存器(eax~edi)*/</span>
+    push    %ds                 <span class="cm">/* 段暫存器也要存:將來 user mode 會用別的段 */</span>
+    push    %es
+    push    %fs
+    push    %gs
+
+    movw    $DATA_SEL, %ax      <span class="cm">/* 切到 kernel 資料段(0x10),C 才能正常讀寫 */</span>
+    movw    %ax, %ds
+    movw    %ax, %es
+    movw    %ax, %fs
+    movw    %ax, %gs
+
+<span class="hot">    cld                         <span class="cm">/* SysV ABI:進 C 前 DF 必須為 0(見下方說明)*/</span></span>
+    movl    %esp, %eax          <span class="cm">/* 此刻 esp 指向框架最低處 = struct regs 的起點 */</span>
+    pushl   %eax                <span class="cm">/* cdecl:參數(regs*)推上堆疊 */</span>
+    call    isr_handler         <span class="cm">/* → C 的世界(kernel/isr.c)*/</span>
+    addl    $<span class="num">4</span>, %esp
+
+    pop     %gs                 <span class="cm">/* 以下嚴格逆序還原 */</span>
+    pop     %fs
+    pop     %es
+    pop     %ds
+    popa
+    addl    $<span class="num">8</span>, %esp            <span class="cm">/* 丟掉 int_no + err_code */</span>
+    iret                        <span class="cm">/* 彈回 eip/cs/eflags——不是 ret! */</span></code></pre>
+
+<div class="callout warn">⚠️ <strong><code>cld</code> 是經典陷阱</strong>:System V ABI 規定進入任何
+C 函式時方向旗標 DF 必須為 0,而 gcc <code>-O2</code> 會放心地用 <code>rep movs/stos</code>
+展開結構複製。中斷可能落在被打斷程式「<code>std</code> 之後、<code>cld</code> 之前」的任何一條
+指令上——不清 DF 就 call C,<code>rep</code> 會反向寫記憶體,造成極難追查的資料損毀。
+被打斷程式的 DF 不必手動救回:它存在 CPU 推的 eflags 裡,<code>iret</code> 會還原。</div>
+
+<p>進 <code>isr_common</code> 存完所有東西之後,堆疊長這樣。<strong>把滑鼠移到任一格</strong>,
+會同步點亮右邊 <code>struct regs</code> 的對應欄位——堆疊由低往高的順序,就是結構欄位的宣告順序:</p>
+
+<div class="fig">
+<div class="stackwrap">
+<table class="stk">
+<tr class="gap"><td></td><td>↑ 高位址</td><td></td></tr>
+<tr class="gap"><td class="addr">+68</td><td>(被中斷程式當下的棧頂)</td><td class="who">= r-&gt;esp + 20</td></tr>
+<tr class="cpu"><td class="addr">+64</td><td class="cell" data-k="eflags">eflags</td><td class="who">CPU 自動推</td></tr>
+<tr class="cpu"><td class="addr">+60</td><td class="cell" data-k="cs">cs</td><td class="who">CPU 自動推</td></tr>
+<tr class="cpu"><td class="addr">+56</td><td class="cell" data-k="eip">eip</td><td class="who">CPU 自動推</td></tr>
+<tr class="cpu"><td class="addr">+52</td><td class="cell" data-k="err">err_code</td><td class="who">CPU 推或 stub 補 0</td></tr>
+<tr class="stub"><td class="addr">+48</td><td class="cell" data-k="int">int_no</td><td class="who">stub 推 ← pusha 存的 esp 值指這裡</td></tr>
+<tr class="stub"><td class="addr">+44</td><td class="cell" data-k="eax">eax</td><td class="who" rowspan="8" style="vertical-align:middle">pusha<br>(一口氣推 8 個,<br>eax 先推 → 位址最高)</td></tr>
+<tr class="stub"><td class="addr">+40</td><td class="cell" data-k="ecx">ecx</td></tr>
+<tr class="stub"><td class="addr">+36</td><td class="cell" data-k="edx">edx</td></tr>
+<tr class="stub"><td class="addr">+32</td><td class="cell" data-k="ebx">ebx</td></tr>
+<tr class="stub"><td class="addr">+28</td><td class="cell" data-k="esp">esp*</td></tr>
+<tr class="stub"><td class="addr">+24</td><td class="cell" data-k="ebp">ebp</td></tr>
+<tr class="stub"><td class="addr">+20</td><td class="cell" data-k="esi">esi</td></tr>
+<tr class="stub"><td class="addr">+16</td><td class="cell" data-k="edi">edi</td></tr>
+<tr class="stub"><td class="addr">+12</td><td class="cell" data-k="ds">ds</td><td class="who" rowspan="4" style="vertical-align:middle">逐一 push<br>(ds 先推 → 位址最高)</td></tr>
+<tr class="stub"><td class="addr">+8</td><td class="cell" data-k="es">es</td></tr>
+<tr class="stub"><td class="addr">+4</td><td class="cell" data-k="fs">fs</td></tr>
+<tr class="stub"><td class="addr">+0</td><td class="cell" data-k="gs">gs</td></tr>
+<tr class="gap"><td></td><td>↑ esp(此刻)= struct regs*</td><td></td></tr>
+</table>
+<div>
+<pre style="margin:0"><code><span class="cm">/* kernel/isr.h
+ * 欄位順序 = 堆疊由低往高 */</span>
+struct regs {
+    uint32_t <span data-k="gs">gs</span>, <span data-k="fs">fs</span>, <span data-k="es">es</span>, <span data-k="ds">ds</span>;
+    uint32_t <span data-k="edi">edi</span>, <span data-k="esi">esi</span>, <span data-k="ebp">ebp</span>, <span data-k="esp">esp</span>,
+             <span data-k="ebx">ebx</span>, <span data-k="edx">edx</span>, <span data-k="ecx">ecx</span>, <span data-k="eax">eax</span>;
+    uint32_t <span data-k="int">int_no</span>, <span data-k="err">err_code</span>;
+    uint32_t <span data-k="eip">eip</span>, <span data-k="cs">cs</span>, <span data-k="eflags">eflags</span>;
+};</code></pre>
+<p class="stknote" style="margin-top:1rem">
+<b>三個位址值得記住:</b><br>
+<span class="k">+0</span> 就是傳給 C 的 <code>struct regs*</code>——
+「把 esp 當指標丟給 C」是整個框架的精髓。<br>
+<span class="k">+28</span> 的 <code>esp*</code> 是 <code>pusha</code> 順手存的值,
+它指向 <span class="k">+48</span>(int_no),對讀 dump 的人沒意義。<br>
+<span class="k">+68</span> 才是被中斷程式當下的棧頂,所以 isr.c 印 dump 時用
+<code>r-&gt;esp + 20</code>(跳過 int_no/err_code/eip/cs/eflags 共 20 bytes)。
+ring0 內例外沒有特權切換,CPU 不推 useresp/ss;有 user mode 之後這裡要改。</p>
+</div>
+</div>
+<p class="cap"><b>堆疊框架 ↔ struct regs 對照(互動)</b>:這個框架是組語與 C 之間的
+「二進位協議」——push 順序、欄位順序、<code>iret</code> 前的清理量(+8),
+三者必須嚴絲合縫,錯一個 4 bytes 全盤皆歪。</p>
+</div>
+
+<h2 id="handler"><span class="no">5</span>C handler:trap 返回、fault 停機</h2>
+<p>到了 C 的世界,決策只有一個問題:<strong>「處理完能不能回去繼續跑?」</strong>
+答案取決於 CPU 推的 eip 指向哪裡:</p>
+
+<div class="fig">
+<div class="tvf">
+<div class="half ok">
+<h4>trap(#BP、#OF)—— 可以返回</h4>
+<div class="ins">
+<span>int $3</span>
+<span class="pt">下一條指令 <b class="eip">← CPU 推的 eip 指這裡</b></span>
+</div>
+<p><code>iret</code> 彈回 eip 後,正好從下一條繼續執行——像沒事發生一樣。
+所以 handler 印個訊息就 <code>return</code>。</p>
+</div>
+<div class="half bad">
+<h4>fault(#DE、#GP、#PF…)—— 不能直接返回</h4>
+<div class="ins">
+<span class="pt">div %ecx <b class="eip">← eip 指向出事指令本身</b></span>
+<span>下一條指令</span>
+</div>
+<p>直接 <code>iret</code> 會再執行一次、再炸一次、無限輪迴。
+正經 OS 會先<strong>修好原因</strong>(如 #PF 把頁調進來)再返回;
+我們現在沒東西可修 → dump 現場、停機。</p>
+</div>
+</div>
+<p class="cap"><b>trap 與 fault 的本質差異就是 eip 指向哪裡</b>——這一個位址差,
+決定了 handler 的兩種下場。#PF 的「修好再返回」是 Step 10 分頁的主題。</p>
+</div>
+
+<pre><code>void isr_handler(struct regs *r) {
+    <span class="cm">/* 一律先印:"EXC n: 名字  err=...  eip=..." */</span>
+
+    if (r-&gt;int_no == <span class="num">3</span> || r-&gt;int_no == <span class="num">4</span>)
+        return;                     <span class="cm">/* trap:iret 回去繼續跑 */</span>
+
+    <span class="cm">/* fault:dump 全暫存器現場(eax~edx、esi/edi/ebp/esp、cs、eflags)*/</span>
     ...
-    <span class="hljs-keyword">cld</span>                     /* SysV ABI:進 C 前 DF 必須為 <span class="hljs-number">0</span>(原值在 eflags,<span class="hljs-keyword">iret</span> 會還原) */
-    movl  %esp, %eax        /* <span class="hljs-built_in">esp</span> 此刻指向框架最低處 = struct regs* */
-    pushl %eax
-    <span class="hljs-keyword">call</span>  isr_handler       /* → C */
-    addl  <span class="hljs-number">$4</span>, %esp
-    <span class="hljs-keyword">pop</span>   %gs ... <span class="hljs-keyword">pop</span> %ds
-    <span class="hljs-keyword">popa</span>
-    addl  <span class="hljs-number">$8</span>, %esp          /* 丟掉 int_no + err_code */
-    <span class="hljs-keyword">iret</span>                    /* 不是 <span class="hljs-keyword">ret</span>! */
-</code></pre>
-<p>進 <code>isr_common</code> 後堆疊（高位址 → 低位址）長這樣，跟 <code>isr.h</code> 的 <code>struct regs</code>
-<strong>欄位順序一一對應</strong>（由低往高 = 由「最後 push」往「最先 push」）：</p>
-<pre><code>eflags ← cs ← eip            CPU 自動推(ring0 內不推 useresp/ss)
-err_code ← int_no            CPU 推或 stub 補 0;stub 推編號
-eax ecx edx ebx esp ebp esi edi     pusha
-ds es fs gs                          逐一 push
-↑ esp = struct regs 的起點,直接當參數丟給 C
-</code></pre>
-<p>最後用 <code>.irp</code> 產生一張 32 格的位址表，C 端迴圈讀表填 IDT，免寫 32 行 extern：</p>
-<pre><code class="language-asm"><span class="hljs-meta">.global</span> isr_stub_table
-<span class="hljs-symbol">isr_stub_table:</span>
-<span class="hljs-meta">.irp</span> n, <span class="hljs-number">0</span>,<span class="hljs-number">1</span>,<span class="hljs-number">2</span>,...,<span class="hljs-number">31</span>
-<span class="hljs-meta">    .long</span> isr\n
-<span class="hljs-meta">.endr</span>
-</code></pre>
-<hr>
-<h2 id="4-c-端isrctrap-返回fault-停機">4. C 端(isr.c)：trap 返回、fault 停機</h2>
-<pre><code class="language-c"><span class="hljs-type">void</span> <span class="hljs-title function_">isr_handler</span><span class="hljs-params">(<span class="hljs-keyword">struct</span> regs *r)</span> {
-    <span class="hljs-comment">/* 印 &quot;EXC n: 名字  err=...  eip=...&quot; */</span>
-    <span class="hljs-keyword">if</span> (r-&gt;int_no == <span class="hljs-number">3</span> || r-&gt;int_no == <span class="hljs-number">4</span>) <span class="hljs-keyword">return</span>;   <span class="hljs-comment">/* trap:繼續跑 */</span>
-    <span class="hljs-comment">/* fault:dump 全部暫存器 → &quot;System halted.&quot; → cli; hlt 迴圈 */</span>
-}
-</code></pre>
-<p>安裝就是把表抄進 IDT：</p>
-<pre><code class="language-c"><span class="hljs-keyword">extern</span> <span class="hljs-type">uint32_t</span> isr_stub_table[<span class="hljs-number">32</span>];
-<span class="hljs-type">void</span> <span class="hljs-title function_">isr_install</span><span class="hljs-params">(<span class="hljs-type">void</span>)</span> {
-    <span class="hljs-keyword">for</span> (<span class="hljs-type">int</span> i = <span class="hljs-number">0</span>; i &lt; <span class="hljs-number">32</span>; i++)
-        idt_set_gate(i, isr_stub_table[i]);
-}
-</code></pre>
-<blockquote>
-<p>⚠️ 注意此時<strong>還沒開中斷</strong>(<code>sti</code> 是 Step 7 remap PIC 之後的事)。例外不受 IF 影響、
-隨時會觸發，所以光有例外框架就能完整測試；硬體中斷則要等 PIC remap 才能安全地開。</p>
-</blockquote>
-<hr>
-<h2 id="5-makefile-與-boots-的配套修改">5. Makefile 與 boot.S 的配套修改</h2>
-<ul>
-<li>kernel 第一次出現<strong>組語檔</strong>(<code>isr_stubs.S</code>)，新增一條 pattern rule。用 <code>$(CC)</code> 而不是
-<code>$(AS)</code>：大寫 <code>.S</code> 慣例上代表「要先過 C preprocessor」，gcc 會自動先 cpp 再組譯，
-將來 <code>.S</code> 才能 <code>#include</code> 共用常數：</li>
-</ul>
-<pre><code class="language-makefile"><span class="hljs-section">build/%.o: kernel/%.S</span>
+    vga_write("Unrecoverable fault. System halted.\n");
+    for (;;) __asm__ volatile ("cli; hlt");   <span class="cm">/* 教學版 panic */</span>
+}</code></pre>
+
+<div class="callout">💡 <strong>為什麼停機是 <code>cli; hlt</code> 迴圈而不是單發?</strong>
+<code>hlt</code> 會被 NMI 喚醒(它不受 <code>cli</code> 遮罩),醒來若往下跑就失控了——
+包在 <code>for(;;)</code> 裡,醒了也只是再 halt 一次。</div>
+
+<h2 id="infra"><span class="no">6</span>Makefile 與磁區配套</h2>
+<p>這步 kernel 第一次出現組語檔(<code>isr_stubs.S</code>),Makefile 加一條 pattern rule。
+用 <code>$(CC)</code> 而不是 <code>$(AS)</code>:大寫 <code>.S</code> 慣例上代表「要先過
+C preprocessor」,gcc 會自動先 cpp 再組譯,將來 <code>.S</code> 才能 <code>#include</code>
+共用常數:</p>
+
+<pre><code>build/%.o: kernel/%.S
 	@mkdir -p build
-	<span class="hljs-variable">$(CC)</span> <span class="hljs-variable">$(CFLAGS)</span> -c -o <span class="hljs-variable">$@</span> <span class="hljs-variable">$&lt;</span>
-</code></pre>
-<ul>
-<li>IDT 表(256×8=2KB)放 <code>.bss</code>，不佔映像大小（由 stage2 開機清零）；但 stub+處理碼
-讓 stage2 映像從 1828 → <strong>4481 bytes，超過了 8 磁區(4096)的上限</strong>。
-把 <code>Makefile</code> 的 <code>STAGE2_SECTORS</code> 與 <code>boot/boot.S</code> 的 <code>KERNEL_SECTORS</code> <strong>一起</strong>調成 16
-（兩者必須一致，Makefile 的檢查會擋下超標；16 磁區從磁區 2 讀到 17，仍在第一條磁軌內）。</li>
-</ul>
-<hr>
-<h2 id="6-驗證">6. 驗證</h2>
-<p>kernel_main 做兩個實驗，正好對應 trap 與 fault：</p>
-<pre><code class="language-bash"><span class="hljs-built_in">timeout</span> 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
-  -serial mon:stdio &gt; /tmp/boot.log 2&gt;&amp;1; <span class="hljs-built_in">cat</span> /tmp/boot.log
-</code></pre>
-<p>實測輸出（節錄）：</p>
-<pre><code>vibeOS -- IDT &amp; ISR framework (Step 6)
-=======================================
+	$(CC) $(CFLAGS) -c -o $@ $&lt;</code></pre>
+
+<p>程式碼變多,映像也長大了:stage2 從 1828 → <strong>4481 bytes</strong>,
+超過 8 磁區(4096 bytes)的上限,<code>Makefile</code> 的 <code>STAGE2_SECTORS</code> 與
+<code>boot/boot.S</code> 的 <code>KERNEL_SECTORS</code> 必須<strong>一起</strong>調成 16
+(兩邊不一致 = 只載入半個 kernel;Makefile 的大小檢查會擋下超標):</p>
+
+<div class="fig">
+<div class="disk">
+<span class="seg s1"><b>磁區 1</b>boot.bin<small>512 B,MBR</small></span>
+<span class="seg s2"><b>磁區 2 ~ 9</b>stage2 + kernel(舊上限 8 磁區 = 4096 B)<small>實際 4481 B 已裝不下 ↘</small></span>
+<span class="seg s3"><b>磁區 10 ~ 17</b>Step 6 起擴充的空間<small>共 16 磁區 = 8192 B</small></span>
+</div>
+<p class="cap"><b>磁碟版圖(每磁區 512 bytes)</b>:讀到磁區 17 仍在第一條磁軌內,
+不觸碰 CHS 幾何問題。另外 IDT 表本體(256×8 = 2KB)放 <code>.bss</code>,
+<strong>不佔映像大小</strong>——由 stage2 開機時清零(那段 <code>rep stosb</code> 前面
+也有一個 <code>cld</code>,跟 isr_common 的是同一個道理)。</p>
+</div>
+
+<h2 id="verify"><span class="no">7</span>驗證:實測輸出逐行解讀</h2>
+<p><code>kernel_main</code> 做兩個實驗,正好對應 trap 與 fault 兩條路。
+QEMU serial 實測輸出(標記對應下方解讀):</p>
+
+<pre class="term"><code><span class="dim">$ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic</span>
+vibeOS -- IDT &amp; ISR framework (Step 6)
 idt: 256 gates cleared, lidt loaded.
 isr: exception handlers 0..31 installed.
 
 [test 1] trigger breakpoint: int $3 (a trap; expect to come back)
-EXC 0x00000003: Breakpoint (#BP)  err=0x00000000  eip=0x00007F94
-[test 1] back from ISR via iret -- kernel is still alive!
+<span class="y">EXC 0x00000003: Breakpoint (#BP)  err=0x00000000  eip=0x00007F94</span> <span class="mk">1</span>
+<span class="g">[test 1] back from ISR via iret -- kernel is still alive!</span> <span class="mk">2</span>
 
 [test 2] trigger divide-by-zero (a fault; handler will halt)
-EXC 0x00000000: Divide Error (#DE)  err=0x00000000  eip=0x00007FCB
-  eax=0x00000001  ebx=0x00007E00  ecx=0x00000000  edx=0x00000000
-  esi=0x00007F1E  edi=0x000097E0  ebp=0x0008FFF8  esp=0x0008FFE0
-  cs =0x00000008  eflags=0x00000046
-Unrecoverable fault. System halted.
-</code></pre>
-<p>三個驗證點：</p>
-<ul>
-<li><strong>test 1 回得來</strong>：<code>int $3</code> 進 ISR、印出 EXC 3、<code>iret</code> 返回後下一行照印 → 存/還原
-暫存器與 <code>iret</code> 全對。</li>
-<li><strong>test 2 停在 handler</strong>：除零後印出現場、<code>NOT REACHED</code> <strong>沒有</strong>出現 → fault 的
-「不能返回」處理正確。</li>
-<li><strong>dump 的值對得上</strong>：<code>eax=1、ecx=0、edx=0</code> 正是我們塞的除法運算元；<code>cs=0x08</code> 是
-GDT code 段；<code>esp=0x8FFE0</code> 在 stage2 設的 0x90000 堆疊下方、且低於 <code>ebp=0x8FFF8</code>
-（dump 印的是「被中斷程式當下」的 esp：<code>pusha</code> 存的值指向例外框架本身，
-isr.c 會加回 int_no/err_code/eip/cs/eflags 共 20 bytes 再印）。</li>
-</ul>
-<hr>
-<h2 id="7-常見錯誤總整理">7. 常見錯誤總整理</h2>
-<table>
-<thead>
-<tr>
-<th>錯誤</th>
-<th>後果</th>
-<th>正解</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>用 <code>ret</code> 而非 <code>iret</code> 返回</td>
-<td>堆疊歪掉，跳到垃圾位址</td>
-<td>中斷返回只能 <code>iret</code>（彈 eip/cs/eflags）</td>
-</tr>
-<tr>
-<td>沒處理 error code 的差異</td>
-<td>有 err code 的例外堆疊錯位，<code>struct regs</code> 全讀歪</td>
-<td>無 err code 的 stub 補推 <code>$0</code> 統一框架</td>
-</tr>
-<tr>
-<td>ISR 沒保存/還原全部暫存器</td>
-<td>被打斷的程式碼莫名其妙壞掉，極難查</td>
-<td><code>pusha</code> + 段暫存器全存，嚴格逆序還原</td>
-</tr>
-<tr>
-<td><code>lidt</code> 給錯位址或 limit 沒減 1</td>
-<td>中斷一來就 triple fault 重開機</td>
-<td><code>limit = sizeof(idt) - 1</code>、base 給線性位址</td>
-</tr>
-<tr>
-<td><code>struct idt_entry</code> 沒 <code>packed</code></td>
-<td>編譯器塞 padding，descriptor bytes 全歪</td>
-<td><code>__attribute__((packed))</code></td>
-</tr>
-<tr>
-<td>fault 處理完直接返回</td>
-<td>eip 還指著出事指令，無限重複觸發</td>
-<td>trap 才能返回；fault 要修好原因或停機</td>
-</tr>
-<tr>
-<td>進 C handler 前忘記 <code>cld</code></td>
-<td>中斷若落在 DF=1 的窗口，gcc 的 <code>rep movs/stos</code> 反向寫記憶體，資料損毀極難查</td>
-<td>SysV ABI 要求 DF=0：<code>call</code> C 前 <code>cld</code>（原值在 eflags，<code>iret</code> 自動還原）</td>
-</tr>
-<tr>
-<td>IDT 沒建好就 <code>sti</code></td>
-<td>第一個中斷直接 triple fault</td>
-<td>這步全程 IF=0；<code>sti</code> 留到 Step 7</td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="8-小結與下一步">8. 小結與下一步</h2>
-<p>這一步 kernel 有了完整的例外處理骨架，你理解了：</p>
-<ol>
-<li>IDT 的結構與載入(gate descriptor 8-byte 佈局、<code>0x8E</code>、<code>lidt</code> 與 limit-1)</li>
-<li>例外 vs 硬體中斷、trap vs fault 的本質差異（eip 指向哪裡決定能不能返回）</li>
-<li>為什麼 ISR 入口必須是組語（iret、全暫存器保存、error code 統一）以及
-stub → <code>isr_common</code> → C handler 的分層</li>
-</ol>
-<p><strong>限制</strong>：目前只能接 CPU 例外(0<del>31)；硬體中斷（鍵盤、計時器）還被關著(IF=0)，
-而且 PIC 預設把 IRQ 疊在 8</del>15 號上、跟例外相撞，不能直接開。
-→ <strong>Step 7</strong> 要 remap PIC 到 32~47、接上 PIT 計時器，讓第一個真正的硬體中斷跳起來。</p>
+<span class="y">EXC 0x00000000: Divide Error (#DE)  err=0x00000000  eip=0x00007FCB</span> <span class="mk">3</span>
+  eax=0x00000001  ebx=0x00007E00  ecx=0x00000000  edx=0x00000000 <span class="mk">4</span>
+  esi=0x00007F1E  edi=0x000097E0  ebp=0x0008FFF8  esp=0x0008FFE0 <span class="mk">5</span>
+  cs =0x00000008  eflags=0x00000046 <span class="mk">6</span>
+<span class="r">Unrecoverable fault. System halted.</span>
+<span class="dim">("NOT REACHED" 沒有出現——這正是 fault 處理正確的證明)</span></code></pre>
 
-<footer><nav class="pagenav"><span><a href="step5-detail.html">← Step 5</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"></span></nav>
-<p>myVibeOS — 本頁由 <code>docs/*.md</code> 產生(<code>scripts/md2html.cjs</code>),深色主題、單檔離線可讀。</p></footer>
+<ol class="notes">
+<li><span class="mk">1</span><code>int $3</code> 進了 3 號 gate:向量、名稱、err=0(stub 補的)都對。
+eip=0x7F94 指向 <code>int $3</code> 的<strong>下一條</strong>指令——trap 的特徵。</li>
+<li><span class="mk">2</span>返回後下一行照印 → <code>pusha</code>/還原/<code>iret</code> 整條鏈正確,
+暫存器一個都沒弄丟。</li>
+<li><span class="mk">3</span>除零進了 0 號 gate,eip=0x7FCB 指向 <code>div</code> 指令<strong>本身</strong>
+——fault 的特徵,這就是不能直接返回的原因。</li>
+<li><span class="mk">4</span>dump 對得上我們塞的運算元:<code>eax=1</code>(被除數)、
+<code>ecx=0</code>(除數)、<code>edx=0</code>(高半部);<code>ebx=0x7E00</code> 是 kernel 載入基址。</li>
+<li><span class="mk">5</span><code>esp=0x8FFE0</code> 是「被中斷程式當下」的棧頂
+(<code>r-&gt;esp + 20</code>,見 <a href="#frame">§4</a>),落在 stage2 設的 0x90000 堆疊下方、
+低於 <code>ebp=0x8FFF8</code>,關係合理;<code>edi=0x97E0</code> 落在 <code>.bss</code>。</li>
+<li><span class="mk">6</span><code>cs=0x08</code> 是 GDT 的 kernel code 段。
+<code>eflags=0x46</code> = ZF|PF|bit1(恆為 1)——ZF、PF 正是觸發前兩條
+<code>xorl</code> 留下的痕跡,連旗標都對得上。</li>
+</ol>
+
+<h2 id="pitfalls"><span class="no">8</span>常見錯誤:每一條都是一次重開機</h2>
+<div class="pits">
+<div class="pit"><h4>用 ret 而非 iret 返回</h4>
+<p class="bad">ret 只彈 eip,cs/eflags 留在堆疊上,跳到垃圾位址。</p>
+<p class="fix">中斷返回只能 <code>iret</code>(一次彈回 eip/cs/eflags)。</p></div>
+<div class="pit"><h4>沒統一 error code 的差異</h4>
+<p class="bad">有 err code 的例外框架錯位 4 bytes,<code>struct regs</code> 全讀歪。</p>
+<p class="fix">無 err code 的 stub 補推 <code>$0</code>,兩種框架長一樣。</p></div>
+<div class="pit"><h4>沒保存/還原全部暫存器</h4>
+<p class="bad">被打斷的程式碼莫名其妙壞掉,極難查。</p>
+<p class="fix"><code>pusha</code> + 段暫存器全存,嚴格逆序還原。</p></div>
+<div class="pit"><h4>進 C handler 前忘記 cld</h4>
+<p class="bad">中斷落在 DF=1 的窗口時,gcc 的 <code>rep movs/stos</code> 反向寫記憶體。</p>
+<p class="fix">SysV ABI 要求 DF=0:call C 前 <code>cld</code>(原值 iret 自動還原)。</p></div>
+<div class="pit"><h4>lidt 位址錯 / limit 沒減 1</h4>
+<p class="bad">中斷一來就 triple fault 重開機。</p>
+<p class="fix"><code>limit = sizeof(idt) − 1</code>、base 給線性位址。</p></div>
+<div class="pit"><h4>struct idt_entry 沒 packed</h4>
+<p class="bad">編譯器塞 padding,descriptor 的 bytes 全歪。</p>
+<p class="fix"><code>__attribute__((packed))</code>,一個 byte 都不能歪。</p></div>
+<div class="pit"><h4>fault 處理完直接返回</h4>
+<p class="bad">eip 還指著出事指令,無限重複觸發。</p>
+<p class="fix">trap 才能返回;fault 要修好原因或停機。</p></div>
+<div class="pit"><h4>IDT 沒建好就 sti</h4>
+<p class="bad">第一個中斷直接 triple fault。</p>
+<p class="fix">這步全程 IF=0;<code>sti</code> 留到 Step 7 remap PIC 之後。</p></div>
+</div>
+
+<h2 id="wrap"><span class="no">9</span>小結與下一步</h2>
+<p>這一步 kernel 有了完整的例外處理骨架,你理解了:</p>
+<ol>
+<li><strong>IDT 的結構與載入</strong>:gate descriptor 的 8-byte 佈局、0x8E 的位元含義、
+<code>lidt</code> 與 limit−1。</li>
+<li><strong>trap vs fault 的本質差異</strong>:eip 指向哪裡,決定處理完能不能返回。</li>
+<li><strong>組語與 C 的分工</strong>:stub 負責 iret/全暫存器/框架統一(外加 <code>cld</code>),
+堆疊框架就是兩個世界之間的二進位協議,<code>struct regs</code> 是它的 C 視角。</li>
+</ol>
+<p><strong>目前的限制</strong>:只能接 CPU 例外(0~31);硬體中斷還被關著(IF=0),
+而且 PIC 預設把 IRQ 疊在向量 8~15 上、與例外相撞,不能直接 <code>sti</code>。<br>
+→ <strong>Step 7</strong> 要把 PIC remap 到 32~47、接上 PIT 計時器,
+讓第一個真正的硬體中斷跳起來。</p>
+
+<footer>
+<nav class="pagenav"><span><a href="step5-detail.html">← Step 5</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"></span></nav>
+<p>myVibeOS — 手工設計的章節頁(單檔、無外部資源、離線可讀)。</p>
+</footer>
 </main>
+</div>
+
+<script>
+/* 堆疊框架 ↔ struct regs 連動:hover 任一 data-k,點亮所有同名元素 */
+document.querySelectorAll('[data-k]').forEach(function (el) {
+  el.addEventListener('mouseenter', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.add('hl'); });
+  });
+  el.addEventListener('mouseleave', function () {
+    document.querySelectorAll('[data-k="' + el.dataset.k + '"]')
+      .forEach(function (m) { m.classList.remove('hl'); });
+  });
+});
+
+/* 側欄目錄 scroll-spy */
+(function () {
+  var links = document.querySelectorAll('#toc a');
+  var map = {};
+  links.forEach(function (a) { map[a.getAttribute('href').slice(1)] = a; });
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) {
+        links.forEach(function (a) { a.classList.remove('on'); });
+        if (map[e.target.id]) map[e.target.id].classList.add('on');
+      }
+    });
+  }, { rootMargin: '-10% 0px -75% 0px' });
+  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+})();
+</script>
 </body>
 </html>
