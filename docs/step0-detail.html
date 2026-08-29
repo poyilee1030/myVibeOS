@@ -433,9 +433,18 @@ cross-compiler 的價值就是把這些打點<strong>全部拿掉</strong>,
 <strong>非編不可,但理由不是「host gcc 產不出 32-bit 程式碼」</strong>。
 它產得出來。真正的分水嶺在後面,而且它會安靜地放你過前面兩關。</p>
 
-<p>下面是在本章的實際環境(Ubuntu 24.04、host gcc <strong>13.3.0</strong>、
-已裝 <code>gcc-multilib</code> 所以 <code>-m32</code> 可用)一路試到底的結果。
+<p>下面是在本章的實際環境(<strong>Ubuntu 24.04</strong>、host gcc <strong>13.3.0</strong>、
+<strong>沒有裝 <code>gcc-multilib</code></strong>)一路試到底的結果。
 把 host gcc 想成要闖三道關卡:</p>
+
+<div class="callout warn">⚠️ <strong>先講清楚 <code>-m32</code> 與 <code>gcc-multilib</code> 的關係,
+否則下面的實測你可能重現不出來:</strong><br>
+<code>-m32</code> <strong>不需要</strong> multilib 就能<u>編譯</u>(<code>-c</code>)——
+產生 32-bit 機器碼純粹是 code generation,gcc 自己就會。<br>
+<strong>需要 multilib 的是「連結」</strong>:32-bit 的 <code>crt*.o</code> 與
+<code>libgcc.a</code> 得另外裝(<code>sudo apt install gcc-multilib</code>)。<br>
+所以<strong>關卡 1 在兩種環境都會過</strong>;關卡 2、3 的訊息則取決於你裝了沒——
+沒裝就是下面這些「找不到檔案」,裝了則會變成另一種問題(見關卡 3 的註 ③)。</div>
 
 <div class="fig">
 <div class="flow">
@@ -523,10 +532,16 @@ _muldi3.o:     file format <span class="y">elf64-x86-64</span> <span class="mk">
 注意這行的來源:你的原始碼裡<strong>沒有</strong>任何地方寫 <code>__udivdi3</code>,
 是 <strong>gcc 自己</strong>把 <code>a / b</code> 編譯成對它的呼叫(32-bit CPU 沒有 64-bit 除法指令)。
 你關不掉這個行為,除非不寫 64-bit 運算。</li>
-<li><span class="mk">2</span>根因:host 這邊<strong>只有一份 <code>elf64-x86-64</code> 的 <code>libgcc.a</code></strong>,
-32-bit 版本根本不存在(<code>gcc-multilib</code> 給的是 32-bit 的 <em>libc</em>,不是完整的 32-bit libgcc)。
-所以連結器找得到檔案、卻用不了——這正是關卡 2 那句 <code>skipping incompatible</code> 的下場。
-自建工具鏈時的 <code>make all-target-libgcc</code>(§5),做的就是補上這一份。</li>
+<li><span class="mk">2</span>根因:這台機器<strong>沒有裝 <code>gcc-multilib</code></strong>,
+所以 host 只有一份 <code>elf64-x86-64</code> 的 <code>libgcc.a</code>,32-bit 版本不存在。
+連結器找得到檔案、卻用不了——這正是關卡 2 那句 <code>skipping incompatible</code> 的下場。</li>
+<li><span class="mk">3</span><strong>那裝了 <code>gcc-multilib</code> 就好了嗎?不。</strong>
+裝了之後 <code>32/libgcc.a</code> 與 <code>/usr/lib32/crt*.o</code> 確實會出現,上面兩關的
+「找不到」會消失——<strong>但你得到的是一套「32-bit <u>Linux</u> 執行環境」,不是裸機環境</strong>:
+那些 <code>crt*.o</code> 仍然是 glibc 的啟動碼、仍然假設底下有 OS,你還是得靠
+<code>-nostdlib -nostartfiles -nodefaultlibs</code> 一個個關掉,而且每次 apt 升級都可能換一組預設值。
+<strong>這就是為什麼答案是「自己編一顆」,而不是「apt 裝 multilib」</strong>——
+自建工具鏈的 <code>make all-target-libgcc</code>(§5)給的才是<u>沒有任何 OS 假設</u>的那一份。</li>
 </ol>
 
 <div class="callout warn">⚠️ <strong>「那我把預設值全部關掉,不就等於 cross-compiler 了?」</strong>
@@ -753,9 +768,11 @@ $ i686-elf-as --version
 <p>最耗時的一步,12 核心上約 8–15 分鐘。<strong>這步有兩條路,做其中一條就好</strong>——
 下面 <a href="#gcc-script">5-1</a> 是跑本專案收錄的腳本,<a href="#gcc-manual">5-2</a> 是完全不靠腳本的手動指令。</p>
 
-<div class="callout warn">⚠️ <strong>不論走哪條,先確認 §3 那三個環境變數還在</strong>
-(<code>PREFIX</code>/<code>TARGET</code>/<code>PATH</code>)。§4 做完如果換過終端機,它們已經不見了,
-要重打一次才能往下。</div>
+<div class="callout warn">⚠️ 走 <a href="#gcc-manual">5-2</a> 手動路線的話,
+<strong>先確認 §3 那三個環境變數還在</strong>(<code>PREFIX</code>/<code>TARGET</code>/<code>PATH</code>)
+——§4 做完如果換過終端機,它們已經不見了。<br>
+走 <a href="#gcc-script">5-1</a> 腳本路線則<strong>不必</strong>:
+<code>build-gcc.sh</code> 開頭自己就 <code>export</code> 了這三個。</div>
 
 <h3 id="gcc-script">5-1 走腳本:<code>scripts/build-gcc.sh</code></h3>
 <p>這支腳本收錄在 <strong>myVibeOS repo 的 <code>scripts/build-gcc.sh</code></strong>

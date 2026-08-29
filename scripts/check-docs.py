@@ -178,6 +178,8 @@ ONEOP_REF = re.compile(r"\b(?:dec|inc|neg|not|mul|div|push|pop)[bwl]?\s+"
                        r"([a-z_][a-z0-9_]*)\s*$", re.M)
 LABEL_DEF = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*):", re.M)
 SET_DEF = re.compile(r"\.set\s+([A-Za-z_][A-Za-z0-9_]*)")
+# C preprocessor:  #define PIC_IRQ_BASE 32
+CPP_DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 # linker script:  __bss_start = .;
 LDS_DEF = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[.\w]", re.M)
 # C 函式定義:  void kernel_main(void) {
@@ -192,11 +194,14 @@ X86_REG = re.compile(r"%(?:e?(?:ax|bx|cx|dx|si|di|sp|bp)|[abcd][hl]|"
 
 
 def check_undefined_symbols(f, text):
-    asm, allblk = [], []
+    asm, allblk, cpp_defs = [], [], set()
     for m in re.finditer(r"<pre[^>]*>(.*?)</pre>", text, re.S):
         blk = strip_tags(m.group(1))
         # 去掉 C 風格與 # 註解,避免把說明文字當程式碼
         blk = re.sub(r"/\*.*?\*/", "", blk, flags=re.S)
+        # 先把 #define 收走再剝 # 註解 —— 否則 `#define FOO 1` 會被當成註解整行
+        # 刪掉,之後組語裡的 $FOO 就成了「未定義符號」的假陽性。
+        cpp_defs.update(CPP_DEFINE.findall(blk))
         blk = re.sub(r"#.*$", "", blk, flags=re.M)
         allblk.append(blk)
         if X86_REG.search(blk):       # ← 只有含暫存器的區塊算「引用來源」
@@ -212,7 +217,7 @@ def check_undefined_symbols(f, text):
     #   ③ C 函式(組語 call 它,但它定義在 .c 檔;如 kernel_main)
     alls = "\n".join(allblk)
     defined = set(LABEL_DEF.findall(alls)) | set(SET_DEF.findall(alls))
-    defined |= set(LDS_DEF.findall(alls)) | set(CFUNC_DEF.findall(alls))
+    defined |= set(LDS_DEF.findall(alls)) | set(CFUNC_DEF.findall(alls)) | cpp_defs
     refs = set(JUMP_REF.findall(src)) | set(IMM_REF.findall(src))
     for a, b in MEM_REF.findall(src):
         refs.add(a or b)
@@ -273,9 +278,55 @@ def check_linker_contract(f, text):
                 f"`.section {sec}`——組語那一半缺席", f"*({sec})")
 
 
+
+
+# -----------------------------------------------------------------------------
+# check 8:叫讀者 make,卻沒說 repo 的程式碼已經走到後面的 step
+#
+# WHY: 每一章的預期輸出都是「那一章當時」的。repo 一路做到 Step 7 之後,
+#      直接 make 得到的是最新版——磁區數變了、banner 變了、demo 內容也變了。
+#      章節裡補上「先 make」很自然,但少了那句免責,讀者照做只會對不上。
+#      真實案例:step2 §8-1 的 512/1024/1536 全錯(現在是 8192/8704);
+#      step5、step6 期望的 banner 在 HEAD 都印不出來(HEAD 是 Step 7 的 demo)。
+#      同一個病在三份文件上重複,所以升級成檢查。
+# 規則:非最後一章的頁面,若出現「make」指令,就必須在附近有一句說明
+#      (提到「已經走到 / 當時 / 已前進 / 已是 Step」之類的字樣)。
+# -----------------------------------------------------------------------------
+LAST_STEP = 7          # ROADMAP 目前完成到 Step 7;之後往前推進時記得改
+# 只認「行首(可帶 $ 提示符)的 make」——否則 `for c in gcc g++ make bison`
+# 這種「檢查工具是否存在」的清單也會被當成 make 指令而誤報。
+MAKE_CMD = re.compile(r"^\s*(?:\$\s*)?make(?:\s+\w+)?\s*(?:#.*)?$", re.M)
+DIVERGED_HINT = re.compile(r"已經走到|已前進|當時的值|當時<u>|Step \d+ <u>當時|"
+                           r"repo 現在的|已經是 Step|不是本章")
+
+
+def check_stale_make(f, text):
+    m = re.search(r"step(\d+)-detail\.html$", os.path.basename(f))
+    if not m or int(m.group(1)) >= LAST_STEP:
+        return                      # 最後一章的 make 本來就對得上
+    for blk in re.finditer(r"<pre[^>]*>(.*?)</pre>", text, re.S):
+        body = strip_tags(blk.group(1))
+        if not MAKE_CMD.search(body):
+            continue
+        # 往前後各看 1500 字,找有沒有「repo 已分歧」的說明
+        s, e = max(0, blk.start() - 1500), min(len(text), blk.end() + 1500)
+        ctx = strip_tags(text[s:e])
+        # 只管「建這個 OS 映像」的 make。step0 的 `make -j$(nproc)` 是在編
+        # binutils/gcc,與 repo 的 build/ 無關,不該被這條規則管到。
+        if "build/" not in ctx:
+            continue
+        if not DIVERGED_HINT.search(ctx):
+            fail(f, f"~L{line_of(text, blk.start())}: 叫讀者 make,但沒說 repo 的程式碼"
+                    f"已經走到 Step {LAST_STEP}——照做會對不上本章的預期輸出",
+                 next((l.strip() for l in body.split("\n")
+                       if re.match(r"\s*(?:\$\s*)?make\b", l)), "")[:60])
+            return                  # 一頁報一次就夠
+
+
 CHECKS = [check_prompt_multiline, check_subsection_anchor,
           check_bare_toolnames, check_datak_pairs,
           check_undefined_symbols, check_linker_contract,
+          check_stale_make,
           check_verify_claims]
 
 
