@@ -186,6 +186,35 @@ table.plain th,table.plain td{border:1px solid var(--border);padding:.4rem .8rem
 table.plain th{background:var(--panel)}
 footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
     font-size:.85rem;color:var(--muted)}
+
+/* ---- 完整原始碼摺疊區 ---- */
+details.src{background:var(--panel);border:1px solid var(--border);
+     border-radius:12px;padding:.4rem 1.1rem;margin:1rem 0}
+details.src>summary{cursor:pointer;padding:.55rem 0;font-weight:600;color:#79c0ff;
+     font-size:.94rem;list-style:none}
+details.src>summary::-webkit-details-marker{display:none}
+details.src>summary::before{content:"\25B6 ";color:var(--muted);font-size:.85em}
+details.src[open]>summary::before{content:"\25BC "}
+details.src>summary small{color:var(--muted);font-weight:400;margin-left:.5em}
+details.src pre{margin:.4rem 0 .9rem}
+
+/* ---- 本章新名詞:第一次出現的關鍵詞速查 ---- */
+.terms{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1rem 1.25rem;margin:1.2rem 0}
+.terms p.hint{margin:0 0 .9rem;color:var(--muted);font-size:.82rem;line-height:1.7}
+.terms dl{display:grid;grid-template-columns:minmax(0,12.5rem) minmax(0,1fr);
+     gap:.55rem 1.2rem;margin:0;font-size:.88rem}
+.terms dt{color:#79c0ff;font-weight:600;line-height:1.6}
+.terms dd{margin:0;color:#c9d1d9;line-height:1.7}
+.terms dt,.terms dd{padding-bottom:.55rem;border-bottom:1px solid #21262d}
+.terms dt:last-of-type,.terms dd:last-of-type{border-bottom:none;padding-bottom:0}
+.terms dd b{color:#fff}
+.terms .sref{color:var(--accent);font-size:.86em;white-space:nowrap}
+@media(max-width:720px){
+  .terms dl{grid-template-columns:minmax(0,1fr);gap:.1rem}
+  .terms dt{margin-top:.8rem;border-bottom:none;padding-bottom:.15rem}
+  .terms dd{border-bottom:none;padding-bottom:0}
+}
 </style>
 </head>
 <body>
@@ -194,12 +223,14 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <aside>
 <p class="side-title">STEP 3 目錄</p>
 <ol id="toc">
+<li><a href="#terms">★ 本章新名詞</a></li>
 <li><a href="#why">0. 為什麼需要這一步</a></li>
 <li><a href="#journey">1. 切換的完整流程</a></li>
 <li><a href="#gdt">2. GDT 與描述符解剖</a></li>
 <li><a href="#a20">3. A20:第 21 條位址線</a></li>
 <li><a href="#farjump">4. far jump 與 32-bit 初始化</a></li>
 <li><a href="#prove">5. 怎麼證明切換成功</a></li>
+<li><a href="#fullsrc">5.5 完整的 stage2.S</a></li>
 <li><a href="#verify">6. 驗證:實測輸出解讀</a></li>
 <li><a href="#pitfalls">7. 常見錯誤</a></li>
 <li><a href="#wrap">8. 小結與下一步</a></li>
@@ -218,6 +249,81 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <div class="chips">
 <code class="new">boot/stage2.S(本步整個改寫)</code>
 </div>
+</div>
+
+<h2 id="terms">本章新名詞</h2>
+<div class="terms">
+<p class="hint">這一章第一次出現的詞,先在這裡用一句話講清楚(Step 0~2 已介紹過的不重複)。
+括號裡的 §n 是它真正登場的小節。</p>
+<dl>
+
+<dt>Protected Mode(保護模式)</dt>
+<dd>x86 的 32-bit 執行模式:4GB 定址、特權等級、記憶體保護,還可以搭配分頁。是跑 C kernel 的前提。<a class="sref" href="#why">§0</a></dd>
+
+<dt>GDT(Global Descriptor Table)</dt>
+<dd>全域描述符表——Protected Mode 用來定義「有哪些區段」的表格,每格 8 bytes。用 <code>lgdt</code> 告訴 CPU 它在哪。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>descriptor(描述符)</dt>
+<dd>GDT 裡的一格,定義一段區段的 <b>base(起點)、limit(長度上限)與權限</b>。取代了 Real Mode 的「段暫存器 × 16」。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>selector(選擇子)</dt>
+<dd>Protected Mode 下段暫存器裡放的值,不再是數值,而是指向 GDT 某一格的<b>byte 偏移</b>——
+<b>不是「第幾格」而是「第幾格 × 8」</b>(每格 8 bytes):
+null 是第 0 格 → <code>0x00</code>、code 是第 <b>1</b> 格 → <code>1×8 = 0x08</code>、
+data 是第 <b>2</b> 格 → <code>2×8 = 0x10</code>。
+(低 3 bits 另有用途:bit0-1 是 RPL 請求特權等級、bit2 選 GDT/LDT;我們全填 0。)
+<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>分頁(paging)</dt>
+<dd>x86 的<b>另一套</b>記憶體機制,和分段各管一半。它把記憶體切成 4KB 的頁,
+用表格決定「哪一頁能不能讀寫、對應到哪塊實體記憶體」。<b>現代 OS 的記憶體保護幾乎全靠它</b>,
+分段只留下最基本的骨架——這就是下面 flat model 敢把區段化設成「形同虛設」的底氣。
+本專案在 <b>Step 10</b> 才會打開它;在那之前,線性位址就等於實體位址。
+<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>flat model(平坦模型)</dt>
+<dd>把 base 設 0、limit 設滿 4GB,讓區段化<b>形同虛設</b>——整個 4GB 當一塊連續空間直接定址,保護的工作留給日後的分頁。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>granularity(G 位元)</dt>
+<dd>決定 limit 的單位:G=1 時以 4KB 為一格。<b>注意 limit 存的是「最後一個合法偏移」,
+所以段長 = limit + 1</b>——因此 <code>(0xFFFFF + 1) × 4KB = 0x100000 × 4096 = 4GB</code>
+剛剛好。(常見的簡寫 <code>0xFFFFF × 4KB</code> 其實少了 4KB,別照著算。)
+描述符裡 <code>0xCF</code> 的最高位就是 G。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>DPL / ring(特權等級)</dt>
+<dd>描述符 access byte 裡的 2 個 bit:<b>ring0 = kernel(最高權限)、ring3 = 使用者程式</b>。本專案目前全程 ring0。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt><code>lgdt</code> / <code>lidt</code></dt>
+<dd>把一個 6-byte 的「表描述」(<b>limit + base</b>)載進 CPU 專用暫存器,告訴它表在哪。<b>limit 一律要減 1</b>——Step 6 的 IDT 是同一套配方。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>線性位址 vs 實體位址</dt>
+<dd>經過分段換算後得到的位址叫線性位址;還沒開分頁時,它<b>等於</b>實體位址。flat model 下兩者又等於程式裡的符號值。<a class="sref" href="#gdt">§2</a></dd>
+
+<dt>CR0 / PE 位元</dt>
+<dd>CR0 是 CPU 的控制暫存器 0;把它的 bit0(<b>P</b>rotection <b>E</b>nable)設成 1,就進入 Protected Mode。<a class="sref" href="#farjump">§4</a></dd>
+
+<dt>A20 line(第 21 條位址線)</dt>
+<dd>為相容 8086 而<b>預設關住</b>的第 21 條位址線。不打開,1MB 以上的位址會繞回低位。<a class="sref" href="#a20">§3</a></dd>
+
+<dt>wrap around(位址繞回)</dt>
+<dd>超出定址範圍的位址悄悄折回低位(0x100000 變成 0x00000)。可怕的是<b>不會有任何錯誤訊息</b>,只有資料詭異錯亂。<a class="sref" href="#a20">§3</a></dd>
+
+<dt>Fast A20 Gate(port 0x92)</dt>
+<dd>開 A20 最短的方法:讀 <code>0x92</code>、設 bit1、寫回。地雷是同一個埠的 <b>bit0 是 fast reset</b>——寫回前要 <code>and $0xFE</code> 清掉,否則機器立刻重開。<a class="sref" href="#a20">§3</a></dd>
+
+<dt>I/O port(I/O 埠)</dt>
+<dd>和記憶體<b>分開</b>的另一組位址空間,專門和周邊晶片溝通,只能用 <code>in</code> / <code>out</code> 指令存取。本章的 <code>0x92</code>、<code>0x3F8</code> 都是。<a class="sref" href="#a20">§3</a></dd>
+
+<dt>指令 pipeline(管線)</dt>
+<dd>CPU 預先抓取、解碼指令的流水線。切模式後裡面還躺著<b>用舊模式解碼到一半</b>的指令——所以必須 far jump 把它沖掉。<a class="sref" href="#farjump">§4</a></dd>
+
+<dt>COM1 序列埠(port 0x3F8)</dt>
+<dd>純 byte 串流的輸出裝置。QEMU 用 <code>-nographic</code> 跑時,它是<b>唯一看得到的輸出管道</b>,本專案所有自動化驗證都靠它。<a class="sref" href="#prove">§5</a></dd>
+
+<dt>0xB8000 VGA 文字緩衝區</dt>
+<dd>寫下去畫面就會變的顯示卡記憶體窗口。本章先借來當「32-bit 程式碼真的在跑」的存活證明;完整的驅動是 Step 5 的主題。<a class="sref" href="#prove">§5</a></dd>
+
+</dl>
 </div>
 
 <h2 id="why"><span class="no">0</span>為什麼需要這一步?</h2>
@@ -317,10 +423,10 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <span class="bit dpl">0<small>DPL</small></span>
 <span class="bit dpl">0<small>ring0</small></span>
 <span class="bit s">1<small>S 一般段</small></span>
-<span class="bit ty">1<small>type</small></span>
-<span class="bit ty">0<small>=1010</small></span>
-<span class="bit ty">1<small>可執行</small></span>
-<span class="bit ty">0<small>可讀</small></span>
+<span class="bit ty">1<small>E 可執行</small></span>
+<span class="bit ty">0<small>C 一致性</small></span>
+<span class="bit ty">1<small>R 可讀</small></span>
+<span class="bit ty">0<small>A 已存取</small></span>
 </div>
 <div class="bitrow">
 <span class="bit p">1<small>G 4KB</small></span>
@@ -332,9 +438,13 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <span class="bit dpl">1<small>=1111</small></span>
 <span class="bit dpl">1<small></small></span>
 </div>
-<p class="cap"><b>上:access 0x9A</b>——P=1(有效)、DPL=00(ring0)、S=1(一般段而非系統段)、
-type=1010(可執行+可讀的程式碼段)。data 描述符是 <code>0x92</code>,只差 type=0010(可讀寫資料段)。
-<b>下:flags+limit 0xCF</b>——G=1(limit 以 4KB 為單位:0xFFFFF×4KB = <strong>4GB</strong>)、
+<p class="cap"><b>上:access 0x9A = 10011010</b>——P=1(有效)、DPL=00(ring0)、
+S=1(一般段而非系統段),低 4 bits 是 type,<b>而且每個 bit 各有意義</b>:
+E=1(可執行 → 這是程式碼段)、C=0(非一致性)、R=1(可讀)、A=0(尚未被存取過,CPU 會自己設)。
+所以 type=1010 就是「可執行 + 可讀的程式碼段」。
+data 描述符是 <code>0x92</code>(type=0010):E=0 變成資料段,此時第 3 個 bit 的意義改為
+W=1(<b>可寫</b>)——同一個位置在程式碼段是「可讀」、在資料段是「可寫」。
+<b>下:flags+limit 0xCF</b>——G=1(limit 以 4KB 為單位,段長 = limit+1,故 <strong>(0xFFFFF+1)×4KB = 4GB</strong>)、
 D=1(預設 32-bit)、低 4 bits 是 limit[19:16]=1111。</p>
 </div>
 
@@ -436,7 +546,7 @@ far jump 收尾,否則行為錯亂:</p>
 <p>CPU 名義上在 PM,卻繼續用 real-mode 的 CS 抓指令、用舊模式解碼 → 行為錯亂、當機。</p>
 </div>
 <div class="half ok">
-<h4><code>ljmp $0x08, $entry</code> 一次做三件事</h4>
+<h4><code>ljmp $CODE_SEL, $protected_mode_entry</code> 一次做三件事</h4>
 <div class="ins">
 <span>① 清空指令 pipeline(舊模式的殘渣全沖掉)</span>
 <span>② CS ← 選擇子 0x08(GDT 的 code 描述符)</span>
@@ -460,7 +570,14 @@ far jump 才讓 CPU 的取指/解碼路徑真正進入 32-bit 世界。</p>
     movw  %ax, %fs
     movw  %ax, %gs
     movw  %ax, %ss
-    movl  $<span class="num">0x90000</span>, %esp    <span class="cm">/* 設 32-bit 堆疊 */</span></code></pre>
+    movl  $<span class="num">0x90000</span>, %esp    <span class="cm">/* 設 32-bit 堆疊(見下方說明)*/</span></code></pre>
+
+<div class="callout">💡 <strong>為什麼堆疊選 <code>0x90000</code>?</strong>
+它在 <a href="#a20">§3</a> 打開 A20 之前就已經是可用的低位記憶體:
+0x7E00 起是我們的 stage2(不到 1KB)、0xA0000 以上是顯示卡與 BIOS ROM 的地盤
+(Step 1 的記憶體地圖),中間這一大片是空的。堆疊<strong>往低位址長</strong>,
+從 0x90000 往下有好幾十 KB 的餘裕才會碰到 stage2——遠得很。
+這個值會一路沿用到 Step 4 的 C kernel。</div>
 
 <div class="callout warn">⚠️ 若漏了這段,接下來任何記憶體存取或 <code>push</code> 都會用到
 錯誤的段 → 立刻爆。這是本章<strong>最常見的踩雷點</strong>,而且症狀往往延後出現、極難回溯。</div>
@@ -495,6 +612,155 @@ far jump 才讓 CPU 的取指/解碼路徑真正進入 32-bit 世界。</p>
 <p>只要看到 <code>[PM] 32-bit protected mode active!</code>,就代表 far jump 之後的
 32-bit 程式碼真的執行了——這行是用 32-bit 指令一個字元一個字元寫出去的。</p>
 
+<p><strong>兩條路各自要用不同的指令去看</strong>:</p>
+
+<pre><code><span class="cm"># (A) 序列埠:headless,輸出直接進 terminal(本章 §6 用的就是這條)</span>
+timeout 8 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic -serial mon:stdio
+
+<span class="cm"># (B) VGA:開一個真的視窗,才看得到寫進 0xB8000 的那半</span>
+qemu-system-x86_64 -drive format=raw,file=build/os.img</code></pre>
+
+<div class="callout">💡 (B) 沒有 <code>-nographic</code>,QEMU 會開一個視窗;
+那行字會出現在<strong>畫面最左上角(第 0 列第 0 行)</strong>,亮白字黑底——
+因為程式是從 <code>0xB8000</code> 這個起點一格一格往後寫的。
+關掉視窗即可結束。<code>-serial mon:stdio</code> 的意思是「把序列埠<strong>和</strong> QEMU monitor
+都接到目前的 terminal」。</div>
+
+
+<h2 id="fullsrc"><span class="no">5.5</span>完整的 stage2.S</h2>
+<p>前面各節是<strong>逐段拆解</strong>,為了聚焦只貼片段——但 hero 說「本步整個改寫 <code>stage2.S</code>」,
+所以這裡把改寫後的<strong>完整檔案</strong>攤開。<strong>高亮的部分是前面沒有單獨給、
+但缺了就組譯不過或跑不起來的</strong>:兩個 <code>.set</code> 常數、
+<code>.code16</code>/<code>.code32</code> 的分界、以及 <a href="#gdt">§2</a> 拆解了一整節卻從未貼出來的
+<strong>GDT 表本體</strong>。</p>
+
+<details class="src">
+<summary>boot/stage2.S <small>(Step 3 改寫後,完整)</small></summary>
+<pre><code><span class="hot">.set CODE_SEL, 0x08             /* GDT 第 1 格 × 8 */
+.set DATA_SEL, 0x10             /* GDT 第 2 格 × 8 */</span>
+
+<span class="hot">.code16                         /* ★ 進來時還在 Real Mode,前半段必須是 16-bit 編碼 */</span>
+.global _stage2
+
+_stage2:
+    movw    $msg_rm, %si
+    call    rm_print            /* 最後一則 real-mode 訊息(之後不能再用 BIOS)*/
+
+    call    enable_a20          /* &#9312; 開 A20 線 */
+
+    cli                         /* 切換期間關中斷:還沒有 IDT,來中斷會直接當機 */
+    lgdt    gdt_descriptor      /* &#9313; 載入 GDT */
+
+    movl    %cr0, %eax          /* &#9314; 打開 CR0 的 PE 位元(bit0)*/
+    orl     $0x1, %eax
+    movl    %eax, %cr0
+
+    ljmp    $CODE_SEL, $protected_mode_entry   /* far jump:換 CS、清 pipeline、進 32-bit */
+
+enable_a20:
+    inb     $0x92, %al
+    testb   $0x02, %al
+    jnz     1f                  /* bit1 已是 1 → A20 早就開了 */
+    orb     $0x02, %al          /* 設 bit1=1:開啟 A20 */
+    andb    $0xFE, %al          /* 清 bit0:避免觸發 fast reset */
+    outb    %al, $0x92
+1:
+    ret
+
+rm_print:                       /* 16-bit 印字;輸入約定:SI = 字串位址(同 Step 2)*/
+    pusha
+1:  lodsb
+    testb   %al, %al
+    jz      2f
+    movb    $0x0E, %ah
+    movw    $0x0007, %bx
+    int     $0x10
+    jmp     1b
+2:  popa
+    ret
+
+<span class="hot">.code32                         /* ★ 以下是 far jump 之後執行的 32-bit 程式碼 */</span>
+protected_mode_entry:
+    movw    $DATA_SEL, %ax      /* far jump 只換了 CS,其餘段暫存器全部重設 */
+    movw    %ax, %ds
+    movw    %ax, %es
+    movw    %ax, %fs
+    movw    %ax, %gs
+    movw    %ax, %ss
+    movl    $0x90000, %esp      /* 32-bit 堆疊(往低位址長)*/
+
+    movl    $msg_pm, %esi
+    movl    $0xB8000, %edi      /* VGA 文字緩衝區(flat 模式可直接用線性位址)*/
+1:
+    movb    (%esi), %al
+    testb   %al, %al
+    jz      2f
+    movb    %al, (%edi)         /* VGA:偶數 byte = 字元 */
+    movb    $0x0F, 1(%edi)      /* VGA:奇數 byte = 屬性(亮白字黑底)*/
+    addl    $2, %edi
+    movw    $0x3F8, %dx         /* COM1 */
+    outb    %al, %dx            /* 序列埠:同一個字元 */
+    incl    %esi
+    jmp     1b
+2:
+    hlt                         /* 停在這;Step 4 從這裡接到 C kernel */
+    jmp     2b
+
+<span class="hot">/* ---- GDT 本體:三格 × 8 bytes = 24 bytes ---- */
+.align 8
+gdt_start:
+gdt_null:                       /* 選擇子 0x00:第一格依規定必須全 0 */
+    .quad 0
+
+gdt_code:                       /* 選擇子 0x08:base=0、limit 滿格、可執行可讀 */
+    .word 0xFFFF                /*   limit[15:0]  */
+    .word 0x0000                /*   base[15:0]   */
+    .byte 0x00                  /*   base[23:16]  */
+    .byte 0x9A                  /*   access = 10011010 */
+    .byte 0xCF                  /*   flags+limit[19:16] = 11001111 */
+    .byte 0x00                  /*   base[31:24]  */
+
+gdt_data:                       /* 選擇子 0x10:只有 access 不同(0x92 = 可讀寫)*/
+    .word 0xFFFF
+    .word 0x0000
+    .byte 0x00
+    .byte 0x92
+    .byte 0xCF
+    .byte 0x00
+gdt_end:
+
+gdt_descriptor:                 /* lgdt 吃的 6-byte 運算元 */
+    .word gdt_end - gdt_start - 1   /*   limit = 表總大小 - 1 */
+    .long gdt_start                 /*   base  = GDT 的線性位址 */</span>
+
+msg_rm:
+    .asciz "Stage2 (real mode): enabling A20, loading GDT, entering protected mode...\r\n"
+msg_pm:
+    .asciz "[PM] 32-bit protected mode active!\r\n"
+
+<span class="hot">.org 1024                       /* ★ 補零到 2 個磁區,必須與 boot.S 的 KERNEL_SECTORS(=2) 一致 */</span></code></pre>
+</details>
+
+<div class="callout warn">⚠️ <strong>三個最容易漏、而且漏了都沒有錯誤訊息的地方</strong>:<br>
+① <strong><code>.code16</code> 與 <code>.code32</code> 的分界</strong>——
+<code>ljmp</code> <u>之前</u>全是 16-bit、<u>之後</u>全是 32-bit。整份用同一種模式組譯,
+指令編碼會全錯,症狀就是本頁一直說的「不是當機就是重開機」。<br>
+② <strong>GDT 必須 <code>.align 8</code></strong>,而且
+<code>gdt_start</code>/<code>gdt_end</code> 這兩個標籤要真的存在——
+<code>gdt_descriptor</code> 的 <code>limit</code> 是靠它們相減算出來的。<br>
+③ <strong>尾端的 <code>.org 1024</code> 不能拿掉。</strong>Stage 1 是用
+<code>int 0x13</code> 讀<strong>固定磁區數</strong>(<code>KERNEL_SECTORS = 2</code>)進來的——
+這是 <a href="step2-detail.html">Step 2</a> 講過的耦合點,本章把 stage2 整個改寫、
+加進 GDT 之後<strong>更要回頭確認</strong>。目前加完 GDT 仍在 1024 bytes 之內,
+但你自己再加東西時,兩邊要一起調大。</div>
+
+<div class="callout">💡 <strong>那 <code>stage2.ld</code> 呢?</strong>本章<strong>不用動它</strong>,
+沿用 Step 2 那份即可(關鍵只有一行 <code>. = 0x7E00;</code>)。
+它正是上面 <code>.long gdt_start</code> 能直接當線性位址用的原因——
+整個 stage2 被連結在 0x7E00,符號值就是絕對位址;又因為 GDT 的 base 都是 0(flat),
+線性位址 = 實體位址,三者剛好對齊。想確認的話:
+<code>i686-elf-nm build/stage2.elf | grep gdt_start</code> 應該印出 <code>00007e</code> 開頭的位址。</div>
+
 <h2 id="verify"><span class="no">6</span>驗證:實測輸出逐行解讀</h2>
 
 <pre class="term"><code><span class="dim">$ make
@@ -506,7 +772,7 @@ Stage2 (real mode): enabling A20, loading GDT, entering protected mode... <span 
 
 <ol class="notes">
 <li><span class="mk">1</span>前兩行是 Step 2 的老朋友:Stage 1 在 real mode 用 BIOS 讀磁碟、跳進 stage2。</li>
-<li><span class="mk">2</span>stage2 的最後一則 real-mode 訊息——它之後緊接著 <code>cli</code>,
+<li><span class="mk">2</span>stage2 的最後一則 real-mode 訊息——它印完之後先 <code>call enable_a20</code> 開 A20,接著才 <code>cli</code>,
 從此再也不能用 BIOS 服務。</li>
 <li><span class="mk">3</span><strong>關鍵證據</strong>:這行由 far jump 之後的 32-bit 程式碼
 逐字元寫到 COM1(port 0x3F8)。它出現 = GDT、A20、PE、far jump、段暫存器重設全部正確。✓</li>
@@ -516,7 +782,7 @@ Stage2 (real mode): enabling A20, loading GDT, entering protected mode... <span 
 <div class="pits">
 <div class="pit"><h4>設 PE 後忘了 far jump</h4>
 <p class="bad">還在跑舊的 16-bit CS,行為錯亂。</p>
-<p class="fix"><code>ljmp $CODE_SEL, $entry</code> 立刻收尾。</p></div>
+<p class="fix"><code>ljmp $CODE_SEL, $protected_mode_entry</code> 立刻收尾。</p></div>
 <div class="pit"><h4>切換後沒重設 ds/es/ss/fs/gs</h4>
 <p class="bad">用到舊段值,記憶體存取/堆疊爆掉。</p>
 <p class="fix">進 32-bit 馬上全部設成 DATA_SEL(0x10)。</p></div>
@@ -551,7 +817,10 @@ Stage2 (real mode): enabling A20, loading GDT, entering protected mode... <span 
 以及切換後要重設所有段暫存器。</li>
 </ol>
 <p><strong>目前的限制</strong>:現在是「手寫 32-bit 組語」,還沒有 C 環境。<br>
-→ <strong>Step 4</strong> 要設好 stack、寫 linker script,把控制權交給用 C 寫的 kernel。</p>
+→ <strong>Step 4</strong> 要把控制權交給用 C 寫的 kernel。
+(本章雖然已經設了 <code>esp</code>、也用著 <code>stage2.ld</code>,但那是<strong>給這段組語用的</strong>;
+Step 4 要處理的是 C 執行環境的需求——<code>.bss</code> 清零、
+linker script 多排 C 的 section、以及 cdecl 呼叫慣例。)</p>
 
 <footer>
 <nav class="pagenav"><span><a href="step2-detail.html">← Step 2</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step4-detail.html">Step 4 →</a></span></nav>

@@ -279,6 +279,24 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 .disk .c4{flex:0 0 6.2rem;border-color:#e3b34188;border-left:2px dashed var(--stub);
      background:rgba(227,179,65,.07);border-radius:0 8px 8px 0}
 .disk .c4 b{color:var(--stub)}
+
+/* ---- 本章新名詞:第一次出現的關鍵詞速查 ---- */
+.terms{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1rem 1.25rem;margin:1.2rem 0}
+.terms p.hint{margin:0 0 .9rem;color:var(--muted);font-size:.82rem;line-height:1.7}
+.terms dl{display:grid;grid-template-columns:minmax(0,12.5rem) minmax(0,1fr);
+     gap:.55rem 1.2rem;margin:0;font-size:.88rem}
+.terms dt{color:#79c0ff;font-weight:600;line-height:1.6}
+.terms dd{margin:0;color:#c9d1d9;line-height:1.7}
+.terms dt,.terms dd{padding-bottom:.55rem;border-bottom:1px solid #21262d}
+.terms dt:last-of-type,.terms dd:last-of-type{border-bottom:none;padding-bottom:0}
+.terms dd b{color:#fff}
+.terms .sref{color:var(--accent);font-size:.86em;white-space:nowrap}
+@media(max-width:720px){
+  .terms dl{grid-template-columns:minmax(0,1fr);gap:.1rem}
+  .terms dt{margin-top:.8rem;border-bottom:none;padding-bottom:.15rem}
+  .terms dd{border-bottom:none;padding-bottom:0}
+}
 </style>
 </head>
 <body>
@@ -287,13 +305,16 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <aside>
 <p class="side-title">STEP 1 目錄</p>
 <ol id="toc">
+<li><a href="#terms">★ 本章新名詞</a></li>
 <li><a href="#why">0. 什麼是 Bootloader</a></li>
 <li><a href="#chain">1. 開機鏈:通電到 0x7C00</a></li>
 <li><a href="#realmode">2. Real Mode 與記憶體地圖</a></li>
 <li><a href="#att">3. AT&amp;T 語法速記</a></li>
+<li><a href="#s3reg">3-1. 暫存器的高低半邊</a></li>
 <li><a href="#boots">4. 逐段解析 boot.S</a></li>
 <li><a href="#linker">5. boot.ld 與 0x7C00</a></li>
 <li><a href="#build">6. Makefile 建置流程</a></li>
+<li><a href="#s62">6-2. 交給 QEMU 執行</a></li>
 <li><a href="#verify">7. 驗證:hex dump 與 QEMU</a></li>
 <li><a href="#pitfalls">8. 常見錯誤</a></li>
 <li><a href="#wrap">9. 小結與下一步</a></li>
@@ -322,6 +343,63 @@ bootloader,開機後印出 <code>Hello, OS!</code> 並停機。麻雀雖小,
 Step 2 擴充成「用 <code>int 0x13</code> 從磁碟載入 Stage 2」——本頁的程式碼一律以
 當時的最小版本為準;而本頁的概念(開機鏈、Real Mode、區段:偏移、MBR 簽名、建置流程)
 是後續所有步驟的基礎。</div>
+
+<h2 id="terms">本章新名詞</h2>
+<div class="terms">
+<p class="hint">這一章第一次出現的詞,先在這裡用一句話講清楚(Step 0 已介紹過的不重複)。
+括號裡的 §n 是它真正登場的小節。</p>
+<dl>
+
+<dt>韌體(firmware)/ BIOS</dt>
+<dd>燒在主機板上的開機程式,通電後<b>第一個</b>執行的軟體:自我檢測、初始化裝置、載入開機磁區。<a class="sref" href="#chain">§1</a></dd>
+
+<dt>POST</dt>
+<dd>Power-On Self-Test,BIOS 的開機自我測試階段——檢查並初始化各硬體。<a class="sref" href="#chain">§1</a></dd>
+
+<dt>Bootloader</dt>
+<dd>被 BIOS 載入執行的第一段<b>自家</b>程式碼。它不是作業系統,職責是把控制權一棒棒交給更大的系統。<a class="sref" href="#why">§0</a></dd>
+
+<dt>磁區(sector)</dt>
+<dd>磁碟的最小讀寫單位,傳統固定為 <b>512 bytes</b>。整個專案的磁碟版圖都以它為刻度。<a class="sref" href="#chain">§1</a></dd>
+
+<dt>MBR(Master Boot Record)</dt>
+<dd>磁碟的第 1 個磁區。BIOS 會把它整塊(512 bytes)載到記憶體再跳過去。<a class="sref" href="#chain">§1</a></dd>
+
+<dt>0x7C00</dt>
+<dd>IBM PC 從 1981 年沿用至今的慣例位址:BIOS 固定把開機磁區放在這裡。程式必須假設自己在這個位址執行。<a class="sref" href="#chain">§1</a></dd>
+
+<dt>開機簽名 0xAA55</dt>
+<dd>MBR 最後 2 bytes(offset 510–511)必須是 <code>55 AA</code>,BIOS 靠它判斷「這個裝置可不可以開機」。缺了就直接被跳過。<a class="sref" href="#s45">§4-5</a></dd>
+
+<dt>Real Mode</dt>
+<dd>CPU 開機後的預設 16-bit 模式:只能定址 1MB、沒有記憶體保護、但<b>可以呼叫 BIOS 中斷</b>。<a class="sref" href="#realmode">§2</a></dd>
+
+<dt>區段:偏移(segment:offset)</dt>
+<dd>Real Mode 的定址法:<b>實體位址 = 區段 × 16 + 偏移</b>,用兩個 16-bit 值合成 20-bit 位址。同一個位址因此有很多種寫法。<a class="sref" href="#realmode">§2</a></dd>
+
+<dt>IVT / BDA</dt>
+<dd>Interrupt Vector Table(0x00000 起 1KB,記錄每個 <code>int n</code> 要跳去哪)與 BIOS Data Area(0x00400 起 256 B)。<b>兩塊都是 BIOS 的地盤,不能覆蓋</b>。<a class="sref" href="#realmode">§2</a></dd>
+
+<dt>BIOS 中斷服務</dt>
+<dd>用 <code>int</code> 指令呼叫韌體提供的功能。沒有「函式簽名」,參數全靠暫存器約定:<b>AH 選功能</b>,其餘帶參數。本章用 <code>int 0x10</code> AH=0x0E 印字。<a class="sref" href="#s43">§4-3</a></dd>
+
+<dt>GAS / AT&amp;T 語法</dt>
+<dd>GNU Assembler 使用的組語語法:暫存器加 <code>%</code>、立即數加 <code>$</code>、順序是<b>「來源, 目的」</b>(與 Intel 語法相反)、後綴標運算元大小。<a class="sref" href="#att">§3</a></dd>
+
+<dt>小端序(little-endian)</dt>
+<dd>x86 把多 byte 的值<b>低位 byte 放前面</b>。所以 <code>.word 0xAA55</code> 存進磁碟的順序正好是 <code>55 AA</code>。<a class="sref" href="#s45">§4-5</a></dd>
+
+<dt>linker script</dt>
+<dd>告訴連結器「各 section 要放到哪個位址」的腳本。組譯器只產生相對位址,絕對位址是它決定的——本章用它把程式釘在 0x7C00。<a class="sref" href="#linker">§5</a></dd>
+
+<dt>cli / sti / hlt</dt>
+<dd><code>cli</code> 關中斷、<code>sti</code> 開中斷、<code>hlt</code> 讓 CPU 停下等中斷。<b><code>cli</code> + <code>hlt</code> = 永久停機</b>(等一個永遠不會來的中斷)。<a class="sref" href="#s44">§4-4</a></dd>
+
+<dt>SeaBIOS</dt>
+<dd>QEMU 內建的開源 BIOS 實作。開機時那幾行 <code>SeaBIOS ... Booting from Hard Disk</code> 是它印的,還輪不到我們。<a class="sref" href="#s72">§7-2</a></dd>
+
+</dl>
+</div>
 
 <h2 id="why"><span class="no">0</span>什麼是 Bootloader?</h2>
 <p>電腦通電的瞬間,硬體並不知道什麼是「作業系統」——它只懂一套<strong>固定的開機流程</strong>。
@@ -456,11 +534,48 @@ kernel 要放哪,一張圖看完:</p>
 看到 <code>movw %ax, %ds</code>,先在心裡翻成 <code>ds = ax</code> 再往下讀。</p>
 </div>
 
+<h3 id="s3reg">3-1 暫存器有「高低兩個半邊」</h3>
+<p>還有一件事非知道不可,否則 <a href="#s43">§4-3</a> 會讀不下去:
+<strong>同一個 16-bit 暫存器,它的高 8 bits 與低 8 bits 各自還有名字,可以單獨存取</strong>。
+所以 <code>AH</code>、<code>AL</code> 不是「另外兩個暫存器」,而是 <code>AX</code> 的兩半:</p>
+
+<div class="fig">
+<div class="bitrow" style="max-width:30rem">
+<span class="bit dpl" style="flex:4">AH<small>高 8 bits</small></span>
+<span class="bit ty" style="flex:4">AL<small>低 8 bits</small></span>
+</div>
+<p style="text-align:center;color:var(--muted);font-size:.82rem;margin:.5rem 0 0">
+◄──────────────── <code>AX</code>(16 bits)────────────────►</p>
+<table class="regtab" style="margin-top:1.1rem">
+<tr><th>16-bit</th><th>高半 / 低半</th><th>本章用在哪</th></tr>
+<tr><td><code>%ax</code></td><td><code>%ah</code> / <code>%al</code></td>
+<td><code>%ah</code>=BIOS 功能編號、<code>%al</code>=要印的字元</td></tr>
+<tr><td><code>%bx</code></td><td><code>%bh</code> / <code>%bl</code></td>
+<td><code>%bh</code>=顯示頁碼、<code>%bl</code>=顏色</td></tr>
+<tr><td><code>%cx</code> / <code>%dx</code></td><td><code>%ch</code>/<code>%cl</code>、<code>%dh</code>/<code>%dl</code></td>
+<td>本章沒用到,Step 2 讀磁碟時全員上場</td></tr>
+</table>
+<p class="cap"><b>兩個立刻用得上的推論</b>:①<code>xorw %ax, %ax</code> 把整個
+<code>AX</code> 清成 0,等於 <code>AH</code> 和 <code>AL</code> <strong>一起</strong>歸零。
+②<a href="#s43">§4-3</a> 那句 <code>movw $0x0007, %bx</code> 是<strong>一次寫兩半</strong>:
+<code>0x0007</code> 的高 byte <code>0x00</code> 進 <code>BH</code>、低 byte <code>0x07</code> 進
+<code>BL</code>——這就是為什麼程式碼寫 <code>%bx</code>,註解卻在講 <code>BH=0</code>、
+<code>BL=0x07</code>。</p>
+</div>
+
+<div class="callout">💡 <strong>還有一個成對慣用法先記下來</strong>:
+<code>testb %al, %al</code> 後面接 <code>jz</code>(<a href="#s43">§4-3</a>)。
+CPU 每做一次運算都會順手更新一組<strong>旗標(flags)</strong>,其中 ZF(zero flag)
+記錄「結果是不是 0」。<code>testb %al, %al</code> 拿 <code>AL</code> 跟自己做 AND
+(結果不存回去,只為了更新旗標),<strong>只有 <code>AL</code> 是 0 時 ZF 才會是 1</strong>;
+<code>jz</code>(jump if zero)就是「ZF=1 才跳」。兩行合起來 = <code>if (al == 0) goto …</code>。
+這是 x86 檢查「某個值是不是 0」最省 byte 的寫法。</div>
+
 <h2 id="boots"><span class="no">4</span>逐段解析 boot.S</h2>
 <p>整份 <code>boot.S</code> 不到 40 行,分五段讀:組譯指示 → 初始化 → 印字迴圈 →
 停機 → 資料與簽名。</p>
 
-<h3>4-1 組譯指示</h3>
+<h3 id="s41">4-1 組譯指示</h3>
 <pre><code>.code16          <span class="cm"># 產生 16-bit 機器碼(Real Mode)</span>
 .org 0x0000      <span class="cm"># 從 section 起點 offset 0 開始(搭配 linker 的 0x7C00)</span>
 .global _start   <span class="cm"># 宣告進入點</span></code></pre>
@@ -468,7 +583,7 @@ kernel 要放哪,一張圖看完:</p>
 Real Mode,餵它 32-bit 指令編碼會直接解錯。<code>.org 0</code> 與 linker script 的
 <code>. = 0x7C00</code> 是一組的:section 內從 0 排,整個 section 再被釘到 0x7C00。</p>
 
-<h3>4-2 初始化區段與堆疊</h3>
+<h3 id="s42">4-2 初始化區段與堆疊</h3>
 <pre><code><span class="lbl">_start:</span>
     cli                  <span class="cm"># 關中斷,避免初始化堆疊時被打斷</span>
     xorw  %ax, %ax       <span class="cm"># ax = 0(xor 自己 = 清零,省 1 byte)</span>
@@ -502,7 +617,7 @@ SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
 (它在 0x7C00 往上,見 <a href="#realmode">§2</a> 的記憶體地圖)。</li>
 </ul>
 
-<h3>4-3 印字主迴圈</h3>
+<h3 id="s43">4-3 印字主迴圈</h3>
 <pre><code>    movw  $msg, %si      <span class="cm"># SI = 字串起始位址</span>
 
 <span class="lbl">print_loop:</span>
@@ -533,7 +648,7 @@ SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
 
 <div class="fig">
 <div class="flow">
-<span class="st stub"><b>movw $msg, %si</b><small>SI 指向字串開頭<br>(= 0x7C22)</small></span>
+<span class="st stub"><b>movw $msg, %si</b><small>SI 指向字串開頭<br>(= 0x7C22,見 <a href="#s71">§7-1</a>)</small></span>
 <span class="arr">→</span>
 <span class="st stub"><b>lodsb</b><small>AL = [DS:SI]<br>SI 自動 +1</small></span>
 <span class="arr">→</span>
@@ -560,7 +675,7 @@ SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
 「Hello, OS!\r\n」共 12 個字元,這個迴圈會轉 12 圈,第 13 圈讀到 null 離開。</p>
 </div>
 
-<h3>4-4 停機</h3>
+<h3 id="s44">4-4 停機</h3>
 <pre><code><span class="lbl">halt:</span>
     cli                  <span class="cm"># 關中斷</span>
     hlt                  <span class="cm"># CPU 停止,等待中斷(但已 cli,故永久停住)</span>
@@ -569,7 +684,7 @@ SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
 等於永久停住。最後的 <code>jmp halt</code> 是保險絲:萬一某些環境讓 <code>hlt</code>
 醒過來,也只是繞回來再停一次。</p>
 
-<h3>4-5 資料與 MBR 簽名</h3>
+<h3 id="s45">4-5 資料與 MBR 簽名</h3>
 <pre><code><span class="lbl">msg:</span>
     .asciz "Hello, OS!\r\n"          <span class="cm"># 以 null(0x00)結尾的字串;\r\n = 回車+換行</span>
 
@@ -610,10 +725,37 @@ BIOS 只看最後兩格:offset 510(0x1FE)是 0x55、offset 511(0x1FF)是 0xAA �
 <div class="callout warn">⚠️ <strong><code>msg</code> 其實落在 <code>.text</code>,不在
 <code>.data</code>。</strong>因為 <code>boot.S</code> 全程沒有用
 <code>.section .data</code> 切換 section,GAS 會把所有東西(含結尾的 msg 字串)都放進
-預設的 <code>.text</code>。可用 <code>readelf -S build/boot.elf</code> 驗證:這顆 ELF
-只有一個 <code>.text</code> section(512 bytes),<code>msg</code> 符號就位於其中
-(位址 <code>0x7C22</code>)。上面 <code>.data</code>/<code>.bss</code> 兩條規則目前是
-空模板——等 Step 4 接上 C kernel 後才會真正用到。</div>
+預設的 <code>.text</code>。上面 <code>.data</code>/<code>.bss</code> 兩條規則目前是
+空模板——等 Step 4 接上 C kernel 後才會真正用到。
+<strong>兩個指令可以親眼驗證</strong>(先照 <a href="#s72">§7-2</a> 建置出 <code>boot.elf</code>):</div>
+
+<pre class="term"><code><span class="dim">$ i686-elf-readelf -S boot.elf</span>          <span class="cm"># section 一覽:唯一有內容的是 .text</span>
+  [Nr] Name          Type      Addr     Off    Size   ES Flg
+  [ 0]               NULL      00000000 000000 000000 00
+  [ 1] <span class="g">.text</span>         PROGBITS  <span class="g">00007c00</span> 000c00 <span class="g">000200</span> 00  AX  <span class="mk">1</span>
+  [ 2] .symtab       SYMTAB    00000000 000e00 000060 10
+  [ 3] .strtab       STRTAB    00000000 000e60 000023 00
+  [ 4] .shstrtab     STRTAB    00000000 000e83 000021 00
+
+<span class="dim">$ i686-elf-nm boot.elf</span>                   <span class="cm"># 符號位址要用 nm,readelf -S 印不出來</span>
+00007c1e t halt
+<span class="g">00007c22 t msg</span> <span class="mk">2</span>
+00007c10 t print_loop
+00007c00 T _start</code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span><code>.text</code> 的 Addr = <code>00007c00</code>(linker script 釘的)、
+Size = <code>000200</code> = <strong>512 bytes</strong>。<strong>注意 <code>readelf -S</code> 會列出
+5 個 section</strong>——除了 <code>.text</code>,其餘是 ELF 自己的符號表與字串表
+(<code>.symtab</code>/<code>.strtab</code>/<code>.shstrtab</code>),它們<strong>不佔記憶體、
+也不會進 <code>boot.bin</code></strong>(<code>objcopy -O binary</code> 會全部丟掉)。
+真正被載入的只有帶 <code>A</code>(alloc)旗標的 <code>.text</code>,所以「只有一個
+<code>.text</code>」指的是這個意思。</li>
+<li><span class="mk">2</span><strong><code>msg</code> 的位址得用 <code>nm</code> 才看得到</strong>——
+<code>readelf -S</code> 只印 section header,不印任何符號。這裡的
+<code>00007c22</code> 正是 <a href="#s71">§7-1</a> hex dump 裡
+<code>be 22 7c</code> 那個操作數,兩邊對得起來。</li>
+</ol>
 
 <p><strong>為什麼一定要 0x7C00?</strong>程式內的 <code>msg</code>、<code>print_loop</code>
 等標籤位址都是基於這個基底計算的。若連結位址錯了,<code>movw $msg, %si</code> 會載入
@@ -652,34 +794,98 @@ BIOS 不認的映像。</p>
 <div class="fig">
 <table class="regtab">
 <tr><th>工具</th><th>旗標</th><th>作用</th></tr>
-<tr><td><code>as</code></td><td><code>--32</code></td><td>產生 32-bit ELF 目的檔承載 16-bit 程式碼</td></tr>
-<tr><td><code>ld</code></td><td><code>-m elf_i386 -T boot/boot.ld</code></td><td>i386 格式 + 套用我們的 linker script</td></tr>
-<tr><td><code>objcopy</code></td><td><code>-O binary</code></td><td>去掉 ELF header,只留可開機的純機器碼</td></tr>
+<tr><td><code>i686-elf-as</code></td><td><code>--32</code></td><td>產生 32-bit ELF 目的檔承載 16-bit 程式碼</td></tr>
+<tr><td><code>i686-elf-ld</code></td><td><code>-m elf_i386 -T boot/boot.ld</code></td><td>i386 格式 + 套用我們的 linker script</td></tr>
+<tr><td><code>i686-elf-objcopy</code></td><td><code>-O binary</code></td><td>去掉 ELF header,只留可開機的純機器碼</td></tr>
 </table>
 <p class="cap"><b>三個工具的分工</b>:ELF 只是開發期的載體(方便 linker 與除錯工具),
 BIOS 不懂 ELF——所以最後一步一定要 <code>objcopy</code> 剝掉外殼。</p>
 </div>
 
+<h3 id="s61">6-1 對應的 Makefile 規則</h3>
+<p>上面三個動作寫成 Makefile 就是下面這段。
+<strong>注意最後那條 <code>if</code>——它就是圖說講的 512-byte 把關</strong>:</p>
+
+<pre><code>AS      = i686-elf-as
+LD      = i686-elf-ld
+OBJCOPY = i686-elf-objcopy
+QEMU    = qemu-system-x86_64
+
+<span class="cm"># ① 組譯:boot.S → boot.o</span>
+build/boot.o: boot/boot.S
+	@mkdir -p build
+	$(AS) --32 -o $@ $&lt;
+
+<span class="cm"># ② 連結:套 linker script,把程式釘到 0x7C00</span>
+build/boot.elf: build/boot.o boot/boot.ld
+	$(LD) -m elf_i386 -T boot/boot.ld -o $@ build/boot.o
+
+<span class="cm"># ③ 剝殼 + 把關:必須剛好 512 bytes,否則直接讓建置失敗</span>
+build/boot.bin: build/boot.elf
+	$(OBJCOPY) -O binary $&lt; $@
+<span class="hot">	@size=$$(stat -c%s $@); \
+	if [ $$size -ne 512 ]; then \
+	  echo "ERROR: boot.bin is $$size bytes, expected 512"; exit 1; fi</span>
+	@echo "Built $@ (512 bytes)"</code></pre>
+
+<div class="callout warn">⚠️ <strong>Makefile 的縮排必須是 Tab,不能是空格</strong>——
+這是 make 的硬性規定,貼上後若出現 <code>missing separator</code> 就是這個原因。</div>
+
+<h3 id="s62">6-2 怎麼把 boot.bin 交給 QEMU</h3>
+<p><code>boot.bin</code> 不是執行檔,是一顆<strong>磁碟的第一個磁區</strong>。
+所以要用 <code>-drive</code> 把它整個檔案當成一顆原始格式(raw)的硬碟餵給 QEMU,
+BIOS 才會照 <a href="#chain">§1</a> 的開機鏈把它載到 0x7C00:</p>
+
+<pre><code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin -nographic</code></pre>
+
+<ul>
+<li><code>-drive format=raw,file=…</code>——<strong>把這個檔案當成一整顆硬碟</strong>。
+<code>format=raw</code> 是說「別猜格式,裡面就是原始 bytes」;沒有它 QEMU 會警告甚至猜錯。</li>
+<li><code>-nographic</code>——不開圖形視窗,把輸出直接接到目前的 terminal。
+<strong>離開:先按 <code>Ctrl-A</code>,再按 <code>X</code></strong>(不是 Ctrl-C)。</li>
+</ul>
+
+<p>寫成 Makefile 目標:</p>
+
+<pre><code>run: build/boot.bin
+	$(QEMU) -drive format=raw,file=build/boot.bin -nographic
+
+clean:
+	rm -rf build</code></pre>
+
+<p>備妥之後,三個動作:</p>
+
 <pre><code>make         <span class="cm"># 建置,產生 build/boot.bin</span>
 make run     <span class="cm"># 建置後用 QEMU 執行</span>
 make clean   <span class="cm"># 清除 build/</span></code></pre>
 
-<div class="callout">💡 QEMU 用 <code>-nographic</code> 讓輸出直接進 terminal。
-離開:先按 <code>Ctrl-A</code>,再按 <code>X</code>。</div>
+<div class="callout">💡 沒裝 QEMU 的話:<code>sudo apt-get install -y qemu-system-x86</code>
+(執行檔名是 <code>qemu-system-x86_64</code>,即使我們跑的是 16-bit 程式碼也一樣——
+它模擬的是一整顆 x86 CPU,開機當然是從 real mode 開始)。</div>
 
 <h2 id="verify"><span class="no">7</span>驗證:hex dump 與 QEMU 實測</h2>
 
-<h3>7-1 檢視產物:機器碼 ↔ 組語對照(互動)</h3>
+<h3 id="s71">7-1 檢視產物:機器碼 ↔ 組語對照(互動)</h3>
 <p>512 bytes 的成品,每一個 byte 都解釋得出來。<strong>把滑鼠移到上方任一段
 hex,或下方任一行組語</strong>,對應的另一半會同步點亮:</p>
 
-<pre class="term"><code><span class="dim">$ xxd build/boot.bin    (節錄)</span>
+<div class="callout warn">⚠️ <strong>兩件事先說在前面,否則你照做會覺得自己弄錯了:</strong><br>
+① <strong>下面的 hex 是「照指令重新分組」的</strong>——為了讓每一段對得上一條指令。
+真正的 <code>xxd</code> 是<strong>固定 2 bytes 一組</strong>、而且右邊還有一欄 ASCII,
+長這樣:<code>00000000: fa31 c08e d88e c08e d0bc 007c fbbe 227c &nbsp;.1.........|.."|</code>。
+<strong>byte 的值完全一樣,只是排版不同</strong>。<br>
+② <strong>直接對 repo 建置出來的 <code>build/boot.bin</code> 跑 <code>xxd</code>,結果不會是這樣</strong>——
+現在 repo 裡的 <code>boot.S</code> 早就被 Step 2 擴充成「用 <code>int 0x13</code> 載入 Stage 2」的版本
+(一百多行)。要重現下面這份,請<strong>把本頁 §4 的五段程式碼自己拼成一個最小的
+<code>boot.S</code></strong>(見 <a href="#s72">§7-2</a> 的完整重現指令)。</div>
+
+<pre class="term"><code><span class="dim">$ xxd boot.bin    (按指令重新分組,非 xxd 原始排版;見上方說明)</span>
 <span class="dim">00000000:</span> <span data-k="cli">fa</span><span data-k="xor">31 c0</span><span data-k="ds">8e d8</span><span data-k="es">8e c0</span><span data-k="ss">8e d0</span><span data-k="sp">bc 007c</span> <span data-k="sti">fb</span><span data-k="si" class="y">be 227c</span> <span class="mk">1</span>
 <span class="dim">00000010:</span> <span data-k="lodsb">ac</span><span data-k="test">84 c0</span><span data-k="jz">74 09</span><span data-k="ah">b4 0e</span><span data-k="bx">bb 0700</span> <span data-k="int10">cd10</span> <span data-k="loop">ebf2</span> <span data-k="hlt">faf4</span>
 <span class="dim">00000020:</span> <span data-k="jmphalt">ebfc</span> <span data-k="msg" class="g">4865 6c6c 6f2c 204f 5321 0d0a 00</span><span class="dim">00</span> <span class="mk">2</span>
-<span class="dim">00000030: 0000 0000 0000 0000 0000 0000 0000 0000</span>
-<span class="dim">   ⋮     (.fill 一路補 0 到 offset 0x1FD)</span> <span class="mk">3</span>
-<span class="dim">000001f0: 0000 0000 0000 0000 0000 0000 0000</span> <span data-k="sig" class="y">55aa</span> <span class="mk">4</span></code></pre>
+<span class="dim">00000030:</span> <span data-k="pad" class="dim">0000 0000 0000 0000 0000 0000 0000 0000</span>
+<span data-k="pad" class="dim">   ⋮     (.fill 一路補 0 到 offset 0x1FD)</span> <span class="mk">3</span>
+<span class="dim">000001f0:</span> <span data-k="pad" class="dim">0000 0000 0000 0000 0000 0000 0000</span> <span data-k="sig" class="y">55aa</span> <span class="mk">4</span></code></pre>
 
 <pre><code><span class="cm"># 反組譯視角:左欄 = 實體位址(linker 已把 _start 釘在 0x7C00)</span>
 <span class="lbl">_start:</span>
@@ -704,7 +910,9 @@ hex,或下方任一行組語</strong>,對應的另一半會同步點亮:</p>
 <span class="cm">7C1F</span>  <span data-k="hlt">hlt</span>                     <span class="cm"># f4</span>
 <span class="cm">7C20</span>  <span data-k="jmphalt">jmp   halt</span>              <span class="cm"># eb fc:fc = −4,0x7C22 − 4 = 0x7C1E</span>
 <span class="lbl">msg:</span>
-<span class="cm">7C22</span>  <span data-k="msg">.asciz "Hello, OS!\r\n"</span> <span class="cm"># 48 65 6c 6c 6f 2c 20 4f 53 21 0d 0a 00</span></code></pre>
+<span class="cm">7C22</span>  <span data-k="msg">.asciz "Hello, OS!\r\n"</span> <span class="cm"># 48 65 6c 6c 6f 2c 20 4f 53 21 0d 0a 00</span>
+<span class="cm">7C2F</span>  <span data-k="pad">.fill 510-(.-_start), 1, 0</span> <span class="cm"># 463 個 0,把簽名推到最後兩格</span>
+<span class="cm">7DFE</span>  <span data-k="sig">.word 0xAA55</span>            <span class="cm"># 55 aa(小端序)← BIOS 只檢查這兩格</span></code></pre>
 
 <ol class="notes">
 <li><span class="mk">1</span>開頭 34 bytes 是全部機器碼,與下方組語逐條吻合。行尾的
@@ -719,7 +927,18 @@ hex,或下方任一行組語</strong>,對應的另一半會同步點亮:</p>
 <code>.word 0xAA55</code> 以小端序(低位 byte 在前)存放,BIOS 檢查的就是這兩格 ✓。</li>
 </ol>
 
-<h3>7-2 在 QEMU 執行</h3>
+<h3 id="s72">7-2 在 QEMU 執行</h3>
+
+<div class="callout">💡 <strong>想從零重現本頁這份最小版(不用 repo、不用 Makefile)</strong>——
+把 <a href="#s41">§4-1</a>~<a href="#s45">§4-5</a> 五段拼成 <code>boot.S</code>、
+<a href="#linker">§5</a> 那段存成 <code>boot.ld</code>,放在同一個空目錄裡,然後:
+<pre style="margin:.7rem 0 0"><code>i686-elf-as --32 -o boot.o boot.S
+i686-elf-ld -m elf_i386 -T boot.ld -o boot.elf boot.o
+i686-elf-objcopy -O binary boot.elf boot.bin
+stat -c%s boot.bin                 <span class="cm"># 必須印出 512</span>
+qemu-system-x86_64 -drive format=raw,file=boot.bin -nographic</code></pre>
+這五行產出的 <code>boot.bin</code>,就是 <a href="#s71">§7-1</a> hex dump 的那 512 bytes。</div>
+
 <pre class="term"><code><span class="dim">$ make run</span>
 SeaBIOS (version ...) <span class="mk">1</span>
 Booting from Hard Disk... <span class="mk">2</span>
@@ -811,7 +1030,7 @@ document.querySelectorAll('[data-k]').forEach(function (el) {
       }
     });
   }, { rootMargin: '-10% 0px -75% 0px' });
-  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
 })();
 </script>
 </body>
