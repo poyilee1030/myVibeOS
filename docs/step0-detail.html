@@ -275,6 +275,30 @@ ul.flags .k{font-family:ui-monospace,monospace;font-size:.8em;color:#79c0ff;back
      border:1px solid var(--border);border-radius:6px;padding:.14em .55em;margin-right:.55em;
      white-space:nowrap;cursor:default;text-indent:0;display:inline-block}
 ul.flags [data-k].hl{background:rgba(88,166,255,.28)}
+
+h4.gate{font-size:.98rem;margin:1.6rem 0 .5rem;padding-left:.65rem;
+     border-left:3px solid var(--border);color:#c9d1d9}
+h4.gate.ok {border-left-color:var(--trap); color:var(--trap)}
+h4.gate.mid{border-left-color:var(--stub); color:var(--stub)}
+h4.gate.bad{border-left-color:var(--fault);color:#ffa198}
+
+/* ---- 本章新名詞:第一次出現的關鍵詞速查 ---- */
+.terms{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1rem 1.25rem;margin:1.2rem 0}
+.terms p.hint{margin:0 0 .9rem;color:var(--muted);font-size:.82rem;line-height:1.7}
+.terms dl{display:grid;grid-template-columns:minmax(0,12.5rem) minmax(0,1fr);
+     gap:.55rem 1.2rem;margin:0;font-size:.88rem}
+.terms dt{color:#79c0ff;font-weight:600;line-height:1.6}
+.terms dd{margin:0;color:#c9d1d9;line-height:1.7}
+.terms dt,.terms dd{padding-bottom:.55rem;border-bottom:1px solid #21262d}
+.terms dt:last-of-type,.terms dd:last-of-type{border-bottom:none;padding-bottom:0}
+.terms dd b{color:#fff}
+.terms .sref{color:var(--accent);font-size:.86em;white-space:nowrap}
+@media(max-width:720px){
+  .terms dl{grid-template-columns:minmax(0,1fr);gap:.1rem}
+  .terms dt{margin-top:.8rem;border-bottom:none;padding-bottom:.15rem}
+  .terms dd{border-bottom:none;padding-bottom:0}
+}
 </style>
 </head>
 <body>
@@ -283,6 +307,7 @@ ul.flags [data-k].hl{background:rgba(88,166,255,.28)}
 <aside>
 <p class="side-title">STEP 0 目錄</p>
 <ol id="toc">
+<li><a href="#terms">★ 本章新名詞</a></li>
 <li><a href="#why">0. 為什麼需要 cross-compiler</a></li>
 <li><a href="#triple">1. i686-elf 三元組解剖</a></li>
 <li><a href="#pipeline">2. 建置管線全景</a></li>
@@ -314,6 +339,60 @@ ul.flags [data-k].hl{background:rgba(88,166,255,.28)}
 </div>
 </div>
 
+<h2 id="terms">本章新名詞</h2>
+<div class="terms">
+<p class="hint">這一章第一次出現的詞,先在這裡用一句話講清楚(之後章節不再重複)。
+現在看不懂沒關係——括號裡的 §n 是它真正登場的小節,讀到那裡自然會通。</p>
+<dl>
+
+<dt>cross-compiler(交叉編譯器)</dt>
+<dd>在 A 機器上<b>執行</b>、卻產生給 B 平台<b>執行</b>的編譯器。我們在 x86-64 Linux 上跑它,產出 32-bit 裸機程式碼。<a class="sref" href="#why">§0</a></dd>
+
+<dt>host / target</dt>
+<dd>host = 編譯器「自己跑在哪」;target = 它「產出的東西要跑在哪」。整章所有分歧都源自這兩者不同。<a class="sref" href="#why">§0</a></dd>
+
+<dt>bare metal(裸機)</dt>
+<dd>底下沒有作業系統、沒有函式庫的執行環境。我們要寫的 kernel 就是跑在這裡。<a class="sref" href="#why">§0</a></dd>
+
+<dt>libc / glibc</dt>
+<dd>C 標準函式庫(<code>printf</code>、<code>malloc</code>、<code>memcpy</code>…);glibc 是 Linux 上最常見的實作。裸機上<b>不存在</b>。<a class="sref" href="#why">§0</a></dd>
+
+<dt>crt0(C 啟動碼)</dt>
+<dd>hosted 程式在 <code>main()</code> 開跑<b>之前</b>被偷偷連結進來的初始化碼(設堆疊、清 <code>.bss</code>)。裸機得自己寫——Step 4 就會親手補上。<a class="sref" href="#why">§0</a></dd>
+
+<dt>freestanding</dt>
+<dd>「不假設有作業系統與標準函式庫」的編譯模式,對應 gcc 的 <code>-ffreestanding</code> 與 configure 的 <code>--without-headers</code>。<a class="sref" href="#why">§0</a> <a class="sref" href="#verify">§6</a></dd>
+
+<dt>target triple(目標三元組)</dt>
+<dd>用「架構−vendor−系統/ABI」描述目標平台的字串,例如 <code>i686-elf</code>、<code>x86_64-pc-linux-gnu</code>。欄位可省略。<a class="sref" href="#triple">§1</a></dd>
+
+<dt>i686</dt>
+<dd>32-bit x86 架構的代稱(Pentium Pro 之後的指令集)。三元組的第一欄。<a class="sref" href="#triple">§1</a></dd>
+
+<dt>ELF</dt>
+<dd>Executable and Linkable Format,Unix/Linux 通用的目的檔與執行檔格式。<code>elf32-i386</code> 就是它的 32-bit x86 版本——本章驗證看的就是這一行。<a class="sref" href="#triple">§1</a> <a class="sref" href="#verify">§6</a></dd>
+
+<dt>binutils</dt>
+<dd>GNU 的二進位工具包:<code>as</code>(組譯)、<code>ld</code>(連結)、<code>objcopy</code>、<code>objdump</code>、<code>readelf</code>… gcc 建置時會呼叫它們,所以<b>必須先裝</b>。<a class="sref" href="#binutils">§4</a></dd>
+
+<dt>driver / cpp / cc1</dt>
+<dd>你打的 <code>i686-elf-gcc</code> 其實是 driver(調度員),它依序呼叫 cpp(前處理)→ cc1(真正的 C 編譯器)→ as(組譯)。<a class="sref" href="#result">§7</a></dd>
+
+<dt>libgcc</dt>
+<dd>編譯器會<b>自動</b>呼叫的低階支援函式庫,例如 32-bit CPU 缺的 64-bit 除法 <code>__udivdi3</code>。漏掉它當下不會報錯,日後連結才爆——典型的定時炸彈。<a class="sref" href="#gcc">§5</a></dd>
+
+<dt>GMP / MPFR / MPC / ISL</dt>
+<dd>gcc 編譯期<b>自己</b>要用的數學函式庫(大數、高精度浮點、複數、迴圈最佳化)。裝的是 host 的 <code>-dev</code> 套件,不會進到任何產物。<a class="sref" href="#env">§3</a></dd>
+
+<dt>out-of-tree build</dt>
+<dd>站在一個空的 build 目錄裡,回頭呼叫原始碼裡的 <code>configure</code>。原始碼全程唯讀,搞砸了刪掉 build 目錄就能乾淨重來。<a class="sref" href="#binutils">§4</a></dd>
+
+<dt>PREFIX / sysroot</dt>
+<dd>PREFIX 是安裝位置(本章 <code>~/opt/cross</code>,裝家目錄免 sudo);sysroot 是「目標系統的根目錄」,讓工具鏈知道去哪找 target 的標頭與函式庫。<a class="sref" href="#env">§3</a></dd>
+
+</dl>
+</div>
+
 <h2 id="why"><span class="no">0</span>為什麼需要 cross-compiler?</h2>
 <p>系統內建的 <code>gcc</code> 是 <strong>host compiler</strong>:它預設編出來的程式「跑在 Linux 上、
 有 glibc、有系統呼叫」。但我們要寫的是<strong>作業系統本身</strong>——底層沒有任何 OS、沒有 libc、
@@ -327,10 +406,10 @@ ul.flags [data-k].hl{background:rgba(88,166,255,.28)}
 <li>標頭來自 <code>/usr/include</code>:<code>stdio.h</code> 背後是 glibc</li>
 <li>悄悄連結啟動碼 <code>crt*.o</code>——<code>main()</code> 之前先跑別人寫的初始化</li>
 <li>悄悄連結 <code>-lc</code>:<code>printf</code> 最終落到 Linux 系統呼叫</li>
-<li>產物是 host 格式(64-bit ELF),假設有 loader、有虛擬記憶體</li>
+<li>產物預設是 host 格式(64-bit ELF),假設有 loader、有虛擬記憶體</li>
 </ul>
 <p>這些假設全都以「底下有 Linux」為前提。拿去編 kernel,
-產物在裸機上<strong>必爆</strong>。</p>
+會在<strong>連結那一關</strong>翻車——而且訊息不會告訴你原因(下方實測)。</p>
 </div>
 <div class="half ok">
 <h4>cross gcc(i686-elf)—— 編「自己就是 OS」的程式</h4>
@@ -348,6 +427,135 @@ ul.flags [data-k].hl{background:rgba(88,166,255,.28)}
 cross-compiler 的價值就是把這些打點<strong>全部拿掉</strong>,
 「在這台 Linux 上執行,但產生給無作業系統裸機目標的程式碼」。</p>
 </div>
+
+<h3>0-1 「我已經有 gcc 了,非編一顆不可嗎?」</h3>
+<p>這是這一步最常見的抗拒,而且問得有道理——先講結論:
+<strong>非編不可,但理由不是「host gcc 產不出 32-bit 程式碼」</strong>。
+它產得出來。真正的分水嶺在後面,而且它會安靜地放你過前面兩關。</p>
+
+<p>下面是在本章的實際環境(<strong>Ubuntu 24.04</strong>、host gcc <strong>13.3.0</strong>、
+<strong>沒有裝 <code>gcc-multilib</code></strong>)一路試到底的結果。
+把 host gcc 想成要闖三道關卡:</p>
+
+<div class="callout warn">⚠️ <strong>先講清楚 <code>-m32</code> 與 <code>gcc-multilib</code> 的關係,
+否則下面的實測你可能重現不出來:</strong><br>
+<code>-m32</code> <strong>不需要</strong> multilib 就能<u>編譯</u>(<code>-c</code>)——
+產生 32-bit 機器碼純粹是 code generation,gcc 自己就會。<br>
+<strong>需要 multilib 的是「連結」</strong>:32-bit 的 <code>crt*.o</code> 與
+<code>libgcc.a</code> 得另外裝(<code>sudo apt install gcc-multilib</code>)。<br>
+所以<strong>關卡 1 在兩種環境都會過</strong>;關卡 2、3 的訊息則取決於你裝了沒——
+沒裝就是下面這些「找不到檔案」,裝了則會變成另一種問題(見關卡 3 的註 ③)。</div>
+
+<div class="fig">
+<div class="flow">
+<span class="st cee"><b>關卡 1:編譯</b><small><code>-m32 -ffreestanding -c</code><br>產出 .o</small></span>
+<span class="arr">→</span>
+<span class="st stub"><b>關卡 2:連結啟動碼</b><small>ld 去找 <code>crt*.o</code><br>那是 Linux 的東西</small></span>
+<span class="arr">→</span>
+<span class="st"><b>關卡 3:libgcc</b><small>編譯器<b>自動</b>產生的<br>對 <code>__udivdi3</code> 的呼叫</small></span>
+</div>
+<div class="flow2">
+<span class="sp"></span>
+<span class="out ok"><b>關卡 1 過了 ✓</b>產出 <code>elf32-i386</code>,與 cross gcc 的產物
+<strong>格式完全相同</strong>——所以「編編看」不會讓你發現任何問題</span>
+<span class="out bad"><b>關卡 2、3 卡死 ✗</b>而且 2 可以用旗標繞過,3 <strong>繞不過</strong>:
+host 根本沒有 32-bit 的 <code>libgcc.a</code></span>
+</div>
+<div class="legend">
+<span><i style="background:var(--cee)"></i>host gcc 過得去的部分</span>
+<span><i style="background:var(--stub)"></i>可以用旗標關掉的部分</span>
+<span><i style="background:var(--rsv)"></i>關不掉、必須自己建的部分</span>
+</div>
+<p class="cap"><b>三道關卡</b>:危險的正是「關卡 1 會過」——它讓人以為路是通的。
+真正的牆在最後一關,而且那時你已經寫了幾百行 kernel。</p>
+</div>
+
+<h4 class="gate ok">關卡 1:編譯 —— host gcc 過得去</h4>
+<pre class="term"><code><span class="dim">$ gcc -dumpmachine</span>
+x86_64-linux-gnu <span class="mk">1</span>
+
+<span class="dim">$ printf 'void f(void){}\n' &gt; /tmp/k.c
+$ gcc -m32 -ffreestanding -c /tmp/k.c -o /tmp/k32.o
+$ objdump -f /tmp/k32.o</span>
+/tmp/k32.o:     <span class="g">file format elf32-i386</span> <span class="mk">2</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span><code>-dumpmachine</code> 印出這顆 gcc 的 <strong>target 三元組</strong>(§1):
+<code>x86_64-linux-gnu</code>——它承諾「底下有 Linux、ABI 是 glibc」。這行就是它與
+<code>i686-elf</code> 的全部差別。</li>
+<li><span class="mk">2</span><strong>但產物格式是 <code>elf32-i386</code></strong>,
+跟 §6 驗證 cross-compiler 時看到的<strong>一模一樣</strong>。
+所以如果你只做到「編一個 .o 出來看看」,會得到一切正常的錯覺。</li>
+</ol>
+
+<h4 class="gate mid">關卡 2:連結 —— 開始去找 Linux 的東西</h4>
+<pre class="term"><code><span class="dim">$ printf 'void _start(void){}\n' &gt; /tmp/s.c
+$ gcc -m32 -ffreestanding /tmp/s.c -o /tmp/s.elf</span>
+<span class="r">/usr/bin/ld: cannot find Scrt1.o: No such file or directory</span> <span class="mk">1</span>
+<span class="r">/usr/bin/ld: cannot find crti.o: No such file or directory</span>
+<span class="r">/usr/bin/ld: skipping incompatible /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a
+             when searching for -lgcc</span> <span class="mk">2</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span><code>Scrt1.o</code>、<code>crti.o</code> 就是名詞表裡的
+<strong>crt0 啟動碼</strong>——Linux 程式在 <code>main()</code> 之前跑的那段。
+即使加了 <code>-ffreestanding</code>,gcc <strong>連結時仍然預設要連它們</strong>
+(<code>-ffreestanding</code> 管的是編譯期的語言假設,不是連結期的預設值,這是很多人踩的第一個坑)。</li>
+<li><span class="mk">2</span>這一行才是重點,而且它<strong>只是個警告、不是錯誤</strong>——
+很容易被上面兩行紅字蓋過去。<code>skipping incompatible ... libgcc.a</code> 的意思是:
+「我找到 libgcc 了,但它跟你要的架構不合,所以我跳過它。」</li>
+</ol>
+
+<h4 class="gate bad">關卡 3:libgcc —— 繞不過去的那一道</h4>
+<p>關卡 2 的啟動碼問題,可以用 <code>-nostdlib -nostartfiles</code> 叫 gcc 別連。
+但把它們關掉之後,第三道牆就直接撞上來了。這裡刻意用一段
+<strong>會觸發 64-bit 除法</strong>的程式碼(和 §6 驗證 cross-compiler 時用的是同一招):</p>
+
+<pre class="term"><code><span class="dim">$ cat /tmp/u.c
+unsigned long long d(unsigned long long a, unsigned long long b) { return a / b; }
+void _start(void) { d(1, 2); }
+
+$ gcc -m32 -ffreestanding -nostdlib -nostartfiles /tmp/u.c -o /tmp/u.elf</span>
+<span class="r">/usr/bin/ld: /tmp/cc*.o: in function `d':
+u.c:(.text+0x38): undefined reference to `__udivdi3'</span> <span class="mk">1</span>
+<span class="r">collect2: error: ld returned 1 exit status</span>
+
+<span class="dim"># 為什麼找不到?去看 host 唯一那份 libgcc 是什麼架構:</span>
+<span class="dim">$ objdump -f /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a | head -3</span>
+In archive /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a:
+
+_muldi3.o:     file format <span class="y">elf64-x86-64</span> <span class="mk">2</span></code></pre>
+
+<ol class="notes">
+<li><span class="mk">1</span><strong><code>undefined reference to __udivdi3</code></strong>——
+就是 <a href="#gcc">§5</a> 那顆「定時炸彈」的真實引爆畫面。
+注意這行的來源:你的原始碼裡<strong>沒有</strong>任何地方寫 <code>__udivdi3</code>,
+是 <strong>gcc 自己</strong>把 <code>a / b</code> 編譯成對它的呼叫(32-bit CPU 沒有 64-bit 除法指令)。
+你關不掉這個行為,除非不寫 64-bit 運算。</li>
+<li><span class="mk">2</span>根因:這台機器<strong>沒有裝 <code>gcc-multilib</code></strong>,
+所以 host 只有一份 <code>elf64-x86-64</code> 的 <code>libgcc.a</code>,32-bit 版本不存在。
+連結器找得到檔案、卻用不了——這正是關卡 2 那句 <code>skipping incompatible</code> 的下場。</li>
+<li><span class="mk">3</span><strong>那裝了 <code>gcc-multilib</code> 就好了嗎?不。</strong>
+裝了之後 <code>32/libgcc.a</code> 與 <code>/usr/lib32/crt*.o</code> 確實會出現,上面兩關的
+「找不到」會消失——<strong>但你得到的是一套「32-bit <u>Linux</u> 執行環境」,不是裸機環境</strong>:
+那些 <code>crt*.o</code> 仍然是 glibc 的啟動碼、仍然假設底下有 OS,你還是得靠
+<code>-nostdlib -nostartfiles -nodefaultlibs</code> 一個個關掉,而且每次 apt 升級都可能換一組預設值。
+<strong>這就是為什麼答案是「自己編一顆」,而不是「apt 裝 multilib」</strong>——
+自建工具鏈的 <code>make all-target-libgcc</code>(§5)給的才是<u>沒有任何 OS 假設</u>的那一份。</li>
+</ol>
+
+<div class="callout warn">⚠️ <strong>「那我把預設值全部關掉,不就等於 cross-compiler 了?」</strong>
+方向沒錯,但代價要算清楚:你得長期背著
+<code>-m32 -ffreestanding -nostdlib -nostartfiles -nodefaultlibs -fno-pic …</code>
+這串旗標(漏一個就換一種死法),<strong>還是得自己生一份 32-bit libgcc</strong>,
+而且這些預設值<strong>會隨著發行版與 gcc 版本改變</strong>——今天能編,明天 apt 升級後就不一定。
+你等於在用旗標手工重建一個 cross-compiler,卻沒有它的可重現性。
+<strong>編一次 8–15 分鐘,換掉之後每一步的這類意外</strong>,這筆帳很划算。</div>
+
+<div class="callout">💡 <strong>把三道關卡濃縮成一句話</strong>:host gcc 與 cross gcc 的差別
+<strong>不在「能不能產生 32-bit 機器碼」,而在「預設帶著多少對作業系統的假設」</strong>。
+前者兩邊都做得到(關卡 1),後者是 <code>i686-elf</code> 這個三元組唯一的意義(§1)——
+少掉的那個 OS 名稱,買到的就是上面這三關全部消失。</div>
 
 <h2 id="triple"><span class="no">1</span>i686-elf:target 三元組解剖</h2>
 <p>工具鏈用 <strong>target triple(三元組)</strong>描述「產物要跑在什麼世界」,
@@ -420,15 +628,26 @@ configure 一看到 <code>i686-elf</code>,就知道要建一個什麼都不假�
 export TARGET=i686-elf            <span class="cm"># 目標平台三元組(§1)</span>
 export PATH="$PREFIX/bin:$PATH"   <span class="cm"># 讓後續步驟找得到剛裝的工具</span></code></pre>
 
-<div class="callout warn">⚠️ <strong>每個新開的 shell 都要重設這三個變數</strong>(除非已寫入
-<code>~/.bashrc</code>,見 <a href="#result">§7</a>)。忘了設 PATH 是本章最常見的翻車點——
-症狀從「指令找不到」到「gcc 編到一半噴莫名錯誤」都有,見 <a href="#pitfalls">§8</a>。</div>
+<div class="callout warn">⚠️ <strong>這三個變數只活在當前 shell</strong>,新開一個終端機就沒了。
+<strong>只要 §4、§5 還沒做完,每個新開的 shell 都要把三行重打一次</strong>。<br>
+兩者的壽命其實不同:<code>PREFIX</code> 與 <code>TARGET</code> <strong>只有建置工具鏈時用得到</strong>
+(§4、§5 做完就功成身退);<code>PATH</code> 則是<strong>之後每一步都要</strong>——所以
+<a href="#result">§7</a> 只把 <code>PATH</code> 寫進 <code>~/.bashrc</code> 永久化,
+不必(也不該)把另外兩個也塞進去。<br>
+忘了設 PATH 是本章最常見的翻車點,症狀從「指令找不到」到「gcc 編到一半噴莫名錯誤」都有,
+見 <a href="#pitfalls">§8</a>。</div>
 
 <p>接著裝 host 端的建置依賴(需要 sudo,在真正的終端機執行):</p>
 
-<pre><code>sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm</code></pre>
+<pre><code>sudo apt-get install -y build-essential bison flex libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm</code></pre>
+
+<p>九個套件,一條指令裝完(<strong>這是一行</strong>,右邊可以捲動)。逐一是:</p>
 
 <ul>
+<li><code>build-essential</code>——host 端的 <code>gcc</code>、<code>g++</code>、<code>make</code>。
+編譯器要用編譯器來編,這是起點</li>
+<li><code>bison</code>、<code>flex</code>——parser / lexer 產生器。binutils 與 gcc 的建置腳本會檢查它們,
+<strong>而且它們不在任何其他套件裡</strong>(很多人卡在這兩個)</li>
 <li><code>libgmp-dev</code>——GMP 大數運算,GCC 內部常數計算必需</li>
 <li><code>libmpfr-dev</code>——高精度浮點運算</li>
 <li><code>libmpc-dev</code>——複數運算</li>
@@ -445,8 +664,23 @@ export PATH="$PREFIX/bin:$PATH"   <span class="cm"># 讓後續步驟找得到剛
 因為該 session 沒有互動式 TTY,<code>sudo</code> 無法讀密碼。必須在能輸入密碼的真正終端機執行。
 其餘所有步驟都不需要 sudo。</div>
 
-<p>host 端該有的編譯工具(<code>gcc</code>、<code>g++</code>、<code>make</code>、<code>bison</code>、
-<code>flex</code>、<code>makeinfo</code>)確認全部就緒後,就可以開工。</p>
+<p>裝完<strong>當場驗一次</strong>——六樣工具全都要印得出路徑才算就緒。
+整行複製貼上(<strong>這是一行,不要漏掉結尾的 <code>done</code></strong>):</p>
+
+<pre><code>for c in gcc g++ make bison flex makeinfo; do printf '%-9s %s\n' "$c" "$(command -v $c || echo '** 缺 **')"; done</code></pre>
+
+<p>六行都印得出路徑,才算就緒:</p>
+
+<pre class="term"><code><span class="g">gcc       /usr/bin/gcc
+g++       /usr/bin/g++
+make      /usr/bin/make
+bison     /usr/bin/bison
+flex      /usr/bin/flex
+makeinfo  /usr/bin/makeinfo</span></code></pre>
+
+<div class="callout warn">⚠️ 任何一行出現 <code>** 缺 **</code>,<strong>先把它裝起來再往下走</strong>——
+回頭去補上面那條 <code>apt-get</code>(缺 <code>bison</code>/<code>flex</code> 最常見)。
+缺件的症狀是 configure 或 make 跑到一半才失敗,訊息通常不會直說「你少裝了 flex」。</div>
 
 <h2 id="binutils"><span class="no">4</span>編譯 binutils(必須先於 gcc)</h2>
 <p>binutils 提供 <code>as</code>(組譯器)、<code>ld</code>(連結器)、<code>objcopy</code> 等工具。
@@ -531,12 +765,34 @@ $ i686-elf-as --version
 它們就是 §2 管線裡,gcc 建置時要呼叫的那批。</p>
 
 <h2 id="gcc"><span class="no">5</span>編譯 gcc 本體與 libgcc</h2>
-<p>最耗時的一步,12 核心上約 8–15 分鐘。本 repo 把這步收錄成
-<code>scripts/build-gcc.sh</code>:<code>set -e</code> 任一步失敗立刻中止;
-下載與解壓做成可重複執行(已有原始碼就跳過,不重抓 ~90MB);
+<p>最耗時的一步,12 核心上約 8–15 分鐘。<strong>這步有兩條路,做其中一條就好</strong>——
+下面 <a href="#gcc-script">5-1</a> 是跑本專案收錄的腳本,<a href="#gcc-manual">5-2</a> 是完全不靠腳本的手動指令。</p>
+
+<div class="callout warn">⚠️ 走 <a href="#gcc-manual">5-2</a> 手動路線的話,
+<strong>先確認 §3 那三個環境變數還在</strong>(<code>PREFIX</code>/<code>TARGET</code>/<code>PATH</code>)
+——§4 做完如果換過終端機,它們已經不見了。<br>
+走 <a href="#gcc-script">5-1</a> 腳本路線則<strong>不必</strong>:
+<code>build-gcc.sh</code> 開頭自己就 <code>export</code> 了這三個。</div>
+
+<h3 id="gcc-script">5-1 走腳本:<code>scripts/build-gcc.sh</code></h3>
+<p>這支腳本收錄在 <strong>myVibeOS repo 的 <code>scripts/build-gcc.sh</code></strong>
+(就是本教材所屬的那個專案)。它做的事:<code>set -e</code> 任一步失敗立刻中止;
+<strong>自動下載並解壓 gcc 原始碼</strong>(已有就跳過,不重抓 ~90MB);
+<strong>自動建立乾淨的 <code>build-gcc</code> 目錄</strong>(等於替你做掉 §4 對 binutils 手動做的那些);
 完整編譯輸出導進 <code>~/src/build-gcc.log</code>,螢幕只留乾淨的進度。
 開頭還有一道防呆——找不到 <code>i686-elf-as</code> 就直接 FATAL 停下,
-比讓 gcc 編到一半噴難懂的錯好得多。核心內容:</p>
+比讓 gcc 編到一半噴難懂的錯好得多。</p>
+
+<pre><code><span class="cm"># 在 repo 根目錄執行(不是在 ~/src —— §4 結束時你人還在 ~/src/build-binutils)</span>
+cd /path/to/myVibeOS
+bash scripts/build-gcc.sh</code></pre>
+
+<div class="callout">💡 <strong>手上沒有這個 repo?</strong>跳到 <a href="#gcc-manual">5-2</a>,
+那是把腳本攤開成可以逐行照打的版本,不需要任何檔案。</div>
+
+<p>腳本裡真正下命令的是這幾行(<strong>以下是<u>腳本節錄</u>,不是要你自己打</strong>——
+<code>$TARGET</code>/<code>$PREFIX</code> 來自 §3,<code>$JOBS</code> 是腳本自己設的
+<code>JOBS="$(nproc)"</code>,即 CPU 核心數):</p>
 
 <pre><code>../gcc-15.2.0/configure \
   <span data-k="g-target">--target="$TARGET"</span> \
@@ -584,7 +840,38 @@ make install-target-libgcc</code></pre>
 這函式就住在 <code>libgcc.a</code> 裡(移位等同理)。少了它<strong>當下能編成功</strong>,
 日後 kernel 一用到 64-bit 運算,連結才爆 undefined reference——是顆典型的定時炸彈。</div>
 
-<p>執行 <code>bash scripts/build-gcc.sh</code>,進度長這樣(標記對應下方解讀):</p>
+<h3 id="gcc-manual">5-2 不靠腳本:完整的手動指令</h3>
+<p>手上沒有 repo,或想自己走一遍的話,把腳本攤開就是下面這串——
+<strong>形狀與 §4 的 binutils 完全一樣</strong>:下載 → 解壓 → 開乾淨的 build 目錄 →
+回頭呼叫原始碼的 configure → make。這些正是 <a href="#gcc-script">5-1</a> 的腳本替你做掉的事:</p>
+
+<pre><code><span class="cm"># 前提:§3 的 PREFIX / TARGET / PATH 三個變數都還在</span>
+cd "$HOME/src"
+
+<span class="cm"># 下載與解壓(~90MB,已下載過可跳過)</span>
+curl -O https://ftp.gnu.org/gnu/gcc/gcc-15.2.0/gcc-15.2.0.tar.xz
+tar xf gcc-15.2.0.tar.xz
+
+<span class="cm"># out-of-tree build:在獨立目錄編譯(同 §4)</span>
+rm -rf build-gcc &amp;&amp; mkdir build-gcc &amp;&amp; cd build-gcc
+
+../gcc-15.2.0/configure \
+  --target="$TARGET" \
+  --prefix="$PREFIX" \
+  --disable-nls \
+  --enable-languages=c,c++ \
+  --without-headers
+
+make -j"$(nproc)" all-gcc              <span class="cm"># 編譯器本體(最久,8–15 分鐘)</span>
+make -j"$(nproc)" all-target-libgcc    <span class="cm"># libgcc 支援函式</span>
+make install-gcc
+make install-target-libgcc</code></pre>
+
+<div class="callout">💡 這裡直接寫 <code>$(nproc)</code>(當下 CPU 核心數),
+就是腳本裡 <code>JOBS="$(nproc)"</code> 的展開;<a href="#binutils">§4</a> 的 binutils 用的也是同一招。</div>
+
+<h3>5-3 腳本跑起來長什麼樣</h3>
+<p>走 <a href="#gcc-script">5-1</a> 的話,進度長這樣(標記對應下方解讀):</p>
 
 <pre class="term"><code><span class="dim">$ bash scripts/build-gcc.sh</span>
 <span class="dim">([0/5] 下載原始碼——已下載過會自動跳過)</span>
@@ -691,10 +978,12 @@ cpp → cc1 → as;<code>ld</code> 與 <code>objcopy</code> 則由 Makefile 明�
 而且 target 要對準同一個 <code>i686-elf</code> 的原因。</p>
 </div>
 
-<p>最後把 PATH 永久寫入,讓以後開新終端機就能直接用:</p>
+<p>最後把 <strong>PATH</strong> 永久寫入,讓以後開新終端機就能直接用
+(<code>PREFIX</code> / <code>TARGET</code> <strong>不必</strong>寫進來——它們的任務隨著
+§4、§5 結束就完成了,見 <a href="#env">§3</a>):</p>
 
 <pre><code>echo '' &gt;&gt; ~/.bashrc
-echo '# i686-elf cross-compiler (vibeOS)' &gt;&gt; ~/.bashrc
+echo '# i686-elf cross-compiler (myVibeOS)' &gt;&gt; ~/.bashrc
 echo 'export PATH="$HOME/opt/cross/bin:$PATH"' &gt;&gt; ~/.bashrc</code></pre>
 
 <p>(新終端機自動生效;當前終端機可 <code>source ~/.bashrc</code> 立即生效。)</p>
@@ -725,8 +1014,10 @@ echo 'export PATH="$HOME/opt/cross/bin:$PATH"' &gt;&gt; ~/.bashrc</code></pre>
 <p class="bad">session 沒有互動式 TTY,sudo 讀不到密碼。</p>
 <p class="fix">需要 sudo 的只有裝依賴那一步:去真正的終端機執行。</p></div>
 <div class="pit"><h4>新開 shell 忘了重設環境變數</h4>
-<p class="bad"><code>i686-elf-gcc</code> 找不到、或後續步驟用錯工具。</p>
-<p class="fix">重設 PREFIX/TARGET/PATH,或依 §7 寫入 <code>~/.bashrc</code> 一勞永逸。</p></div>
+<p class="bad">建置途中換終端機:<code>--prefix=</code> / <code>--target=</code> 變成空字串,
+configure 出來的東西全錯。</p>
+<p class="fix">§4、§5 期間每個新 shell 都要重打那三行(§3);
+做完之後只剩 <code>PATH</code> 要留著,依 §7 寫進 <code>~/.bashrc</code>。</p></div>
 </div>
 
 <h2 id="wrap"><span class="no">9</span>小結與下一步</h2>

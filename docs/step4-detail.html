@@ -294,6 +294,24 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 /* freestanding 對照卡裡的條列 */
 .tvf ul{margin:.45rem 0 0;padding-left:1.25em;font-size:.8rem;line-height:1.75}
 .tvf ul li{margin:.28rem 0}
+
+/* ---- 本章新名詞:第一次出現的關鍵詞速查 ---- */
+.terms{background:var(--panel);border:1px solid var(--border);border-radius:12px;
+     padding:1rem 1.25rem;margin:1.2rem 0}
+.terms p.hint{margin:0 0 .9rem;color:var(--muted);font-size:.82rem;line-height:1.7}
+.terms dl{display:grid;grid-template-columns:minmax(0,12.5rem) minmax(0,1fr);
+     gap:.55rem 1.2rem;margin:0;font-size:.88rem}
+.terms dt{color:#79c0ff;font-weight:600;line-height:1.6}
+.terms dd{margin:0;color:#c9d1d9;line-height:1.7}
+.terms dt,.terms dd{padding-bottom:.55rem;border-bottom:1px solid #21262d}
+.terms dt:last-of-type,.terms dd:last-of-type{border-bottom:none;padding-bottom:0}
+.terms dd b{color:#fff}
+.terms .sref{color:var(--accent);font-size:.86em;white-space:nowrap}
+@media(max-width:720px){
+  .terms dl{grid-template-columns:minmax(0,1fr);gap:.1rem}
+  .terms dt{margin-top:.8rem;border-bottom:none;padding-bottom:.15rem}
+  .terms dd{border-bottom:none;padding-bottom:0}
+}
 </style>
 </head>
 <body>
@@ -302,6 +320,7 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <aside>
 <p class="side-title">STEP 4 目錄</p>
 <ol id="toc">
+<li><a href="#terms">★ 本章新名詞</a></li>
 <li><a href="#why">0. 為什麼需要這一步</a></li>
 <li><a href="#pipeline">1. 全景:連結管線</a></li>
 <li><a href="#freestanding">2. freestanding 環境</a></li>
@@ -309,6 +328,7 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <li><a href="#trampoline">4. trampoline 的三件事</a></li>
 <li><a href="#cdecl">5. cdecl 呼叫慣例</a></li>
 <li><a href="#make">6. Makefile 與磁區配套</a></li>
+<li><a href="#s61">6-1. Makefile 規則全文</a></li>
 <li><a href="#verify">7. 驗證:實測輸出解讀</a></li>
 <li><a href="#pitfalls">8. 常見錯誤</a></li>
 <li><a href="#wrap">9. 小結與下一步</a></li>
@@ -331,6 +351,57 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 <code>boot/boot.S</code>
 <code>Makefile</code>
 </div>
+</div>
+
+<h2 id="terms">本章新名詞</h2>
+<div class="terms">
+<p class="hint">這一章第一次出現的詞,先在這裡用一句話講清楚(Step 0~3 已介紹過的不重複)。
+括號裡的 §n 是它真正登場的小節。</p>
+<dl>
+
+<dt>hosted vs freestanding</dt>
+<dd>hosted = 底下有 OS、有 libc、有 crt0 幫你打點一切(平常寫的程式);freestanding = <b>什麼都沒有,缺什麼自己補</b>(kernel 的世界)。<a class="sref" href="#freestanding">§2</a></dd>
+
+<dt>crt0(C 啟動碼)</dt>
+<dd>hosted 環境在 <code>main()</code> 之前替你設堆疊、清 <code>.bss</code>、備妥 <code>argc/argv</code> 的那段程式。裸機沒有,本章要自己寫。<a class="sref" href="#why">§0</a></dd>
+
+<dt>trampoline(彈跳板)</dt>
+<dd>本章 <code>stage2.S</code> 裡那段「<b>手寫的迷你 crt0</b>」:設 esp → 清 <code>.bss</code> → <code>call kernel_main</code>,三件事之後把棒子交給 C。<a class="sref" href="#trampoline">§4</a></dd>
+
+<dt>section(段)</dt>
+<dd>連結器排版的單位:<code>.text</code> 程式碼、<code>.rodata</code> 唯讀資料(字串常數)、<code>.data</code> 有初值的全域變數、<code>.bss</code> 未初始化的全域變數。<a class="sref" href="#layout">§3</a></dd>
+
+<dt><code>.bss</code> / COMMON</dt>
+<dd>未初始化(初值 0)的全域變數區。關鍵在於它<b>只在 ELF 裡佔「大小」、不佔「內容」</b>——<code>objcopy</code> 之後根本不存在,所以開機必須有人把它清零。<a class="sref" href="#layout">§3</a></dd>
+
+<dt>符號(symbol)/ 匯出符號</dt>
+<dd>連結器眼中的「名字 ↔ 位址」對應。linker script 可以<b>憑空匯出</b>符號(如 <code>__bss_start</code>/<code>__bss_end</code>)給組語用——這是組語知道 <code>.bss</code> 範圍的方法。<a class="sref" href="#layout">§3</a></dd>
+
+<dt>ENTRY / 進入點</dt>
+<dd>程式從哪個位址開始執行。本章靠 <code>.text.boot</code> 排在最前面,保證 <code>_stage2</code> 就是 0x7E00 的第一個 byte(Stage 1 <code>ljmp</code> 的目標)。<a class="sref" href="#layout">§3</a></dd>
+
+<dt>cdecl</dt>
+<dd>i386 的 C 呼叫慣例:<b>參數由右往左 push、呼叫端負責清理、返回值放 <code>eax</code></b>。組語照這份協議擺好堆疊,gcc 編出來的函式就能無縫接手。<a class="sref" href="#cdecl">§5</a></dd>
+
+<dt>caller / callee</dt>
+<dd>呼叫端 / 被呼叫的函式。「誰負責清掉堆疊上的參數」是呼叫慣例的核心分工——cdecl 是 caller 清。<a class="sref" href="#cdecl">§5</a></dd>
+
+<dt>System V ABI</dt>
+<dd>這個平台上「函式之間怎麼互相呼叫」的規範:暫存器用途、堆疊擺法,以及本章踩到的那一條——<b>進入任何 C 函式時 DF 必須為 0</b>。<a class="sref" href="#trampoline">§4</a></dd>
+
+<dt>DF(方向旗標)/ <code>cld</code></dt>
+<dd>決定字串指令往<b>高位址</b>還是低位址走。<code>cld</code> 把它清成 0(遞增方向);漏了,<code>rep</code> 系列指令會反向寫記憶體。<a class="sref" href="#trampoline">§4</a></dd>
+
+<dt><code>rep stosb</code></dt>
+<dd>「重複把 <code>al</code> 寫進 <code>[edi]</code> 並前進,共 <code>ecx</code> 次」的字串指令——一口氣把 <code>.bss</code> 整塊清成 0 的工具。<a class="sref" href="#trampoline">§4</a></dd>
+
+<dt>inline 組語 / constraint</dt>
+<dd>在 C 裡直接嵌入組語(<code>__asm__ volatile</code>)。constraint 指定值該放哪:<code>"a"</code> = 放 eax/al、<code>"Nd"</code> = 放 dx 或當 8-bit 立即數。C 沒有 I/O 指令,只能開這道小門。<a class="sref" href="#freestanding">§2</a></dd>
+
+<dt><code>volatile</code></dt>
+<dd>告訴編譯器「這個位址的<b>每一次</b>讀寫都有副作用,一個都不准省」。寫硬體記憶體(如 0xB8000)沒加它,<code>-O2</code> 會把寫入合併或直接刪掉。<a class="sref" href="#freestanding">§2</a></dd>
+
+</dl>
 </div>
 
 <h2 id="why"><span class="no">0</span>為什麼需要這一步?</h2>
@@ -443,12 +514,28 @@ void kernel_main(void) {
 <ul>
 <li><strong><code>outb</code> 的 constraint</strong>:<code>"a"</code> = 值放 AL、
 <code>"Nd"</code> = port 放 DX 或當 8-bit 立即數——這是 C 與硬體 I/O 之間僅存的一道組語小門。</li>
+<li><strong>為什麼是 <code>+ 80</code>?</strong>VGA 文字模式的畫面是
+<strong>80 欄 × 25 列</strong>,記憶體裡一列接一列連續排下去,每格 2 bytes。
+指標型別是 <code>uint16_t*</code>(剛好一格),所以 <code>+ 80</code> = 跳過整個第 0 列、
+落在<strong>第 1 列的開頭</strong>(Step 3 的 <code>[PM]</code> 佔了第 0 列)。
+完整的 80×25 版圖是 <strong>Step 5</strong> 的主題。</li>
 <li><strong><code>volatile</code> 是關鍵字裡的關鍵</strong>(上方高亮行):0xB8000 是顯示卡的記憶體窗口,
 「寫了沒人讀」的寫入在 <code>-O2</code> 下會被編譯器合併或刪除;<code>volatile</code>
 告訴它每次寫入都有副作用,一個都不准省。</li>
-<li><strong>每個字元同時寫 VGA 和序列埠(0x3F8)</strong>:headless 測試(<code>-nographic</code>)
-只看得到序列埠,這是 <a href="#verify">§7</a> 驗證能自動化的原因。</li>
+<li><strong>每個字元同時寫 VGA 和序列埠(0x3F8)</strong>:<code>-nographic</code> 不會畫出
+VGA 畫面,<strong>我們自己寫進 <code>0xB8000</code> 的字只有序列埠那一份看得到</strong>——
+這是 <a href="#verify">§7</a> 驗證能自動化的原因。<br>
+(例外:<strong>BIOS 的 <code>int 0x10</code> 訊息仍會出現</strong>,因為 SeaBIOS 會把
+teletype 輸出<em>額外</em>送一份到序列埠。所以 §7 的輸出裡,real-mode 那幾行是 BIOS 幫忙轉的,
+protected mode 之後的每一行則是我們自己 <code>outb</code> 出去的。)</li>
 </ul>
+
+<div class="callout warn">⚠️ <strong>序列埠這裡是「先用再說」——本章沒有初始化它。</strong>
+真正的 UART 要設鮑率、線路控制、還要等發送暫存器空了才能寫下一個 byte。
+我們現在直接 <code>outb(0x3F8, c)</code> 就有輸出,是因為 <strong>QEMU 的模擬 COM1
+在未初始化狀態下也照收</strong>。真硬體不保證如此,而且寫太快會覆蓋掉還沒送出的 byte。
+<strong>Step 5 會補上正式的 <code>serial_init()</code></strong> 與「等 THR 空」的檢查;
+在那之前,把它當成一條臨時的除錯管線就好。</div>
 
 <h2 id="layout"><span class="no">3</span>linker script 與記憶體佈局</h2>
 <p>組譯器/編譯器只產生相對位址;「程式放到哪個位址、各 section 怎麼排」由
@@ -471,6 +558,27 @@ SECTIONS {
     }
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame) }
 }</code></pre>
+
+<div class="callout">💡 <strong>這串符號怎麼讀</strong>(Step 1 只用過 <code>. = 位址</code>,
+其餘語法第一次出現):
+<pre style="margin:.7rem 0"><code>.rodata : { *(.rodata) *(.rodata.*) }
+<span class="cm">   ↑         ↑   ↑</span>
+<span class="cm">   │         │   └─ 輸入段名:各個 .o 裡叫這個名字的段</span>
+<span class="cm">   │         └───── * = 「任何輸入檔」的萬用字元(不是段名的萬用)</span>
+<span class="cm">   └─────────────── 輸出段名:合併後在最終 ELF 裡叫什麼</span></code></pre>
+所以整行的意思是:<strong>把所有 <code>.o</code> 裡的 <code>.rodata</code> 段收集起來,
+合併成輸出檔裡的一個 <code>.rodata</code></strong>。冒號兩邊同名只是慣例,可以取不同名字——
+<code>*(.text.boot)</code> 就是「把叫 <code>.text.boot</code> 的輸入段收進 <code>.text</code> 輸出段」,
+而且因為它<strong>寫在 <code>*(.text)</code> 前面</strong>,所以排在最前。
+<code>.rodata.*</code> 尾巴那個 <code>*</code> 才是<em>段名</em>的萬用字元
+(gcc 會產生 <code>.rodata.str1.1</code> 這類細分的段)。</div>
+
+<div class="callout">💡 <strong><code>/DISCARD/</code> 是什麼?</strong>
+一個特殊的輸出段名,意思是「<strong>收進來就丟掉,不要進最終檔案</strong>」。
+被丟的三個都是編譯器自動加的中繼資料:<code>.comment</code>(編譯器版本字串)、
+<code>.note*</code>(build-id 之類)、<code>.eh_frame</code>(C++ 例外處理 / 堆疊回溯用的表)。
+裸機用不到它們,而且我們的映像<strong>有 8 磁區的硬上限</strong>(<a href="#make">§6</a>)——
+不丟的話,這些純中繼資料會白白吃掉配額。</div>
 
 <div class="fig">
 <div class="mem">
@@ -534,8 +642,11 @@ Stage 1 從磁碟讀進來就是初始化;<code>.bss</code> 只在 ELF 裡佔「
 </div>
 
 <div class="callout">💡 <strong>想親眼確認 <code>_stage2</code> 真的在最前面?</strong>
-<code>i686-elf-nm -n build/stage2.elf</code> 會依位址排序列出符號,
-<code>_stage2</code> 應該是位址最小的那一個(0x7E00)。</div>
+先 <code>make</code>(在 repo 根目錄)產生 <code>build/stage2.elf</code>,再:
+<pre style="margin:.7rem 0 0"><code>i686-elf-nm -n build/stage2.elf | head -5</code></pre>
+<code>-n</code> 是依<strong>位址</strong>排序,所以 <code>_stage2</code> 應該是<strong>第一行</strong>、
+位址 <code>00007e00</code>。若第一行是別的符號,就是 <code>.section .text.boot</code>
+或 linker script 的排序出了問題(見 <a href="#trampoline">§4</a>)。</div>
 
 <div class="callout warn">⚠️ <strong>為什麼放 0x7E00 附近,而不是課本常見的 0x100000(1MB)?</strong>
 載到 1MB 以上需要額外機制——real mode 的 <code>int 0x13</code> 緩衝區是 20-bit,搆不到 1MB 以上,
@@ -568,7 +679,28 @@ C 保證未初始化全域 = 0;範圍來自 linker 匯出的 __bss_start/__bss_e
 但③一定要在①②之後:<code>call</code> 本身就要 push,而 C 一進門就假設全域變數是 0。</p>
 </div>
 
-<pre><code>    movl  $<span class="num">0x90000</span>, %esp        <span class="cm">/* ① 設 32-bit 堆疊(向低位址生長)*/</span>
+<p><strong>先看檔案開頭那三行——整章「<code>_stage2</code> 落在 0x7E00」的保證,
+組語這一半就在這裡</strong>(linker script 那一半見 <a href="#layout">§3</a>):</p>
+
+<pre><code><span class="hot">.section .text.boot         <span class="cm">/* ★ 把進入點放進專屬 section;stage2.ld 會把它排最前面 */</span>
+.code16                     <span class="cm">/*   Stage 1 ljmp 進來時還在 Real Mode */</span>
+.global _stage2             <span class="cm">/*   匯出符號,讓 ENTRY(_stage2) 找得到 */</span>
+
+<span class="lbl">_stage2:</span>                    <span class="cm">/* ★ 這一行就是 0x7E00 的第一個 byte */</span></span>
+    <span class="cm">/* ...(Step 3 的 A20 / GDT / 切 PM,以及 far jump)... */</span></code></pre>
+
+<div class="callout warn">⚠️ <strong><code>.section .text.boot</code> 這行是本章最容易漏、漏了又最難查的一行。</strong>
+段名是<strong>自己取的</strong>——它不是什麼保留字,只是一個和 linker script 約好的暗號:
+組語這邊把進入點丟進叫 <code>.text.boot</code> 的段,
+<a href="#layout">§3</a> 的 script 就把這個段排在 <code>.text</code> <strong>前面</strong>。
+兩邊名字必須<strong>一字不差</strong>。漏了這行,<code>_stage2</code> 會混進一般的
+<code>.text</code>、位置由 linker 心情決定,Stage 1 的 <code>ljmp $0x0000, $0x7E00</code>
+就跳到別的指令中間——沒有錯誤訊息,直接跳飛。</div>
+
+<p>接著才是本章新增的三件事:</p>
+
+<pre><code>.code32                     <span class="cm">/* (far jump 之後,以下是 32-bit) */</span>
+<span data-k="tb">    movl  $<span class="num">0x90000</span>, %esp        <span class="cm">/* ① 設 32-bit 堆疊(向低位址生長)*/</span></span>
 
     <span class="cm">/* ...(寫 [PM] 到 VGA + 序列埠,證明 protected mode,Step 3 的部分)... */</span>
 
@@ -584,6 +716,13 @@ C 保證未初始化全域 = 0;範圍來自 linker 匯出的 __bss_start/__bss_e
     cli                         <span class="cm">/* kernel_main 返回的話就停機(這一步它不會返回)*/</span>
 <span class="lbl">3:</span>  hlt
     jmp   3b</code></pre>
+
+<div class="callout">💡 <strong>「① 設堆疊」不是新增的,Step 3 就有了。</strong>
+本章把它列進 trampoline 三部曲,是因為<strong>從現在起它有了新的意義</strong>:
+Step 3 設 <code>esp</code> 只是為了讓 32-bit 組語能 <code>push</code>;
+現在它要撐起 C 的<strong>整個</strong>呼叫機制——<code>call</code> 推返回位址、
+傳參數、所有區域變數都靠它。所以這一行不用改,但它從「順手設一下」升級成
+「③ 的前提」(見 <a href="#cdecl">§5</a>)。</div>
 
 <div class="callout warn">⚠️ <strong>不清 <code>.bss</code> 的後果</strong>:C 標準保證未初始化的全域變數
 一開始是 0——hosted 環境由 crt0 負責,裸機沒人做。不清的話,那塊記憶體是開機時的殘值,
@@ -649,6 +788,55 @@ trampoline 只需要一句 <code>call</code>;但 call 也得 push 返回位址,
 <code>stage2.bin</code> 補到 <code>STAGE2_SECTORS</code>(= 8)個磁區。</li>
 </ul>
 
+<h3 id="s61">6-1 對應的 Makefile 規則</h3>
+<p>四項改動寫成規則長這樣。<strong>高亮的那段就是「補零 + 大小把關」</strong>——
+它同時解決兩件事:不足就補滿(Stage 1 讀固定磁區數,少了會載到垃圾)、
+超過就<strong>直接讓建置失敗</strong>並告訴你要調哪兩個地方:</p>
+
+<pre><code>CC      = i686-elf-gcc
+AS      = i686-elf-as
+LD      = i686-elf-ld
+OBJCOPY = i686-elf-objcopy
+QEMU    = qemu-system-x86_64
+
+CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra
+<span class="hot">STAGE2_SECTORS = 8          <span class="cm"># ← 必須與 boot/boot.S 的 KERNEL_SECTORS 一致</span></span>
+
+<span class="cm"># 組語(大寫 .S:先過 C preprocessor)與 C,各一條 pattern rule</span>
+build/%.o: boot/%.S
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c -o $@ $&lt;
+
+build/%.o: kernel/%.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c -o $@ $&lt;
+
+<span class="cm"># 兩個 .o 由「同一份」linker script 連成一塊</span>
+build/stage2.elf: build/stage2.o build/kernel.o boot/stage2.ld
+	$(LD) -m elf_i386 -T boot/stage2.ld -o $@ build/stage2.o build/kernel.o
+
+<span class="hot">build/stage2.bin: build/stage2.elf
+	$(OBJCOPY) -O binary $&lt; $@
+	@bytes=$$(stat -c%s $@); max=$$(( $(STAGE2_SECTORS) * 512 )); \
+	if [ $$bytes -gt $$max ]; then \
+	  echo "ERROR: stage2 image is $$bytes bytes &gt; $$max (STAGE2_SECTORS=$(STAGE2_SECTORS))."; \
+	  echo "       Bump STAGE2_SECTORS in Makefile and KERNEL_SECTORS in boot/boot.S."; \
+	  exit 1; fi; \
+	truncate -s $$max $@          <span class="cm"># ← 不足就補零到剛好 8 磁區</span></span>
+
+build/os.img: build/boot.bin build/stage2.bin
+	cat build/boot.bin build/stage2.bin &gt; $@
+
+run: build/os.img
+	$(QEMU) -drive format=raw,file=build/os.img -nographic
+
+clean:
+	rm -rf build</code></pre>
+
+<div class="callout">💡 <strong><code>truncate -s N 檔案</code></strong> 把檔案<strong>設成</strong>
+剛好 N bytes:不足補 <code>\0</code>、超過則截斷。這裡先用 <code>if</code> 擋掉「超過」的情況,
+所以它只會做補零。<strong>Makefile 的縮排必須是 Tab。</strong></div>
+
 <div class="fig">
 <div class="disk">
 <span class="seg s1"><b>磁區 1</b>boot.bin<small>512 B,MBR</small></span>
@@ -666,6 +854,8 @@ boot/boot.S 的 <code>KERNEL_SECTORS</code> 一致(都設 8)。兩邊不一致 =
 
 <h2 id="verify"><span class="no">7</span>驗證:實測輸出逐行解讀</h2>
 <p>兩行指令,整條鏈的每一棒都會在序列埠留下一句話(標記對應下方解讀):</p>
+
+<div class="callout warn">⚠️ <strong>repo 的 <code>kernel.c</code> 已經走到 Step 7</strong>,直接 <code>make</code> 會多印出 VGA 驅動與 PIT tick 的訊息。本章的驗收點是那行 <code>[C] kernel_main running -- we are in C now!</code>——要精確重現這份四行輸出,把 <code>kernel_main</code> 換成 <a href="#freestanding">§2</a> 那份最小的 <code>kernel.c</code> 即可。</div>
 
 <pre class="term"><code><span class="dim">$ make
 $ timeout 8 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic -serial mon:stdio</span>
@@ -710,7 +900,7 @@ Stage2 (real mode): enabling A20, loading GDT, entering protected mode... <span 
 <p class="fix">清 bss 前先 <code>cld</code>(進 C 前 DF 也必須為 0)。</p></div>
 <div class="pit"><h4>進入點沒排在 0x7E00</h4>
 <p class="bad">Stage 1 ljmp 跳到的不是 <code>_stage2</code>,直接跳飛。</p>
-<p class="fix"><code>.text.boot</code> + linker script 排最前面,用 <code>nm -n</code> 驗證。</p></div>
+<p class="fix"><code>.text.boot</code> + linker script 排最前面,用 <code>i686-elf-nm -n</code> 驗證。</p></div>
 <div class="pit"><h4>STAGE2_SECTORS ≠ KERNEL_SECTORS</h4>
 <p class="bad">只載入一半 kernel,跳進去就崩。</p>
 <p class="fix">兩邊同步(都 8);Makefile 超過大小會報錯提醒。</p></div>
@@ -769,7 +959,7 @@ document.querySelectorAll('[data-k]').forEach(function (el) {
       }
     });
   }, { rootMargin: '-10% 0px -75% 0px' });
-  document.querySelectorAll('main h2[id]').forEach(function (h) { obs.observe(h); });
+  document.querySelectorAll('main h2[id], main h3[id]').forEach(function (h) { obs.observe(h); });
 })();
 </script>
 </body>
