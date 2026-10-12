@@ -280,53 +280,238 @@ def check_linker_contract(f, text):
 
 
 
+# =============================================================================
+# 以下 check 9–12 對應教材規範(incremental-html-textbook skill)的硬性條目。
+# (原 check 8「make 前要說 repo 已走到 Step N」已由 check 12 的重現指令取代。)
+# 頁面上的契約(markup):
+#   <meta name="vibeos-commit" content="HASH">   step1~7 章:本章程式碼的快照點
+#   <pre class="cmd" data-cwd="…">               讀者要貼上執行的指令(不帶 $)
+#   <pre class="term">                           真跑出來的輸出
+#   <pre class="illus">                          示意(公式、反組譯視角、假想範例),非 repo 原始碼
+#   <pre data-src="path:起-迄">                   repo 原始碼節錄,逐字比對 vibeos-commit 的該段
+#     節錄內可用 <span class="ann">…</span> 加教學註解(不比對、版面上與原始碼註解區隔),
+#     <span class="elide">…</span> 單獨成行表示「中間省略」。
+# =============================================================================
+STEP_FILE = re.compile(r"step(\d+)-detail\.html$")
+
+
+def step_no(f):
+    m = STEP_FILE.search(os.path.basename(f))
+    return int(m.group(1)) if m else None
+
+
+def chapter_commit(text):
+    m = re.search(r'<meta name="vibeos-commit" content="([0-9a-f]{7,40})">', text)
+    return m.group(1) if m else None
+
+
 # -----------------------------------------------------------------------------
-# check 8:叫讀者 make,卻沒說 repo 的程式碼已經走到後面的 step
+# check 9:每個 <pre> 都要表明身分;data-src 節錄必須逐字對得上原始檔
 #
-# WHY: 每一章的預期輸出都是「那一章當時」的。repo 一路做到 Step 7 之後,
-#      直接 make 得到的是最新版——磁區數變了、banner 變了、demo 內容也變了。
-#      章節裡補上「先 make」很自然,但少了那句免責,讀者照做只會對不上。
-#      真實案例:step2 §8-1 的 512/1024/1536 全錯(現在是 8192/8704);
-#      step5、step6 期望的 banner 在 HEAD 都印不出來(HEAD 是 Step 7 的 demo)。
-#      同一個病在三份文件上重複,所以升級成檢查。
-# 規則:非最後一章的頁面,若出現「make」指令,就必須在附近有一句說明
-#      (提到「已經走到 / 當時 / 已前進 / 已是 Step」之類的字樣)。
+# WHY: step5~7 的節錄把 (uint8_t) 轉型拿掉、把 PIT_HZ / IDT_ENTRIES / CODE_SEL
+#      換成字面值 100 / 256 / 0x08——讀者照抄會得到一份「看起來一樣、其實不同」
+#      的程式碼,而用眼睛核對抓不到。節錄也從未標過出處行號。
+# 規則:<pre> 必須是 cmd / term / illus 之一,或帶 data-src。data-src 節錄的
+#      每一行(去掉 ann/elide、空白正規化)都要依序出現在該檔該段,且首行 = 起、
+#      末行 = 迄。原始碼行尾的註解可以省略不抄。
 # -----------------------------------------------------------------------------
-LAST_STEP = 7          # ROADMAP 目前完成到 Step 7;之後往前推進時記得改
-# 只認「行首(可帶 $ 提示符)的 make」——否則 `for c in gcc g++ make bison`
-# 這種「檢查工具是否存在」的清單也會被當成 make 指令而誤報。
-MAKE_CMD = re.compile(r"^\s*(?:\$\s*)?make(?:\s+\w+)?\s*(?:#.*)?$", re.M)
-DIVERGED_HINT = re.compile(r"已經走到|已前進|當時的值|當時<u>|Step \d+ <u>當時|"
-                           r"repo 現在的|已經是 Step|不是本章")
+_src_cache = {}
 
 
-def check_stale_make(f, text):
-    m = re.search(r"step(\d+)-detail\.html$", os.path.basename(f))
-    if not m or int(m.group(1)) >= LAST_STEP:
-        return                      # 最後一章的 make 本來就對得上
-    for blk in re.finditer(r"<pre[^>]*>(.*?)</pre>", text, re.S):
-        body = strip_tags(blk.group(1))
-        if not MAKE_CMD.search(body):
+def git_lines(commit, path):
+    key = (commit, path)
+    if key not in _src_cache:
+        import subprocess
+        r = subprocess.run(["git", "-C", ROOT, "show", f"{commit}:{path}"],
+                           capture_output=True, text=True)
+        _src_cache[key] = r.stdout.split("\n") if r.returncode == 0 else None
+    return _src_cache[key]
+
+
+def _norm(s):
+    return " ".join(s.split())
+
+
+def _code_part(s):
+    """去掉行尾註解:/* … */、// …、以及前面有空白的 # …(GAS / Makefile)。"""
+    s = re.sub(r"/\*.*?\*/\s*$", "", s)
+    s = re.sub(r"/\*.*$", "", s)          # 跨行註解的開頭
+    s = re.sub(r"\s//.*$", "", s)
+    s = re.sub(r"(?<=\S)\s+#.*$", "", s)
+    return _norm(s)
+
+
+def check_pre_provenance(f, text):
+    commit = chapter_commit(text)
+    for m in re.finditer(r"<pre([^>]*)>(.*?)</pre>", text, re.S):
+        attrs, body, ln = m.group(1), m.group(2), line_of(text, m.start())
+        cls = re.search(r'class="([^"]*)"', attrs)
+        cls = set(cls.group(1).split()) if cls else set()
+        src = re.search(r'data-src="([^":]+):(\d+)-(\d+)"', attrs)
+        if cls & {"cmd", "term", "illus"}:
+            if "cmd" in cls and "data-cwd" not in attrs:
+                fail(f, f"~L{ln}: 指令塊沒有 data-cwd(讀者不知道在哪個目錄跑)")
             continue
-        # 往前後各看 1500 字,找有沒有「repo 已分歧」的說明
-        s, e = max(0, blk.start() - 1500), min(len(text), blk.end() + 1500)
-        ctx = strip_tags(text[s:e])
-        # 只管「建這個 OS 映像」的 make。step0 的 `make -j$(nproc)` 是在編
-        # binutils/gcc,與 repo 的 build/ 無關,不該被這條規則管到。
-        if "build/" not in ctx:
+        if not src:
+            fail(f, f"~L{ln}: <pre> 沒有表明身分(cmd / term / illus / data-src)",
+                 strip_tags(body).strip().split("\n")[0][:60])
             continue
-        if not DIVERGED_HINT.search(ctx):
-            fail(f, f"~L{line_of(text, blk.start())}: 叫讀者 make,但沒說 repo 的程式碼"
-                    f"已經走到 Step {LAST_STEP}——照做會對不上本章的預期輸出",
-                 next((l.strip() for l in body.split("\n")
-                       if re.match(r"\s*(?:\$\s*)?make\b", l)), "")[:60])
-            return                  # 一頁報一次就夠
+        if not commit:
+            fail(f, f"~L{ln}: 有 data-src 節錄,但頁面沒有 vibeos-commit")
+            continue
+        path, a, b = src.group(1), int(src.group(2)), int(src.group(3))
+        lines = git_lines(commit, path)
+        if lines is None or not (1 <= a <= b <= len(lines)):
+            fail(f, f"~L{ln}: data-src {path}:{a}-{b} 在 {commit} 不存在或超出範圍")
+            continue
+        if 'data-note="' not in attrs:
+            fail(f, f"~L{ln}: data-src 節錄沒有 data-note(外框要標「檔名:起–迄 — 說明」)")
+        for msg in excerpt_mismatches(body, lines, a, b):
+            fail(f, f"~L{ln}: {path}:{a}-{b} {msg[0]}", msg[1])
 
 
-CHECKS = [check_prompt_multiline, check_subsection_anchor,
+ELIDE = "\0ELIDE"
+CPP_DIRECTIVE = re.compile(r"#\s*(define|include|if|ifdef|ifndef|endif|else|elif|undef|pragma)\b")
+
+
+def code_mask(lines):
+    """每一行是否含程式碼(False = 空行或整行都是註解)。跨行 /* */ 會被追蹤。"""
+    mask, in_block = [], False
+    for raw in lines:
+        s, out = raw, ""
+        while s:
+            if in_block:
+                k = s.find("*/")
+                if k < 0:
+                    s = ""
+                else:
+                    s, in_block = s[k + 2:], False
+            else:
+                k = s.find("/*")
+                if k < 0:
+                    out, s = out + s, ""
+                else:
+                    out, s, in_block = out + s[:k], s[k + 2:], True
+        out = re.sub(r"//.*$", "", out).strip()
+        if out.startswith("#") and not CPP_DIRECTIVE.match(out):
+            out = ""                      # GAS / Makefile 的整行 # 註解
+        mask.append(bool(out))
+    return mask
+
+
+def excerpt_mismatches(body, lines, a, b):
+    """回傳 [(訊息, 引文)]。規則:
+       - 節錄的每一行依序對到 a..b 裡的一行(全等,或等於「去掉行尾註解」的版本)
+       - 首行對 a、末行對 b
+       - 跳過的原始碼行若含程式碼,節錄裡那個位置必須有 elide 標記"""
+    import html as _html
+    body = re.sub(r'<span class="ann">.*?</span>', "", body, flags=re.S)
+    body = re.sub(r'^\s*<span class="elide">.*?</span>\s*$', ELIDE, body, flags=re.M)
+    items = []
+    for l in _html.unescape(strip_tags(body)).split("\n"):
+        if l.strip() == ELIDE:
+            items.append(ELIDE)
+        elif _norm(l):
+            items.append(_norm(l))
+    rng, mask = lines[a - 1:b], code_mask(lines)[a - 1:b]
+    i, hits, elided, out = 0, [], False, []
+    for e in items:
+        if e == ELIDE:
+            elided = True
+            continue
+        j = i
+        while j < len(rng) and not (e == _norm(rng[j]) or e == _code_part(rng[j])):
+            j += 1
+        if j == len(rng):
+            return out + [("節錄行在這段裡找不到(或順序不對)", e[:72])]
+        skipped = [k for k in range(i, j) if mask[k]]
+        if skipped and hits and not elided:
+            out.append((f"第 {a + skipped[0]} 行起被略過的程式碼沒有標 elide", e[:72]))
+        hits.append(j)
+        i, elided = j + 1, False
+    if hits and (hits[0] != 0 or hits[-1] != len(rng) - 1):
+        out.append((f"標示的範圍和內容不一致,節錄實際是 {a + hits[0]}-{a + hits[-1]}", ""))
+    return out
+
+
+# -----------------------------------------------------------------------------
+# check 10:輸出塊裡混了指令
+#
+# WHY: 「$ make run」和它的輸出擠在同一個 term 塊裡,章裡到底有幾條要讀者跑的
+#      指令就數不出來,也就沒辦法逐條實跑核對。指令一律放進 pre.cmd。
+# -----------------------------------------------------------------------------
+def check_term_has_no_cmd(f, text):
+    for m in re.finditer(r'<pre[^>]*class="[^"]*\bterm\b[^"]*"[^>]*>(.*?)</pre>', text, re.S):
+        for l in strip_tags(m.group(1)).split("\n"):
+            if l.strip().startswith("$ "):
+                fail(f, f"~L{line_of(text, m.start())}: 輸出塊裡有指令,應拆到 pre.cmd",
+                     l.strip()[:60])
+                break
+
+
+# -----------------------------------------------------------------------------
+# check 11:頁寬統一 1080px(max-width:67.5rem)
+# -----------------------------------------------------------------------------
+def check_page_width(f, text):
+    if not re.search(r"max-width:\s*67\.5rem", text):
+        fail(f, "最外層容器沒有 max-width:67.5rem(全書頁寬統一 1080px)")
+
+
+# -----------------------------------------------------------------------------
+# check 12:step 章的硬性元件——手繪 SVG 機制圖、自我測驗、快照點與重現指令
+#
+# WHY: 實測輸出是「給讀者看的證據」,不等於讀者能自己重現。repo 一路往前走,
+#      直接在 main 上 make 只會得到最新一章的畫面。每章都要給出切回本章快照
+#      的指令,而且 hash 要和頁面宣告的 vibeos-commit 一致。
+#      (這條取代舊的 check 8:「說一句已經走到 Step N」只是免責,不是路。)
+# -----------------------------------------------------------------------------
+def check_step_chapter(f, text):
+    n = step_no(f)
+    if not n:                         # 目錄頁與 step0(工具鏈)不適用
+        return
+    if not re.search(r'<svg\b[^>]*role="img"', text):
+        fail(f, "沒有任何手繪 inline SVG 機制圖(全景旅程圖)")
+    if '<details class="quiz"' not in text:
+        fail(f, "沒有自我測驗(<details class=\"quiz\">)")
+    commit = chapter_commit(text)
+    if not commit:
+        fail(f, "沒有 <meta name=\"vibeos-commit\">(本章程式碼的快照點)")
+        return
+    sw = re.search(r'<pre class="cmd"[^>]*>(?:(?!</pre>).)*git switch --detach ([0-9a-f]+)',
+                   text, re.S)
+    if not sw:
+        fail(f, "沒有切回本章快照的指令(git switch --detach <commit>)")
+    elif not commit.startswith(sw.group(1)) and not sw.group(1).startswith(commit):
+        fail(f, f"重現指令切到 {sw.group(1)},但頁面宣告的快照是 {commit}")
+
+
+# -----------------------------------------------------------------------------
+# check 13:圖例裡的執行者色,字義必須是那個執行者
+#
+# WHY: 同一個紫色,在 step1 代表 segment、在 step4 代表 objcopy、在 step5 代表
+#      記憶體映射 I/O、在 step7 代表 CPU。讀者跨章看圖,顏色的意思一直在換,
+#      「色彩 = 執行者」就失效了。資料分類請改用 --d1 / --d2 / --rsv 這類中性色。
+# 規則:legend 項目用了 --cpu / --stub / --cee / --hw,文字就必須含該執行者的關鍵字。
+# -----------------------------------------------------------------------------
+EXECUTOR_WORDS = {"cpu": ("CPU", "BIOS"), "stub": ("組語",), "cee": ("C",),
+                  "hw": ("硬體",)}
+
+
+def check_legend_executors(f, text):
+    if not step_no(f):
+        return
+    for m in re.finditer(r'<i style="background:var\(--(cpu|stub|cee|hw)\)"></i>([^<]*)', text):
+        role, label = m.group(1), m.group(2)
+        if not any(w in label for w in EXECUTOR_WORDS[role]):
+            fail(f, f"~L{line_of(text, m.start())}: 圖例用了執行者色 --{role},"
+                    f"但字義不是那個執行者", label.strip()[:40])
+
+
+CHECKS = [check_prompt_multiline, check_subsection_anchor, check_legend_executors,
           check_bare_toolnames, check_datak_pairs,
           check_undefined_symbols, check_linker_contract,
-          check_stale_make,
+          check_pre_provenance, check_term_has_no_cmd,
+          check_page_width, check_step_chapter,
           check_verify_claims]
 
 

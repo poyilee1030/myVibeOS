@@ -4,14 +4,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vibeos-commit" content="a12b06b">
 <title>Step 1 詳解 — 最小 Real Mode Bootloader | myVibeOS</title>
 <style>
 :root{
   --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
   --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
-  --cpu:#bc8cff;      /* 硬體 / BIOS 自動做的事 */
-  --stub:#e3b341;     /* 我們的 bootloader 程式碼 */
-  --cee:#58a6ff;      /* 工具鏈 / 檔案 */
+  /* 色彩 = 執行者(全書固定,圖例只准用這四個字義)*/
+  --cpu:#bc8cff;      /* CPU / BIOS 韌體自動完成 */
+  --stub:#e3b341;     /* 我們寫的組語 */
+  --cee:#58a6ff;      /* 我們寫的 C */
+  --hw:#f0883e;       /* 外部硬體(磁碟、PIC、PIT、顯示卡…)*/
+  /* 資料分類用色:不代表任何執行者 */
+  --d1:#56d4dd; --d2:#f778ba;
   --trap:#3fb950;     /* 好結果 / 可用區 */
   --fault:#f85149;    /* 壞結果 */
   --abort:#ff7b72;
@@ -37,23 +42,52 @@ pre .lbl{color:#7ee787}
 pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
          border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
 
-/* ---- 版面:側欄目錄 + 主欄 ---- */
-.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
-        justify-content:center;padding:1rem 1.5rem 4rem}
-aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
-aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
-aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+/* ---- 程式碼塊的四種身分(全書一致)----
+   pre.cmd[data-cwd]   讀者貼上執行的指令      pre.term   真跑出來的輸出
+   pre[data-src]       repo 原始碼逐字節錄     pre.illus  示意,不是 repo 裡的程式碼 */
+pre.cmd,pre.illus,pre[data-src]{position:relative;padding-top:2.35rem}
+pre.cmd::before,pre.illus::before,pre[data-src]::before{position:absolute;top:0;left:0;right:0;
+  padding:.3rem 1.1rem;font:600 .72rem/1.6 system-ui,sans-serif;letter-spacing:.02em;
+  border-bottom:1px solid var(--border);border-radius:10px 10px 0 0;background:var(--panel2)}
+pre[data-src]::before{content:attr(data-src) "  —  " attr(data-note);color:#9fc4ff;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:400}
+pre.cmd{border-left:3px solid #3fb950;background:#0a1a0f}
+pre.cmd::before{content:"▶ 貼上執行 · " attr(data-cwd);color:#7ee787;background:#10261a}
+pre.illus{border-style:dashed}
+pre.illus::before{content:"示意 · 不是 repo 裡的程式碼";color:var(--muted)}
+pre .ann{color:#d2a8ff;font-style:italic}
+pre .elide{color:var(--muted)}
+
+/* ---- 手繪 SVG 圖(class 名稱沿用全書契約)---- */
+figure.fig{margin:1.3rem 0}
+figure.fig svg{display:block;width:100%;height:auto}
+figure.fig figcaption{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.s-box{fill:var(--panel2);stroke:var(--border);stroke-width:1.5}
+.s-lbl{font:700 13px system-ui,"Noto Sans TC",sans-serif;fill:var(--fg)}
+.s-sm{font:11.5px system-ui,"Noto Sans TC",sans-serif;fill:var(--muted)}
+.s-mono{font:11.5px ui-monospace,Menlo,monospace;fill:var(--muted)}
+.s-key{font:12.5px ui-monospace,Menlo,monospace;fill:#9fc4ff}
+.s-hw{stroke:var(--hw)} .s-cpu{stroke:var(--cpu)} .s-stub{stroke:var(--stub)} .s-cee{stroke:var(--cee)}
+.s-ok{stroke:#3fb950;fill:rgba(63,185,80,.07)} .s-bad{stroke:#f85149;fill:rgba(248,81,73,.07)}
+.t-hw{fill:var(--hw)} .t-cpu{fill:var(--cpu)} .t-stub{fill:var(--stub)} .t-cee{fill:var(--cee)}
+.t-ok{fill:#3fb950} .t-bad{fill:#f85149}
+svg a:hover .s-box{fill:#22303f}
+
+/* ---- 自我測驗 ---- */
+details.quiz{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:.1rem 1.1rem;margin:.6rem 0}
+details.quiz>summary{cursor:pointer;padding:.55rem 0;font-weight:600}
+details.quiz[open]>summary{border-bottom:1px solid var(--border);margin-bottom:.4rem}
+
+/* ---- 版面:單欄,全書統一 1080px(目錄在頁首橫排)---- */
+.layout{max-width:67.5rem;margin:0 auto;padding:1rem 1.25rem 4rem}
+aside{font-size:.88rem;margin:.6rem 0 0;padding:.5rem 0 .7rem;border-bottom:1px solid var(--border)}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .3rem}
+aside ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.1rem 1.1rem}
 aside li{margin:0}
-aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
-           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a{display:block;color:var(--muted);padding:.1rem 0;line-height:1.45}
 aside li a:hover{color:var(--fg);text-decoration:none}
-aside li a.on{color:var(--fg);border-left-color:var(--accent)}
-@media(max-width:1080px){
-  .layout{grid-template-columns:minmax(0,1fr)}
-  aside{position:static;order:-1}
-  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
-  aside li a{border-left:none;padding:.1rem 0}
-}
+aside li a.on{color:var(--fg)}
 
 h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
 h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
@@ -205,13 +239,13 @@ pre [data-k]{cursor:default}
 
 /* ---- 標注版終端輸出 ---- */
 pre.term{background:#010409;border-color:#21262d}
-pre.term .dim{color:#6e7681}
-pre.term .g{color:#3fb950}
-pre.term .r{color:#f85149}
-pre.term .y{color:#e3b341}
+pre .dim{color:#6e7681}
+pre .g{color:#3fb950}
+pre .r{color:#f85149}
+pre .y{color:#e3b341}
 .mk{color:#0d1117;background:var(--accent);border-radius:999px;
      font-size:.72rem;padding:0 .42em;font-weight:700}
-pre.term .mk{margin-left:.5em}
+pre .mk{margin-left:.5em}
 ol.notes{font-size:.86rem;list-style:none;padding-left:0}
 ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
 ol.notes .mk{margin-right:.5em}
@@ -263,10 +297,10 @@ footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--border);
 .segoff .op{font-size:.7rem;color:var(--muted);text-align:right;padding-right:.45rem;line-height:1.35}
 .segoff .d{text-align:center;border:1.5px solid var(--border);border-radius:6px;background:var(--panel);
      font:700 .88rem/2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.segoff .d.sg{border-color:#bc8cff88;color:var(--cpu)}
+.segoff .d.sg{border-color:#56d4dd88;color:var(--d1)}
 .segoff .d.of{border-color:#3fb95088;color:var(--trap)}
 .segoff .d.ph{border-style:dashed;opacity:.4;font-weight:400}
-.segoff .sum .d{border-color:#e3b34188;color:var(--stub)}
+.segoff .sum .d{border-color:#f778ba88;color:var(--d2)}
 @media(max-width:720px){.segoff{grid-template-columns:1fr;min-width:0}}
 
 /* 512-byte 開機磁區版圖(本章的四段切分) */
@@ -412,35 +446,59 @@ Step 2 擴充成「用 <code>int 0x13</code> 從磁碟載入 Stage 2」——本
 <p>下圖是控制權的完整交棒路線——<strong>顏色代表執行者</strong>:紫色那幾站全是硬體與
 BIOS 自動完成的,我們一行程式碼都不用寫;直到最後一站,舞台才交給我們:</p>
 
-<div class="fig">
-<div class="flow">
-<span class="st cpu"><b>通電 / Reset</b><small>CPU 從 0xFFFF0 取指<br>= BIOS 韌體入口</small></span>
-<span class="arr">→</span>
-<span class="st cpu"><b>POST</b><small>BIOS 硬體自我測試<br>初始化各裝置</small></span>
-<span class="arr">→</span>
-<span class="st cpu"><b>讀開機磁區</b><small>第 1 磁區 512 bytes<br>整塊載到 0x7C00</small></span>
-<span class="arr">→</span>
-<span class="st cpu"><b>驗簽名</b><small>offset 510–511<br>是否 = 0x55 0xAA?</small></span>
-<span class="arr">→</span>
-<span class="st cpu"><b>jmp 0x7C00</b><small>控制權交棒 ★<br>BIOS 到此退場</small></span>
-<span class="arr">→</span>
-<a class="st stub" href="#boots"><b>我們的 boot.S</b><small>印 Hello, OS!<br>然後停機</small></a>
-</div>
-<div class="flow2">
-<span class="sp"></span>
-<span class="out bad"><b>簽名不對 → 換裝置</b>BIOS 試下一個開機裝置,都沒有就報錯——
-漏簽名的磁區直接被無視</span>
-<span class="out ok"><b>簽名正確 → 交棒</b>jmp 到 0x7C00,從此 CPU 執行的
-就是我們的機器碼</span>
-</div>
+<figure class="fig">
+<svg viewBox="0 0 1040 188" role="img" aria-label="關鍵數字 0x7C00:通電 / Reset → POST → 讀開機磁區 → 驗簽名 → jmp 0x7C00 → 我們的 boot.S">
+<defs><marker id="ar1-0" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="var(--muted)"/></marker></defs>
+<rect x="10.0" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="84.2" y="34" text-anchor="middle" font-weight="700">通電 / Reset</text>
+<text class="s-sm" x="84.2" y="54" text-anchor="middle">CPU 從 0xFFFF0 取指</text>
+<text class="s-sm" x="84.2" y="70" text-anchor="middle">= BIOS 韌體入口</text>
+<line x1="161.3" y1="47.0" x2="179.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-0)"/>
+<rect x="184.3" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="258.5" y="34" text-anchor="middle" font-weight="700">POST</text>
+<text class="s-sm" x="258.5" y="54" text-anchor="middle">BIOS 硬體自我測試</text>
+<text class="s-sm" x="258.5" y="70" text-anchor="middle">初始化各裝置</text>
+<line x1="335.7" y1="47.0" x2="353.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-0)"/>
+<rect x="358.7" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="432.8" y="34" text-anchor="middle" font-weight="700">讀開機磁區</text>
+<text class="s-sm" x="432.8" y="54" text-anchor="middle">第 1 磁區 512 bytes</text>
+<text class="s-sm" x="432.8" y="70" text-anchor="middle">整塊載到 0x7C00</text>
+<line x1="510.0" y1="47.0" x2="528.0" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-0)"/>
+<rect x="533.0" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="607.2" y="34" text-anchor="middle" font-weight="700">驗簽名</text>
+<text class="s-sm" x="607.2" y="54" text-anchor="middle">offset 510–511</text>
+<text class="s-sm" x="607.2" y="70" text-anchor="middle">是否 = 0x55 0xAA?</text>
+<line x1="684.3" y1="47.0" x2="702.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-0)"/>
+<rect x="707.3" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="781.5" y="34" text-anchor="middle" font-weight="700">jmp 0x7C00</text>
+<text class="s-sm" x="781.5" y="54" text-anchor="middle">控制權交棒 ★</text>
+<text class="s-sm" x="781.5" y="70" text-anchor="middle">BIOS 到此退場</text>
+<line x1="858.7" y1="47.0" x2="876.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-0)"/>
+<a href="#boots">
+<rect x="881.7" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="955.8" y="34" text-anchor="middle" font-weight="700">我們的 boot.S</text>
+<text class="s-sm" x="955.8" y="54" text-anchor="middle">印 Hello, OS!</text>
+<text class="s-sm" x="955.8" y="70" text-anchor="middle">然後停機</text>
+</a>
+<path d="M607.2,84 V95.0 H723.0 V104" fill="none" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#ar1-0)"/>
+<rect x="416.0" y="106" width="300.0" height="72" rx="9" class="s-box s-bad"/>
+<text class="s-lbl t-bad" x="426.0" y="128" font-weight="700">簽名不對 → 換裝置</text>
+<text class="s-sm" x="426.0" y="146">BIOS 試下一個開機裝置,都沒有就報錯——</text>
+<text class="s-sm" x="426.0" y="162">漏簽名的磁區直接被無視</text>
+<rect x="730.0" y="106" width="300.0" height="72" rx="9" class="s-box s-ok"/>
+<text class="s-lbl t-ok" x="740.0" y="128" font-weight="700">簽名正確 → 交棒</text>
+<text class="s-sm" x="740.0" y="146">jmp 到 0x7C00,從此 CPU 執行的</text>
+<text class="s-sm" x="740.0" y="162">就是我們的機器碼</text>
+</svg>
 <div class="legend">
-<span><i style="background:var(--cpu)"></i>硬體 / BIOS 自動完成</span>
-<span><i style="background:var(--stub)"></i>我們寫的程式碼(方框可點)</span>
+<span><i style="background:var(--cpu)"></i>CPU / BIOS 韌體自動完成</span>
+<span><i style="background:var(--stub)"></i>我們寫的組語</span>
+<span>方框可點,跳到對應小節</span>
 </div>
-<p class="cap"><b>關鍵數字 0x7C00</b>:IBM PC 自 1981 年起的歷史慣例,BIOS 固定把開機磁區
+<figcaption>圖 1.1 — <b>關鍵數字 0x7C00</b>:IBM PC 自 1981 年起的歷史慣例,BIOS 固定把開機磁區
 (MBR)載到這裡。我們的程式碼必須假設自己在 0x7C00 執行,否則程式內所有標籤位址都會算錯
-(<a href="#linker">§5</a> 的 linker script 就是在處理這件事)。</p>
-</div>
+(<a href="#linker">§5</a> 的 linker script 就是在處理這件事)。</figcaption>
+</figure>
 
 <h2 id="realmode"><span class="no">2</span>Real Mode 是什麼?</h2>
 <p>CPU 開機後預設處於 <strong>16-bit Real Mode</strong>——一個 1980 年代的執行環境,
@@ -462,7 +520,7 @@ BIOS 自動完成的,我們一行程式碼都不用寫;直到最後一站,舞台
 <p>16-bit 暫存器最多表示 64KB,要定址 1MB 怎麼辦?Real Mode 的解法是用
 <strong>兩個 16-bit 值合成一個 20-bit 實體位址</strong>:</p>
 
-<pre><code>實體位址 = 區段暫存器(segment) × 16 + 偏移(offset)      <span class="cm"># ×16 = 左移一個十六進位位</span></code></pre>
+<pre class="illus"><code>實體位址 = 區段暫存器(segment) × 16 + 偏移(offset)      <span class="cm"># ×16 = 左移一個十六進位位</span></code></pre>
 
 <p>同一個實體位址因此有很多種寫法。下面兩種都指到 BIOS 載入我們的 0x7C00:</p>
 
@@ -480,9 +538,9 @@ BIOS 自動完成的,我們一行程式碼都不用寫;直到最後一站,舞台
 </div>
 </div>
 <div class="legend">
-<span><i style="background:var(--cpu)"></i>segment(先 ×16,等於左移一位)</span>
+<span><i style="background:var(--d1)"></i>segment(先 ×16,等於左移一位)</span>
 <span><i style="background:var(--trap)"></i>offset(直接相加)</span>
-<span><i style="background:var(--stub)"></i>合成的 20-bit 實體位址</span>
+<span><i style="background:var(--d2)"></i>合成的 20-bit 實體位址</span>
 <span>虛線格 = 對齊補位</span>
 </div>
 <p class="cap"><b>兩種寫法,同一個 0x07C00</b>——這就是把 20-bit 位址塞進兩個 16-bit
@@ -509,7 +567,7 @@ kernel 要放哪,一張圖看完:</p>
 <div class="legend">
 <span><i style="background:var(--cpu)"></i>BIOS 建立 / 管理</span>
 <span><i style="background:var(--trap)"></i>可用 RAM</span>
-<span><i style="background:var(--stub)"></i>我們的 bootloader</span>
+<span><i style="background:var(--stub)"></i>我們的 bootloader(我們寫的組語)</span>
 <span><i style="background:var(--rsv)"></i>硬體保留</span>
 </div>
 <p class="cap"><b>Real Mode 1MB 佈局(低位址在上)</b>:SP 設在 0x7C00,
@@ -576,22 +634,22 @@ CPU 每做一次運算都會順手更新一組<strong>旗標(flags)</strong>,其
 停機 → 資料與簽名。</p>
 
 <h3 id="s41">4-1 組譯指示</h3>
-<pre><code>.code16          <span class="cm"># 產生 16-bit 機器碼(Real Mode)</span>
-.org 0x0000      <span class="cm"># 從 section 起點 offset 0 開始(搭配 linker 的 0x7C00)</span>
-.global _start   <span class="cm"># 宣告進入點</span></code></pre>
+<pre data-src="boot/boot.S:27-31" data-note="組譯指示"><code>.code16          <span class="ann"># 產生 16-bit 機器碼(Real Mode)</span>
+.org 0x0000      <span class="ann"># 從 section 起點 offset 0 開始(搭配 linker 的 0x7C00)</span>
+.global _start   <span class="ann"># 宣告進入點</span></code></pre>
 <p><code>.code16</code> 告訴組譯器:接下來產生的是 16-bit 機器碼——CPU 開機時就在
 Real Mode,餵它 32-bit 指令編碼會直接解錯。<code>.org 0</code> 與 linker script 的
 <code>. = 0x7C00</code> 是一組的:section 內從 0 排,整個 section 再被釘到 0x7C00。</p>
 
 <h3 id="s42">4-2 初始化區段與堆疊</h3>
-<pre><code><span class="lbl">_start:</span>
-    cli                  <span class="cm"># 關中斷,避免初始化堆疊時被打斷</span>
-    xorw  %ax, %ax       <span class="cm"># ax = 0(xor 自己 = 清零,省 1 byte)</span>
-    movw  %ax, %ds       <span class="cm"># DS = 0</span>
-    movw  %ax, %es       <span class="cm"># ES = 0</span>
-    movw  %ax, %ss       <span class="cm"># SS = 0</span>
-    movw  $<span class="num">0x7C00</span>, %sp   <span class="cm"># SP = 0x7C00,堆疊從這裡往「低位址」長</span>
-    sti                  <span class="cm"># 重開中斷</span></code></pre>
+<pre data-src="boot/boot.S:36-63" data-note="初始化區段與堆疊"><code><span class="lbl">_start:</span>
+    cli                  <span class="ann"># 關中斷,避免初始化堆疊時被打斷</span>
+    xorw  %ax, %ax       <span class="ann"># ax = 0(xor 自己 = 清零,省 1 byte)</span>
+    movw  %ax, %ds       <span class="ann"># DS = 0</span>
+    movw  %ax, %es       <span class="ann"># ES = 0</span>
+    movw  %ax, %ss       <span class="ann"># SS = 0</span>
+    movw  $<span class="num">0x7C00</span>, %sp   <span class="ann"># SP = 0x7C00,堆疊從這裡往「低位址」長</span>
+    sti                  <span class="ann"># 重開中斷</span></code></pre>
 
 <ul>
 <li><strong>為何先 <code>cli</code> 再設 SS:SP?</strong>設定堆疊要兩步(SS、SP),
@@ -618,16 +676,16 @@ SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
 </ul>
 
 <h3 id="s43">4-3 印字主迴圈</h3>
-<pre><code>    movw  $msg, %si      <span class="cm"># SI = 字串起始位址</span>
+<pre data-src="boot/boot.S:69-92" data-note="印字主迴圈"><code>    movw  $msg, %si      <span class="ann"># SI = 字串起始位址</span>
 
 <span class="lbl">print_loop:</span>
-    lodsb                <span class="cm"># AL = [DS:SI],然後 SI++</span>
-    testb %al, %al       <span class="cm"># AL == 0?(字串結尾的 null)</span>
-    jz    halt           <span class="cm"># 是 → 結束</span>
-    movb  $<span class="num">0x0E</span>, %ah     <span class="cm"># BIOS 功能 0x0E:Teletype Output</span>
-    movw  $<span class="num">0x0007</span>, %bx   <span class="cm"># BH=0 頁碼,BL=0x07 白字黑底</span>
-<span class="hot">    int   $<span class="num">0x10</span>          <span class="cm"># 呼叫 BIOS 螢幕服務,印出 AL</span></span>
-    jmp   print_loop     <span class="cm"># 下一個字元</span></code></pre>
+    lodsb                <span class="ann"># AL = [DS:SI],然後 SI++</span>
+    testb %al, %al       <span class="ann"># AL == 0?(字串結尾的 null)</span>
+    jz    halt           <span class="ann"># 是 → 結束</span>
+    movb  $<span class="num">0x0E</span>, %ah     <span class="ann"># BIOS 功能 0x0E:Teletype Output</span>
+    movw  $<span class="num">0x0007</span>, %bx   <span class="ann"># BH=0 頁碼,BL=0x07 白字黑底</span>
+<span class="hot">    int   $<span class="num">0x10</span>          <span class="ann"># 呼叫 BIOS 螢幕服務,印出 AL</span></span>
+    jmp   print_loop     <span class="ann"># 下一個字元</span></code></pre>
 
 <p><code>lodsb</code>(LOaD String Byte)一次讀一個 byte 到 AL 並自動 <code>SI++</code>,
 配合迴圈正好逐字印出。印字本身則整包外包給 BIOS——呼叫前把參數照約定擺進暫存器:</p>
@@ -646,50 +704,71 @@ SP 加 2。SP 設在 0x7C00,堆疊向下延伸不會踩到 bootloader 本身
 
 <p>整個迴圈的形狀長這樣——一圈印一個字元,直到讀出字串結尾的 null:</p>
 
-<div class="fig">
-<div class="flow">
-<span class="st stub"><b>movw $msg, %si</b><small>SI 指向字串開頭<br>(= 0x7C22,見 <a href="#s71">§7-1</a>)</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>lodsb</b><small>AL = [DS:SI]<br>SI 自動 +1</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>testb %al, %al</b><small>AL 是 0 嗎?<br>(null = 結尾)</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>設參數</b><small>AH=0x0E<br>BX=0x0007</small></span>
-<span class="arr">→</span>
-<span class="st cpu"><b>int $0x10</b><small>BIOS 螢幕服務<br>印出 AL</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>jmp print_loop</b><small>跳回 lodsb<br>下一個字元 ↺</small></span>
-</div>
-<div class="flow2">
-<span class="sp"></span>
-<span class="out bad"><b>AL = 0 → jz halt</b>讀到結尾 null,跳去 halt:
-<code>cli</code> + <code>hlt</code> 永久停機</span>
-<span class="out ok"><b>AL ≠ 0 → 繼續往右</b>設參數、int 0x10 印字、跳回開頭,
-一圈一個字元</span>
-</div>
+<figure class="fig">
+<svg viewBox="0 0 1040 188" role="img" aria-label="print_loop 一圈的旅程:movw $msg, %si → lodsb → testb %al, %al → 設參數 → int $0x10 → jmp print_loop">
+<defs><marker id="ar1-1" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="var(--muted)"/></marker></defs>
+<rect x="10.0" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="84.2" y="34" text-anchor="middle" font-weight="700">movw $msg, %si</text>
+<text class="s-sm" x="84.2" y="54" text-anchor="middle">SI 指向字串開頭</text>
+<text class="s-sm" x="84.2" y="70" text-anchor="middle">(= 0x7C22,見 §7-1)</text>
+<line x1="161.3" y1="47.0" x2="179.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-1)"/>
+<rect x="184.3" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="258.5" y="34" text-anchor="middle" font-weight="700">lodsb</text>
+<text class="s-sm" x="258.5" y="54" text-anchor="middle">AL = [DS:SI]</text>
+<text class="s-sm" x="258.5" y="70" text-anchor="middle">SI 自動 +1</text>
+<line x1="335.7" y1="47.0" x2="353.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-1)"/>
+<rect x="358.7" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="432.8" y="34" text-anchor="middle" font-weight="700">testb %al, %al</text>
+<text class="s-sm" x="432.8" y="54" text-anchor="middle">AL 是 0 嗎?</text>
+<text class="s-sm" x="432.8" y="70" text-anchor="middle">(null = 結尾)</text>
+<line x1="510.0" y1="47.0" x2="528.0" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-1)"/>
+<rect x="533.0" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="607.2" y="34" text-anchor="middle" font-weight="700">設參數</text>
+<text class="s-sm" x="607.2" y="54" text-anchor="middle">AH=0x0E</text>
+<text class="s-sm" x="607.2" y="70" text-anchor="middle">BX=0x0007</text>
+<line x1="684.3" y1="47.0" x2="702.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-1)"/>
+<rect x="707.3" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="781.5" y="34" text-anchor="middle" font-weight="700">int $0x10</text>
+<text class="s-sm" x="781.5" y="54" text-anchor="middle">BIOS 螢幕服務</text>
+<text class="s-sm" x="781.5" y="70" text-anchor="middle">印出 AL</text>
+<line x1="858.7" y1="47.0" x2="876.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-1)"/>
+<rect x="881.7" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="955.8" y="34" text-anchor="middle" font-weight="700">jmp print_loop</text>
+<text class="s-sm" x="955.8" y="54" text-anchor="middle">跳回 lodsb</text>
+<text class="s-sm" x="955.8" y="70" text-anchor="middle">下一個字元 ↺</text>
+<path d="M432.8,84 V95.0 H723.0 V104" fill="none" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#ar1-1)"/>
+<rect x="416.0" y="106" width="300.0" height="72" rx="9" class="s-box s-bad"/>
+<text class="s-lbl t-bad" x="426.0" y="128" font-weight="700">AL = 0 → jz halt</text>
+<text class="s-sm" x="426.0" y="146">讀到結尾 null,跳去 halt:</text>
+<text class="s-sm" x="426.0" y="162">cli + hlt 永久停機</text>
+<rect x="730.0" y="106" width="300.0" height="72" rx="9" class="s-box s-ok"/>
+<text class="s-lbl t-ok" x="740.0" y="128" font-weight="700">AL ≠ 0 → 繼續往右</text>
+<text class="s-sm" x="740.0" y="146">設參數、int 0x10 印字、跳回開頭,</text>
+<text class="s-sm" x="740.0" y="162">一圈一個字元</text>
+</svg>
 <div class="legend">
-<span><i style="background:var(--stub)"></i>我們的迴圈</span>
-<span><i style="background:var(--cpu)"></i>BIOS 韌體服務</span>
+<span><i style="background:var(--stub)"></i>我們寫的組語</span>
+<span><i style="background:var(--cpu)"></i>CPU / BIOS 韌體自動完成</span>
 </div>
-<p class="cap"><b>print_loop 一圈的旅程</b>:分支發生在 <code>testb</code> 那站——
-「Hello, OS!\r\n」共 12 個字元,這個迴圈會轉 12 圈,第 13 圈讀到 null 離開。</p>
-</div>
+<figcaption>圖 1.2 — <b>print_loop 一圈的旅程</b>:分支發生在 <code>testb</code> 那站——
+「Hello, OS!\r\n」共 12 個字元,這個迴圈會轉 12 圈,第 13 圈讀到 null 離開。</figcaption>
+</figure>
 
 <h3 id="s44">4-4 停機</h3>
-<pre><code><span class="lbl">halt:</span>
-    cli                  <span class="cm"># 關中斷</span>
-    hlt                  <span class="cm"># CPU 停止,等待中斷(但已 cli,故永久停住)</span>
-    jmp halt             <span class="cm"># 保底:某些環境 hlt 後仍可能繼續,無限迴圈攔住</span></code></pre>
+<pre data-src="boot/boot.S:97-101" data-note="停機"><code><span class="lbl">halt:</span>
+    cli                  <span class="ann"># 關中斷</span>
+    hlt                  <span class="ann"># CPU 停止,等待中斷(但已 cli,故永久停住)</span>
+    jmp halt             <span class="ann"># 保底:某些環境 hlt 後仍可能繼續,無限迴圈攔住</span></code></pre>
 <p><code>hlt</code> 的語意是「停下來等中斷」——先 <code>cli</code> 把中斷關掉,
 等於永久停住。最後的 <code>jmp halt</code> 是保險絲:萬一某些環境讓 <code>hlt</code>
 醒過來,也只是繞回來再停一次。</p>
 
 <h3 id="s45">4-5 資料與 MBR 簽名</h3>
-<pre><code><span class="lbl">msg:</span>
-    .asciz "Hello, OS!\r\n"          <span class="cm"># 以 null(0x00)結尾的字串;\r\n = 回車+換行</span>
+<pre data-src="boot/boot.S:108-124" data-note="資料與 MBR 簽名"><code><span class="lbl">msg:</span>
+    .asciz "Hello, OS!\r\n"          <span class="ann"># 以 null(0x00)結尾的字串;\r\n = 回車+換行</span>
 
-.fill 510 - (. - _start), 1, 0       <span class="cm"># 用 0 填到第 510 byte</span>
-<span class="hot">.word <span class="num">0xAA55</span>                         <span class="cm"># offset 510~511:開機簽名(小端序存成 55 AA)</span></span></code></pre>
+.fill 510 - (. - _start), 1, 0       <span class="ann"># 用 0 填到第 510 byte</span>
+<span class="hot">.word <span class="num">0xAA55</span>                         <span class="ann"># offset 510~511:開機簽名(小端序存成 55 AA)</span></span></code></pre>
 
 <ul>
 <li><code>.</code> 是目前位址計數器,<code>(. - _start)</code> = 目前用掉的 byte 數。</li>
@@ -715,11 +794,12 @@ BIOS 只看最後兩格:offset 510(0x1FE)是 0x55、offset 511(0x1FF)是 0xAA �
 <p>組譯器只產生相對位址,linker script 負責告訴 linker
 「把程式放到哪個實體位址」:</p>
 
-<pre><code>SECTIONS {
-    . = <span class="num">0x7C00</span>;                  <span class="cm">/* 起始位址 = BIOS 載入 MBR 的位置 */</span>
-    .text : { *(.text) }         <span class="cm">/* 機器碼(msg 字串其實也在這,見下方說明)*/</span>
-    .data : { *(.data) }         <span class="cm">/* 有初值的全域變數(目前為空)*/</span>
-    .bss  : { *(.bss)  }         <span class="cm">/* 未初始化的全域變數(目前為空)*/</span>
+<pre data-src="boot/boot.ld:28-46" data-note="boot.ld:把程式釘在 0x7C00"><code>SECTIONS {
+    . = <span class="num">0x7C00</span>;                  <span class="ann">/* 起始位址 = BIOS 載入 MBR 的位置 */</span>
+    .text : { *(.text) }         <span class="ann">/* 機器碼(msg 字串其實也在這,見下方說明)*/</span>
+    .data : { *(.data) }         <span class="ann">/* 有初值的全域變數(目前為空)*/</span>
+    .bss  : { *(.bss)  }         <span class="ann">/* 未初始化的全域變數(目前為空)*/</span>
+<span class="elide">…</span>
 }</code></pre>
 
 <div class="callout warn">⚠️ <strong><code>msg</code> 其實落在 <code>.text</code>,不在
@@ -727,17 +807,26 @@ BIOS 只看最後兩格:offset 510(0x1FE)是 0x55、offset 511(0x1FF)是 0xAA �
 <code>.section .data</code> 切換 section,GAS 會把所有東西(含結尾的 msg 字串)都放進
 預設的 <code>.text</code>。上面 <code>.data</code>/<code>.bss</code> 兩條規則目前是
 空模板——等 Step 4 接上 C kernel 後才會真正用到。
-<strong>兩個指令可以親眼驗證</strong>(先照 <a href="#s72">§7-2</a> 建置出 <code>boot.elf</code>):</div>
+<strong>兩個指令可以親眼驗證</strong>(先照 <a href="#s62">§6-2</a> 切到本章快照並 <code>make</code>,
+<code>build/boot.elf</code> 就會在那裡):</div>
 
-<pre class="term"><code><span class="dim">$ i686-elf-readelf -S boot.elf</span>          <span class="cm"># section 一覽:唯一有內容的是 .text</span>
-  [Nr] Name          Type      Addr     Off    Size   ES Flg
-  [ 0]               NULL      00000000 000000 000000 00
-  [ 1] <span class="g">.text</span>         PROGBITS  <span class="g">00007c00</span> 000c00 <span class="g">000200</span> 00  AX  <span class="mk">1</span>
-  [ 2] .symtab       SYMTAB    00000000 000e00 000060 10
-  [ 3] .strtab       STRTAB    00000000 000e60 000023 00
-  [ 4] .shstrtab     STRTAB    00000000 000e83 000021 00
+<pre class="cmd" data-cwd="repo 根目錄(已切到本章快照並 make)"><code>i686-elf-readelf -S build/boot.elf     <span class="cm"># section 一覽:唯一有內容的是 .text</span>
+i686-elf-nm build/boot.elf             <span class="cm"># 符號位址要用 nm,readelf -S 印不出來</span></code></pre>
 
-<span class="dim">$ i686-elf-nm boot.elf</span>                   <span class="cm"># 符號位址要用 nm,readelf -S 印不出來</span>
+<pre class="term"><code>There are 5 section headers, starting at offset 0xea4:
+
+Section Headers:
+  [Nr] Name              Type            Addr     Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            00000000 000000 000000 00      0   0  0
+  [ 1] <span class="g">.text</span>             PROGBITS        <span class="g">00007c00</span> 000c00 <span class="g">000200</span> 00  AX  0   0  1 <span class="mk">1</span>
+  [ 2] .symtab           SYMTAB          00000000 000e00 000060 10      3   5  4
+  [ 3] .strtab           STRTAB          00000000 000e60 000023 00      0   0  1
+  [ 4] .shstrtab         STRTAB          00000000 000e83 000021 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), p (processor specific)
 00007c1e t halt
 <span class="g">00007c22 t msg</span> <span class="mk">2</span>
 00007c10 t print_loop
@@ -766,30 +855,52 @@ Size = <code>000200</code> = <strong>512 bytes</strong>。<strong>注意 <code>r
 <p>建置是三段流水線:<strong>組譯 → 連結(重定位到 0x7C00)→ 剝殼取純二進位</strong>。
 藍色是產物檔案,黃色是工具動作:</p>
 
-<div class="fig">
-<div class="flow">
-<span class="st cee"><b>boot.S</b><small>16-bit 組語<br>原始碼</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>as --32</b><small>組譯</small></span>
-<span class="arr">→</span>
-<span class="st cee"><b>boot.o</b><small>ELF 目的檔<br>位址從 0 起</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>ld -T boot.ld</b><small>連結,重定位<br>到 0x7C00</small></span>
-<span class="arr">→</span>
-<span class="st cee"><b>boot.elf</b><small>含 ELF<br>metadata</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>objcopy -O binary</b><small>去掉 ELF header<br>只留機器碼</small></span>
-<span class="arr">→</span>
-<span class="st cee"><b>boot.bin</b><small>512 B 純二進位<br>→ 交給 QEMU</small></span>
-</div>
+<figure class="fig">
+<svg viewBox="0 0 1040 112" role="img" aria-label="建置流水線:boot.S → as --32 → boot.o → ld -T boot.ld → boot.elf → objcopy -O binary → boot.bin">
+<defs><marker id="ar1-2" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="var(--muted)"/></marker></defs>
+<rect x="10.0" y="10" width="123.4" height="92" rx="9" class="s-box" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="71.7" y="34" text-anchor="middle" font-weight="700">boot.S</text>
+<text class="s-sm" x="71.7" y="54" text-anchor="middle">16-bit 組語</text>
+<text class="s-sm" x="71.7" y="70" text-anchor="middle">原始碼</text>
+<line x1="136.4" y1="56.0" x2="154.4" y2="56.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-2)"/>
+<rect x="159.4" y="10" width="123.4" height="92" rx="9" class="s-box"/>
+<text class="s-lbl" x="221.1" y="34" text-anchor="middle" font-weight="700">as --32</text>
+<text class="s-sm" x="221.1" y="54" text-anchor="middle">組譯</text>
+<line x1="285.9" y1="56.0" x2="303.9" y2="56.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-2)"/>
+<rect x="308.9" y="10" width="123.4" height="92" rx="9" class="s-box" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="370.6" y="34" text-anchor="middle" font-weight="700">boot.o</text>
+<text class="s-sm" x="370.6" y="54" text-anchor="middle">ELF 目的檔</text>
+<text class="s-sm" x="370.6" y="70" text-anchor="middle">位址從 0 起</text>
+<line x1="435.3" y1="56.0" x2="453.3" y2="56.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-2)"/>
+<rect x="458.3" y="10" width="123.4" height="92" rx="9" class="s-box"/>
+<text class="s-lbl" x="520.0" y="34" text-anchor="middle" font-weight="700">ld -T boot.ld</text>
+<text class="s-sm" x="520.0" y="54" text-anchor="middle">連結,重定位</text>
+<text class="s-sm" x="520.0" y="70" text-anchor="middle">到 0x7C00</text>
+<line x1="584.7" y1="56.0" x2="602.7" y2="56.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-2)"/>
+<rect x="607.7" y="10" width="123.4" height="92" rx="9" class="s-box" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="669.4" y="34" text-anchor="middle" font-weight="700">boot.elf</text>
+<text class="s-sm" x="669.4" y="54" text-anchor="middle">含 ELF</text>
+<text class="s-sm" x="669.4" y="70" text-anchor="middle">metadata</text>
+<line x1="734.1" y1="56.0" x2="752.1" y2="56.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-2)"/>
+<rect x="757.1" y="10" width="123.4" height="92" rx="9" class="s-box"/>
+<text class="s-lbl" x="818.9" y="34" text-anchor="middle" font-weight="700">objcopy -O</text>
+<text class="s-lbl" x="818.9" y="52" text-anchor="middle" font-weight="700">binary</text>
+<text class="s-sm" x="818.9" y="72" text-anchor="middle">去掉 ELF header</text>
+<text class="s-sm" x="818.9" y="88" text-anchor="middle">只留機器碼</text>
+<line x1="883.6" y1="56.0" x2="901.6" y2="56.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar1-2)"/>
+<rect x="906.6" y="10" width="123.4" height="92" rx="9" class="s-box" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="968.3" y="34" text-anchor="middle" font-weight="700">boot.bin</text>
+<text class="s-sm" x="968.3" y="54" text-anchor="middle">512 B 純二進位</text>
+<text class="s-sm" x="968.3" y="70" text-anchor="middle">→ 交給 QEMU</text>
+</svg>
 <div class="legend">
-<span><i style="background:var(--cee)"></i>產物檔案</span>
-<span><i style="background:var(--stub)"></i>工具動作</span>
+<span><i style="background:var(--rsv)"></i>檔案(虛線框)</span>
+<span><i style="background:var(--rsv)"></i>工具動作(實線框)</span>
 </div>
-<p class="cap"><b>建置流水線</b>:<code>make</code> 最後會驗證輸出<strong>剛好
+<figcaption>圖 1.3 — <b>建置流水線</b>:<code>make</code> 最後會驗證輸出<strong>剛好
 512 bytes</strong>,否則報錯——這是 MBR 的硬性規格,寧可建置失敗也不要做出
-BIOS 不認的映像。</p>
-</div>
+BIOS 不認的映像。</figcaption>
+</figure>
 
 <div class="fig">
 <table class="regtab">
@@ -803,30 +914,53 @@ BIOS 不懂 ELF——所以最後一步一定要 <code>objcopy</code> 剝掉外�
 </div>
 
 <h3 id="s61">6-1 對應的 Makefile 規則</h3>
-<p>上面三個動作寫成 Makefile 就是下面這段。
+<p>上面三個動作寫成 Makefile 就是下面這段(這是 Step 1 完成時 repo 裡的原檔)。
 <strong>注意最後那條 <code>if</code>——它就是圖說講的 512-byte 把關</strong>:</p>
 
-<pre><code>AS      = i686-elf-as
-LD      = i686-elf-ld
-OBJCOPY = i686-elf-objcopy
-QEMU    = qemu-system-x86_64
+<pre data-src="Makefile:23-59" data-note="Step 1 的建置規則"><code># 工具鏈
+AS      = as                    # GNU Assembler（組譯器）
+LD      = ld                    # GNU Linker（連結器）
+QEMU    = qemu-system-x86_64    # QEMU x86_64 模擬器
 
-<span class="cm"># ① 組譯:boot.S → boot.o</span>
-build/boot.o: boot/boot.S
+# 檔案路徑
+BOOT_SRC = boot/boot.S          # 組合語言原始碼
+BOOT_OBJ = build/boot.o         # 組譯後的目的檔（ELF）
+BOOT_ELF = build/boot.elf       # 連結後的執行檔（ELF，含位址資訊）
+BOOT_BIN = build/boot.bin       # 最終純二進位檔（512 bytes，交給 QEMU）
+
+.PHONY: all run clean
+
+# 預設目標：建置 boot.bin
+all: $(BOOT_BIN)
+
+# 步驟 1：組譯 .S → .o
+#   --32 表示產生 32-bit ELF 目的檔（i386 ABI），
+#   因為我們寫的是 x86 16-bit 程式碼，需要用 32-bit ELF 格式來承載它
+$(BOOT_OBJ): $(BOOT_SRC)
 	@mkdir -p build
 	$(AS) --32 -o $@ $&lt;
 
-<span class="cm"># ② 連結:套 linker script,把程式釘到 0x7C00</span>
-build/boot.elf: build/boot.o boot/boot.ld
-	$(LD) -m elf_i386 -T boot/boot.ld -o $@ build/boot.o
+# 步驟 2：連結 .o → .elf
+#   -m elf_i386 — 使用 i386 ELF 格式
+#   -T boot/boot.ld — 套用我們的 linker script（把程式放在 0x7C00）
+$(BOOT_ELF): $(BOOT_OBJ)
+	$(LD) -m elf_i386 -T boot/boot.ld -o $@ $&lt;
 
-<span class="cm"># ③ 剝殼 + 把關:必須剛好 512 bytes,否則直接讓建置失敗</span>
-build/boot.bin: build/boot.elf
-	$(OBJCOPY) -O binary $&lt; $@
+# 步驟 3：擷取純二進位 .elf → .bin
+#   objcopy -O binary — 去掉所有 ELF header/section，只留機器碼
+#   最後驗證大小是否剛好 512 bytes（MBR 規格要求）
+$(BOOT_BIN): $(BOOT_ELF)
+	objcopy -O binary $&lt; $@
 <span class="hot">	@size=$$(stat -c%s $@); \
-	if [ $$size -ne 512 ]; then \
-	  echo "ERROR: boot.bin is $$size bytes, expected 512"; exit 1; fi</span>
+	if [ $$size -ne 512 ]; then echo "ERROR: boot.bin is $$size bytes, expected 512"; exit 1; fi</span>
 	@echo "Built $@ (512 bytes)"</code></pre>
+
+<div class="callout">💡 <strong>Step 1 當時的 Makefile 用的是 host 的 <code>as</code>/<code>ld</code>/<code>objcopy</code>(沒有
+<code>i686-elf-</code> 前綴)。</strong>這份 16-bit 組語不連任何函式庫、不碰 libc,
+所以 host binutils 也組得出來——實測用上表的 <code>i686-elf-*</code> 三件組重建一次,
+產出的 <code>boot.bin</code> 和 host 版本 <code>cmp</code> 逐 byte 相同。
+等 <a href="step4-detail.html">Step 4</a> 開始編 C,host 工具鏈的 libc 假設才會出事,
+Makefile 從那時起改用 <code>i686-elf-*</code>(見 <a href="step0-detail.html">Step 0</a>)。</div>
 
 <div class="callout warn">⚠️ <strong>Makefile 的縮排必須是 Tab,不能是空格</strong>——
 這是 make 的硬性規定,貼上後若出現 <code>missing separator</code> 就是這個原因。</div>
@@ -836,7 +970,7 @@ build/boot.bin: build/boot.elf
 所以要用 <code>-drive</code> 把它整個檔案當成一顆原始格式(raw)的硬碟餵給 QEMU,
 BIOS 才會照 <a href="#chain">§1</a> 的開機鏈把它載到 0x7C00:</p>
 
-<pre><code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin -nographic</code></pre>
+<pre class="cmd" data-cwd="repo 根目錄"><code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin -nographic</code></pre>
 
 <ul>
 <li><code>-drive format=raw,file=…</code>——<strong>把這個檔案當成一整顆硬碟</strong>。
@@ -847,17 +981,27 @@ BIOS 才會照 <a href="#chain">§1</a> 的開機鏈把它載到 0x7C00:</p>
 
 <p>寫成 Makefile 目標:</p>
 
-<pre><code>run: build/boot.bin
-	$(QEMU) -drive format=raw,file=build/boot.bin -nographic
+<pre data-src="Makefile:61-70" data-note="run 與 clean 目標"><code># 用 QEMU 執行
+#   -drive format=raw,file=... — 把 boot.bin 當作一顆原始磁碟掛進去
+#   -nographic — 不開視窗，所有輸出（包含 BIOS 訊息）直接印在 terminal
+#   離開方式：Ctrl-A 然後按 X
+run: $(BOOT_BIN)
+	$(QEMU) -drive format=raw,file=$(BOOT_BIN) -nographic
 
+# 清除所有建置產出物
 clean:
 	rm -rf build</code></pre>
 
-<p>備妥之後,三個動作:</p>
+<p><strong>repo 的程式碼已經走到後面的 step 了</strong>——直接在 <code>main</code> 上
+<code>make</code>,建出來的是最新一章的成品,不是本章這個 512-byte 的最小版。
+所以先把工作目錄切回<strong>本章完成時的快照</strong>,再建置:</p>
 
-<div class="callout warn">⚠️ <strong>repo 的程式碼已經走到 Step 7,直接 <code>make</code> 建出來的不是本章這個 512-byte 的最小版</strong>(<code>boot.S</code> 早已擴充成用 <code>int 0x13</code> 載入 Stage 2)。下面三個指令說明的是<u>當時</u>的建置流程;要重現本章成品,用 <a href="#s72">§7-2</a> 那五行自己組一份。</div>
+<pre class="cmd" data-cwd="repo 根目錄"><code>git switch --detach a12b06b      <span class="cm"># 切到 Step 1 完成時的程式碼(本章所有輸出都出自這個版本)</span>
+make clean &amp;&amp; make</code></pre>
 
-<pre><code>make         <span class="cm"># 建置,產生 build/boot.bin</span>
+<p>看完要回到最新版:<code>git switch main</code>。之後三個動作:</p>
+
+<pre class="cmd" data-cwd="repo 根目錄"><code>make         <span class="cm"># 建置,產生 build/boot.bin</span>
 make run     <span class="cm"># 建置後用 QEMU 執行</span>
 make clean   <span class="cm"># 清除 build/</span></code></pre>
 
@@ -871,25 +1015,29 @@ make clean   <span class="cm"># 清除 build/</span></code></pre>
 <p>512 bytes 的成品,每一個 byte 都解釋得出來。<strong>把滑鼠移到上方任一段
 hex,或下方任一行組語</strong>,對應的另一半會同步點亮:</p>
 
-<div class="callout warn">⚠️ <strong>兩件事先說在前面,否則你照做會覺得自己弄錯了:</strong><br>
-① <strong>下面的 hex 是「照指令重新分組」的</strong>——為了讓每一段對得上一條指令。
-真正的 <code>xxd</code> 是<strong>固定 2 bytes 一組</strong>、而且右邊還有一欄 ASCII,
-長這樣:<code>00000000: fa31 c08e d88e c08e d0bc 007c fbbe 227c &nbsp;.1.........|.."|</code>。
-<strong>byte 的值完全一樣,只是排版不同</strong>。<br>
-② <strong>直接對 repo 建置出來的 <code>build/boot.bin</code> 跑 <code>xxd</code>,結果不會是這樣</strong>——
-現在 repo 裡的 <code>boot.S</code> 早就被 Step 2 擴充成「用 <code>int 0x13</code> 載入 Stage 2」的版本
-(一百多行)。要重現下面這份,請<strong>把本頁 §4 的五段程式碼自己拼成一個最小的
-<code>boot.S</code></strong>(見 <a href="#s72">§7-2</a> 的完整重現指令)。</div>
+<p>先看真正的 <code>xxd</code> 輸出(<code>-a</code> 讓連續的全 0 列縮成一個 <code>*</code>):</p>
 
-<pre class="term"><code><span class="dim">$ xxd boot.bin    (按指令重新分組,非 xxd 原始排版;見上方說明)</span>
-<span class="dim">00000000:</span> <span data-k="cli">fa</span><span data-k="xor">31 c0</span><span data-k="ds">8e d8</span><span data-k="es">8e c0</span><span data-k="ss">8e d0</span><span data-k="sp">bc 007c</span> <span data-k="sti">fb</span><span data-k="si" class="y">be 227c</span> <span class="mk">1</span>
+<pre class="cmd" data-cwd="repo 根目錄(已切到本章快照並 make)"><code>xxd -a build/boot.bin</code></pre>
+<pre class="term"><code>00000000: fa31 c08e d88e c08e d0bc 007c fbbe 227c  .1.........|.."|
+00000010: ac84 c074 09b4 0ebb 0700 cd10 ebf2 faf4  ...t............
+00000020: ebfc 4865 6c6c 6f2c 204f 5321 0d0a 0000  ..Hello, OS!....
+00000030: 0000 0000 0000 0000 0000 0000 0000 0000  ................
+*
+000001f0: 0000 0000 0000 0000 0000 0000 0000 55aa  ..............U.</code></pre>
+
+<p><code>xxd</code> 固定 2 bytes 一組,看不出哪幾個 byte 是同一條指令。
+下面把<strong>同一份 bytes 照指令重新分組</strong>(值一個都沒改,只是排版不同),
+並和反組譯視角並排——<strong>把滑鼠移到上方任一段 hex,或下方任一行組語</strong>,
+對應的另一半會同步點亮:</p>
+
+<pre class="illus"><code><span class="dim">00000000:</span> <span data-k="cli">fa</span><span data-k="xor">31 c0</span><span data-k="ds">8e d8</span><span data-k="es">8e c0</span><span data-k="ss">8e d0</span><span data-k="sp">bc 007c</span> <span data-k="sti">fb</span><span data-k="si" class="y">be 227c</span> <span class="mk">1</span>
 <span class="dim">00000010:</span> <span data-k="lodsb">ac</span><span data-k="test">84 c0</span><span data-k="jz">74 09</span><span data-k="ah">b4 0e</span><span data-k="bx">bb 0700</span> <span data-k="int10">cd10</span> <span data-k="loop">ebf2</span> <span data-k="hlt">faf4</span>
 <span class="dim">00000020:</span> <span data-k="jmphalt">ebfc</span> <span data-k="msg" class="g">4865 6c6c 6f2c 204f 5321 0d0a 00</span><span class="dim">00</span> <span class="mk">2</span>
 <span class="dim">00000030:</span> <span data-k="pad" class="dim">0000 0000 0000 0000 0000 0000 0000 0000</span>
 <span data-k="pad" class="dim">   ⋮     (.fill 一路補 0 到 offset 0x1FD)</span> <span class="mk">3</span>
 <span class="dim">000001f0:</span> <span data-k="pad" class="dim">0000 0000 0000 0000 0000 0000 0000</span> <span data-k="sig" class="y">55aa</span> <span class="mk">4</span></code></pre>
 
-<pre><code><span class="cm"># 反組譯視角:左欄 = 實體位址(linker 已把 _start 釘在 0x7C00)</span>
+<pre class="illus"><code><span class="cm"># 反組譯視角:左欄 = 實體位址(linker 已把 _start 釘在 0x7C00)</span>
 <span class="lbl">_start:</span>
 <span class="cm">7C00</span>  <span data-k="cli">cli</span>                     <span class="cm"># fa</span>
 <span class="cm">7C01</span>  <span data-k="xor">xorw  %ax, %ax</span>          <span class="cm"># 31 c0</span>
@@ -931,31 +1079,40 @@ hex,或下方任一行組語</strong>,對應的另一半會同步點亮:</p>
 
 <h3 id="s72">7-2 在 QEMU 執行</h3>
 
-<div class="callout">💡 <strong>想從零重現本頁這份最小版(不用 repo、不用 Makefile)</strong>——
-把 <a href="#s41">§4-1</a>~<a href="#s45">§4-5</a> 五段拼成 <code>boot.S</code>、
-<a href="#linker">§5</a> 那段存成 <code>boot.ld</code>,放在同一個空目錄裡,然後:
-<pre style="margin:.7rem 0 0"><code>i686-elf-as --32 -o boot.o boot.S
-i686-elf-ld -m elf_i386 -T boot.ld -o boot.elf boot.o
-i686-elf-objcopy -O binary boot.elf boot.bin
-stat -c%s boot.bin                 <span class="cm"># 必須印出 512</span>
-qemu-system-x86_64 -drive format=raw,file=boot.bin -nographic</code></pre>
-這五行產出的 <code>boot.bin</code>,就是 <a href="#s71">§7-1</a> hex dump 的那 512 bytes。</div>
+<pre class="cmd" data-cwd="repo 根目錄(已切到本章快照)"><code>make run</code></pre>
+<pre class="term"><code>qemu-system-x86_64     -drive format=raw,file=build/boot.bin        -nographic
+SeaBIOS (version 1.16.3-debian-1.16.3-2) <span class="mk">1</span>
 
-<pre class="term"><code><span class="dim">$ make run</span>
-SeaBIOS (version ...) <span class="mk">1</span>
+
+iPXE (https://ipxe.org) 00:03.0 CA00 PCI2.10 PnP PMM+06FCAF60+06F0AF60 CA00
+Press Ctrl-B to configure iPXE (PCI 00:03.0)...
+
+
 Booting from Hard Disk... <span class="mk">2</span>
-<span class="g">Hello, OS!</span> <span class="mk">3</span>
-<span class="dim">(游標停在這裡——CPU 已 cli; hlt 停機)</span></code></pre>
+<span class="g">Hello, OS</span> <span class="mk">3</span></code></pre>
 
 <ol class="notes">
-<li><span class="mk">1</span>SeaBIOS 是 QEMU 內建的 BIOS——這行是韌體自己印的,
-還輪不到我們。</li>
+<li><span class="mk">1</span>SeaBIOS 是 QEMU 內建的 BIOS——這行和下面 iPXE(網路開機韌體)
+那兩行都是韌體自己印的,還輪不到我們。</li>
 <li><span class="mk">2</span>BIOS 在磁區尾找到 <code>55 AA</code>,宣告從硬碟開機,
 接著 <code>jmp 0x7C00</code> 交棒——<a href="#chain">§1</a> 開機鏈的最後一步。</li>
-<li><span class="mk">3</span>我們的 <code>print_loop</code> 逐字印出;
-<code>\r\n</code> 讓游標回行首並換行。之後永久停機,不再有任何輸出
-(離開 QEMU:<code>Ctrl-A</code> 再 <code>X</code>)。</li>
+<li><span class="mk">3</span>我們的 <code>print_loop</code> 逐字印出,之後永久停機,不再有任何輸出
+(離開 QEMU:<code>Ctrl-A</code> 再 <code>X</code>)。<strong>注意少了驚嘆號</strong>,見下方說明。</li>
 </ol>
+
+<div class="callout warn">⚠️ <strong>終端機上看到的是 <code>Hello, OS</code>,最後的 <code>!</code> 不見了——這不是你弄壞了。</strong>
+我們用 <code>int 0x10</code> 寫的是<strong>螢幕</strong>(VGA);<code>-nographic</code> 下 terminal 看到的,
+是 SeaBIOS 另外轉送到序列埠的一份副本。實測把 QEMU 的 VGA 文字記憶體(<code>0xB8000</code>)
+直接倒出來,那一列是完整的 <code>Hello, OS!</code>——程式本身沒問題。
+少掉的是字串最後 3 個 byte(<code>!</code>、<code>\r</code>、<code>\n</code>);
+推測是 SeaBIOS 的序列埠轉送有緩衝,而我們印完立刻 <code>cli; hlt</code>,
+緩衝再也沒機會送出去(<strong>推論,未查證 SeaBIOS 原始碼</strong>)。
+想親眼看完整那行,把 <code>-nographic</code> 拿掉、開 QEMU 視窗直接看螢幕:
+<code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin</code>。</div>
+
+<div class="callout">💡 <strong>跑出來和上面不完全一樣?</strong>SeaBIOS 的版本字串、iPXE 那行的
+<code>PMM+…</code> 位址會隨 QEMU 版本與每次開機而不同(本章用 QEMU 8.2.2 實測),
+和本章無關。要對的是最後兩行:<code>Booting from Hard Disk...</code> 之後印出我們的字串。</div>
 
 <h2 id="pitfalls"><span class="no">8</span>常見錯誤:每一條都是一次黑畫面</h2>
 <div class="pits">
@@ -998,6 +1155,21 @@ Booting from Hard Disk... <span class="mk">2</span>
 <p><strong>目前的限制</strong>:512 bytes 太小,塞不下真正的 kernel。<br>
 → <strong>Step 2</strong> 要讓 bootloader 學會用 <code>int 0x13</code> 從磁碟讀取
 更多磁區,把較大的 kernel 載入記憶體。</p>
+
+<h3 id="quiz">自我測驗</h3>
+<details class="quiz"><summary>1. 把 <code>.word 0xAA55</code> 寫成 <code>.word 0x55AA</code>,磁碟最後兩格會是什麼?BIOS 會怎麼處理?</summary>
+<p>x86 是小端序,<code>0x55AA</code> 會存成 <code>AA 55</code>。BIOS 檢查的是 offset 510 = <code>0x55</code>、
+511 = <code>0xAA</code>,對不上就判定「不可開機」,換下一個裝置——畫面停在找不到開機裝置,
+我們的程式一行都沒跑(<a href="#s45">§4-5</a>、<a href="#pitfalls">§8</a>)。</p></details>
+<details class="quiz"><summary>2. <code>0x07C0:0x0000</code> 和 <code>0x0000:0x7C00</code> 指到同一個實體位址嗎?為什麼本章選後者?</summary>
+<p>同一個:<code>0x07C0×16 + 0 = 0x0000×16 + 0x7C00 = 0x07C00</code>。選後者是因為把所有區段設為 0,
+<code>boot.ld</code> 把程式釘在 <code>0x7C00</code>,標籤位址就直接等於實體位址,最不容易算錯(<a href="#realmode">§2</a>)。</p></details>
+<details class="quiz"><summary>3. 設 <code>SS</code> 和 <code>SP</code> 之前為什麼要先 <code>cli</code>?</summary>
+<p>兩條指令之間若來了中斷,CPU 會把返回位址推到「SS 已換、SP 還是舊值」的半成品堆疊上,
+寫到不知道哪裡去。先關中斷,設完兩個再 <code>sti</code>,中間就不會被打斷(<a href="#s42">§4-2</a>)。</p></details>
+<details class="quiz"><summary>4. <code>-nographic</code> 下終端機只看到 <code>Hello, OS</code>,少了驚嘆號。要怎麼確認程式其實印對了?</summary>
+<p>終端機看到的是 SeaBIOS 轉送到序列埠的副本,不是螢幕本身。拿掉 <code>-nographic</code> 開 QEMU 視窗,
+直接看 VGA 畫面上的那一行就是完整的 <code>Hello, OS!</code>(<a href="#s72">§7-2</a>)。</p></details>
 
 <footer>
 <nav class="pagenav"><span><a href="step0-detail.html">← Step 0</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step2-detail.html">Step 2 →</a></span></nav>
