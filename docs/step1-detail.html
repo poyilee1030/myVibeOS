@@ -128,25 +128,6 @@ nav.pagenav .home{text-align:center}
 .legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
           vertical-align:-.08em;margin-right:.4em;font-style:normal}
 
-/* ---- 流程圖(全景旅程)---- */
-.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
-.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
-     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
-.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
-.flow .st small{color:var(--muted)}
-a.st:hover{text-decoration:none;background:#22303f}
-.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
-.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
-.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
-.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
-.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
-.flow2 .sp{flex:4}
-.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
-.flow2 .out b{display:block;font-size:.84rem}
-.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
-.flow2 .ok b{color:var(--trap)}
-.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
-.flow2 .bad b{color:var(--fault)}
 
 /* ---- triple fault 連鎖 ---- */
 .chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
@@ -970,7 +951,7 @@ Makefile 從那時起改用 <code>i686-elf-*</code>(見 <a href="step0-detail.ht
 所以要用 <code>-drive</code> 把它整個檔案當成一顆原始格式(raw)的硬碟餵給 QEMU,
 BIOS 才會照 <a href="#chain">§1</a> 的開機鏈把它載到 0x7C00:</p>
 
-<pre class="cmd" data-cwd="repo 根目錄"><code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin -nographic</code></pre>
+<pre class="cmd" data-cwd="repo 根目錄(已切到本章快照並 make,見下方)"><code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin -nographic</code></pre>
 
 <ul>
 <li><code>-drive format=raw,file=…</code>——<strong>把這個檔案當成一整顆硬碟</strong>。
@@ -996,14 +977,15 @@ clean:
 <code>make</code>,建出來的是最新一章的成品,不是本章這個 512-byte 的最小版。
 所以先把工作目錄切回<strong>本章完成時的快照</strong>,再建置:</p>
 
-<pre class="cmd" data-cwd="repo 根目錄"><code>git switch --detach a12b06b      <span class="cm"># 切到 Step 1 完成時的程式碼(本章所有輸出都出自這個版本)</span>
-make clean &amp;&amp; make</code></pre>
+<pre class="cmd" data-cwd="repo 根目錄"><code><span class="cm"># 切到 Step 1 完成時的程式碼(本章所有輸出都出自這個版本)</span>
+git switch --detach a12b06b &amp;&amp; make clean &amp;&amp; make</code></pre>
 
-<p>看完要回到最新版:<code>git switch main</code>。之後三個動作:</p>
-
-<pre class="cmd" data-cwd="repo 根目錄"><code>make         <span class="cm"># 建置,產生 build/boot.bin</span>
-make run     <span class="cm"># 建置後用 QEMU 執行</span>
-make clean   <span class="cm"># 清除 build/</span></code></pre>
+<p>看完要回到最新版:<code>git switch main</code>。這份 Makefile 提供三個目標:</p>
+<ul>
+<li><code>make</code>——建置,產生 <code>build/boot.bin</code>(上面那行已經做了)。</li>
+<li><code>make run</code>——建置後用 QEMU 執行(<a href="#s72">§7-2</a> 會真的跑一次)。</li>
+<li><code>make clean</code>——刪掉整個 <code>build/</code>。</li>
+</ul>
 
 <div class="callout">💡 沒裝 QEMU 的話:<code>sudo apt-get install -y qemu-system-x86</code>
 (執行檔名是 <code>qemu-system-x86_64</code>,即使我們跑的是 16-bit 程式碼也一樣——

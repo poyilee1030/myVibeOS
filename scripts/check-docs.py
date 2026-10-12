@@ -507,7 +507,31 @@ def check_legend_executors(f, text):
                     f"但字義不是那個執行者", label.strip()[:40])
 
 
+# -----------------------------------------------------------------------------
+# check 14:<style> 的大括號要成對
+#
+# WHY: 刪掉「上一章特有、本章用不到」的 CSS 時,一條跨兩行的規則只刪了第一行,
+#      第二行的 `…}` 留在原地——瀏覽器會吃掉後面一整段規則,版面悄悄壞掉,
+#      而 HTML 結構檢查完全看不出來。
+# -----------------------------------------------------------------------------
+def check_style_braces(f, text):
+    m = re.search(r"<style>(.*?)</style>", text, re.S)
+    if not m:
+        return
+    css = re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
+    depth = 0
+    for i, ch in enumerate(css):
+        depth += (ch == "{") - (ch == "}")
+        if depth < 0:
+            fail(f, "<style> 裡多出一個 }(多半是刪 CSS 規則時漏刪了續行)",
+                 css[max(0, i - 60):i + 1].strip().split("\n")[-1][:72])
+            return
+    if depth:
+        fail(f, f"<style> 裡少了 {depth} 個 }}")
+
+
 CHECKS = [check_prompt_multiline, check_subsection_anchor, check_legend_executors,
+          check_style_braces,
           check_bare_toolnames, check_datak_pairs,
           check_undefined_symbols, check_linker_contract,
           check_pre_provenance, check_term_has_no_cmd,
