@@ -16,6 +16,7 @@
 #  離開碼 0 = 全過;1 = 有 FAIL。
 # =============================================================================
 
+import html
 import re
 import sys
 import glob
@@ -53,12 +54,14 @@ def line_of(text, idx):
 #      真實案例:step0 §3 的六工具檢查指令,使用者照抄後噴 syntax error。
 # 規則:<pre> 區塊內,以 "$ " 開頭且以續行/區塊開啟符號結尾的行。
 # -----------------------------------------------------------------------------
-CONT_END = re.compile(r"(\\|\bdo\b|\bthen\b|\{|;)\s*$")
+# 行尾留著這些,shell 就會等下一行:反斜線、管線、&& / ||、do/then、{。
+# (單獨的 ; 與 & 都是完整指令的結尾,不算續行。)
+CONT_END = re.compile(r"(\\|\|\|?|&&|\bdo\b|\bthen\b|\{)\s*$")
 
 
 def check_prompt_multiline(f, text):
     for m in re.finditer(r"<pre[^>]*>(.*?)</pre>", text, re.S):
-        block = strip_tags(m.group(1))
+        block = html.unescape(strip_tags(m.group(1)))   # 先還原 &amp; 之類,否則 ; 會被當成行尾
         base = line_of(text, m.start())
         for i, raw in enumerate(block.split("\n")):
             line = raw.strip()
@@ -78,13 +81,18 @@ def check_prompt_multiline(f, text):
 # 規則:href="#X">§n-m 形式的連結,目標 X 必須是某個 <h3 id="X">。
 # -----------------------------------------------------------------------------
 def check_subsection_anchor(f, text):
-    h3_ids = set(re.findall(r"<h3[^>]*\bid=\"([^\"]+)\"", text))
+    # 子節標題 = 帶 id 的 <h3>/<h4>,文字以「n-m」開頭
+    subs = {m.group(1): strip_tags(m.group(2)).strip()
+            for m in re.finditer(r'<h[34][^>]*\bid="([^"]+)"[^>]*>(.*?)</h[34]>', text, re.S)}
     for m in re.finditer(r'href="#([A-Za-z0-9_-]+)"[^>]*>\s*§(\d+)-(\d+)', text):
         target, sec, sub = m.group(1), m.group(2), m.group(3)
-        if target not in h3_ids:
+        if target not in subs:
             fail(f, f"~L{line_of(text, m.start())}: §{sec}-{sub} 連到 #{target},"
-                    f"但沒有對應的 <h3 id>,會落在父節開頭",
+                    f"但那不是子節標題(<h3>/<h4> id),會落在父節開頭",
                  f'href="#{target}">§{sec}-{sub}')
+        elif not re.match(rf"{sec}-{sub}(?!\d)", subs[target]):
+            fail(f, f"~L{line_of(text, m.start())}: §{sec}-{sub} 連到 #{target},"
+                    f"但那一節是「{subs[target][:20]}」", f'href="#{target}">§{sec}-{sub}')
 
 
 # -----------------------------------------------------------------------------
@@ -168,13 +176,16 @@ def check_verify_claims(f, text):
 #      (跳躍/呼叫的目標、$NAME 立即數、mov 的裸符號運算元),回報只有
 #      引用沒有定義的符號。
 # -----------------------------------------------------------------------------
+# 所有條件/無條件跳躍(j 開頭)、call/lcall、loop 系列
 JUMP_REF = re.compile(
-    r"\b(?:call|jmp|jz|jnz|je|jne|jc|jnc|ja|jae|jb|jbe|jg|jl|loop)\s+"
+    r"\b(?:l?call[lw]?|j[a-z]{1,5}|loop[a-z]*)\s+"
     r"([A-Za-z_][A-Za-z0-9_]*)\b")
 IMM_REF = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)\b")
-MEM_REF = re.compile(r"\bmov[bwl]\s+(?:%\w+,\s*([a-z_][a-z0-9_]*)|"
+# 兩個運算元、其中一邊是裸符號(= 記憶體位址)。後綴 b/w/l 可有可無。
+TWO_OPS = r"(?:mov|lea|add|sub|and|or|xor|cmp|test|adc|sbb)[bwl]?"
+MEM_REF = re.compile(rf"\b{TWO_OPS}\s+(?:(?:%\w+|\$[\w()+-]+),\s*([a-z_][a-z0-9_]*)\b|"
                      r"([a-z_][a-z0-9_]*),\s*%\w+)")
-ONEOP_REF = re.compile(r"\b(?:dec|inc|neg|not|mul|div|push|pop)[bwl]?\s+"
+ONEOP_REF = re.compile(r"\b(?:dec|inc|neg|not|mul|div|push|pop|lgdt|lidt|sgdt|sidt)[bwl]?\s+"
                        r"([a-z_][a-z0-9_]*)\s*$", re.M)
 LABEL_DEF = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*):", re.M)
 SET_DEF = re.compile(r"\.set\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -225,7 +236,7 @@ def check_undefined_symbols(f, text):
 
     # 數字區域標籤(1b/2f/1:)不算符號;單字母是 cdecl 之類的教學示意
     # (pushl b / call f),不是真要讀者組譯的程式碼。
-    refs = {r for r in refs if not r[0].isdigit() and len(r) > 2}
+    refs = {r for r in refs if not r[0].isdigit() and len(r) > 1}
     missing = sorted(r for r in refs if r not in defined)
     for sym in missing:
         fail(f, f"組語引用了同一頁從未定義的符號 `{sym}`"
@@ -262,7 +273,8 @@ def check_linker_contract(f, text):
     if "SECTIONS" not in alls:        # 這一頁沒有 linker script
         return
 
-    labels = set(LABEL_DEF.findall(alls))
+    # 進入點可以是組語 label,也可以是 C 函式(與 check 6 的「定義」同一套標準)
+    labels = set(LABEL_DEF.findall(alls)) | set(CFUNC_DEF.findall(alls))
     sections = set(SECT_DEF.findall(alls))
 
     for sym in set(ENTRY_REF.findall(alls)):
