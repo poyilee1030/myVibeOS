@@ -4,6 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vibeos-commit" content="69ca6f6">
 <title>Step 0 詳解 — 建立 i686-elf Cross-Compiler | myVibeOS</title>
 <style>
 :root{
@@ -12,6 +13,7 @@
   --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
   --stub:#e3b341;     /* 組語 stub 做的事 */
   --cee:#58a6ff;      /* C 程式做的事 */
+  --hw:#f0883e;       /* 外部硬體(磁碟、PIC、PIT、顯示卡…)*/
   --trap:#3fb950;     /* trap:可返回 */
   --fault:#f85149;    /* fault:不可返回 */
   --abort:#ff7b72;
@@ -37,23 +39,52 @@ pre .lbl{color:#7ee787}
 pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
          border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
 
-/* ---- 版面:側欄目錄 + 主欄 ---- */
-.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
-        justify-content:center;padding:1rem 1.5rem 4rem}
-aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
-aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
-aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+/* ---- 程式碼塊的四種身分(全書一致)----
+   pre.cmd[data-cwd]   讀者貼上執行的指令      pre.term   真跑出來的輸出
+   pre[data-src]       repo 原始碼逐字節錄     pre.illus  示意,不是 repo 裡的程式碼 */
+pre.cmd,pre.illus,pre[data-src]{position:relative;padding-top:2.35rem}
+pre.cmd::before,pre.illus::before,pre[data-src]::before{position:absolute;top:0;left:0;right:0;
+  padding:.3rem 1.1rem;font:600 .72rem/1.6 system-ui,sans-serif;letter-spacing:.02em;
+  border-bottom:1px solid var(--border);border-radius:10px 10px 0 0;background:var(--panel2)}
+pre[data-src]::before{content:attr(data-src) "  —  " attr(data-note);color:#9fc4ff;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:400}
+pre.cmd{border-left:3px solid #3fb950;background:#0a1a0f}
+pre.cmd::before{content:"▶ 貼上執行 · " attr(data-cwd);color:#7ee787;background:#10261a}
+pre.illus{border-style:dashed}
+pre.illus::before{content:"示意 · 不是 repo 裡的程式碼";color:var(--muted)}
+pre .ann{color:#d2a8ff;font-style:italic}
+pre .elide{color:var(--muted)}
+
+/* ---- 手繪 SVG 圖(class 名稱沿用全書契約)---- */
+figure.fig{margin:1.3rem 0}
+figure.fig svg{display:block;width:100%;height:auto}
+figure.fig figcaption{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.s-box{fill:var(--panel2);stroke:var(--border);stroke-width:1.5}
+.s-lbl{font:700 13px system-ui,"Noto Sans TC",sans-serif;fill:var(--fg)}
+.s-sm{font:11.5px system-ui,"Noto Sans TC",sans-serif;fill:var(--muted)}
+.s-mono{font:11.5px ui-monospace,Menlo,monospace;fill:var(--muted)}
+.s-key{font:12.5px ui-monospace,Menlo,monospace;fill:#9fc4ff}
+.s-hw{stroke:var(--hw)} .s-cpu{stroke:var(--cpu)} .s-stub{stroke:var(--stub)} .s-cee{stroke:var(--cee)}
+.s-ok{stroke:#3fb950;fill:rgba(63,185,80,.07)} .s-bad{stroke:#f85149;fill:rgba(248,81,73,.07)}
+.t-hw{fill:var(--hw)} .t-cpu{fill:var(--cpu)} .t-stub{fill:var(--stub)} .t-cee{fill:var(--cee)}
+.t-ok{fill:#3fb950} .t-bad{fill:#f85149}
+svg a:hover .s-box{fill:#22303f}
+
+/* ---- 自我測驗 ---- */
+details.quiz{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:.1rem 1.1rem;margin:.6rem 0}
+details.quiz>summary{cursor:pointer;padding:.55rem 0;font-weight:600}
+details.quiz[open]>summary{border-bottom:1px solid var(--border);margin-bottom:.4rem}
+
+/* ---- 版面:單欄,全書統一 1080px(目錄在頁首橫排)---- */
+.layout{max-width:67.5rem;margin:0 auto;padding:1rem 1.25rem 4rem}
+aside{font-size:.88rem;margin:.6rem 0 0;padding:.5rem 0 .7rem;border-bottom:1px solid var(--border)}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .3rem}
+aside ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.1rem 1.1rem}
 aside li{margin:0}
-aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
-           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a{display:block;color:var(--muted);padding:.1rem 0;line-height:1.45}
 aside li a:hover{color:var(--fg);text-decoration:none}
-aside li a.on{color:var(--fg);border-left-color:var(--accent)}
-@media(max-width:1080px){
-  .layout{grid-template-columns:minmax(0,1fr)}
-  aside{position:static;order:-1}
-  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
-  aside li a{border-left:none;padding:.1rem 0}
-}
+aside li a.on{color:var(--fg)}
 
 h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
 h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
@@ -205,13 +236,13 @@ pre [data-k]{cursor:default}
 
 /* ---- 標注版終端輸出 ---- */
 pre.term{background:#010409;border-color:#21262d}
-pre.term .dim{color:#6e7681}
-pre.term .g{color:#3fb950}
-pre.term .r{color:#f85149}
-pre.term .y{color:#e3b341}
+pre .dim{color:#6e7681}
+pre .g{color:#3fb950}
+pre .r{color:#f85149}
+pre .y{color:#e3b341}
 .mk{color:#0d1117;background:var(--accent);border-radius:999px;
      font-size:.72rem;padding:0 .42em;font-weight:700}
-pre.term .mk{margin-left:.5em}
+pre .mk{margin-left:.5em}
 ol.notes{font-size:.86rem;list-style:none;padding-left:0}
 ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
 ol.notes .mk{margin-right:.5em}
@@ -471,13 +502,16 @@ host 根本沒有 32-bit 的 <code>libgcc.a</code></span>
 </div>
 
 <h4 class="gate ok">關卡 1:編譯 —— host gcc 過得去</h4>
-<pre class="term"><code><span class="dim">$ gcc -dumpmachine</span>
-x86_64-linux-gnu <span class="mk">1</span>
+<pre class="cmd" data-cwd="任何目錄(用的是系統的 gcc)"><code>gcc -dumpmachine
+printf 'void f(void){}\n' &gt; /tmp/k.c
+gcc -m32 -ffreestanding -c /tmp/k.c -o /tmp/k32.o
+objdump -f /tmp/k32.o</code></pre>
+<pre class="term"><code>x86_64-linux-gnu <span class="mk">1</span>
 
-<span class="dim">$ printf 'void f(void){}\n' &gt; /tmp/k.c
-$ gcc -m32 -ffreestanding -c /tmp/k.c -o /tmp/k32.o
-$ objdump -f /tmp/k32.o</span>
-/tmp/k32.o:     <span class="g">file format elf32-i386</span> <span class="mk">2</span></code></pre>
+/tmp/k32.o:     <span class="g">file format elf32-i386</span> <span class="mk">2</span>
+architecture: i386, flags 0x00000011:
+HAS_RELOC, HAS_SYMS
+start address 0x00000000</code></pre>
 
 <ol class="notes">
 <li><span class="mk">1</span><code>-dumpmachine</code> 印出這顆 gcc 的 <strong>target 三元組</strong>(§1):
@@ -489,12 +523,18 @@ $ objdump -f /tmp/k32.o</span>
 </ol>
 
 <h4 class="gate mid">關卡 2:連結 —— 開始去找 Linux 的東西</h4>
-<pre class="term"><code><span class="dim">$ printf 'void _start(void){}\n' &gt; /tmp/s.c
-$ gcc -m32 -ffreestanding /tmp/s.c -o /tmp/s.elf</span>
-<span class="r">/usr/bin/ld: cannot find Scrt1.o: No such file or directory</span> <span class="mk">1</span>
+<pre class="cmd" data-cwd="任何目錄(用的是系統的 gcc)"><code>printf 'void _start(void){}\n' &gt; /tmp/s.c
+gcc -m32 -ffreestanding /tmp/s.c -o /tmp/s.elf</code></pre>
+<pre class="term"><code><span class="r">/usr/bin/ld: cannot find Scrt1.o: No such file or directory</span> <span class="mk">1</span>
 <span class="r">/usr/bin/ld: cannot find crti.o: No such file or directory</span>
-<span class="r">/usr/bin/ld: skipping incompatible /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a
-             when searching for -lgcc</span> <span class="mk">2</span></code></pre>
+<span class="r">/usr/bin/ld: skipping incompatible /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a when searching for -lgcc</span> <span class="mk">2</span>
+/usr/bin/ld: cannot find -lgcc: No such file or directory
+/usr/bin/ld: skipping incompatible /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 when searching for libgcc_s.so.1
+/usr/bin/ld: cannot find libgcc_s.so.1: No such file or directory
+/usr/bin/ld: skipping incompatible /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 when searching for libgcc_s.so.1
+/usr/bin/ld: skipping incompatible /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a when searching for -lgcc
+/usr/bin/ld: cannot find -lgcc: No such file or directory
+collect2: error: ld returned 1 exit status</code></pre>
 
 <ol class="notes">
 <li><span class="mk">1</span><code>Scrt1.o</code>、<code>crti.o</code> 就是名詞表裡的
@@ -511,20 +551,22 @@ $ gcc -m32 -ffreestanding /tmp/s.c -o /tmp/s.elf</span>
 但把它們關掉之後,第三道牆就直接撞上來了。這裡刻意用一段
 <strong>會觸發 64-bit 除法</strong>的程式碼(和 §6 驗證 cross-compiler 時用的是同一招):</p>
 
-<pre class="term"><code><span class="dim">$ cat /tmp/u.c
+<pre class="cmd" data-cwd="任何目錄(用的是系統的 gcc)"><code>cat &gt; /tmp/u.c &lt;&lt;'EOF'
 unsigned long long d(unsigned long long a, unsigned long long b) { return a / b; }
 void _start(void) { d(1, 2); }
-
-$ gcc -m32 -ffreestanding -nostdlib -nostartfiles /tmp/u.c -o /tmp/u.elf</span>
-<span class="r">/usr/bin/ld: /tmp/cc*.o: in function `d':
+EOF
+gcc -m32 -ffreestanding -nostdlib -nostartfiles /tmp/u.c -o /tmp/u.elf
+<span class="cm"># 為什麼找不到?去看 host 唯一那份 libgcc 是什麼架構:</span>
+objdump -f /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a | head -3</code></pre>
+<pre class="term"><code><span class="r">/usr/bin/ld: /tmp/ccqeMdcZ.o: in function `d':
 u.c:(.text+0x38): undefined reference to `__udivdi3'</span> <span class="mk">1</span>
 <span class="r">collect2: error: ld returned 1 exit status</span>
-
-<span class="dim"># 為什麼找不到?去看 host 唯一那份 libgcc 是什麼架構:</span>
-<span class="dim">$ objdump -f /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a | head -3</span>
 In archive /usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a:
 
 _muldi3.o:     file format <span class="y">elf64-x86-64</span> <span class="mk">2</span></code></pre>
+
+<p>(<code>/tmp/cc…o</code> 是 gcc 的暫存檔名,每次都不一樣;路徑裡的 <code>13</code> 是 host gcc 的主版本,
+你的系統若是別的版本,把指令裡的 <code>13</code> 換掉即可。)</p>
 
 <ol class="notes">
 <li><span class="mk">1</span><strong><code>undefined reference to __udivdi3</code></strong>——
@@ -624,7 +666,7 @@ configure 一看到 <code>i686-elf</code>,就知道要建一個什麼都不假�
 安裝位置 <code>$HOME/opt/cross</code>(PREFIX),工作區 <code>$HOME/src</code>。
 三個環境變數<strong>全程</strong>都要在:</p>
 
-<pre><code>export PREFIX="$HOME/opt/cross"   <span class="cm"># cross-compiler 安裝位置(家目錄 → 免 sudo)</span>
+<pre class="cmd" data-cwd="任何目錄(之後每個新開的終端機都要再設一次)"><code>export PREFIX="$HOME/opt/cross"   <span class="cm"># cross-compiler 安裝位置(家目錄 → 免 sudo)</span>
 export TARGET=i686-elf            <span class="cm"># 目標平台三元組(§1)</span>
 export PATH="$PREFIX/bin:$PATH"   <span class="cm"># 讓後續步驟找得到剛裝的工具</span></code></pre>
 
@@ -639,7 +681,7 @@ export PATH="$PREFIX/bin:$PATH"   <span class="cm"># 讓後續步驟找得到剛
 
 <p>接著裝 host 端的建置依賴(需要 sudo,在真正的終端機執行):</p>
 
-<pre><code>sudo apt-get install -y build-essential bison flex libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm</code></pre>
+<pre class="cmd" data-cwd="任何目錄(真正的終端機,需要 sudo)"><code>sudo apt-get install -y build-essential bison flex libgmp-dev libmpfr-dev libmpc-dev libisl-dev texinfo nasm</code></pre>
 
 <p>九個套件,一條指令裝完(<strong>這是一行</strong>,右邊可以捲動)。逐一是:</p>
 
@@ -667,7 +709,7 @@ export PATH="$PREFIX/bin:$PATH"   <span class="cm"># 讓後續步驟找得到剛
 <p>裝完<strong>當場驗一次</strong>——六樣工具全都要印得出路徑才算就緒。
 整行複製貼上(<strong>這是一行,不要漏掉結尾的 <code>done</code></strong>):</p>
 
-<pre><code>for c in gcc g++ make bison flex makeinfo; do printf '%-9s %s\n' "$c" "$(command -v $c || echo '** 缺 **')"; done</code></pre>
+<pre class="cmd" data-cwd="任何目錄"><code>for c in gcc g++ make bison flex makeinfo; do printf '%-9s %s\n' "$c" "$(command -v $c || echo '** 缺 **')"; done</code></pre>
 
 <p>六行都印得出路徑,才算就緒:</p>
 
@@ -687,7 +729,7 @@ makeinfo  /usr/bin/makeinfo</span></code></pre>
 <strong>gcc 編譯時會呼叫這組工具,所以順序不能反</strong>(§2)。指令全貌
 (把滑鼠移到 configure 旗標上,會點亮下方的對應解說):</p>
 
-<pre><code><span class="cm"># 下載與解壓</span>
+<pre class="cmd" data-cwd="任何目錄(§3 的三個變數已設好)"><code><span class="cm"># 下載與解壓</span>
 mkdir -p "$HOME/src" "$PREFIX"
 cd "$HOME/src"
 curl -O https://ftp.gnu.org/gnu/binutils/binutils-2.45.tar.xz
@@ -754,10 +796,9 @@ gcc 官方文件更明言不支援在原始碼目錄內編譯——把它當鐵�
 
 <p>裝完立刻驗證,兩行版本就夠:</p>
 
-<pre class="term"><code>$ i686-elf-ld --version
-<span class="g">GNU ld (GNU Binutils) 2.45</span>
-<span class="dim">(版權宣告略)</span>
-$ i686-elf-as --version
+<pre class="cmd" data-cwd="任何目錄(PATH 已含 $HOME/opt/cross/bin)"><code>i686-elf-ld --version | head -1
+i686-elf-as --version | head -1</code></pre>
+<pre class="term"><code><span class="g">GNU ld (GNU Binutils) 2.45</span>
 <span class="g">GNU assembler (GNU Binutils) 2.45</span></code></pre>
 
 <p>此時 <code>~/opt/cross/bin</code> 已有 <strong>16 個工具</strong>:
@@ -783,7 +824,7 @@ $ i686-elf-as --version
 開頭還有一道防呆——找不到 <code>i686-elf-as</code> 就直接 FATAL 停下,
 比讓 gcc 編到一半噴難懂的錯好得多。</p>
 
-<pre><code><span class="cm"># 在 repo 根目錄執行(不是在 ~/src —— §4 結束時你人還在 ~/src/build-binutils)</span>
+<pre class="cmd" data-cwd="repo 根目錄"><code><span class="cm"># 在 repo 根目錄執行(不是在 ~/src —— §4 結束時你人還在 ~/src/build-binutils)</span>
 cd /path/to/myVibeOS
 bash scripts/build-gcc.sh</code></pre>
 
@@ -792,19 +833,36 @@ bash scripts/build-gcc.sh</code></pre>
 
 <p>腳本裡真正下命令的是這幾行(<strong>以下是<u>腳本節錄</u>,不是要你自己打</strong>——
 <code>$TARGET</code>/<code>$PREFIX</code> 來自 §3,<code>$JOBS</code> 是腳本自己設的
-<code>JOBS="$(nproc)"</code>,即 CPU 核心數):</p>
+<code>JOBS="$(nproc)"</code>,即 CPU 核心數;<code>$LOG</code> 是 <code>~/src/build-gcc.log</code>):</p>
 
-<pre><code>../gcc-15.2.0/configure \
+<pre data-src="scripts/build-gcc.sh:66-93" data-note="build-gcc.sh 真正下命令的那幾行"><code>../gcc-$GCC_VER/configure \
   <span data-k="g-target">--target="$TARGET"</span> \
   <span data-k="g-prefix">--prefix="$PREFIX"</span> \
   <span data-k="g-nls">--disable-nls</span> \
   <span data-k="g-lang">--enable-languages=c,c++</span> \
-  <span data-k="g-hdr">--without-headers</span>
+  <span data-k="g-hdr">--without-headers</span> &gt; "$LOG" 2&gt;&amp;1
+echo "      ✓ configure 完成"
 
-make -j"$JOBS" all-gcc               <span class="cm"># 編譯器本體(最久)</span>
-make -j"$JOBS" all-target-libgcc     <span class="cm"># libgcc 支援函式</span>
-make install-gcc
-make install-target-libgcc</code></pre>
+<span class="cm"># 【為什麼只 build all-gcc + all-target-libgcc，而不是整包 `make`？】← 本步最重要的觀念</span>
+<span class="cm">#  裸機目標沒有 libc，整包 make 會去編一堆不存在的依賴而失敗。我們只需要這兩個目標：</span>
+<span class="cm">#    all-gcc            → 編譯器本體 i686-elf-gcc（cc1）</span>
+<span class="cm">#    all-target-libgcc  → libgcc：gcc 會「自動」呼叫的低階支援函式（如 64-bit 除法</span>
+<span class="cm">#                          __udivdi3、位移等）。少了它，當下能編成功，但日後 kernel</span>
+<span class="cm">#                          一用到 64-bit 運算就會 undefined reference 連結失敗。</span>
+echo "[2/5] make all-gcc -j$JOBS ... (最久的一步)"
+make -j"$JOBS" all-gcc &gt;&gt; "$LOG" 2&gt;&amp;1
+echo "      ✓ 編譯器本體完成"
+
+echo "[3/5] make all-target-libgcc -j$JOBS ..."
+make -j"$JOBS" all-target-libgcc &gt;&gt; "$LOG" 2&gt;&amp;1
+echo "      ✓ libgcc 完成"
+
+echo "[4/5] make install-gcc..."
+make install-gcc &gt;&gt; "$LOG" 2&gt;&amp;1
+echo "      ✓ 安裝編譯器到 $PREFIX"
+
+echo "[5/5] make install-target-libgcc..."
+make install-target-libgcc &gt;&gt; "$LOG" 2&gt;&amp;1</code></pre>
 
 <ul class="flags">
 <li><span class="k" data-k="g-hdr">--without-headers</span>告訴 gcc「目標沒有 C 標準函式庫、
@@ -845,7 +903,7 @@ make install-target-libgcc</code></pre>
 <strong>形狀與 §4 的 binutils 完全一樣</strong>:下載 → 解壓 → 開乾淨的 build 目錄 →
 回頭呼叫原始碼的 configure → make。這些正是 <a href="#gcc-script">5-1</a> 的腳本替你做掉的事:</p>
 
-<pre><code><span class="cm"># 前提:§3 的 PREFIX / TARGET / PATH 三個變數都還在</span>
+<pre class="cmd" data-cwd="任何目錄(§3 的三個變數已設好、binutils 已裝好)"><code><span class="cm"># 前提:§3 的 PREFIX / TARGET / PATH 三個變數都還在</span>
 cd "$HOME/src"
 
 <span class="cm"># 下載與解壓(~90MB,已下載過可跳過)</span>
@@ -873,21 +931,23 @@ make install-target-libgcc</code></pre>
 <h3>5-3 腳本跑起來長什麼樣</h3>
 <p>走 <a href="#gcc-script">5-1</a> 的話,進度長這樣(標記對應下方解讀):</p>
 
-<pre class="term"><code><span class="dim">$ bash scripts/build-gcc.sh</span>
-<span class="dim">([0/5] 下載原始碼——已下載過會自動跳過)</span>
-[1/5] configure gcc...
+<pre class="illus"><code>[1/5] configure gcc...
       <span class="g">✓ configure 完成</span>
 [2/5] make all-gcc -j12 ... (最久的一步) <span class="mk">1</span>
       <span class="g">✓ 編譯器本體完成</span>
 [3/5] make all-target-libgcc -j12 ... <span class="mk">2</span>
       <span class="g">✓ libgcc 完成</span>
 [4/5] make install-gcc...
-      <span class="g">✓ 安裝編譯器到 /home/…/opt/cross</span>
+      <span class="g">✓ 安裝編譯器到 /home/你的帳號/opt/cross</span>
 [5/5] make install-target-libgcc...
       <span class="g">✓ 安裝 libgcc</span>
 
 === 全部完成 ===
 <span class="y">i686-elf-gcc (GCC) 15.2.0</span> <span class="mk">3</span></code></pre>
+
+<p>上面是照 <code>scripts/build-gcc.sh</code> 的 <code>echo</code> 逐行拼出來的進度樣貌(12 核心的機器,
+<code>-j</code> 後面的數字就是你的核心數);原始碼還沒下載過的話,最前面會多一行
+<code>[0/5] 下載 gcc-15.2.0 原始碼...</code>。</p>
 
 <ol class="notes">
 <li><span class="mk">1</span><code>all-gcc</code> 是最久的一步(12 核心約 8–15 分鐘)。
@@ -903,30 +963,30 @@ cross gcc + <code>i686-elf-as</code>」編出來的——工具鏈自己編自�
 <p>「裝好了」不等於「能用」。驗證要一口氣確認三件事:<strong>版本對、產物格式對、libgcc 在</strong>。
 測試檔刻意用 64-bit 除法,逼出對 libgcc 的引用:</p>
 
-<pre><code>cat &gt; /tmp/test.c &lt;&lt;'EOF'
+<pre class="cmd" data-cwd="任何目錄"><code>cat &gt; /tmp/test.c &lt;&lt;'EOF'
 unsigned long long divtest(unsigned long long a, unsigned long long b) {
     return a / b;          <span class="cm">/* 32-bit CPU 沒有 64-bit 除法指令 → 會用到 libgcc 的 __udivdi3 */</span>
 }
 EOF</code></pre>
 
-<pre class="term"><code><span class="dim">$ export PATH="$HOME/opt/cross/bin:$PATH"</span>
-$ i686-elf-gcc --version
-<span class="g">i686-elf-gcc (GCC) 15.2.0</span> <span class="mk">1</span>
-<span class="dim">(版權宣告略)</span>
-
-$ i686-elf-gcc -ffreestanding -c /tmp/test.c -o /tmp/test.o <span class="mk">2</span>
-
-$ i686-elf-objdump -f /tmp/test.o
+<pre class="cmd" data-cwd="任何目錄(/tmp/test.c 已建立)"><code>export PATH="$HOME/opt/cross/bin:$PATH"
+i686-elf-gcc --version | head -1
+i686-elf-gcc -ffreestanding -c /tmp/test.c -o /tmp/test.o
+i686-elf-objdump -f /tmp/test.o
+test -f ~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a &amp;&amp; echo "libgcc.a OK"</code></pre>
+<pre class="term"><code><span class="g">i686-elf-gcc (GCC) 15.2.0</span> <span class="mk">1</span>
+<span class="mk">2</span>
 /tmp/test.o:     <span class="g">file format elf32-i386</span> <span class="mk">3</span>
-<span class="dim">(architecture 等其餘欄位略)</span>
+architecture: i386, flags 0x00000011:
+HAS_RELOC, HAS_SYMS
+start address 0x00000000
 
-$ ls ~/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a
-<span class="g">/home/…/opt/cross/lib/gcc/i686-elf/15.2.0/libgcc.a</span> <span class="mk">4</span></code></pre>
+<span class="g">libgcc.a OK</span> <span class="mk">4</span></code></pre>
 
 <ol class="notes">
 <li><span class="mk">1</span>版本 <strong>15.2.0</strong> = 我們剛編的那顆,不是系統的 13.3.0。
 若這裡印出 13.3.0 或「command not found」,代表 PATH 沒設對(§3 的警告)。</li>
-<li><span class="mk">2</span><code>-ffreestanding</code> 靜默編過,一行錯誤都沒有——
+<li><span class="mk">2</span><code>-ffreestanding</code> 靜默編過,一行輸出都沒有(這一列空白就是它)——
 不靠任何 host 標頭、host 函式庫,證明它是真 freestanding。</li>
 <li><span class="mk">3</span><strong><code>elf32-i386</code></strong>:產物是 32-bit ELF 目的檔。
 host gcc 編同一支檔案會得到 64-bit 的 host 格式——這一行是「真的在 cross compile」的鐵證。</li>
@@ -939,7 +999,7 @@ host gcc 編同一支檔案會得到 64-bit 的 host 格式——這一行是「
 <h2 id="result"><span class="no">7</span>成果:完整工具鏈與它的管線</h2>
 <p>兩包裝完,<code>~/opt/cross</code> 長這樣:</p>
 
-<pre><code>~/opt/cross/bin/
+<pre class="illus"><code>~/opt/cross/bin/
 ├── i686-elf-gcc       <span class="cm">← C/C++ 編譯器(freestanding)</span>
 ├── i686-elf-as        <span class="cm">← 組譯器</span>
 ├── i686-elf-ld        <span class="cm">← 連結器</span>
@@ -982,7 +1042,7 @@ cpp → cc1 → as;<code>ld</code> 與 <code>objcopy</code> 則由 Makefile 明�
 (<code>PREFIX</code> / <code>TARGET</code> <strong>不必</strong>寫進來——它們的任務隨著
 §4、§5 結束就完成了,見 <a href="#env">§3</a>):</p>
 
-<pre><code>echo '' &gt;&gt; ~/.bashrc
+<pre class="cmd" data-cwd="任何目錄"><code>echo '' &gt;&gt; ~/.bashrc
 echo '# i686-elf cross-compiler (myVibeOS)' &gt;&gt; ~/.bashrc
 echo 'export PATH="$HOME/opt/cross/bin:$PATH"' &gt;&gt; ~/.bashrc</code></pre>
 

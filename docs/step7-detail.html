@@ -4,15 +4,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vibeos-commit" content="a1a3f28">
 <title>Step 7 詳解 — PIC remap 與 PIT 計時器 | myVibeOS</title>
 <style>
 :root{
   --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
   --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
-  --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
-  --stub:#e3b341;     /* 組語 stub 做的事 */
-  --cee:#58a6ff;      /* C 程式做的事 */
-  --hw:#f0883e;       /* 外部硬體(PIT/PIC)做的事 */
+  /* 色彩 = 執行者(全書固定,圖例只准用這四個字義)*/
+  --cpu:#bc8cff;      /* CPU / BIOS 韌體自動完成 */
+  --stub:#e3b341;     /* 我們寫的組語 */
+  --cee:#58a6ff;      /* 我們寫的 C */
+  --hw:#f0883e;       /* 外部硬體(磁碟、PIC、PIT、顯示卡…)*/
+  /* 資料分類用色:不代表任何執行者 */
+  --d1:#56d4dd; --d2:#f778ba;
   --ok:#3fb950;       /* 正確路徑 */
   --bad:#f85149;      /* 出事路徑 */
   --rsv:#6e7681;
@@ -37,23 +41,52 @@ pre .lbl{color:#7ee787}
 pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
          border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
 
-/* ---- 版面:側欄目錄 + 主欄 ---- */
-.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
-        justify-content:center;padding:1rem 1.5rem 4rem}
-aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
-aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
-aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+/* ---- 程式碼塊的四種身分(全書一致)----
+   pre.cmd[data-cwd]   讀者貼上執行的指令      pre.term   真跑出來的輸出
+   pre[data-src]       repo 原始碼逐字節錄     pre.illus  示意,不是 repo 裡的程式碼 */
+pre.cmd,pre.illus,pre[data-src]{position:relative;padding-top:2.35rem}
+pre.cmd::before,pre.illus::before,pre[data-src]::before{position:absolute;top:0;left:0;right:0;
+  padding:.3rem 1.1rem;font:600 .72rem/1.6 system-ui,sans-serif;letter-spacing:.02em;
+  border-bottom:1px solid var(--border);border-radius:10px 10px 0 0;background:var(--panel2)}
+pre[data-src]::before{content:attr(data-src) "  —  " attr(data-note);color:#9fc4ff;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:400}
+pre.cmd{border-left:3px solid #3fb950;background:#0a1a0f}
+pre.cmd::before{content:"▶ 貼上執行 · " attr(data-cwd);color:#7ee787;background:#10261a}
+pre.illus{border-style:dashed}
+pre.illus::before{content:"示意 · 不是 repo 裡的程式碼";color:var(--muted)}
+pre .ann{color:#d2a8ff;font-style:italic}
+pre .elide{color:var(--muted)}
+
+/* ---- 手繪 SVG 圖(class 名稱沿用全書契約)---- */
+figure.fig{margin:1.3rem 0}
+figure.fig svg{display:block;width:100%;height:auto}
+figure.fig figcaption{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.s-box{fill:var(--panel2);stroke:var(--border);stroke-width:1.5}
+.s-lbl{font:700 13px system-ui,"Noto Sans TC",sans-serif;fill:var(--fg)}
+.s-sm{font:11.5px system-ui,"Noto Sans TC",sans-serif;fill:var(--muted)}
+.s-mono{font:11.5px ui-monospace,Menlo,monospace;fill:var(--muted)}
+.s-key{font:12.5px ui-monospace,Menlo,monospace;fill:#9fc4ff}
+.s-hw{stroke:var(--hw)} .s-cpu{stroke:var(--cpu)} .s-stub{stroke:var(--stub)} .s-cee{stroke:var(--cee)}
+.s-ok{stroke:#3fb950;fill:rgba(63,185,80,.07)} .s-bad{stroke:#f85149;fill:rgba(248,81,73,.07)}
+.t-hw{fill:var(--hw)} .t-cpu{fill:var(--cpu)} .t-stub{fill:var(--stub)} .t-cee{fill:var(--cee)}
+.t-ok{fill:#3fb950} .t-bad{fill:#f85149}
+svg a:hover .s-box{fill:#22303f}
+
+/* ---- 自我測驗 ---- */
+details.quiz{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:.1rem 1.1rem;margin:.6rem 0}
+details.quiz>summary{cursor:pointer;padding:.55rem 0;font-weight:600}
+details.quiz[open]>summary{border-bottom:1px solid var(--border);margin-bottom:.4rem}
+
+/* ---- 版面:單欄,全書統一 1080px(目錄在頁首橫排)---- */
+.layout{max-width:67.5rem;margin:0 auto;padding:1rem 1.25rem 4rem}
+aside{font-size:.88rem;margin:.6rem 0 0;padding:.5rem 0 .7rem;border-bottom:1px solid var(--border)}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .3rem}
+aside ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.1rem 1.1rem}
 aside li{margin:0}
-aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
-           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a{display:block;color:var(--muted);padding:.1rem 0;line-height:1.45}
 aside li a:hover{color:var(--fg);text-decoration:none}
-aside li a.on{color:var(--fg);border-left-color:var(--accent)}
-@media(max-width:1080px){
-  .layout{grid-template-columns:minmax(0,1fr)}
-  aside{position:static;order:-1}
-  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
-  aside li a{border-left:none;padding:.1rem 0}
-}
+aside li a.on{color:var(--fg)}
 
 h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
 h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
@@ -94,26 +127,6 @@ nav.pagenav .home{text-align:center}
 .legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
           vertical-align:-.08em;margin-right:.4em;font-style:normal}
 
-/* ---- 流程圖(全景旅程)---- */
-.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
-.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
-     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
-.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
-.flow .st small{color:var(--muted)}
-a.st:hover{text-decoration:none;background:#22303f}
-.flow .st.hw{border-color:var(--hw)}     .flow .st.hw b{color:var(--hw)}
-.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
-.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
-.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
-.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
-.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
-.flow2 .sp{flex:4}
-.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
-.flow2 .out b{display:block;font-size:.84rem}
-.flow2 .ok {border:1.5px solid var(--ok); background:rgba(63,185,80,.07)}
-.flow2 .ok b{color:var(--ok)}
-.flow2 .bad{border:1.5px solid var(--bad);background:rgba(248,81,73,.07)}
-.flow2 .bad b{color:var(--bad)}
 
 /* ---- 向量 8~15 相撞(雙重身分)格 ---- */
 .clash{display:grid;grid-template-columns:repeat(8,minmax(6.2rem,1fr));gap:.3rem;min-width:52rem}
@@ -216,14 +229,14 @@ a.st:hover{text-decoration:none;background:#22303f}
 
 /* ---- 標注版終端輸出 ---- */
 pre.term{background:#010409;border-color:#21262d}
-pre.term .dim{color:#6e7681}
-pre.term .g{color:#3fb950}
-pre.term .r{color:#f85149}
-pre.term .y{color:#e3b341}
-pre.term .o{color:#f0883e}
+pre .dim{color:#6e7681}
+pre .g{color:#3fb950}
+pre .r{color:#f85149}
+pre .y{color:#e3b341}
+pre .o{color:#f0883e}
 .mk{color:#0d1117;background:var(--accent);border-radius:999px;
      font-size:.72rem;padding:0 .42em;font-weight:700}
-pre.term .mk{margin-left:.5em}
+pre .mk{margin-left:.5em}
 ol.notes{font-size:.86rem;list-style:none;padding-left:0}
 ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
 ol.notes .mk{margin-right:.5em}
@@ -389,7 +402,7 @@ details.src pre{margin:.4rem 0 .9rem}
 </div>
 <div class="legend">
 <span><i style="background:var(--bad)"></i>CPU 例外(Intel 規定)</span>
-<span><i style="background:var(--hw)"></i>PIC 預設送來的 IRQ(IBM 亂放)</span>
+<span><i style="background:var(--hw)"></i>外部硬體(PIC)預設送來的 IRQ(IBM 亂放)</span>
 </div>
 <p class="cap"><b>向量 8~15 的雙重身分</b>:最致命的是第一格——PIT 每 tick 走一次 IRQ0,
 向量 8 正好是 <strong>#DF double fault</strong>。也就是說,不搬家就 <code>sti</code>,
@@ -426,32 +439,69 @@ kernel 無從分辨兩者:<strong>向量編號是唯一的身分證</strong>。<
 <strong>顏色代表執行者</strong>,這步多了一種新顏色:<span style="color:var(--hw)">橘色的外部硬體</span>。
 方框可點,跳到對應小節:</p>
 
-<div class="fig">
-<div class="flow">
-<a class="st hw" href="#pit"><b>PIT:數到 0</b><small>1193182 Hz 遞減<br>發脈衝到 IRQ0 線</small></a>
-<span class="arr">→</span>
-<a class="st hw" href="#eoi"><b>PIC:查遮罩、排隊</b><small>IMR bit0 開著 →<br>對 CPU 送「向量 32」</small></a>
-<span class="arr">→</span>
-<a class="st cpu" href="step6-detail.html#idt"><b>CPU:查 IDT[32]</b><small>IF=1 才受理<br>推 eflags/cs/eip、清 IF</small></a>
-<span class="arr">→</span>
-<a class="st stub" href="#stubs"><b>stub irq0</b><small>補 $0、推 $32<br>jmp irq_common</small></a>
-<span class="arr">→</span>
-<a class="st stub" href="#stubs"><b>irq_common</b><small>pusha、切資料段<br>cld、call C</small></a>
-<span class="arr">→</span>
-<a class="st cee" href="#stubs"><b>irq_handler(C)</b><small>查表 → pit_irq0:ticks++<br>最後送 EOI 給 PIC</small></a>
-</div>
-<div class="flow2">
-<span class="sp"></span>
-<span class="out ok"><b>送了 EOI → iret 返回</b>被打斷的程式若無其事繼續跑;10ms 後 PIC 又送下一次——每秒 100 拍的心跳</span>
-<span class="out bad"><b>忘記 EOI → 世界靜止</b>PIC 認定 IRQ0「還在處理中」,同級以下全部扣住——tick 只跳一下,永遠停在 1</span>
-</div>
+<figure class="fig">
+<svg viewBox="0 0 1040 188" role="img" aria-label="流程:PIT:數到 0 → PIC:查遮罩、排隊 → CPU:查 IDT[32] → stub irq0 → irq_common → irq_handler(C)">
+<defs><marker id="ar7-11511" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="var(--muted)"/></marker></defs>
+<a href="#pit">
+<rect x="10.0" y="10" width="153.3" height="74" rx="9" class="s-box s-hw"/>
+<text class="s-lbl t-hw" x="86.7" y="34" text-anchor="middle" font-weight="700">PIT:數到 0</text>
+<text class="s-sm" x="86.7" y="54" text-anchor="middle">1193182 Hz 遞減</text>
+<text class="s-sm" x="86.7" y="70" text-anchor="middle">發脈衝到 IRQ0 線</text>
+</a>
+<line x1="166.3" y1="47.0" x2="178.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar7-11511)"/>
+<a href="#eoi">
+<rect x="183.3" y="10" width="153.3" height="74" rx="9" class="s-box s-hw"/>
+<text class="s-lbl t-hw" x="260.0" y="34" text-anchor="middle" font-weight="700">PIC:查遮罩、排隊</text>
+<text class="s-sm" x="260.0" y="54" text-anchor="middle">IMR bit0 開著 →</text>
+<text class="s-sm" x="260.0" y="70" text-anchor="middle">對 CPU 送「向量 32」</text>
+</a>
+<line x1="339.7" y1="47.0" x2="351.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar7-11511)"/>
+<a href="step6-detail.html#idt">
+<rect x="356.7" y="10" width="153.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="433.3" y="34" text-anchor="middle" font-weight="700">CPU:查 IDT[32]</text>
+<text class="s-sm" x="433.3" y="54" text-anchor="middle">IF=1 才受理</text>
+<text class="s-sm" x="433.3" y="70" text-anchor="middle">推 eflags/cs/eip、清 IF</text>
+</a>
+<line x1="513.0" y1="47.0" x2="525.0" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar7-11511)"/>
+<a href="#stubs">
+<rect x="530.0" y="10" width="153.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="606.7" y="34" text-anchor="middle" font-weight="700">stub irq0</text>
+<text class="s-sm" x="606.7" y="54" text-anchor="middle">補 $0、推 $32</text>
+<text class="s-sm" x="606.7" y="70" text-anchor="middle">jmp irq_common</text>
+</a>
+<line x1="686.3" y1="47.0" x2="698.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar7-11511)"/>
+<a href="#stubs">
+<rect x="703.3" y="10" width="153.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="780.0" y="34" text-anchor="middle" font-weight="700">irq_common</text>
+<text class="s-sm" x="780.0" y="54" text-anchor="middle">pusha、切資料段</text>
+<text class="s-sm" x="780.0" y="70" text-anchor="middle">cld、call C</text>
+</a>
+<line x1="859.7" y1="47.0" x2="871.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar7-11511)"/>
+<a href="#stubs">
+<rect x="876.7" y="10" width="153.3" height="74" rx="9" class="s-box s-cee"/>
+<text class="s-lbl t-cee" x="953.3" y="34" text-anchor="middle" font-weight="700">irq_handler(C)</text>
+<text class="s-sm" x="953.3" y="54" text-anchor="middle">查表 → pit_irq0:ticks++</text>
+<text class="s-sm" x="953.3" y="70" text-anchor="middle">最後送 EOI 給 PIC</text>
+</a>
+<path d="M953.3,84 V95.0 H723.0 V104" fill="none" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#ar7-11511)"/>
+<rect x="416.0" y="106" width="300.0" height="72" rx="9" class="s-box s-ok"/>
+<text class="s-lbl t-ok" x="426.0" y="128" font-weight="700">送了 EOI → iret 返回</text>
+<text class="s-sm" x="426.0" y="146">被打斷的程式若無其事繼續跑;10ms 後</text>
+<text class="s-sm" x="426.0" y="162">PIC 又送下一次——每秒 100 拍的心跳</text>
+<rect x="730.0" y="106" width="300.0" height="72" rx="9" class="s-box s-bad"/>
+<text class="s-lbl t-bad" x="740.0" y="128" font-weight="700">忘記 EOI → 世界靜止</text>
+<text class="s-sm" x="740.0" y="146">PIC 認定 IRQ0「還在處理中」,同級以下</text>
+<text class="s-sm" x="740.0" y="162">全部扣住——tick 只跳一下,永遠停在 1</text>
+</svg>
 <div class="legend">
-<span><i style="background:var(--hw)"></i>外部硬體(PIT/PIC)</span>
-<span><i style="background:var(--cpu)"></i>CPU 硬體自動完成</span>
-<span><i style="background:var(--stub)"></i>組語 stub(isr_stubs.S)</span>
-<span><i style="background:var(--cee)"></i>C(irq.c / pit.c)</span>
+<span><i style="background:var(--hw)"></i>外部硬體</span>
+<span><i style="background:var(--cpu)"></i>CPU / BIOS 韌體自動完成</span>
+<span><i style="background:var(--stub)"></i>我們寫的組語</span>
+<span><i style="background:var(--cee)"></i>我們寫的 C</span>
+<span>方框可點,跳到對應小節</span>
 </div>
-</div>
+<figcaption>圖 7.1 — <b>一次 timer tick 的完整旅程</b>:前兩站是外部硬體(PIT 發脈衝、PIC 排隊),CPU 查表推框架之後才輪到我們的 stub 與 C;整條鏈的最後一步是送 EOI——少了它,PIC 不會再送下一次。</figcaption>
+</figure>
 
 <p>對照 Step 6 的例外旅程,<strong>從「CPU:查 IDT」以後的每一站手法完全相同</strong>——
 這正是 Step 6 把框架打好的回報:這一步只是在前面接上兩顆晶片,
@@ -525,32 +575,32 @@ ICW1 送出後,那顆 PIC 就進入「等 ICW2/3/4」狀態,後續寫 data port 
 向量基底必須是 8 的倍數(低 3 bits 是 IRQ 線號,硬體直接拼上去)。</p>
 </div>
 
-<pre><code>void pic_remap(void) {
-    outb(PIC1_CMD, ICW1_INIT);   io_wait();   <span class="cm">/* ICW1:兩顆都進入初始化狀態 */</span>
+<pre data-src="kernel/pic.c:49-66" data-note="remap:一次走完 ICW1~ICW4"><code>void pic_remap(void) {
+    outb(PIC1_CMD, ICW1_INIT);   io_wait();   <span class="ann">/* ICW1:兩顆都進入初始化狀態 */</span>
     outb(PIC2_CMD, ICW1_INIT);   io_wait();
 
-    outb(PIC1_DATA, PIC_IRQ_BASE);     io_wait();   <span class="cm">/* ICW2:主 → 向量 32~39 */</span>
-    outb(PIC2_DATA, PIC_IRQ_BASE + <span class="num">8</span>); io_wait();   <span class="cm">/* ICW2:從 → 向量 40~47 */</span>
+    outb(PIC1_DATA, PIC_IRQ_BASE);     io_wait();   <span class="ann">/* ICW2:主 → 向量 32~39 */</span>
+    outb(PIC2_DATA, PIC_IRQ_BASE + <span class="num">8</span>); io_wait();   <span class="ann">/* ICW2:從 → 向量 40~47 */</span>
 
-    outb(PIC1_DATA, <span class="num">1</span> &lt;&lt; IRQ_CASCADE); io_wait();   <span class="cm">/* ICW3 主:bit2=1,IRQ2 接從機 */</span>
-    outb(PIC2_DATA, IRQ_CASCADE);      io_wait();   <span class="cm">/* ICW3 從:我在主機的第 2 腳 */</span>
+    outb(PIC1_DATA, <span class="num">1</span> &lt;&lt; IRQ_CASCADE); io_wait();   <span class="ann">/* ICW3 主:bit2=1,IRQ2 接從機 */</span>
+    outb(PIC2_DATA, IRQ_CASCADE);      io_wait();   <span class="ann">/* ICW3 從:我在主機的第 2 腳 */</span>
 
-    outb(PIC1_DATA, ICW4_8086);  io_wait();   <span class="cm">/* ICW4:8086 模式 */</span>
+    outb(PIC1_DATA, ICW4_8086);  io_wait();   <span class="ann">/* ICW4:8086 模式 */</span>
     outb(PIC2_DATA, ICW4_8086);  io_wait();
-<span class="hot">
-    outb(PIC1_DATA, <span class="num">0xFF</span>);       <span class="cm">/* 先全遮罩:誰註冊了 handler 再開誰 */</span></span>
+<span class="hot"></span>
+<span class="hot">    outb(PIC1_DATA, <span class="num">0xFF</span>);       <span class="ann">/* 先全遮罩:誰註冊了 handler 再開誰 */</span></span>
     outb(PIC2_DATA, <span class="num">0xFF</span>);
 }</code></pre>
 
 <div class="callout warn">⚠️ <strong>三個 <code>0x20</code>,三種完全不同的意思。</strong>
 這一章最容易看花眼的地方——<code>pic.c</code> 開頭的常數長這樣:
-<pre style="margin:.7rem 0"><code>#define PIC1_CMD   0x20   <span class="cm">/* 主 PIC 的 command <b>port 位址</b> */</span>
+<pre style="margin:.7rem 0" data-src="kernel/pic.c:31-40" data-note="remap:一次走完 ICW1~ICW4"><code>#define PIC1_CMD   0x20   <span class="ann">/* 主 PIC 的 command <b>port 位址</b> */</span>
 #define PIC1_DATA  0x21
 #define PIC2_CMD   0xA0
 #define PIC2_DATA  0xA1
 #define ICW1_INIT  0x11
 #define ICW4_8086  0x01
-#define PIC_EOI    0x20   <span class="cm">/* 送 EOI 要寫進去的<b>資料</b>(OCW2)*/</span>
+#define PIC_EOI    0x20   <span class="ann">/* 送 EOI 要寫進去的<b>資料</b>(OCW2)*/</span>
 #define IRQ_CASCADE 2</code></pre>
 所以 <code>outb(PIC1_CMD, PIC_EOI)</code> 展開後是 <code>outb(0x20, 0x20)</code>——
 <strong>看起來像打錯,其實是對的</strong>:前者是「寫到哪個埠」,後者是「寫什麼值」。
@@ -570,11 +620,11 @@ ICW1 送出後,那顆 PIC 就進入「等 ICW2/3/4」狀態,後續寫 data port 
 忘記送的症狀極具辨識度:<em>tick 恰好跳一下,然後世界靜止</em>——
 第一次中斷有進來,PIC 卻在等一個永遠不會來的簽收。</p>
 
-<pre><code>void pic_send_eoi(uint8_t irq) {
+<pre data-src="kernel/pic.c:73-78" data-note="規矩一:處理完要簽收(EOI)"><code>void pic_send_eoi(uint8_t irq) {
     if (irq &gt;= <span class="num">8</span>) {
-        outb(PIC2_CMD, PIC_EOI);    <span class="cm">/* 從機的中斷:從機要簽收…… */</span>
+        outb(PIC2_CMD, PIC_EOI);    <span class="ann">/* 從機的中斷:從機要簽收…… */</span>
     }
-    outb(PIC1_CMD, PIC_EOI);        <span class="cm">/* ……主機也要(它看到的是 IRQ2 在服務中)*/</span>
+    outb(PIC1_CMD, PIC_EOI);        <span class="ann">/* ……主機也要(它看到的是 IRQ2 在服務中)*/</span>
 }</code></pre>
 
 <div class="callout warn">⚠️ <strong>IRQ 8~15 要送兩次 EOI</strong>:從機的中斷是「從機收到 →
@@ -587,12 +637,12 @@ bit=1 是關、bit=0 是開,一條線一個 bit。我們的策略是「白名單
 remap 完先 <code>0xFF</code> 全關,誰註冊了 handler(<code>irq_set_handler</code>)再開誰的線。
 沒人接的中斷根本不該進 CPU:</p>
 
-<pre><code>void pic_clear_mask(uint8_t irq) {
-    if (irq &gt;= <span class="num">8</span>) {
-        outb(PIC2_DATA, inb(PIC2_DATA) &amp; ~(<span class="num">1</span> &lt;&lt; (irq - <span class="num">8</span>)));
-        irq = IRQ_CASCADE;          <span class="cm">/* 開從機的線,主機的 cascade 線也得開 */</span>
+<pre data-src="kernel/pic.c:83-89" data-note="pic_clear_mask"><code>void pic_clear_mask(uint8_t irq) {
+    if (irq &gt;= 8) {
+        outb(PIC2_DATA, inb(PIC2_DATA) &amp; ~(uint8_t)(1 &lt;&lt; (irq - 8)));
+<span class="hot">        irq = IRQ_CASCADE;                    <span class="cm">/* 接著把主機的 cascade 線也打開 */</span></span>
     }
-    outb(PIC1_DATA, inb(PIC1_DATA) &amp; ~(<span class="num">1</span> &lt;&lt; irq));   <span class="cm">/* 讀改寫:只動這一個 bit */</span>
+    outb(PIC1_DATA, inb(PIC1_DATA) &amp; ~(uint8_t)(1 &lt;&lt; irq));
 }</code></pre>
 
 <h2 id="pit"><span class="no">4</span>PIT 8254:把 1.19 MHz 分頻成心跳</h2>
@@ -641,19 +691,23 @@ bits 3-1 = <span style="color:var(--cee)">010</span> mode 2 rate generator(數�
 bit 0 = <span style="color:var(--rsv)">0</span> 二進位計數(不用 BCD)。</p>
 </div>
 
-<pre><code>void pit_init(uint32_t hz) {
-    uint32_t divisor = (hz != <span class="num">0</span>) ? (PIT_BASE_HZ / hz) : <span class="num">65536u</span>;   <span class="cm">/* 100 Hz → 11931 */</span>
-    if (divisor &gt; <span class="num">65536u</span>) {
-        divisor = <span class="num">65536u</span>;    <span class="cm">/* hz &lt; 19:clamp 到最慢(送 0 = 65536)*/</span>
-    } else if (divisor == <span class="num">0</span>) {
-        divisor = <span class="num">1</span>;         <span class="cm">/* hz &gt; 基頻:clamp 到最快 */</span>
+<pre data-src="kernel/pit.c:47-64" data-note="pit_init"><code>void pit_init(uint32_t hz) {
+    <span class="cm">/* divisor 是 16-bit，0 有特殊意義（= 65536，最慢 ≈ 18.2 Hz，正是 DOS</span>
+<span class="cm">     * 時代著名的 18.2 ticks/s）。所以能要求的頻率大約是 19 Hz ~ 1193182 Hz，</span>
+<span class="cm">     * 超出範圍就 clamp 到極限——若默默截斷成低 16 bit，會設出一個</span>
+<span class="cm">     * 完全錯誤又不報錯的頻率（hz=0 更會直接除以零）。 */</span>
+    uint32_t divisor = (hz != 0) ? (PIT_BASE_HZ / hz) : 65536u;
+    if (divisor &gt; 65536u) {
+        divisor = 65536u;           <span class="cm">/* hz &lt; 19：clamp 到最慢（送 0 = 65536）*/</span>
+    } else if (divisor == 0) {
+        divisor = 1;                <span class="cm">/* hz &gt; 基頻：clamp 到最快（= 1193182 Hz）*/</span>
     }
 
-    outb(PIT_CMD, PIT_SET_CH0);                      <span class="cm">/* 0x43 ← 0x34 */</span>
-<span class="hot">    outb(PIT_CH0_DATA, divisor &amp; 0xFF);              <span class="cm">/* 0x40 ← 先低 byte */</span></span>
-<span class="hot">    outb(PIT_CH0_DATA, (divisor &gt;&gt; 8) &amp; 0xFF);       <span class="cm">/* 0x40 ← 後高 byte */</span></span>
+<span class="hot">    outb(PIT_CMD, PIT_SET_CH0);</span>
+<span class="hot">    outb(PIT_CH0_DATA, (uint8_t)(divisor &amp; 0xFF));          <span class="cm">/* 先低 byte */</span></span>
+<span class="hot">    outb(PIT_CH0_DATA, (uint8_t)((divisor &gt;&gt; 8) &amp; 0xFF));   <span class="cm">/* 後高 byte */</span></span>
 
-    irq_set_handler(<span class="num">0</span>, pit_irq0);                    <span class="cm">/* 掛上 IRQ0 並打開遮罩 */</span>
+    irq_set_handler(0, pit_irq0);   <span class="cm">/* 掛上 IRQ0 並打開遮罩 */</span>
 }</code></pre>
 
 <div class="callout warn">⚠️ 兩個 byte 的<strong>順序寫反,頻率就全錯</strong>:
@@ -663,12 +717,12 @@ tick 慢了三倍多,還不會報任何錯。<strong>注意 tick 的「數字」
 12 秒的 timeout 會把它砍在第 3 行。</div>
 
 <h3>tick 計數器:volatile 的第一個實戰</h3>
-<pre><code><span class="cm">/* 「中斷 handler 在改、主迴圈在讀」的變數,volatile 必加 */</span>
+<pre data-src="kernel/pit.c:34-41" data-note="tick 計數器:volatile 的第一個實戰"><code><span class="ann">/* 「中斷 handler 在改、主迴圈在讀」的變數,volatile 必加 */</span>
 static <span class="hot">volatile</span> uint32_t ticks;
 
 static void pit_irq0(struct regs *r) {
     (void)r;
-    ticks++;            <span class="cm">/* 中斷裡只做最少的事:計數。印字留給主迴圈 */</span>
+    ticks++;            <span class="ann">/* 中斷裡只做最少的事:計數。印字留給主迴圈 */</span>
 }</code></pre>
 
 <div class="callout">💡 <strong>為什麼 volatile 必加?</strong>對 <code>-O2</code> 的編譯器來說,
@@ -682,28 +736,29 @@ static void pit_irq0(struct regs *r) {
 stub 統一堆疊框架 → 共同流程存暫存器 → 呼叫 C。IRQ 一律沒有 error code,
 所以 stub 長得和 <code>ISR_NOERR</code> 一模一樣——補 0、推向量、跳共同流程:</p>
 
-<pre><code>.macro IRQ n
+<pre data-src="kernel/isr_stubs.S:95-104" data-note="IRQ stub:同一套框架,第二個出口"><code>.macro IRQ n
+<span class="elide">…</span>
 <span class="lbl">irq\n:</span>
-    pushl   $<span class="num">0</span>              <span class="cm">/* IRQ 沒有 error code,補 0 統一堆疊框架 */</span>
-    pushl   $(PIC_IRQ_BASE + \n)   <span class="cm">/* 向量基底 32:#include "pic.h" 與 C 共用 */</span>
+    pushl   $<span class="num">0</span>              <span class="ann">/* IRQ 沒有 error code,補 0 統一堆疊框架 */</span>
+    pushl   $(PIC_IRQ_BASE + \n)   <span class="ann">/* 向量基底 32:#include "pic.h" 與 C 共用 */</span>
     jmp     irq_common
 .endm
 
-IRQ 0   <span class="cm">/* PIT 計時器(本步的主角)*/</span>
-IRQ 1   <span class="cm">/* PS/2 鍵盤(Step 8 的主角)*/</span>
-<span class="cm">/* ……一路到 IRQ 15(共 16 行,符號名就是 irq0 ~ irq15)*/</span></code></pre>
+IRQ 0   <span class="ann">/* PIT 計時器(本步的主角)*/</span>
+IRQ 1   <span class="ann">/* PS/2 鍵盤(Step 8 的主角)*/</span>
+<span class="elide">/* ……一路到 IRQ 15(共 16 行,符號名就是 irq0 ~ irq15)*/</span></pre>
 
 <p>那 <code>irq_common</code> 呢?它和 <code>isr_common</code> 的內容
 <strong>逐行相同</strong>——pusha、存段暫存器、切 kernel 資料段、<code>cld</code>、
 call C、逆序還原、<code>iret</code>——唯一的差別是呼叫的 C 函式。
 所以這步把 Step 6 的 <code>isr_common</code> 抽成巨集,生兩份:</p>
 
-<pre><code>.macro INT_COMMON label, c_handler
+<pre data-src="kernel/isr_stubs.S:125-161" data-note="IRQ stub:同一套框架,第二個出口"><code>.macro INT_COMMON label, c_handler
 <span class="lbl">\label:</span>
     pusha
-    <span class="cm">/* …存段暫存器、切資料段、cld、esp 當 regs* 傳參…(與 Step 6 完全相同)*/</span>
+    <span class="elide">/* …存段暫存器、切資料段、cld、esp 當 regs* 傳參…(與 Step 6 完全相同)*/</span>
     call    \c_handler
-    <span class="cm">/* …逆序還原… */</span>
+    <span class="elide">/* …逆序還原… */</span>
     iret
 .endm
 
@@ -715,15 +770,23 @@ INT_COMMON irq_common, irq_handler      <span class="cm">/* 硬體中斷 32~47 �
 送 EOI、<em>一定</em>返回」——被打斷的程式是無辜的,要若無其事地繼續跑。
 C 這邊是一張 16 格的分派表:</p>
 
-<pre><code>static irq_handler_t handlers[<span class="num">16</span>];      <span class="cm">/* 一條 IRQ 線一格,.bss 開機清零 */</span>
-
+<pre data-src="kernel/irq.c:21-64" data-note="分派表與 irq_handler"><code>static irq_handler_t handlers[16];   <span class="cm">/* .bss，開機清零 = 全部未註冊 */</span>
+<span class="elide">…</span>
 void irq_handler(struct regs *r) {
-    uint8_t irq = r-&gt;int_no - <span class="num">32</span>;       <span class="cm">/* 向量 → IRQ 線號 */</span>
+<span class="hot">    uint8_t irq = (uint8_t)(r-&gt;int_no - PIC_IRQ_BASE);</span>
 
-    if (handlers[irq &amp; <span class="num">15</span>]) {
-        handlers[irq &amp; <span class="num">15</span>](r);          <span class="cm">/* 分派:IRQ0 → pit_irq0 */</span>
+    if (handlers[irq &amp; 15]) {
+<span class="hot">        handlers[irq &amp; 15](r);</span>
     }
-    pic_send_eoi(irq);                  <span class="cm">/* EOI 統一在這裡送,驅動不必自己記得 */</span>
+
+    <span class="cm">/* EOI 統一在這裡送，裝置 handler 不必自己記得。順序上「先處理、後 EOI」：</span>
+<span class="cm">     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。</span>
+<span class="cm">     *</span>
+<span class="cm">     * ⚠ spurious IRQ（IRQ7/15 的幽靈中斷）暫未處理：它進來時 handler 是</span>
+<span class="cm">     * NULL 會被跳過，但這裡照樣送出 non-specific EOI——真硬體上可能誤清</span>
+<span class="cm">     * 另一條真正服務中的 in-service bit。目前只開 IRQ0 踩不到；之後開更多</span>
+<span class="cm">     * 線時，IRQ7/15 要先讀 ISR 暫存器（OCW3 0x0B）確認不是幽靈才送 EOI。 */</span>
+<span class="hot">    pic_send_eoi(irq);</span>
 }</code></pre>
 
 <div class="callout">💡 <strong>EOI 集中在分派層送</strong>是個工程決定:每個裝置驅動
@@ -758,24 +821,32 @@ pit.c 不知道 IDT 長怎樣、pic.c 不知道誰在用中斷。Step 8 的鍵�
 <p><code>kernel_main</code> 的初始化順序就是依賴的反向,而且<strong>一步都不能亂</strong>——
 總開關 <code>sti</code> 一定是最後一個:</p>
 
-<pre><code>idt_init();          <span class="cm">/* ① 表先立起來(256 格全 P=0)*/</span>
-isr_install();       <span class="cm">/* ② 例外 0~31 進表——出事至少接得住 */</span>
-irq_install();       <span class="cm">/* ③ PIC remap 到 32~47 + irq stub 進表(全遮罩)*/</span>
-pit_init(<span class="num">100</span>);       <span class="cm">/* ④ PIT 設 100 Hz、掛 IRQ0、開它的遮罩 */</span>
-__asm__ volatile ("sti");   <span class="cm">/* ⑤ 一切就緒,才開總開關 */</span></code></pre>
+<pre data-src="kernel/kernel.c:45-59" data-note="kernel_main 的初始化順序"><code>    idt_init();
+    isr_install();
+    <span class="elide">…</span>
+    irq_install();
+    <span class="elide">…</span>
+    pit_init(PIT_HZ);
+    <span class="elide">…</span>
+<span class="hot">    __asm__ volatile ("sti");</span></code></pre>
 
 <p>之後 kernel 進入它的第一個<strong>事件迴圈</strong>——這個形狀值得記住,
 Step 12 的 shell 就是它的放大版(中斷收事件、主迴圈慢慢處理):</p>
 
-<pre><code>while (sec &lt; <span class="num">5</span>) {
-    __asm__ volatile ("hlt");           <span class="cm">/* 睡到「有中斷」才醒,不空轉燒 CPU */</span>
-    uint32_t t = pit_ticks();           <span class="cm">/* 讀一次存下來:比較與列印用同一個值,
-                                           中間不會被中斷改掉 */</span>
-    if (t &gt;= (sec + <span class="num">1</span>) * <span class="num">100</span>) {
-        sec++;
-        <span class="cm">/* 印 tick 數與 uptime——慢工作在主迴圈做,不在中斷裡做 */</span>
-    }
-}</code></pre>
+<pre data-src="kernel/kernel.c:74-87" data-note="主迴圈"><code>    uint32_t sec = 0;
+    while (sec &lt; DEMO_SECONDS) {
+        __asm__ volatile ("hlt");           <span class="cm">/* 省電：沒中斷就別空轉 */</span>
+        uint32_t t = pit_ticks();           <span class="cm">/* 讀一次存下來：比較與列印</span>
+<span class="cm">                                             * 用同一個值，中間不會被中斷改掉 */</span>
+        if (t &gt;= (sec + 1) * PIT_HZ) {
+            sec++;
+            vga_write("  tick=");
+            print_dec(t);
+            vga_write("  uptime=");
+            print_dec(sec);
+            vga_write("s\n");
+        }
+    }</code></pre>
 
 <p>映像大小(用 <code>stat -c%s build/stage2.bin</code> 量):stage2 從 4481 → <strong>5915 bytes</strong>,仍在 Step 6 調好的
 16 磁區(8192 bytes)之內,這次<strong>不用</strong>動 <code>STAGE2_SECTORS</code>(Makefile)與
@@ -789,17 +860,17 @@ Step 12 的 shell 就是它的放大版(中斷收事件、主迴圈慢慢處理)
 
 <details class="src">
 <summary>kernel/pic.h <small>(★ 關鍵:同一份 header 要同時給 C 和組語用)</small></summary>
-<pre><code>#ifndef PIC_H
+<pre data-src="kernel/pic.h:10-29" data-note="kernel/pic.h (★ 關鍵:同一份 header 要同時給 C 和組語用)"><code>#ifndef PIC_H
 #define PIC_H
 
-<span class="hot">#define PIC_IRQ_BASE  32   <span class="cm">/* ← 這行組語看得到:IRQ n → 向量 32+n */</span>
-
-#ifndef __ASSEMBLER__      <span class="cm">/* ★ 以下只給 C 看 */</span></span>
+<span class="hot">#define PIC_IRQ_BASE  32   <span class="ann">/* ← 這行組語看得到:IRQ n → 向量 32+n */</span></span>
+<span class="hot"></span>
+<span class="hot">#ifndef __ASSEMBLER__      <span class="ann">/* ★ 以下只給 C 看 */</span></span>
 #include "types.h"
 
-void pic_remap(void);                <span class="cm">/* IRQ 0~15 → 向量 32~47,並全部遮罩 */</span>
-void pic_send_eoi(uint8_t irq);      <span class="cm">/* 送 EOI;irq &gt;= 8 時主從兩顆都要送 */</span>
-void pic_clear_mask(uint8_t irq);    <span class="cm">/* 打開一條 IRQ 線 */</span>
+void pic_remap(void);                <span class="ann">/* IRQ 0~15 → 向量 32~47,並全部遮罩 */</span>
+void pic_send_eoi(uint8_t irq);      <span class="ann">/* 送 EOI;irq &gt;= 8 時主從兩顆都要送 */</span>
+void pic_clear_mask(uint8_t irq);    <span class="ann">/* 打開一條 IRQ 線 */</span>
 void pic_set_mask(uint8_t irq);      <span class="cm">/* 關掉一條 IRQ 線 */</span>
 
 <span class="hot">#endif <span class="cm">/* __ASSEMBLER__ */</span></span>
@@ -817,47 +888,47 @@ void pic_set_mask(uint8_t irq);      <span class="cm">/* 關掉一條 IRQ 線 */
 
 <details class="src">
 <summary>kernel/irq.c 的兩個安裝函式 <small>(§6 開機順序點名、但前面從未展示)</small></summary>
-<pre><code>static irq_handler_t handlers[<span class="num">16</span>];   <span class="cm">/* .bss,開機清零 = 全部未註冊 */</span>
+<pre data-src="kernel/irq.c:21-42" data-note="kernel/irq.c 的兩個安裝函式 (§6 開機順序點名、但前面從未展示)"><code>static irq_handler_t handlers[<span class="num">16</span>];   <span class="ann">/* .bss,開機清零 = 全部未註冊 */</span>
 
 void irq_install(void) {
-    pic_remap();                     <span class="cm">/* IRQ 0~15 → 向量 32~47,並全部遮罩 */</span>
+    pic_remap();                     <span class="ann">/* IRQ 0~15 → 向量 32~47,並全部遮罩 */</span>
     for (int i = <span class="num">0</span>; i &lt; <span class="num">16</span>; i++) {
         idt_set_gate((uint8_t)(PIC_IRQ_BASE + i), irq_stub_table[i]);
-    }                                <span class="cm">/* ↑ 和 Step 6 的 isr_install 同一招,只是換一張表 */</span>
+    }                                <span class="ann">/* ↑ 和 Step 6 的 isr_install 同一招,只是換一張表 */</span>
 }
 
-<span class="hot">void irq_set_handler(uint8_t irq, irq_handler_t h) {
-    irq &amp;= <span class="num">15</span>;
-    if (!h) {                        <span class="cm">/* 傳 NULL = 解除註冊:順序整個反過來 */</span>
-        pic_set_mask(irq);           <span class="cm">/*   先關線 */</span>
-        handlers[irq] = h;           <span class="cm">/*   再拆 handler */</span>
-        return;
-    }
-    handlers[irq] = h;               <span class="cm">/* ★ 先掛好 handler…… */</span>
-    pic_clear_mask(irq);             <span class="cm">/* ★ ……才開遮罩。反了會有「中斷進得來、沒人接」的窗口 */</span>
-}</span></code></pre>
+<span class="hot">void irq_set_handler(uint8_t irq, irq_handler_t h) {</span>
+<span class="hot">    irq &amp;= <span class="num">15</span>;</span>
+<span class="hot">    if (!h) {                        <span class="ann">/* 傳 NULL = 解除註冊:順序整個反過來 */</span></span>
+<span class="hot">        pic_set_mask(irq);           <span class="ann">/*   先關線 */</span></span>
+<span class="hot">        handlers[irq] = h;           <span class="ann">/*   再拆 handler */</span></span>
+<span class="hot">        return;</span>
+<span class="hot">    }</span>
+<span class="hot">    handlers[irq] = h;               <span class="ann">/* ★ 先掛好 handler…… */</span></span>
+<span class="hot">    pic_clear_mask(irq);             <span class="ann">/* ★ ……才開遮罩。反了會有「中斷進得來、沒人接」的窗口 */</span></span>
+<span class="hot">}</span></code></pre>
 </details>
 
 <details class="src">
 <summary>kernel/pit.c 的 accessor <small>(ticks 是 static,主迴圈非它不可)</small></summary>
-<pre><code>uint32_t pit_ticks(void) {
-    return ticks;                    <span class="cm">/* ticks 是 static volatile,外面讀不到,得開一扇窗 */</span>
+<pre data-src="kernel/pit.c:43-45" data-note="kernel/pit.c 的 accessor (ticks 是 static,主迴圈非它不可)"><code>uint32_t pit_ticks(void) {
+    return ticks;                    <span class="ann">/* ticks 是 static volatile,外面讀不到,得開一扇窗 */</span>
 }</code></pre>
 </details>
 
 <details class="src">
 <summary>kernel/kernel.c 的 print_dec <small>(§7 的 tick=100 是十進位,Step 6 只有 print_hex32)</small></summary>
-<pre><code><span class="cm">/* freestanding 沒有 printf。Step 6 寫的是十六進位版,
- * 這一章的輸出(tick=100、uptime=1s)要的是十進位。*/</span>
+<pre data-src="kernel/kernel.c:24-34" data-note="kernel/kernel.c 的 print_dec (§7 的 tick=100 是十進位,Step 6 只有 print_hex32)"><code><span class="ann">/* freestanding 沒有 printf。Step 6 寫的是十六進位版,</span>
+<span class="ann"> * 這一章的輸出(tick=100、uptime=1s)要的是十進位。*/</span>
 static void print_dec(uint32_t v) {
     char buf[<span class="num">10</span>];
     int  i = <span class="num">0</span>;
     do {
-        buf[i++] = (char)(<span class="num">'0'</span> + v % <span class="num">10</span>);   <span class="cm">/* 先取出最低位 → 順序是反的 */</span>
+        buf[i++] = (char)(<span class="num">'0'</span> + v % <span class="num">10</span>);   <span class="ann">/* 先取出最低位 → 順序是反的 */</span>
         v /= <span class="num">10</span>;
     } while (v);
     while (i--) {
-        vga_putchar(buf[i]);                 <span class="cm">/* 反著印回去才是正確順序 */</span>
+        vga_putchar(buf[i]);                 <span class="ann">/* 反著印回去才是正確順序 */</span>
     }
 }</code></pre>
 </details>
@@ -873,12 +944,29 @@ static void print_dec(uint32_t v) {
 EOI 有送、divisor 沒算錯——鏈上任何一環斷掉,數字都會用不同的方式停下來。
 QEMU serial 實測輸出:</p>
 
-<p>在 <strong>repo 根目錄</strong>先 <code>make</code>(Makefile 只要把
-<code>pic.o irq.o pit.o</code> 加進 <code>KERNEL_OBJS</code>,pattern rule 沿用 Step 4 的),
-然後:</p>
+<p>Makefile 這一步只是把 <code>pic.o irq.o pit.o</code> 加進 <code>KERNEL_OBJS</code>
+(pattern rule 沿用 Step 5 的)。<strong>本章是目前最新的一章</strong>,但之後的 PR 會繼續往前走,
+所以一樣先切到<strong>本章完成時的快照</strong>,輸出才會和下面一致:</p>
 
-<pre class="term"><code><span class="dim">$ timeout 12 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic</span>
+<pre class="cmd" data-cwd="repo 根目錄"><code><span class="cm"># 切到 Step 7 完成時的程式碼(本章所有輸出都出自這個版本)</span>
+git switch --detach a1a3f28 &amp;&amp; make clean &amp;&amp; make
+timeout 12 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic</code></pre>
+
+<p>(看完回到最新版:<code>git switch main</code>。)輸出:</p>
+
+<pre class="term"><code><span class="dim">SeaBIOS (version 1.16.3-debian-1.16.3-2)
+
+
+iPXE (https://ipxe.org) 00:03.0 CA00 PCI2.10 PnP PMM+06FCAF60+06F0AF60 CA00
+Press Ctrl-B to configure iPXE (PCI 00:03.0)...
+
+
+Booting from Hard Disk...
+Stage1: reading kernel from disk...
+Stage1: read OK, jumping to stage2.
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode..[PM] 32-bit protected mode active!</span>
 vibeOS -- PIC remap + PIT timer (Step 7)
+=========================================
 idt: 256 gates ready, exceptions 0..31 installed.
 <span class="o">pic: IRQ 0..15 remapped to vectors 32..47 (all masked).</span> <span class="mk">1</span>
 <span class="o">pit: channel 0 at 100 Hz, IRQ0 handler hooked &amp; unmasked.</span> <span class="mk">2</span>
@@ -890,8 +978,12 @@ sti: interrupts enabled -- the timer is now live. <span class="mk">3</span>
 <span class="y">  tick=300  uptime=3s</span> <span class="mk">5</span>
 <span class="y">  tick=400  uptime=4s</span>
 <span class="y">  tick=500  uptime=5s</span>
+
 <span class="g">[test] PASS: PIC remap + EOI + PIT verified -- interrupt chain is alive!</span> <span class="mk">6</span>
-Idling (hlt loop, interrupts stay on). Step 8: keyboard on IRQ1.</code></pre>
+Idling (hlt loop, interrupts stay on). Step 8: keyboard on IRQ1.
+<span class="dim">qemu-system-x86_64: terminating on signal 15 from pid 1165524 (timeout)</span></code></pre>
+
+<p>最後一行是 <code>timeout</code> 12 秒到了收掉 QEMU 時印的,不是錯誤。</p>
 
 <ol class="notes">
 <li><span class="mk">1</span>remap 完成時所有 IRQ 都還遮罩著——這時就算 <code>sti</code>
@@ -964,6 +1056,19 @@ IRQ0 正好疊在 #DF 上;ICW1~4 一次搬到 32~47,從此「&lt;32 程式出事
 spurious IRQ(IRQ7/15 的幽靈中斷)暫未處理,教學版先擱置。<br>
 → <strong>Step 8</strong> 用同一套分派層掛上 <strong>IRQ1</strong>:PS/2 鍵盤——
 kernel 要開始聽你打字了。</p>
+
+<h3 id="quiz">自我測驗</h3>
+<details class="quiz"><summary>1. 不做 remap 就 <code>sti</code>,第一個 timer tick 會被當成什麼?</summary>
+<p>PIC 預設把 IRQ0 送到向量 8,正好是 CPU 的 #DF(double fault)。kernel 會把一次普通的計時器中斷
+當成 double fault 處理,直接 panic(<a href="#pic">§2</a>)。</p></details>
+<details class="quiz"><summary>2. 為什麼 IRQ 8~15 要對主、從兩顆 PIC 都送 EOI?</summary>
+<p>從機的中斷經過主機的 IRQ2(cascade)才到 CPU,兩顆都記著「服務中」。只簽從機,主機的 IRQ2 永遠卡住,
+從機全部中斷加上主機低優先權的線全滅(<a href="#eoi">§3</a>)。</p></details>
+<details class="quiz"><summary>3. 想要 1000 Hz 的 tick,divisor 是多少?實際頻率是多少?</summary>
+<p>1193182 ÷ 1000 = 1193(取整),實際頻率 1193182 ÷ 1193 ≈ 1000.15 Hz。可以用 <a href="#pit">§4</a> 的計算機驗證。</p></details>
+<details class="quiz"><summary>4. 拿掉 <code>ticks</code> 的 <code>volatile</code>,<code>-O2</code> 下主迴圈可能怎樣?</summary>
+<p>編譯器看不到有人在改 <code>ticks</code>(改它的是中斷 handler),可能把讀取搬出迴圈、快取在暫存器裡,
+主迴圈永遠等不到下一秒——看起來像時間凍結(<a href="#pit">§4</a>)。</p></details>
 
 <footer>
 <nav class="pagenav"><span><a href="step6-detail.html">← Step 6</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"></span></nav>

@@ -4,14 +4,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vibeos-commit" content="1f13e06">
 <title>Step 2 詳解 — Bootloader 從磁碟載入 Stage 2 | myVibeOS</title>
 <style>
 :root{
   --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
   --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff;
-  --cpu:#bc8cff;      /* CPU 硬體自動做的事 */
-  --stub:#e3b341;     /* 組語 stub 做的事 */
-  --cee:#58a6ff;      /* C 程式做的事 */
+  /* 色彩 = 執行者(全書固定,圖例只准用這四個字義)*/
+  --cpu:#bc8cff;      /* CPU / BIOS 韌體自動完成 */
+  --stub:#e3b341;     /* 我們寫的組語 */
+  --cee:#58a6ff;      /* 我們寫的 C */
+  --hw:#f0883e;       /* 外部硬體(磁碟、PIC、PIT、顯示卡…)*/
+  /* 資料分類用色:不代表任何執行者 */
+  --d1:#56d4dd; --d2:#f778ba;
   --trap:#3fb950;     /* trap:可返回 */
   --fault:#f85149;    /* fault:不可返回 */
   --abort:#ff7b72;
@@ -37,23 +42,52 @@ pre .lbl{color:#7ee787}
 pre .hot{display:inline-block;width:100%;background:rgba(227,179,65,.14);
          border-left:3px solid var(--stub);margin-left:-1.1rem;padding-left:calc(1.1rem - 3px)}
 
-/* ---- 版面:側欄目錄 + 主欄 ---- */
-.layout{display:grid;grid-template-columns:14rem minmax(0,50rem);gap:2.8rem;
-        justify-content:center;padding:1rem 1.5rem 4rem}
-aside{position:sticky;top:1rem;align-self:start;font-size:.88rem;padding-top:.6rem}
-aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .5rem}
-aside ol{list-style:none;margin:0;padding:0;border-left:2px solid var(--border)}
+/* ---- 程式碼塊的四種身分(全書一致)----
+   pre.cmd[data-cwd]   讀者貼上執行的指令      pre.term   真跑出來的輸出
+   pre[data-src]       repo 原始碼逐字節錄     pre.illus  示意,不是 repo 裡的程式碼 */
+pre.cmd,pre.illus,pre[data-src]{position:relative;padding-top:2.35rem}
+pre.cmd::before,pre.illus::before,pre[data-src]::before{position:absolute;top:0;left:0;right:0;
+  padding:.3rem 1.1rem;font:600 .72rem/1.6 system-ui,sans-serif;letter-spacing:.02em;
+  border-bottom:1px solid var(--border);border-radius:10px 10px 0 0;background:var(--panel2)}
+pre[data-src]::before{content:attr(data-src) "  —  " attr(data-note);color:#9fc4ff;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:400}
+pre.cmd{border-left:3px solid #3fb950;background:#0a1a0f}
+pre.cmd::before{content:"▶ 貼上執行 · " attr(data-cwd);color:#7ee787;background:#10261a}
+pre.illus{border-style:dashed}
+pre.illus::before{content:"示意 · 不是 repo 裡的程式碼";color:var(--muted)}
+pre .ann{color:#d2a8ff;font-style:italic}
+pre .elide{color:var(--muted)}
+
+/* ---- 手繪 SVG 圖(class 名稱沿用全書契約)---- */
+figure.fig{margin:1.3rem 0}
+figure.fig svg{display:block;width:100%;height:auto}
+figure.fig figcaption{color:var(--muted);font-size:.84rem;margin:.8rem 0 0;line-height:1.6}
+.s-box{fill:var(--panel2);stroke:var(--border);stroke-width:1.5}
+.s-lbl{font:700 13px system-ui,"Noto Sans TC",sans-serif;fill:var(--fg)}
+.s-sm{font:11.5px system-ui,"Noto Sans TC",sans-serif;fill:var(--muted)}
+.s-mono{font:11.5px ui-monospace,Menlo,monospace;fill:var(--muted)}
+.s-key{font:12.5px ui-monospace,Menlo,monospace;fill:#9fc4ff}
+.s-hw{stroke:var(--hw)} .s-cpu{stroke:var(--cpu)} .s-stub{stroke:var(--stub)} .s-cee{stroke:var(--cee)}
+.s-ok{stroke:#3fb950;fill:rgba(63,185,80,.07)} .s-bad{stroke:#f85149;fill:rgba(248,81,73,.07)}
+.t-hw{fill:var(--hw)} .t-cpu{fill:var(--cpu)} .t-stub{fill:var(--stub)} .t-cee{fill:var(--cee)}
+.t-ok{fill:#3fb950} .t-bad{fill:#f85149}
+svg a:hover .s-box{fill:#22303f}
+
+/* ---- 自我測驗 ---- */
+details.quiz{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:.1rem 1.1rem;margin:.6rem 0}
+details.quiz>summary{cursor:pointer;padding:.55rem 0;font-weight:600}
+details.quiz[open]>summary{border-bottom:1px solid var(--border);margin-bottom:.4rem}
+
+/* ---- 版面:單欄,全書統一 1080px(目錄在頁首橫排)---- */
+.layout{max-width:67.5rem;margin:0 auto;padding:1rem 1.25rem 4rem}
+aside{font-size:.88rem;margin:.6rem 0 0;padding:.5rem 0 .7rem;border-bottom:1px solid var(--border)}
+aside .side-title{color:var(--muted);font-size:.78rem;letter-spacing:.12em;margin:0 0 .3rem}
+aside ol{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.1rem 1.1rem}
 aside li{margin:0}
-aside li a{display:block;color:var(--muted);padding:.28rem 0 .28rem .9rem;
-           border-left:2px solid transparent;margin-left:-2px;line-height:1.45}
+aside li a{display:block;color:var(--muted);padding:.1rem 0;line-height:1.45}
 aside li a:hover{color:var(--fg);text-decoration:none}
-aside li a.on{color:var(--fg);border-left-color:var(--accent)}
-@media(max-width:1080px){
-  .layout{grid-template-columns:minmax(0,1fr)}
-  aside{position:static;order:-1}
-  aside ol{display:flex;flex-wrap:wrap;gap:.15rem .9rem;border-left:none}
-  aside li a{border-left:none;padding:.1rem 0}
-}
+aside li a.on{color:var(--fg)}
 
 h1{font-size:1.9rem;line-height:1.4;margin:.4rem 0 .6rem}
 h2{font-size:1.38rem;margin:3rem 0 1rem;padding-bottom:.45rem;
@@ -94,25 +128,6 @@ nav.pagenav .home{text-align:center}
 .legend i{display:inline-block;width:.85em;height:.85em;border-radius:3px;
           vertical-align:-.08em;margin-right:.4em;font-style:normal}
 
-/* ---- 流程圖(全景旅程)---- */
-.flow{display:flex;align-items:stretch;gap:.45rem;min-width:56rem}
-.flow .st{flex:1;border:1.5px solid var(--border);border-radius:9px;background:var(--panel2);
-     padding:.55rem .65rem;font-size:.8rem;line-height:1.55;position:relative;color:var(--fg)}
-.flow .st b{display:block;font-size:.84rem;margin-bottom:.15rem}
-.flow .st small{color:var(--muted)}
-a.st:hover{text-decoration:none;background:#22303f}
-.flow .st.cpu{border-color:var(--cpu)}   .flow .st.cpu b{color:var(--cpu)}
-.flow .st.stub{border-color:var(--stub)} .flow .st.stub b{color:var(--stub)}
-.flow .st.cee{border-color:var(--cee)}   .flow .st.cee b{color:var(--cee)}
-.flow .arr{align-self:center;color:var(--muted);font-size:1.05rem;flex:0 0 auto}
-.flow2{display:flex;gap:.45rem;min-width:56rem;margin-top:.5rem}
-.flow2 .sp{flex:4}
-.flow2 .out{flex:3;border-radius:9px;padding:.55rem .7rem;font-size:.8rem;line-height:1.55}
-.flow2 .out b{display:block;font-size:.84rem}
-.flow2 .ok {border:1.5px solid var(--trap); background:rgba(63,185,80,.07)}
-.flow2 .ok b{color:var(--trap)}
-.flow2 .bad{border:1.5px solid var(--fault);background:rgba(248,81,73,.07)}
-.flow2 .bad b{color:var(--fault)}
 
 /* ---- triple fault 連鎖 ---- */
 .chain{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.86rem}
@@ -205,13 +220,13 @@ pre [data-k]{cursor:default}
 
 /* ---- 標注版終端輸出 ---- */
 pre.term{background:#010409;border-color:#21262d}
-pre.term .dim{color:#6e7681}
-pre.term .g{color:#3fb950}
-pre.term .r{color:#f85149}
-pre.term .y{color:#e3b341}
+pre .dim{color:#6e7681}
+pre .g{color:#3fb950}
+pre .r{color:#f85149}
+pre .y{color:#e3b341}
 .mk{color:#0d1117;background:var(--accent);border-radius:999px;
      font-size:.72rem;padding:0 .42em;font-weight:700}
-pre.term .mk{margin-left:.5em}
+pre .mk{margin-left:.5em}
 ol.notes{font-size:.86rem;list-style:none;padding-left:0}
 ol.notes li{margin:.45rem 0;padding-left:1.8em;text-indent:-1.8em}
 ol.notes .mk{margin-right:.5em}
@@ -281,7 +296,6 @@ table.regt{border-collapse:collapse;font-size:.82rem;min-width:42rem;width:100%}
 .lbastrip .s.hit b{color:#7ee787}
 
 /* 綠色 flow 站(Stage 2) */
-.flow .st.s2{border-color:var(--trap)}  .flow .st.s2 b{color:var(--trap)}
 
 /* ---- 完整原始碼摺疊區 ---- */
 details.src{background:var(--panel);border:1px solid var(--border);
@@ -424,34 +438,63 @@ details.src pre{margin:.4rem 0 .9rem}
 <p>先看全景。從按下電源到 Stage 2 在螢幕上「自證清白」,一共交棒兩次——
 <strong>顏色代表執行者</strong>,後面各節就是沿著這條路逐站放大講解(方框可點,跳到對應小節):</p>
 
-<div class="fig">
-<div class="flow">
-<span class="st"><b>按下電源</b><small>CPU reset,<br>先由 BIOS(韌體)開跑</small></span>
-<span class="arr">→</span>
-<span class="st cpu"><b>BIOS:搬磁區 1</b><small>載到 0x7C00,驗 0xAA55<br>DL=開機磁碟號</small></span>
-<span class="arr">→</span>
-<a class="st cee" href="#boot"><b>Stage 1:初始化</b><small>DS/ES/SS/SP 設好<br>馬上把 DL 存起來</small></a>
-<span class="arr">→</span>
-<a class="st stub" href="#int13"><b>int 0x13 讀磁碟</b><small>磁區 2~3 → 0x7E00<br>查 CF,最多重試 3 次</small></a>
-<span class="arr">→</span>
-<a class="st cee" href="#boot"><b>Stage 1:ljmp</b><small>far jump<br>$0x0000:$0x7E00</small></a>
-<span class="arr">→</span>
-<a class="st s2" href="#stage2"><b>Stage 2:自證</b><small>印兩行訊息,<br>第 2 行住在第 2 磁區</small></a>
-</div>
-<div class="flow2">
-<span class="sp"></span>
-<span class="out ok"><b>看到第 2 行 → 多磁區讀取 OK</b>Step 3、4 把 Stage 2 換成「切 PM + C kernel」</span>
-<span class="out bad"><b>重試 3 次都失敗 → 報錯</b>印 <code>DISK READ ERROR!</code>,停機</span>
-</div>
+<figure class="fig">
+<svg viewBox="0 0 1040 172" role="img" aria-label="兩次交棒:按下電源 → BIOS:搬磁區 1 → Stage 1:初始化 → int 0x13 讀磁碟 → Stage 1:ljmp → Stage 2:自證">
+<defs><marker id="ar2-0" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="var(--muted)"/></marker></defs>
+<rect x="10.0" y="10" width="148.3" height="74" rx="9" class="s-box"/>
+<text class="s-lbl" x="84.2" y="34" text-anchor="middle" font-weight="700">按下電源</text>
+<text class="s-sm" x="84.2" y="54" text-anchor="middle">CPU reset,</text>
+<text class="s-sm" x="84.2" y="70" text-anchor="middle">先由 BIOS(韌體)開跑</text>
+<line x1="161.3" y1="47.0" x2="179.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-0)"/>
+<rect x="184.3" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="258.5" y="34" text-anchor="middle" font-weight="700">BIOS:搬磁區 1</text>
+<text class="s-sm" x="258.5" y="54" text-anchor="middle">載到 0x7C00,驗 0xAA55</text>
+<text class="s-sm" x="258.5" y="70" text-anchor="middle">DL=開機磁碟號</text>
+<line x1="335.7" y1="47.0" x2="353.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-0)"/>
+<a href="#boot">
+<rect x="358.7" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="432.8" y="34" text-anchor="middle" font-weight="700">Stage 1:初始化</text>
+<text class="s-sm" x="432.8" y="54" text-anchor="middle">DS/ES/SS/SP 設好</text>
+<text class="s-sm" x="432.8" y="70" text-anchor="middle">馬上把 DL 存起來</text>
+</a>
+<line x1="510.0" y1="47.0" x2="528.0" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-0)"/>
+<a href="#int13">
+<rect x="533.0" y="10" width="148.3" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="607.2" y="34" text-anchor="middle" font-weight="700">int 0x13 讀磁碟</text>
+<text class="s-sm" x="607.2" y="54" text-anchor="middle">磁區 2~3 → 0x7E00</text>
+<text class="s-sm" x="607.2" y="70" text-anchor="middle">查 CF,最多重試 3 次</text>
+</a>
+<line x1="684.3" y1="47.0" x2="702.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-0)"/>
+<a href="#boot">
+<rect x="707.3" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="781.5" y="34" text-anchor="middle" font-weight="700">Stage 1:ljmp</text>
+<text class="s-sm" x="781.5" y="54" text-anchor="middle">far jump</text>
+<text class="s-sm" x="781.5" y="70" text-anchor="middle">$0x0000:$0x7E00</text>
+</a>
+<line x1="858.7" y1="47.0" x2="876.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-0)"/>
+<a href="#stage2">
+<rect x="881.7" y="10" width="148.3" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="955.8" y="34" text-anchor="middle" font-weight="700">Stage 2:自證</text>
+<text class="s-sm" x="955.8" y="54" text-anchor="middle">印兩行訊息,</text>
+<text class="s-sm" x="955.8" y="70" text-anchor="middle">第 2 行住在第 2 磁區</text>
+</a>
+<path d="M955.8,84 V95.0 H723.0 V104" fill="none" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#ar2-0)"/>
+<rect x="416.0" y="106" width="300.0" height="56" rx="9" class="s-box s-ok"/>
+<text class="s-lbl t-ok" x="426.0" y="128" font-weight="700">看到第 2 行 → 多磁區讀取 OK</text>
+<text class="s-sm" x="426.0" y="146">Step 3、4 把 Stage 2 換成「切 PM + C kernel」</text>
+<rect x="730.0" y="106" width="300.0" height="56" rx="9" class="s-box s-bad"/>
+<text class="s-lbl t-bad" x="740.0" y="128" font-weight="700">重試 3 次都失敗 → 報錯</text>
+<text class="s-sm" x="740.0" y="146">印 DISK READ ERROR!,停機</text>
+</svg>
 <div class="legend">
-<span><i style="background:var(--cpu)"></i>BIOS 韌體自動完成</span>
-<span><i style="background:var(--stub)"></i>BIOS 磁碟服務(Stage 1 發起的 int 0x13)</span>
-<span><i style="background:var(--cee)"></i>Stage 1(boot.S)</span>
-<span><i style="background:var(--trap)"></i>Stage 2(stage2.S)</span>
+<span><i style="background:var(--rsv)"></i>觸發事件(不是我們的程式)</span>
+<span><i style="background:var(--cpu)"></i>CPU / BIOS 韌體自動完成</span>
+<span><i style="background:var(--stub)"></i>我們寫的組語</span>
+<span>方框可點,跳到對應小節</span>
 </div>
-<p class="cap"><b>兩次交棒</b>:BIOS → Stage 1 是硬體規矩(Step 1 講過);
-Stage 1 → Stage 2 是本章要自己動手的部分——讀磁碟、檢查結果、far jump。</p>
-</div>
+<figcaption>圖 2.1 — <b>兩次交棒</b>:BIOS → Stage 1 是硬體規矩(Step 1 講過);
+Stage 1 → Stage 2 是本章要自己動手的部分——讀磁碟、檢查結果、far jump。</figcaption>
+</figure>
 
 <h2 id="map"><span class="no">2</span>本章主圖:磁碟 → 記憶體的搬運版圖</h2>
 <p>整章只做一件事,就是下面這張圖:磁碟上緊挨著的三個磁區,搬進記憶體之後
@@ -488,7 +531,7 @@ Stage 1 → Stage 2 是本章要自己動手的部分——讀磁碟、檢查結
 <span><i style="background:#79c0ff"></i>Stage 1(boot.bin)</span>
 <span><i style="background:#7ee787"></i>Stage 2(stage2.bin)</span>
 <span><i style="background:var(--cpu)"></i>BIOS 自動搬運</span>
-<span><i style="background:var(--stub)"></i>本章新學的 int 0x13 搬運</span>
+<span><i style="background:var(--stub)"></i>我們寫的組語(Stage 1)用 int 0x13 請 BIOS 搬</span>
 </div>
 <p class="cap"><b>為什麼是 0x7E00?</b>因為 0x7C00 + 512 = 0x7E00——緊接在 bootloader 之後,
 既不會覆蓋低位址的 IVT/BDA,也不會蓋到自己。讀 2 個磁區(1024 B)落在
@@ -510,14 +553,15 @@ Stage 1 → Stage 2 是本章要自己動手的部分——讀磁碟、檢查結
 下面是讀磁區的完整暫存器約定——<strong>把滑鼠移到表格任一列</strong>,上方程式碼的對應指令會同步點亮:</p>
 
 <div class="fig">
-<pre style="margin:0 0 1rem"><code><span data-k="bx">    movw    $LOAD_OFF, %bx      <span class="cm">/* ES:BX = 0x0000:0x7E00 ← 讀進來放這裡 */</span></span>
-<span data-k="ah">    movb    $0x02, %ah          <span class="cm">/* AH=0x02:Read Sectors */</span></span>
-<span data-k="al">    movb    $KERNEL_SECTORS, %al<span class="cm">/* AL:要讀 2 個磁區 */</span></span>
-<span data-k="ch">    movb    $0, %ch             <span class="cm">/* CH:磁柱(cylinder)低 8 位 = 0 */</span></span>
-<span data-k="cl">    movb    $START_SECTOR, %cl  <span class="cm">/* CL:磁區號 = 2(1-based!) */</span></span>
-<span data-k="dh">    movb    $0, %dh             <span class="cm">/* DH:磁頭(head)= 0 */</span></span>
-<span data-k="dl">    movb    boot_drive, %dl     <span class="cm">/* DL:先前保存的開機磁碟號 */</span></span>
-    int     $0x13               <span class="cm">/* 呼叫 BIOS 磁碟服務 */</span>
+<pre style="margin:0 0 1rem" data-src="boot/boot.S:66-78" data-note="int 0x13:BIOS 磁碟服務"><code><span data-k="bx">    movw    $LOAD_OFF, %bx      <span class="ann">/* ES:BX = 0x0000:0x7E00 ← 讀進來放這裡 */</span></span>
+    <span class="elide">…</span>
+<span data-k="ah">    movb    $0x02, %ah          <span class="ann">/* AH=0x02:Read Sectors */</span></span>
+<span data-k="al">    movb    $KERNEL_SECTORS, %al<span class="ann">/* AL:要讀 2 個磁區 */</span></span>
+<span data-k="ch">    movb    $0, %ch             <span class="ann">/* CH:磁柱(cylinder)低 8 位 = 0 */</span></span>
+<span data-k="cl">    movb    $START_SECTOR, %cl  <span class="ann">/* CL:磁區號 = 2(1-based!) */</span></span>
+<span data-k="dh">    movb    $0, %dh             <span class="ann">/* DH:磁頭(head)= 0 */</span></span>
+<span data-k="dl">    movb    boot_drive, %dl     <span class="ann">/* DL:先前保存的開機磁碟號 */</span></span>
+    int     $0x13               <span class="ann">/* 呼叫 BIOS 磁碟服務 */</span>
 <span data-k="cf">    jnc     read_ok             <span class="cm">/* CF=0 → 讀取成功 */</span></span></code></pre>
 <table class="regt">
 <tr><th>暫存器</th><th>我們填的值</th><th>白話說明</th></tr>
@@ -599,7 +643,7 @@ bit6-7 是磁柱編號的高 2 位——跟 CH 的 8 位拼成 10 bits,最多定
 <p><strong>為什麼我們不用擔心磁碟幾何(geometry)?</strong>兩者的換算公式長這樣,
 帶入我們只讀第一條磁軌的條件(C=0、H=0):</p>
 
-<pre><code>LBA = (C × 每磁柱磁頭數 + H) × 每磁軌磁區數 + (S − 1)
+<pre class="illus"><code>LBA = (C × 每磁柱磁頭數 + H) × 每磁軌磁區數 + (S − 1)
 
 <span class="cm">帶入 C=0、H=0:</span>
 LBA = (<span class="num">0</span> × <span class="cm">?</span> + <span class="num">0</span>) × <span class="cm">?</span> + (S − 1)
@@ -616,10 +660,10 @@ LBA 1(第 2 個磁區),與磁碟被認定成什麼幾何無關。這就是為什
 <h2 id="boot"><span class="no">5</span>逐段解析 boot.S(Stage 1)</h2>
 
 <h3 id="t51">5-1 可調參數:改一個數字就能載更大的 kernel</h3>
-<pre><code>.set KERNEL_SECTORS, <span class="num">2</span>      <span class="cm"># 要讀幾個磁區(Stage 2 目前佔 2 個)</span>
-.set START_SECTOR,   <span class="num">2</span>      <span class="cm"># 從磁區 2 開始(磁區 1 = 本 bootloader)</span>
-.set LOAD_SEG,       <span class="num">0x0000</span> <span class="cm"># 載入位址的段</span>
-.set LOAD_OFF,       <span class="num">0x7E00</span> <span class="cm"># 載入位址的偏移(緊接 bootloader 之後)</span></code></pre>
+<pre data-src="boot/boot.S:35-38" data-note="可調參數:改一個數字就能載更大的 kernel"><code>.set KERNEL_SECTORS, <span class="num">2</span>      <span class="ann"># 要讀幾個磁區(Stage 2 目前佔 2 個)</span>
+.set START_SECTOR,   <span class="num">2</span>      <span class="ann"># 從磁區 2 開始(磁區 1 = 本 bootloader)</span>
+.set LOAD_SEG,       <span class="num">0x0000</span> <span class="ann"># 載入位址的段</span>
+.set LOAD_OFF,       <span class="num">0x7E00</span> <span class="ann"># 載入位址的偏移(緊接 bootloader 之後)</span></code></pre>
 <p>把這些抽成常數,之後 kernel 變大只要改 <code>KERNEL_SECTORS</code>。</p>
 <div class="callout">💡 <strong>這個數字會跟著專案長大</strong>:本章是 2;
 到 Step 4 接上 C kernel 後變成 8,Step 6 再變成 16。<br>
@@ -630,15 +674,15 @@ LBA 1(第 2 個磁區),與磁碟被認定成什麼幾何無關。這就是為什
 <code>STAGE2_SECTORS</code> 這個變數,變成三邊要同步。</div>
 
 <h3 id="t52">5-2 保存開機磁碟號碼(DL)</h3>
-<pre><code><span class="lbl">_start:</span>
+<pre data-src="boot/boot.S:43-56" data-note="保存開機磁碟號碼(DL)"><code><span class="lbl">_start:</span>
     cli
     xorw    %ax, %ax
-    movw    %ax, %ds            <span class="cm"># DS = 0(之後 boot_drive 才能正確定址)</span>
+    movw    %ax, %ds            <span class="ann"># DS = 0(之後 boot_drive 才能正確定址)</span>
     movw    %ax, %es
     movw    %ax, %ss
     movw    $<span class="num">0x7C00</span>, %sp
     sti
-<span class="hot">    movb    %dl, boot_drive     <span class="cm"># ★ 保存 BIOS 給的磁碟號碼</span></span></code></pre>
+<span class="hot">    movb    %dl, boot_drive     <span class="ann"># ★ 保存 BIOS 給的磁碟號碼</span></span></code></pre>
 
 <div class="callout">💡 <strong>DL 是 BIOS 交棒時附的「隨身字條」</strong>:
 BIOS 跳進 0x7C00 時,會把「這次從哪顆磁碟開機」的號碼放在 DL——硬碟通常是
@@ -651,60 +695,69 @@ BIOS 跳進 0x7C00 時,會把「這次從哪顆磁碟開機」的號碼放在 DL
 
 <h3 id="t53">5-3 讀取與重試:CF 檢查 + AH=0x00 重置</h3>
 <p>設定好緩衝區與暫存器(<a href="#int13">§3</a> 的那段)之後,呼叫、檢查、失敗就重試:</p>
-<pre><code>    movb    $<span class="num">3</span>, retry_count     <span class="cm"># 最多試 3 次</span>
+<pre data-src="boot/boot.S:68-87" data-note="讀取與重試:CF 檢查 + AH=0x00 重置"><code>    movb    $<span class="num">3</span>, retry_count     <span class="ann"># 最多試 3 次</span>
 <span class="lbl">read_retry:</span>
-    <span class="cm">…(照 §3 填好 AH/AL/CH/CL/DH/DL)…</span>
+    <span class="elide">…(照 §3 填好 AH/AL/CH/CL/DH/DL)…</span>
     int     $<span class="num">0x13</span>
-<span class="hot">    jnc     read_ok             <span class="cm"># CF=0 → 成功;jnc = Jump if No Carry</span></span>
+<span class="hot">    jnc     read_ok             <span class="ann"># CF=0 → 成功;jnc = Jump if No Carry</span></span>
 
     decb    retry_count
-    jz      read_fail           <span class="cm"># 3 次用完還是失敗 → 放棄</span>
-    xorb    %ah, %ah            <span class="cm"># AH=0x00:Reset Disk System</span>
+    jz      read_fail           <span class="ann"># 3 次用完還是失敗 → 放棄</span>
+    xorb    %ah, %ah            <span class="ann"># AH=0x00:Reset Disk System</span>
     movb    boot_drive, %dl
     int     $<span class="num">0x13</span>
-    movw    $LOAD_OFF, %bx      <span class="cm"># 保險:重設 BX 再試</span>
+    movw    $LOAD_OFF, %bx      <span class="ann"># 保險:重設 BX 再試</span>
     jmp     read_retry</code></pre>
 
-<div class="fig">
-<div class="flow" style="min-width:44rem">
-<span class="st"><b>準備</b><small>ES:BX = 0x7E00<br>retry_count = 3</small></span>
-<span class="arr">→</span>
-<span class="st stub"><b>int 0x13 AH=0x02</b><small>讀磁區 2~3<br>→ 0x7E00</small></span>
-<span class="arr">→</span>
-<span class="st"><b>jnc:查 CF</b><small>BIOS 用 carry flag<br>回報成敗</small></span>
+<figure class="fig">
+<svg viewBox="0 0 1040 172" role="img" aria-label="讀取重試流程:準備 → int 0x13 AH=0x02 → jnc:查 CF">
+<defs><marker id="ar2-28499" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="var(--muted)"/></marker></defs>
+<rect x="10.0" y="10" width="322.7" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="171.3" y="34" text-anchor="middle" font-weight="700">準備</text>
+<text class="s-sm" x="171.3" y="54" text-anchor="middle">ES:BX = 0x7E00</text>
+<text class="s-sm" x="171.3" y="70" text-anchor="middle">retry_count = 3</text>
+<line x1="335.7" y1="47.0" x2="353.7" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-28499)"/>
+<rect x="358.7" y="10" width="322.7" height="74" rx="9" class="s-box s-cpu"/>
+<text class="s-lbl t-cpu" x="520.0" y="34" text-anchor="middle" font-weight="700">int 0x13 AH=0x02</text>
+<text class="s-sm" x="520.0" y="54" text-anchor="middle">讀磁區 2~3</text>
+<text class="s-sm" x="520.0" y="70" text-anchor="middle">→ 0x7E00</text>
+<line x1="684.3" y1="47.0" x2="702.3" y2="47.0" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar2-28499)"/>
+<rect x="707.3" y="10" width="322.7" height="74" rx="9" class="s-box s-stub"/>
+<text class="s-lbl t-stub" x="868.7" y="34" text-anchor="middle" font-weight="700">jnc:查 CF</text>
+<text class="s-sm" x="868.7" y="54" text-anchor="middle">BIOS 用 carry flag</text>
+<text class="s-sm" x="868.7" y="70" text-anchor="middle">回報成敗</text>
+<path d="M868.7,84 V95.0 H723.0 V104" fill="none" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#ar2-28499)"/>
+<rect x="416.0" y="106" width="300.0" height="56" rx="9" class="s-box s-ok"/>
+<text class="s-lbl t-ok" x="426.0" y="128" font-weight="700">CF=0 → read_ok</text>
+<text class="s-sm" x="426.0" y="146">印 "read OK",ljmp 跳進 Stage 2</text>
+<rect x="730.0" y="106" width="300.0" height="56" rx="9" class="s-box s-bad"/>
+<text class="s-lbl t-bad" x="740.0" y="128" font-weight="700">CF=1 → 重試路線(↓)</text>
+<text class="s-sm" x="740.0" y="146">retry_count 減 1,還有額度就走下面這圈</text>
+</svg>
+<div class="legend">
+<span><i style="background:var(--stub)"></i>我們寫的組語</span>
+<span><i style="background:var(--cpu)"></i>CPU / BIOS 韌體自動完成</span>
 </div>
-<div class="flow2" style="min-width:44rem">
-<span class="sp"></span>
-<span class="out ok"><b>CF=0 → read_ok</b>印 "read OK",<code>ljmp</code> 跳進 Stage 2</span>
-<span class="out bad"><b>CF=1 → 重試路線(↓)</b><code>retry_count</code> 減 1,還有額度就走下面這圈</span>
-</div>
-<div class="chain" style="margin-top:.9rem">
-<span class="n">AH=0x00 重置磁碟<small>再叫一次 int 0x13</small></span>
-<span class="a">→</span>
-<span class="n">重設 ES:BX<small>保險:BX 回 0x7E00</small></span>
-<span class="a">→ ↺ 回到讀取(最多 3 次);全失敗 →</span>
-<span class="n dead">DISK READ ERROR! 停機</span>
-</div>
-<p class="cap"><b>讀取重試流程</b>:磁碟是機械/模擬裝置,偶發失敗是正常的;
+<figcaption>圖 2.2 — <b>讀取重試流程</b>:磁碟是機械/模擬裝置,偶發失敗是正常的;
 先 AH=0x00 重置控制器再重讀,連續 3 次都 CF=1 才印錯誤訊息放棄。
-「不檢查 CF 直接往下跑」是 bootloader 最經典的偶發性 bug 來源。</p>
-</div>
+「不檢查 CF 直接往下跑」是 bootloader 最經典的偶發性 bug 來源。</figcaption>
+</figure>
 
 <p>另外一個安靜的安全條件:讀 2 個磁區 = 1024 bytes,落在 0x7E00~0x8200,
 <strong>沒有跨越 64KB 段邊界</strong>(下一個邊界在 0x10000)——單次 <code>int 0x13</code>
 讀取跨過段邊界時,部分 BIOS 的行為是未定義的。</p>
 
 <h3 id="t54">5-4 跳進 Stage 2:far jump 交棒</h3>
-<pre><code><span class="lbl">read_ok:</span>
+<pre data-src="boot/boot.S:94-98" data-note="跳進 Stage 2:far jump 交棒"><code><span class="lbl">read_ok:</span>
     movw    $msg_ok, %si
     call    print_string
-    ljmp    $LOAD_SEG, $LOAD_OFF   <span class="cm"># far jump:同時設 CS=0、IP=0x7E00</span></code></pre>
+    ljmp    $LOAD_SEG, $LOAD_OFF   <span class="ann"># far jump:同時設 CS=0、IP=0x7E00</span></code></pre>
 <p>用 <strong>far jump</strong> 同時設定 <code>CS</code> 與 <code>IP</code>,
 乾淨地把執行流交給 0x7E00 的 Stage 2——不留下任何「CS 還是舊值」的曖昧狀態。</p>
 
 <h3 id="t55">5-5 print_string:可重用的字串輸出副程式</h3>
-<pre><code><span class="lbl">print_string:</span>
-    pusha                  <span class="cm"># 保護所有暫存器,呼叫端不必擔心被破壞</span>
+<pre data-src="boot/boot.S:112-122" data-note="print_string:可重用的字串輸出副程式"><code><span class="lbl">print_string:</span>
+    pusha                  <span class="ann"># 保護所有暫存器,呼叫端不必擔心被破壞</span>
 <span class="lbl">1:</span>  lodsb
     testb   %al, %al
     jz      2f
@@ -723,7 +776,7 @@ BIOS 跳進 0x7C00 時,會把「這次從哪顆磁碟開機」的號碼放在 DL
 <p>Stage 2 這一步只有一個任務:<strong>自證清白</strong>——證明 Stage 1 的多磁區讀取
 真的成功了。關鍵技巧就在這兩行:</p>
 
-<pre><code><span class="hot">.org <span class="num">512</span>                   <span class="cm"># 把位置計數器推進到 offset 512(Stage 2 的第 2 個磁區)</span></span>
+<pre data-src="boot/stage2.S:64-66" data-note="Stage 2:怎麼證明「真的讀了不只一個磁區」?"><code><span class="hot">.org <span class="num">512</span>                   <span class="ann"># 把位置計數器推進到 offset 512(Stage 2 的第 2 個磁區)</span></span>
 <span class="lbl">msg_sector2:</span>
     .asciz "Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n"</code></pre>
 
@@ -762,54 +815,97 @@ BIOS 跳進 0x7C00 時,會把「這次從哪顆磁碟開機」的號碼放在 DL
 
 <h2 id="fullsrc"><span class="no">6.5</span>完整原始碼(兩個檔案的全文)</h2>
 <p>前面各節是<strong>逐段拆解</strong>,為了聚焦只貼了片段。這裡把兩個檔案的<strong>完整內容</strong>
-攤開——照這兩份抄下來就能組譯,不會缺符號。高亮的幾行是前面沒單獨講、但缺了就跑不起來的部分:</p>
+攤開(就是 Step 2 完成時 repo 裡的原檔,一字未改)——照這兩份抄下來就能組譯,不會缺符號。
+高亮的幾行是前面沒單獨講、但缺了就跑不起來的部分:</p>
 
 <details class="src">
 <summary>boot/boot.S <small>(Stage 1,完整)</small></summary>
-<pre><code>.code16
+<pre data-src="boot/boot.S:1-137" data-note="Stage 1 全文"><code><span class="cm">/* =============================================================================</span>
+<span class="cm"> * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2）</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【Step 1 → Step 2 的演進】</span>
+<span class="cm"> *  Step 1 的 bootloader 只會印一行字就停機。但真正的 kernel 一定大於</span>
+<span class="cm"> *  512 bytes，塞不進這唯一的開機磁區。所以 bootloader 的真正職責是當「第一棒」：</span>
+<span class="cm"> *  用 BIOS 磁碟服務把後面更大的程式（這裡叫 Stage 2）從磁碟讀進記憶體，再跳過去。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【本檔做的事】</span>
+<span class="cm"> *  1. 初始化區段暫存器與堆疊（同 Step 1）。</span>
+<span class="cm"> *  2. 保存 BIOS 放在 DL 的「開機磁碟號碼」。</span>
+<span class="cm"> *  3. 用 int 0x13 (AH=02h) 從磁碟讀 KERNEL_SECTORS 個磁區到 0x7E00。</span>
+<span class="cm"> *  4. 檢查 carry flag；失敗就重置磁碟並重試，連續失敗則報錯停機。</span>
+<span class="cm"> *  5. 成功就 far jump 到 0x7E00 執行 Stage 2。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【三大觀念】</span>
+<span class="cm"> *  ① int 0x13 是 BIOS 的磁碟服務（AH=02h 讀磁區、AH=00h 重置）。</span>
+<span class="cm"> *  ② CHS 定址：用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標指定位置；</span>
+<span class="cm"> *     磁區號是 1-based（磁區 1 就是 bootloader 自己），所以 Stage 2 從磁區 2 起。</span>
+<span class="cm"> *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它，</span>
+<span class="cm"> *     才能同時支援從硬碟(0x80)或軟碟(0x00)開機。</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> */</span>
+
+.code16
+.org 0x0000
 .global _start
 
-.set KERNEL_SECTORS, 2          /* 要讀幾個磁區(Stage 2 佔 2 個)*/
-.set START_SECTOR,   2          /* 從第幾個磁區開始讀(1-based;磁區 1 = 本 bootloader)*/
-.set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
-.set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」:緊接 bootloader 之後 */
+<span class="cm">/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------</span>
+<span class="cm"> * ⚠️ KERNEL_SECTORS 必須涵蓋 Stage 2 的實際大小（每磁區 512 bytes）。</span>
+<span class="cm"> *    目前 stage2.S 用 .org 補到 2 個磁區，所以這裡是 2。</span>
+<span class="cm"> *    Stage 2 / kernel 變大時，記得同步調大這個數字。</span>
+<span class="cm"> */</span>
+.set KERNEL_SECTORS, 2          <span class="cm">/* 要讀幾個磁區 */</span>
+.set START_SECTOR,   2          <span class="cm">/* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/</span>
+.set LOAD_SEG,       0x0000     <span class="cm">/* 載入位址的「段」 */</span>
+.set LOAD_OFF,       0x7E00     <span class="cm">/* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */</span>
 
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * _start：CPU 從這裡開始執行</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 _start:
-    cli                         /* 設定 SS:SP 期間先關中斷,避免用到半成品堆疊 */
+    cli                         <span class="cm">/* 設定 SS:SP 期間先關中斷，避免用到半成品堆疊 */</span>
     xorw    %ax, %ax
-    movw    %ax, %ds
-    movw    %ax, %es
-    movw    %ax, %ss
-    movw    $0x7C00, %sp
+    movw    %ax, %ds            <span class="cm">/* DS = 0 */</span>
+    movw    %ax, %es            <span class="cm">/* ES = 0 */</span>
+    movw    %ax, %ss            <span class="cm">/* SS = 0 */</span>
+    movw    $0x7C00, %sp        <span class="cm">/* 堆疊從 0x7C00 往低位址長，不會踩到 0x7E00 的 Stage 2 */</span>
     sti
 
-    movb    %dl, boot_drive     /* ★ 保存 BIOS 給的開機磁碟號碼 */
+    <span class="cm">/* --- 保存開機磁碟號碼 ---</span>
+<span class="cm">     * 上面初始化區段/堆疊的指令都不會動到 DL，所以此刻 DL 仍是 BIOS 給的原值。</span>
+<span class="cm">     * 馬上存進記憶體，之後即使 int 0x10 / int 0x13 弄髒暫存器也不怕。</span>
+<span class="cm">     */</span>
+    movb    %dl, boot_drive
 
     movw    $msg_load, %si
     call    print_string
 
-    movw    $LOAD_SEG, %ax      /* 讀取目的緩衝區 ES:BX = 0x0000:0x7E00 */
+    <span class="cm">/* --- 設定讀取目的緩衝區 ES:BX = LOAD_SEG:LOAD_OFF ---</span>
+<span class="cm">     * 讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200，沒有跨越 64KB 段邊界，安全。</span>
+<span class="cm">     */</span>
+    movw    $LOAD_SEG, %ax
     movw    %ax, %es
     movw    $LOAD_OFF, %bx
 
-    movb    $3, retry_count     /* 最多嘗試 3 次 */
+    movb    $3, retry_count     <span class="cm">/* 最多嘗試 3 次（磁碟讀取偶爾會暫時失敗）*/</span>
 
 read_retry:
-    movb    $0x02, %ah          /* AH=02h:Read Sectors */
-    movb    $KERNEL_SECTORS, %al
-    movb    $0, %ch             /* CH:磁柱低 8 位 = 0 */
-    movb    $START_SECTOR, %cl  /* CL:磁區號(1-based)= 2 */
-    movb    $0, %dh             /* DH:磁頭 = 0 */
-    movb    boot_drive, %dl     /* DL:磁碟號碼(先前保存的)*/
+    movb    $0x02, %ah          <span class="cm">/* AH=02h：Read Sectors */</span>
+    movb    $KERNEL_SECTORS, %al<span class="cm">/* AL：要讀幾個磁區 */</span>
+    movb    $0, %ch             <span class="cm">/* CH：磁柱(cylinder) 低 8 位 = 0 */</span>
+    movb    $START_SECTOR, %cl  <span class="cm">/* CL：磁區號(1-based)=2；bit6-7 是磁柱高位，這裡為 0 */</span>
+    movb    $0, %dh             <span class="cm">/* DH：磁頭(head) = 0 */</span>
+    movb    boot_drive, %dl     <span class="cm">/* DL：磁碟號碼（先前保存的）*/</span>
     int     $0x13
-    jnc     read_ok             /* CF=0 → 讀取成功 */
+    jnc     read_ok             <span class="cm">/* CF=0 → 讀取成功 */</span>
 
+    <span class="cm">/* 失敗：重置磁碟控制器後重試 */</span>
     decb    retry_count
-    jz      read_fail
-    xorb    %ah, %ah            /* AH=00h:Reset Disk System */
+    jz      read_fail           <span class="cm">/* 重試次數用完 → 放棄 */</span>
+    xorb    %ah, %ah            <span class="cm">/* AH=00h：Reset Disk System */</span>
     movb    boot_drive, %dl
     int     $0x13
-    movw    $LOAD_OFF, %bx      /* 保險:重設緩衝區偏移再試 */
+    movw    $LOAD_OFF, %bx      <span class="cm">/* 保險：重設緩衝區偏移再試一次 */</span>
     jmp     read_retry
 
 read_fail:
@@ -820,44 +916,83 @@ read_fail:
 read_ok:
     movw    $msg_ok, %si
     call    print_string
-    ljmp    $LOAD_SEG, $LOAD_OFF    /* far jump:同時設 CS=0、IP=0x7E00 */
+    <span class="cm">/* far jump 到 Stage 2：同時設好 CS=LOAD_SEG、IP=LOAD_OFF */</span>
+    ljmp    $LOAD_SEG, $LOAD_OFF
 
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * halt：停機</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 halt:
     cli
     hlt
     jmp     halt
 
-print_string:                   /* 輸入約定:SI = 字串位址 */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * print_string：印出 [DS:SI] 指向的 null 結尾字串（用 BIOS int 0x10 / AH=0Eh）</span>
+<span class="cm"> *   用 pusha/popa 保護所有暫存器，呼叫端不必擔心被破壞。</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
+print_string:
     pusha
-1:  lodsb
+1:  lodsb                       <span class="cm">/* AL = [DS:SI]，SI++ */</span>
     testb   %al, %al
-    jz      2f
-    movb    $0x0E, %ah
-    movw    $0x0007, %bx
+    jz      2f                  <span class="cm">/* 遇到 0 → 字串結束 */</span>
+    movb    $0x0E, %ah          <span class="cm">/* Teletype Output */</span>
+    movw    $0x0007, %bx        <span class="cm">/* BH=0 頁碼，BL=0x07 白字黑底 */</span>
     int     $0x10
     jmp     1b
 2:  popa
     ret
 
-<span class="hot">boot_drive:  .byte 0            /* BIOS 給的開機磁碟號碼,runtime 寫入 */
-retry_count: .byte 0            /* 剩餘重試次數 */</span>
-msg_load:    .asciz "Stage1: reading kernel from disk...\r\n"
-msg_ok:      .asciz "Stage1: read OK, jumping to stage2.\r\n"
-msg_err:     .asciz "Stage1: DISK READ ERROR!\r\n"
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * 資料區（位於 .text 內，載入後在 RAM，可讀寫）</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
+<span class="hot">boot_drive:  .byte 0            <span class="cm">/* BIOS 給的開機磁碟號碼，runtime 寫入 */</span></span>
+<span class="hot">retry_count: .byte 0            <span class="cm">/* 剩餘重試次數 */</span></span>
+<span class="hot">msg_load:    .asciz "Stage1: reading kernel from disk...\r\n"</span>
+<span class="hot">msg_ok:      .asciz "Stage1: read OK, jumping to stage2.\r\n"</span>
+<span class="hot">msg_err:     .asciz "Stage1: DISK READ ERROR!\r\n"</span>
 
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * MBR 尾端填充與開機簽名（同 Step 1）</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 .fill 510 - (. - _start), 1, 0
 .word 0xAA55</code></pre>
 </details>
 
 <details class="src">
 <summary>boot/stage2.S <small>(Stage 2,完整——前面只出現過其中兩行)</small></summary>
-<pre><code><span class="hot">.code16                         /* ★ Stage 2 也還在 Real Mode,一樣要 16-bit 編碼 */</span>
+<pre data-src="boot/stage2.S:1-70" data-note="Stage 2 全文"><code><span class="cm">/* =============================================================================</span>
+<span class="cm"> * stage2.S — Stage 2（被 Stage 1 從磁碟載入後執行）</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【它是怎麼跑起來的？】</span>
+<span class="cm"> *  Stage 1 (boot.S) 用 int 0x13 把這段程式從磁碟讀到實體位址 0x7E00，</span>
+<span class="cm"> *  再用 `ljmp $0x0000, $0x7E00` 跳進來。所以 stage2 必須被連結在 0x7E00</span>
+<span class="cm"> *  （見 boot/stage2.ld），程式內的標籤位址才會算對。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【現在還在 Real Mode】</span>
+<span class="cm"> *  切換到 32-bit Protected Mode 是 Step 3 的事。這一步的唯一目的，</span>
+<span class="cm"> *  是「證明磁碟讀取成功」。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【怎麼證明讀到「不只一個」磁區？】</span>
+<span class="cm"> *  下面第二行要印的字串，被 .org 512 強制放在 stage2 的「第二個磁區」</span>
+<span class="cm"> *  （offset 512 起）。如果 Stage 1 只讀了 1 個磁區，那塊記憶體會是全 0，</span>
+<span class="cm"> *  這行就印不出來。因此只要螢幕能看到它，就代表多磁區讀取確實成功。</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> */</span>
+
+.code16
 .global _stage2
 
-_stage2:                        /* Stage 1 ljmp 進來的進入點,位於 0x7E00 */
-    movw    $msg_hello, %si     /* 進來時 CS=0、DS/ES/SS=0、SP=0x7C00,直接沿用 */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * _stage2：Stage 1 跳進來的進入點（位於 0x7E00）</span>
+<span class="cm"> *   進來時 CS=0、DS/ES/SS=0、SP 仍是 Stage 1 設好的 0x7C00（堆疊往下長，</span>
+<span class="cm"> *   不會踩到 0x7E00 的 stage2），可直接沿用。</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
+<span class="hot">_stage2:</span>
+    movw    $msg_hello, %si
     call    s2_print
-    movw    $msg_sector2, %si   /* 這個字串住在第二個磁區(見下方 .org 512)*/
+    movw    $msg_sector2, %si   <span class="cm">/* 這個字串住在第二個磁區（見下方 .org 512）*/</span>
     call    s2_print
 
 halt2:
@@ -865,7 +1000,10 @@ halt2:
     hlt
     jmp     halt2
 
-s2_print:                       /* 輸入約定:SI = 字串位址(與 boot.S 的 print_string 同款)*/
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * s2_print：印出 [DS:SI] 的 null 結尾字串</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
+<span class="hot">s2_print:</span>
     pusha
 1:  lodsb
     testb   %al, %al
@@ -877,14 +1015,22 @@ s2_print:                       /* 輸入約定:SI = 字串位址(與 boot.S 的
 2:  popa
     ret
 
-msg_hello:
+<span class="cm">/* --- 第一個磁區內的字串 --- */</span>
+<span class="hot">msg_hello:</span>
     .asciz "Stage2: running! loaded from disk via int 0x13.\r\n"
 
-<span class="hot">.org 512                        /* ★ 把下面的字串推到 stage2 的「第二個磁區」*/</span>
-msg_sector2:
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * 把下面的字串強制放到 stage2 的「第二個磁區」（offset 512 起）。</span>
+<span class="cm"> * .org 會用 0 把中間的空隙補滿。若 Stage 1 只讀 1 個磁區，這塊就是全 0，</span>
+<span class="cm"> * 印不出任何字 —— 能看到它，就證明多磁區讀取成功。</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
+<span class="hot">.org 512</span>
+<span class="hot">msg_sector2:</span>
     .asciz "Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n"
 
-<span class="hot">.org 1024                       /* ★ 補零到剛好 2 個磁區,必須與 boot.S 的 KERNEL_SECTORS(=2) 一致 */</span></code></pre>
+<span class="cm">/* 補零到剛好 2 個磁區（1024 bytes），讓磁碟映像對齊磁區邊界。</span>
+<span class="cm"> * 這個大小必須與 boot.S 的 KERNEL_SECTORS(=2) 一致。*/</span>
+<span class="hot">.org 1024</span></code></pre>
 </details>
 
 <div class="callout warn">⚠️ <strong>三個容易漏掉、而且漏了症狀都很難查的地方</strong>:<br>
@@ -905,10 +1051,14 @@ CPU 還在 Real Mode。漏了會產生 32-bit 編碼,整支跑爛。<br>
 <h2 id="image"><span class="no">7</span>stage2.ld 與 Makefile:映像怎麼組成</h2>
 
 <h3>stage2.ld — 為什麼連結在 0x7E00?</h3>
-<pre><code>SECTIONS {
-<span class="hot">    . = <span class="num">0x7E00</span>;</span>
-    .text : { *(.text) *(.rodata) *(.data) *(.bss) }
-}</code></pre>
+<pre data-src="boot/stage2.ld:18-25" data-note="把 stage2 的所有 section 連結到 0x7E00"><code>SECTIONS {
+<span class="hot">    . = 0x7E00;</span>
+    .text : {
+        *(.text)
+        *(.rodata)
+        *(.data)
+        *(.bss)
+    }</code></pre>
 <p>Stage 1 把 stage2 載到實體 0x7E00 後跳進去,所以 stage2 內所有標籤
 (<code>msg_hello</code>…)都必須以 0x7E00 為基底計算,位址才會對。
 基底錯了 → <code>movw $msg_hello, %si</code> 載到錯的位址 → 印亂碼。</p>
@@ -921,37 +1071,83 @@ CPU 還在 Real Mode。漏了會產生 32-bit 編碼,整支跑爛。<br>
 <h3>Makefile — 依磁區順序串接成一顆磁碟</h3>
 <p>這一章比 Step 1 多了一條完全平行的 stage2 產線,最後用 <code>cat</code>
 依磁區順序把兩顆 bin 串成一顆磁碟。<strong>三段規則的形狀跟 Step 1 一模一樣</strong>
-(組譯 → 連結 → 剝殼),只是換了 linker script:</p>
+(組譯 → 連結 → 剝殼),只是換了 linker script。工具一樣是 host 的 <code>as</code>/<code>ld</code>/<code>objcopy</code>
+(理由見 <a href="step1-detail.html#s61">Step 1 §6-1</a>):</p>
 
-<pre><code>AS      = i686-elf-as
-LD      = i686-elf-ld
-OBJCOPY = i686-elf-objcopy
+<pre data-src="Makefile:19-92" data-note="Step 2 的建置規則"><code><span class="cm"># 工具鏈</span>
+AS      = as                    <span class="cm"># GNU Assembler（組譯器）</span>
+LD      = ld                    <span class="cm"># GNU Linker（連結器）</span>
+QEMU    = qemu-system-x86_64    <span class="cm"># QEMU x86_64 模擬器</span>
 
-<span class="cm"># --- Stage 1:必須剛好 512 bytes(MBR 規格)---</span>
-build/boot.bin: boot/boot.S boot/boot.ld
+<span class="cm"># Stage 1（bootloader，512 bytes，磁區 1）</span>
+BOOT_SRC   = boot/boot.S
+BOOT_OBJ   = build/boot.o
+BOOT_ELF   = build/boot.elf
+BOOT_BIN   = build/boot.bin
+
+<span class="cm"># Stage 2（被 Stage 1 載入，1024 bytes = 2 磁區，磁區 2~3）</span>
+STAGE2_SRC = boot/stage2.S
+STAGE2_OBJ = build/stage2.o
+STAGE2_ELF = build/stage2.elf
+STAGE2_BIN = build/stage2.bin
+
+<span class="cm"># 最終磁碟映像</span>
+OS_IMG     = build/os.img
+
+.PHONY: all run clean
+
+<span class="cm"># 預設目標：建置磁碟映像</span>
+all: $(OS_IMG)
+
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># Stage 1：boot.S → boot.bin（必須剛好 512 bytes，MBR 規格）</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
+$(BOOT_OBJ): $(BOOT_SRC)
 	@mkdir -p build
-	$(AS) --32 -o build/boot.o boot/boot.S
-	$(LD) -m elf_i386 -T boot/boot.ld -o build/boot.elf build/boot.o
-	$(OBJCOPY) -O binary build/boot.elf $@
+	$(AS) --32 -o $@ $&lt;
+
+$(BOOT_ELF): $(BOOT_OBJ) boot/boot.ld
+	$(LD) -m elf_i386 -T boot/boot.ld -o $@ $&lt;
+
+$(BOOT_BIN): $(BOOT_ELF)
+	objcopy -O binary $&lt; $@
 	@size=$$(stat -c%s $@); \
-	if [ $$size -ne 512 ]; then echo "ERROR: boot.bin is $$size, want 512"; exit 1; fi
+	if [ $$size -ne 512 ]; then echo "ERROR: boot.bin is $$size bytes, expected 512"; exit 1; fi
+	@echo "Built $@ (512 bytes)"
 
-<span class="cm"># --- Stage 2:必須是 512 的非零倍數(本章 = 1024)---</span>
-build/stage2.bin: boot/stage2.S boot/stage2.ld
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># Stage 2：stage2.S → stage2.bin（大小必須是 512 的倍數，且對齊 boot.S 的 KERNEL_SECTORS）</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
+$(STAGE2_OBJ): $(STAGE2_SRC)
 	@mkdir -p build
-	$(AS) --32 -o build/stage2.o boot/stage2.S
-	$(LD) -m elf_i386 -T boot/stage2.ld -o build/stage2.elf build/stage2.o
-	$(OBJCOPY) -O binary build/stage2.elf $@
-<span class="hot">	@size=$$(stat -c%s $@); \
-	if [ $$size -eq 0 ] || [ $$((size % 512)) -ne 0 ]; then \
-	  echo "ERROR: stage2.bin is $$size, want non-zero multiple of 512"; exit 1; fi</span>
+	$(AS) --32 -o $@ $&lt;
 
-<span class="cm"># --- 依磁區順序串接成一顆原始磁碟 ---</span>
-build/os.img: build/boot.bin build/stage2.bin
-	cat build/boot.bin build/stage2.bin &gt; $@
+$(STAGE2_ELF): $(STAGE2_OBJ) boot/stage2.ld
+	$(LD) -m elf_i386 -T boot/stage2.ld -o $@ $&lt;
 
-run: build/os.img
-	qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic</code></pre>
+$(STAGE2_BIN): $(STAGE2_ELF)
+	objcopy -O binary $&lt; $@
+<span class="hot">	@size=$$(stat -c%s $@); \</span>
+<span class="hot">	if [ $$((size % 512)) -ne 0 ] || [ $$size -eq 0 ]; then \</span>
+<span class="hot">		echo "ERROR: stage2.bin is $$size bytes, must be a non-zero multiple of 512"; exit 1; fi</span>
+	@echo "Built $@ ($$(stat -c%s $@) bytes = $$(( $$(stat -c%s $@) / 512 )) sectors)"
+
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># 磁碟映像：把 Stage 1 與 Stage 2 依磁區順序串接</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
+$(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN)
+<span class="hot">	cat $(BOOT_BIN) $(STAGE2_BIN) &gt; $@</span>
+	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
+
+<span class="cm"># 用 QEMU 執行</span>
+<span class="cm">#   -drive format=raw,file=... — 把 os.img 當作一顆原始磁碟掛進去</span>
+<span class="cm">#   -nographic — 輸出直接進 terminal；離開：先按 Ctrl-A，再按 X</span>
+run: $(OS_IMG)
+	$(QEMU) -drive format=raw,file=$(OS_IMG) -nographic
+
+<span class="cm"># 清除所有建置產出物</span>
+clean:
+	rm -rf build</code></pre>
 
 <div class="callout warn">⚠️ <strong>Makefile 的縮排必須是 Tab,不能是空格。</strong>
 另外注意 <code>stage2.bin</code> 的大小<strong>不是</strong>由 Makefile 補出來的——
@@ -981,24 +1177,30 @@ stage2.S 調尾端 <code>.org</code>)。這條耦合會一路跟著專案長大�
 <h2 id="verify"><span class="no">8</span>驗證:實測輸出逐行解讀</h2>
 
 <h3 id="t81">8-1 檢查產出物</h3>
-<div class="callout warn">⚠️ <strong>下面的三個大小是 Step 2 <u>當時</u>的值。</strong>repo 現在的 <code>STAGE2_SECTORS</code> 已是 16(Step 6 起 kernel 變大),所以直接 <code>make</code> 會得到 <code>stage2.bin</code> = <b>8192</b>、<code>os.img</code> = <b>8704</b>,而且 offset 512 也不再是那句自證字串。<br>要重現下面這組數字,請用 <a href="#fullsrc">§6.5</a> 的兩份原始碼<strong>自己組一份</strong>(那一節的 Makefile 片段用的就是本章的 <code>KERNEL_SECTORS = 2</code>)。</div>
+<p><strong>repo 的程式碼已經走到後面的 step 了</strong>(之後 Stage 2 會長成 C kernel,
+磁區數也一路變大),直接在 <code>main</code> 上 <code>make</code> 得不到下面這組數字。
+先切回<strong>本章完成時的快照</strong>再建置:</p>
 
-<p>在 <strong>repo 根目錄</strong>先 <code>make</code>,然後三條指令逐一驗:</p>
+<pre class="cmd" data-cwd="repo 根目錄"><code><span class="cm"># 切到 Step 2 完成時的程式碼(本章所有輸出都出自這個版本)</span>
+git switch --detach 1f13e06 &amp;&amp; make clean &amp;&amp; make</code></pre>
 
-<pre><code>make
-stat -c '%n = %s bytes' build/boot.bin build/stage2.bin build/os.img
+<p>(看完回到最新版:<code>git switch main</code>。)然後三條指令逐一驗:</p>
+
+<pre class="cmd" data-cwd="repo 根目錄(已切到本章快照並 make)"><code>stat -c '%n = %s bytes' build/boot.bin build/stage2.bin build/os.img
 xxd -s 510 -l 2 build/boot.bin      <span class="cm"># MBR 簽名</span>
 xxd -s 512 -l 24 build/stage2.bin   <span class="cm"># 第 2 磁區的開頭</span></code></pre>
 
 <p>應該看到:</p>
 
 <pre class="term"><code>build/boot.bin = <span class="g">512</span> bytes
-build/stage2.bin = <span class="g">1024</span> bytes      <span class="cm">← .org 1024 補出來的</span>
-build/os.img = <span class="g">1536</span> bytes          <span class="cm">← 512 + 1024,磁區 1~3</span>
-
+build/stage2.bin = <span class="g">1024</span> bytes
+build/os.img = <span class="g">1536</span> bytes
 000001fe: <span class="g">55aa</span>                                     U.
 00000200: <span class="g">5374 6167 6532 3a20 7468 6973 2074 6578</span>  <span class="g">Stage2: this tex</span>
-00000210: 7420 6c69 7665 7320                      t lives</code></pre>
+00000210: 7420 6c69 7665 7320                      t lives </code></pre>
+
+<p><code>stage2.bin</code> 的 1024 是 <code>stage2.S</code> 尾端 <code>.org 1024</code> 補出來的;
+<code>os.img</code> 的 1536 = 512 + 1024,對應磁區 1~3。</p>
 
 <div class="callout">💡 最後那兩行是本章的<strong>核心自證</strong>:
 <code>stage2.bin</code> 的 offset 512(= 第 2 磁區的第一個 byte)真的是那句字串,
@@ -1006,13 +1208,20 @@ build/os.img = <span class="g">1536</span> bytes          <span class="cm">← 5
 等一下 QEMU 若能把它印出來,就證明 Stage 1 確實讀滿了 2 個磁區。</div>
 
 <h3 id="t82">8-2 在 QEMU 執行(make run)</h3>
-<pre class="term"><code><span class="dim">$ make run
-SeaBIOS (version ...)
+<pre class="cmd" data-cwd="repo 根目錄(已切到本章快照)"><code>make run</code></pre>
+<pre class="term"><code><span class="dim">qemu-system-x86_64     -drive format=raw,file=build/os.img -nographic
+SeaBIOS (version 1.16.3-debian-1.16.3-2)
+
+
+iPXE (https://ipxe.org) 00:03.0 CA00 PCI2.10 PnP PMM+06FCAF60+06F0AF60 CA00
+Press Ctrl-B to configure iPXE (PCI 00:03.0)...
+
+
 Booting from Hard Disk...</span>
 <span class="y">Stage1: reading kernel from disk...</span> <span class="mk">1</span>
 <span class="y">Stage1: read OK, jumping to stage2.</span> <span class="mk">2</span>
 <span class="g">Stage2: running! loaded from disk via int 0x13.</span> <span class="mk">3</span>
-<span class="g">Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!</span> <span class="mk">4</span></code></pre>
+<span class="g">Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK</span> <span class="mk">4</span></code></pre>
 
 <ol class="notes">
 <li><span class="mk">1</span>Stage 1 接管:BIOS 只負責搬磁區 1,此刻 DL 已經存進
@@ -1023,7 +1232,9 @@ Booting from Hard Disk...</span>
 <strong>第 1 磁區</strong>的程式在跑,連結位址(0x7E00 基底)也對,否則會是亂碼。</li>
 <li><span class="mk">4</span>這行字住在 stage2 的<strong>第 2 磁區</strong>(記憶體 0x8000 起)
 ——它印得出來,就是「多磁區讀取確實成功」的鐵證(<a href="#stage2">§6</a> 的
-<code>.org 512</code> 手法)。✓</li>
+<code>.org 512</code> 手法)。✓ 行尾的 <code>!</code> 在終端機上看不到,原因同
+<a href="step1-detail.html#s72">Step 1 §7-2</a>:我們印的是螢幕,終端機看到的是 SeaBIOS
+轉送到序列埠的副本,印完立刻停機,最後幾個 byte 沒送出來;開 QEMU 視窗看螢幕是完整的。</li>
 </ol>
 
 <h2 id="pitfalls"><span class="no">9</span>常見錯誤:每一條都讓開機卡在半路</h2>
@@ -1066,6 +1277,19 @@ Booting from Hard Disk...</span>
 <p><strong>目前的限制</strong>:仍在 16-bit Real Mode——只能定址 1MB、沒有記憶體保護,
 C 語言的世界還進不來。<br>
 → <strong>Step 3</strong> 要開啟 A20 線、建立 GDT,切換到 32-bit Protected Mode。</p>
+
+<h3 id="quiz">自我測驗</h3>
+<details class="quiz"><summary>1. Stage 1 為什麼要在一開始就把 <code>DL</code> 存進 <code>boot_drive</code>,而不是要用時再讀?</summary>
+<p><code>DL</code> 是 BIOS 交棒時留下的開機磁碟號碼,沒有第二個地方查得到;之後印字、設暫存器都可能把它蓋掉。
+寫死 <code>0x80</code> 則在軟碟或 USB 開機時讀錯裝置(<a href="#boot">§5</a>)。</p></details>
+<details class="quiz"><summary>2. 只讀第一條磁軌時,為什麼不必知道磁碟的幾何(每磁軌幾個磁區、幾個磁頭)?</summary>
+<p>C=0、H=0 帶進換算公式,兩個幾何參數都被乘上 0 消掉,LBA 只剩 <code>S − 1</code>(<a href="#chs">§4</a>)。</p></details>
+<details class="quiz"><summary>3. 把 <code>stage2.S</code> 尾端的 <code>.org 1024</code> 拿掉,會發生什麼事?</summary>
+<p><code>stage2.bin</code> 會停在字串結尾、不是 512 的倍數,Makefile 的大小把關會直接讓建置失敗——
+而不是默默做出一顆磁區對不齊的映像(<a href="#image">§7</a>)。</p></details>
+<details class="quiz"><summary>4. 終端機上第 4 行為什麼足以證明「Stage 1 讀了不只一個磁區」?</summary>
+<p>那句字串被 <code>.org 512</code> 推進 stage2 的<strong>第 2 個磁區</strong>(記憶體 0x8000)。
+Stage 1 若只讀了一個磁區,那塊會是全 0,什麼都印不出來(<a href="#stage2">§6</a>)。</p></details>
 
 <footer>
 <nav class="pagenav"><span><a href="step1-detail.html">← Step 1</a></span><span class="home"><a href="index.html">📚 目錄</a></span><span class="next"><a href="step3-detail.html">Step 3 →</a></span></nav>
