@@ -820,92 +820,92 @@ BIOS 跳進 0x7C00 時,會把「這次從哪顆磁碟開機」的號碼放在 DL
 
 <details class="src">
 <summary>boot/boot.S <small>(Stage 1,完整)</small></summary>
-<pre data-src="boot/boot.S:1-137" data-note="Stage 1 全文"><code>/* =============================================================================
- * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2）
- * =============================================================================
- *
- * 【Step 1 → Step 2 的演進】
- *  Step 1 的 bootloader 只會印一行字就停機。但真正的 kernel 一定大於
- *  512 bytes，塞不進這唯一的開機磁區。所以 bootloader 的真正職責是當「第一棒」：
- *  用 BIOS 磁碟服務把後面更大的程式（這裡叫 Stage 2）從磁碟讀進記憶體，再跳過去。
- *
- * 【本檔做的事】
- *  1. 初始化區段暫存器與堆疊（同 Step 1）。
- *  2. 保存 BIOS 放在 DL 的「開機磁碟號碼」。
- *  3. 用 int 0x13 (AH=02h) 從磁碟讀 KERNEL_SECTORS 個磁區到 0x7E00。
- *  4. 檢查 carry flag；失敗就重置磁碟並重試，連續失敗則報錯停機。
- *  5. 成功就 far jump 到 0x7E00 執行 Stage 2。
- *
- * 【三大觀念】
- *  ① int 0x13 是 BIOS 的磁碟服務（AH=02h 讀磁區、AH=00h 重置）。
- *  ② CHS 定址：用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標指定位置；
- *     磁區號是 1-based（磁區 1 就是 bootloader 自己），所以 Stage 2 從磁區 2 起。
- *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它，
- *     才能同時支援從硬碟(0x80)或軟碟(0x00)開機。
- * =============================================================================
- */
+<pre data-src="boot/boot.S:1-137" data-note="Stage 1 全文"><code><span class="cm">/* =============================================================================</span>
+<span class="cm"> * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2）</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【Step 1 → Step 2 的演進】</span>
+<span class="cm"> *  Step 1 的 bootloader 只會印一行字就停機。但真正的 kernel 一定大於</span>
+<span class="cm"> *  512 bytes，塞不進這唯一的開機磁區。所以 bootloader 的真正職責是當「第一棒」：</span>
+<span class="cm"> *  用 BIOS 磁碟服務把後面更大的程式（這裡叫 Stage 2）從磁碟讀進記憶體，再跳過去。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【本檔做的事】</span>
+<span class="cm"> *  1. 初始化區段暫存器與堆疊（同 Step 1）。</span>
+<span class="cm"> *  2. 保存 BIOS 放在 DL 的「開機磁碟號碼」。</span>
+<span class="cm"> *  3. 用 int 0x13 (AH=02h) 從磁碟讀 KERNEL_SECTORS 個磁區到 0x7E00。</span>
+<span class="cm"> *  4. 檢查 carry flag；失敗就重置磁碟並重試，連續失敗則報錯停機。</span>
+<span class="cm"> *  5. 成功就 far jump 到 0x7E00 執行 Stage 2。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【三大觀念】</span>
+<span class="cm"> *  ① int 0x13 是 BIOS 的磁碟服務（AH=02h 讀磁區、AH=00h 重置）。</span>
+<span class="cm"> *  ② CHS 定址：用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標指定位置；</span>
+<span class="cm"> *     磁區號是 1-based（磁區 1 就是 bootloader 自己），所以 Stage 2 從磁區 2 起。</span>
+<span class="cm"> *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它，</span>
+<span class="cm"> *     才能同時支援從硬碟(0x80)或軟碟(0x00)開機。</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> */</span>
 
 .code16
 .org 0x0000
 .global _start
 
-/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------
- * ⚠️ KERNEL_SECTORS 必須涵蓋 Stage 2 的實際大小（每磁區 512 bytes）。
- *    目前 stage2.S 用 .org 補到 2 個磁區，所以這裡是 2。
- *    Stage 2 / kernel 變大時，記得同步調大這個數字。
- */
-.set KERNEL_SECTORS, 2          /* 要讀幾個磁區 */
-.set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
-.set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
-.set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */
+<span class="cm">/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------</span>
+<span class="cm"> * ⚠️ KERNEL_SECTORS 必須涵蓋 Stage 2 的實際大小（每磁區 512 bytes）。</span>
+<span class="cm"> *    目前 stage2.S 用 .org 補到 2 個磁區，所以這裡是 2。</span>
+<span class="cm"> *    Stage 2 / kernel 變大時，記得同步調大這個數字。</span>
+<span class="cm"> */</span>
+.set KERNEL_SECTORS, 2          <span class="cm">/* 要讀幾個磁區 */</span>
+.set START_SECTOR,   2          <span class="cm">/* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/</span>
+.set LOAD_SEG,       0x0000     <span class="cm">/* 載入位址的「段」 */</span>
+.set LOAD_OFF,       0x7E00     <span class="cm">/* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */</span>
 
-/* -----------------------------------------------------------------------------
- * _start：CPU 從這裡開始執行
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * _start：CPU 從這裡開始執行</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 _start:
-    cli                         /* 設定 SS:SP 期間先關中斷，避免用到半成品堆疊 */
+    cli                         <span class="cm">/* 設定 SS:SP 期間先關中斷，避免用到半成品堆疊 */</span>
     xorw    %ax, %ax
-    movw    %ax, %ds            /* DS = 0 */
-    movw    %ax, %es            /* ES = 0 */
-    movw    %ax, %ss            /* SS = 0 */
-    movw    $0x7C00, %sp        /* 堆疊從 0x7C00 往低位址長，不會踩到 0x7E00 的 Stage 2 */
+    movw    %ax, %ds            <span class="cm">/* DS = 0 */</span>
+    movw    %ax, %es            <span class="cm">/* ES = 0 */</span>
+    movw    %ax, %ss            <span class="cm">/* SS = 0 */</span>
+    movw    $0x7C00, %sp        <span class="cm">/* 堆疊從 0x7C00 往低位址長，不會踩到 0x7E00 的 Stage 2 */</span>
     sti
 
-    /* --- 保存開機磁碟號碼 ---
-     * 上面初始化區段/堆疊的指令都不會動到 DL，所以此刻 DL 仍是 BIOS 給的原值。
-     * 馬上存進記憶體，之後即使 int 0x10 / int 0x13 弄髒暫存器也不怕。
-     */
+    <span class="cm">/* --- 保存開機磁碟號碼 ---</span>
+<span class="cm">     * 上面初始化區段/堆疊的指令都不會動到 DL，所以此刻 DL 仍是 BIOS 給的原值。</span>
+<span class="cm">     * 馬上存進記憶體，之後即使 int 0x10 / int 0x13 弄髒暫存器也不怕。</span>
+<span class="cm">     */</span>
     movb    %dl, boot_drive
 
     movw    $msg_load, %si
     call    print_string
 
-    /* --- 設定讀取目的緩衝區 ES:BX = LOAD_SEG:LOAD_OFF ---
-     * 讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200，沒有跨越 64KB 段邊界，安全。
-     */
+    <span class="cm">/* --- 設定讀取目的緩衝區 ES:BX = LOAD_SEG:LOAD_OFF ---</span>
+<span class="cm">     * 讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200，沒有跨越 64KB 段邊界，安全。</span>
+<span class="cm">     */</span>
     movw    $LOAD_SEG, %ax
     movw    %ax, %es
     movw    $LOAD_OFF, %bx
 
-    movb    $3, retry_count     /* 最多嘗試 3 次（磁碟讀取偶爾會暫時失敗）*/
+    movb    $3, retry_count     <span class="cm">/* 最多嘗試 3 次（磁碟讀取偶爾會暫時失敗）*/</span>
 
 read_retry:
-    movb    $0x02, %ah          /* AH=02h：Read Sectors */
-    movb    $KERNEL_SECTORS, %al/* AL：要讀幾個磁區 */
-    movb    $0, %ch             /* CH：磁柱(cylinder) 低 8 位 = 0 */
-    movb    $START_SECTOR, %cl  /* CL：磁區號(1-based)=2；bit6-7 是磁柱高位，這裡為 0 */
-    movb    $0, %dh             /* DH：磁頭(head) = 0 */
-    movb    boot_drive, %dl     /* DL：磁碟號碼（先前保存的）*/
+    movb    $0x02, %ah          <span class="cm">/* AH=02h：Read Sectors */</span>
+    movb    $KERNEL_SECTORS, %al<span class="cm">/* AL：要讀幾個磁區 */</span>
+    movb    $0, %ch             <span class="cm">/* CH：磁柱(cylinder) 低 8 位 = 0 */</span>
+    movb    $START_SECTOR, %cl  <span class="cm">/* CL：磁區號(1-based)=2；bit6-7 是磁柱高位，這裡為 0 */</span>
+    movb    $0, %dh             <span class="cm">/* DH：磁頭(head) = 0 */</span>
+    movb    boot_drive, %dl     <span class="cm">/* DL：磁碟號碼（先前保存的）*/</span>
     int     $0x13
-    jnc     read_ok             /* CF=0 → 讀取成功 */
+    jnc     read_ok             <span class="cm">/* CF=0 → 讀取成功 */</span>
 
-    /* 失敗：重置磁碟控制器後重試 */
+    <span class="cm">/* 失敗：重置磁碟控制器後重試 */</span>
     decb    retry_count
-    jz      read_fail           /* 重試次數用完 → 放棄 */
-    xorb    %ah, %ah            /* AH=00h：Reset Disk System */
+    jz      read_fail           <span class="cm">/* 重試次數用完 → 放棄 */</span>
+    xorb    %ah, %ah            <span class="cm">/* AH=00h：Reset Disk System */</span>
     movb    boot_drive, %dl
     int     $0x13
-    movw    $LOAD_OFF, %bx      /* 保險：重設緩衝區偏移再試一次 */
+    movw    $LOAD_OFF, %bx      <span class="cm">/* 保險：重設緩衝區偏移再試一次 */</span>
     jmp     read_retry
 
 read_fail:
@@ -916,83 +916,83 @@ read_fail:
 read_ok:
     movw    $msg_ok, %si
     call    print_string
-    /* far jump 到 Stage 2：同時設好 CS=LOAD_SEG、IP=LOAD_OFF */
+    <span class="cm">/* far jump 到 Stage 2：同時設好 CS=LOAD_SEG、IP=LOAD_OFF */</span>
     ljmp    $LOAD_SEG, $LOAD_OFF
 
-/* -----------------------------------------------------------------------------
- * halt：停機
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * halt：停機</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 halt:
     cli
     hlt
     jmp     halt
 
-/* -----------------------------------------------------------------------------
- * print_string：印出 [DS:SI] 指向的 null 結尾字串（用 BIOS int 0x10 / AH=0Eh）
- *   用 pusha/popa 保護所有暫存器，呼叫端不必擔心被破壞。
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * print_string：印出 [DS:SI] 指向的 null 結尾字串（用 BIOS int 0x10 / AH=0Eh）</span>
+<span class="cm"> *   用 pusha/popa 保護所有暫存器，呼叫端不必擔心被破壞。</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 print_string:
     pusha
-1:  lodsb                       /* AL = [DS:SI]，SI++ */
+1:  lodsb                       <span class="cm">/* AL = [DS:SI]，SI++ */</span>
     testb   %al, %al
-    jz      2f                  /* 遇到 0 → 字串結束 */
-    movb    $0x0E, %ah          /* Teletype Output */
-    movw    $0x0007, %bx        /* BH=0 頁碼，BL=0x07 白字黑底 */
+    jz      2f                  <span class="cm">/* 遇到 0 → 字串結束 */</span>
+    movb    $0x0E, %ah          <span class="cm">/* Teletype Output */</span>
+    movw    $0x0007, %bx        <span class="cm">/* BH=0 頁碼，BL=0x07 白字黑底 */</span>
     int     $0x10
     jmp     1b
 2:  popa
     ret
 
-/* -----------------------------------------------------------------------------
- * 資料區（位於 .text 內，載入後在 RAM，可讀寫）
- * --------------------------------------------------------------------------- */
-<span class="hot">boot_drive:  .byte 0            /* BIOS 給的開機磁碟號碼，runtime 寫入 */</span>
-<span class="hot">retry_count: .byte 0            /* 剩餘重試次數 */</span>
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * 資料區（位於 .text 內，載入後在 RAM，可讀寫）</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
+<span class="hot">boot_drive:  .byte 0            <span class="cm">/* BIOS 給的開機磁碟號碼，runtime 寫入 */</span></span>
+<span class="hot">retry_count: .byte 0            <span class="cm">/* 剩餘重試次數 */</span></span>
 <span class="hot">msg_load:    .asciz "Stage1: reading kernel from disk...\r\n"</span>
 <span class="hot">msg_ok:      .asciz "Stage1: read OK, jumping to stage2.\r\n"</span>
 <span class="hot">msg_err:     .asciz "Stage1: DISK READ ERROR!\r\n"</span>
 
-/* -----------------------------------------------------------------------------
- * MBR 尾端填充與開機簽名（同 Step 1）
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * MBR 尾端填充與開機簽名（同 Step 1）</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 .fill 510 - (. - _start), 1, 0
 .word 0xAA55</code></pre>
 </details>
 
 <details class="src">
 <summary>boot/stage2.S <small>(Stage 2,完整——前面只出現過其中兩行)</small></summary>
-<pre data-src="boot/stage2.S:1-70" data-note="Stage 2 全文"><code>/* =============================================================================
- * stage2.S — Stage 2（被 Stage 1 從磁碟載入後執行）
- * =============================================================================
- *
- * 【它是怎麼跑起來的？】
- *  Stage 1 (boot.S) 用 int 0x13 把這段程式從磁碟讀到實體位址 0x7E00，
- *  再用 `ljmp $0x0000, $0x7E00` 跳進來。所以 stage2 必須被連結在 0x7E00
- *  （見 boot/stage2.ld），程式內的標籤位址才會算對。
- *
- * 【現在還在 Real Mode】
- *  切換到 32-bit Protected Mode 是 Step 3 的事。這一步的唯一目的，
- *  是「證明磁碟讀取成功」。
- *
- * 【怎麼證明讀到「不只一個」磁區？】
- *  下面第二行要印的字串，被 .org 512 強制放在 stage2 的「第二個磁區」
- *  （offset 512 起）。如果 Stage 1 只讀了 1 個磁區，那塊記憶體會是全 0，
- *  這行就印不出來。因此只要螢幕能看到它，就代表多磁區讀取確實成功。
- * =============================================================================
- */
+<pre data-src="boot/stage2.S:1-70" data-note="Stage 2 全文"><code><span class="cm">/* =============================================================================</span>
+<span class="cm"> * stage2.S — Stage 2（被 Stage 1 從磁碟載入後執行）</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【它是怎麼跑起來的？】</span>
+<span class="cm"> *  Stage 1 (boot.S) 用 int 0x13 把這段程式從磁碟讀到實體位址 0x7E00，</span>
+<span class="cm"> *  再用 `ljmp $0x0000, $0x7E00` 跳進來。所以 stage2 必須被連結在 0x7E00</span>
+<span class="cm"> *  （見 boot/stage2.ld），程式內的標籤位址才會算對。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【現在還在 Real Mode】</span>
+<span class="cm"> *  切換到 32-bit Protected Mode 是 Step 3 的事。這一步的唯一目的，</span>
+<span class="cm"> *  是「證明磁碟讀取成功」。</span>
+<span class="cm"> *</span>
+<span class="cm"> * 【怎麼證明讀到「不只一個」磁區？】</span>
+<span class="cm"> *  下面第二行要印的字串，被 .org 512 強制放在 stage2 的「第二個磁區」</span>
+<span class="cm"> *  （offset 512 起）。如果 Stage 1 只讀了 1 個磁區，那塊記憶體會是全 0，</span>
+<span class="cm"> *  這行就印不出來。因此只要螢幕能看到它，就代表多磁區讀取確實成功。</span>
+<span class="cm"> * =============================================================================</span>
+<span class="cm"> */</span>
 
 .code16
 .global _stage2
 
-/* -----------------------------------------------------------------------------
- * _stage2：Stage 1 跳進來的進入點（位於 0x7E00）
- *   進來時 CS=0、DS/ES/SS=0、SP 仍是 Stage 1 設好的 0x7C00（堆疊往下長，
- *   不會踩到 0x7E00 的 stage2），可直接沿用。
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * _stage2：Stage 1 跳進來的進入點（位於 0x7E00）</span>
+<span class="cm"> *   進來時 CS=0、DS/ES/SS=0、SP 仍是 Stage 1 設好的 0x7C00（堆疊往下長，</span>
+<span class="cm"> *   不會踩到 0x7E00 的 stage2），可直接沿用。</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 <span class="hot">_stage2:</span>
     movw    $msg_hello, %si
     call    s2_print
-    movw    $msg_sector2, %si   /* 這個字串住在第二個磁區（見下方 .org 512）*/
+    movw    $msg_sector2, %si   <span class="cm">/* 這個字串住在第二個磁區（見下方 .org 512）*/</span>
     call    s2_print
 
 halt2:
@@ -1000,9 +1000,9 @@ halt2:
     hlt
     jmp     halt2
 
-/* -----------------------------------------------------------------------------
- * s2_print：印出 [DS:SI] 的 null 結尾字串
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * s2_print：印出 [DS:SI] 的 null 結尾字串</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 <span class="hot">s2_print:</span>
     pusha
 1:  lodsb
@@ -1015,21 +1015,21 @@ halt2:
 2:  popa
     ret
 
-/* --- 第一個磁區內的字串 --- */
+<span class="cm">/* --- 第一個磁區內的字串 --- */</span>
 <span class="hot">msg_hello:</span>
     .asciz "Stage2: running! loaded from disk via int 0x13.\r\n"
 
-/* -----------------------------------------------------------------------------
- * 把下面的字串強制放到 stage2 的「第二個磁區」（offset 512 起）。
- * .org 會用 0 把中間的空隙補滿。若 Stage 1 只讀 1 個磁區，這塊就是全 0，
- * 印不出任何字 —— 能看到它，就證明多磁區讀取成功。
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * 把下面的字串強制放到 stage2 的「第二個磁區」（offset 512 起）。</span>
+<span class="cm"> * .org 會用 0 把中間的空隙補滿。若 Stage 1 只讀 1 個磁區，這塊就是全 0，</span>
+<span class="cm"> * 印不出任何字 —— 能看到它，就證明多磁區讀取成功。</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 <span class="hot">.org 512</span>
 <span class="hot">msg_sector2:</span>
     .asciz "Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n"
 
-/* 補零到剛好 2 個磁區（1024 bytes），讓磁碟映像對齊磁區邊界。
- * 這個大小必須與 boot.S 的 KERNEL_SECTORS(=2) 一致。*/
+<span class="cm">/* 補零到剛好 2 個磁區（1024 bytes），讓磁碟映像對齊磁區邊界。</span>
+<span class="cm"> * 這個大小必須與 boot.S 的 KERNEL_SECTORS(=2) 一致。*/</span>
 <span class="hot">.org 1024</span></code></pre>
 </details>
 
@@ -1074,34 +1074,34 @@ CPU 還在 Real Mode。漏了會產生 32-bit 編碼,整支跑爛。<br>
 (組譯 → 連結 → 剝殼),只是換了 linker script。工具一樣是 host 的 <code>as</code>/<code>ld</code>/<code>objcopy</code>
 (理由見 <a href="step1-detail.html#s61">Step 1 §6-1</a>):</p>
 
-<pre data-src="Makefile:19-92" data-note="Step 2 的建置規則"><code># 工具鏈
-AS      = as                    # GNU Assembler（組譯器）
-LD      = ld                    # GNU Linker（連結器）
-QEMU    = qemu-system-x86_64    # QEMU x86_64 模擬器
+<pre data-src="Makefile:19-92" data-note="Step 2 的建置規則"><code><span class="cm"># 工具鏈</span>
+AS      = as                    <span class="cm"># GNU Assembler（組譯器）</span>
+LD      = ld                    <span class="cm"># GNU Linker（連結器）</span>
+QEMU    = qemu-system-x86_64    <span class="cm"># QEMU x86_64 模擬器</span>
 
-# Stage 1（bootloader，512 bytes，磁區 1）
+<span class="cm"># Stage 1（bootloader，512 bytes，磁區 1）</span>
 BOOT_SRC   = boot/boot.S
 BOOT_OBJ   = build/boot.o
 BOOT_ELF   = build/boot.elf
 BOOT_BIN   = build/boot.bin
 
-# Stage 2（被 Stage 1 載入，1024 bytes = 2 磁區，磁區 2~3）
+<span class="cm"># Stage 2（被 Stage 1 載入，1024 bytes = 2 磁區，磁區 2~3）</span>
 STAGE2_SRC = boot/stage2.S
 STAGE2_OBJ = build/stage2.o
 STAGE2_ELF = build/stage2.elf
 STAGE2_BIN = build/stage2.bin
 
-# 最終磁碟映像
+<span class="cm"># 最終磁碟映像</span>
 OS_IMG     = build/os.img
 
 .PHONY: all run clean
 
-# 預設目標：建置磁碟映像
+<span class="cm"># 預設目標：建置磁碟映像</span>
 all: $(OS_IMG)
 
-# -----------------------------------------------------------------------------
-# Stage 1：boot.S → boot.bin（必須剛好 512 bytes，MBR 規格）
-# -----------------------------------------------------------------------------
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># Stage 1：boot.S → boot.bin（必須剛好 512 bytes，MBR 規格）</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
 $(BOOT_OBJ): $(BOOT_SRC)
 	@mkdir -p build
 	$(AS) --32 -o $@ $&lt;
@@ -1115,9 +1115,9 @@ $(BOOT_BIN): $(BOOT_ELF)
 	if [ $$size -ne 512 ]; then echo "ERROR: boot.bin is $$size bytes, expected 512"; exit 1; fi
 	@echo "Built $@ (512 bytes)"
 
-# -----------------------------------------------------------------------------
-# Stage 2：stage2.S → stage2.bin（大小必須是 512 的倍數，且對齊 boot.S 的 KERNEL_SECTORS）
-# -----------------------------------------------------------------------------
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># Stage 2：stage2.S → stage2.bin（大小必須是 512 的倍數，且對齊 boot.S 的 KERNEL_SECTORS）</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
 $(STAGE2_OBJ): $(STAGE2_SRC)
 	@mkdir -p build
 	$(AS) --32 -o $@ $&lt;
@@ -1132,20 +1132,20 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 <span class="hot">		echo "ERROR: stage2.bin is $$size bytes, must be a non-zero multiple of 512"; exit 1; fi</span>
 	@echo "Built $@ ($$(stat -c%s $@) bytes = $$(( $$(stat -c%s $@) / 512 )) sectors)"
 
-# -----------------------------------------------------------------------------
-# 磁碟映像：把 Stage 1 與 Stage 2 依磁區順序串接
-# -----------------------------------------------------------------------------
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># 磁碟映像：把 Stage 1 與 Stage 2 依磁區順序串接</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN)
 <span class="hot">	cat $(BOOT_BIN) $(STAGE2_BIN) &gt; $@</span>
 	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
 
-# 用 QEMU 執行
-#   -drive format=raw,file=... — 把 os.img 當作一顆原始磁碟掛進去
-#   -nographic — 輸出直接進 terminal；離開：先按 Ctrl-A，再按 X
+<span class="cm"># 用 QEMU 執行</span>
+<span class="cm">#   -drive format=raw,file=... — 把 os.img 當作一顆原始磁碟掛進去</span>
+<span class="cm">#   -nographic — 輸出直接進 terminal；離開：先按 Ctrl-A，再按 X</span>
 run: $(OS_IMG)
 	$(QEMU) -drive format=raw,file=$(OS_IMG) -nographic
 
-# 清除所有建置產出物
+<span class="cm"># 清除所有建置產出物</span>
 clean:
 	rm -rf build</code></pre>
 

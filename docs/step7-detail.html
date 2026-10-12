@@ -640,7 +640,7 @@ remap 完先 <code>0xFF</code> 全關,誰註冊了 handler(<code>irq_set_handler
 <pre data-src="kernel/pic.c:83-89" data-note="pic_clear_mask"><code>void pic_clear_mask(uint8_t irq) {
     if (irq &gt;= 8) {
         outb(PIC2_DATA, inb(PIC2_DATA) &amp; ~(uint8_t)(1 &lt;&lt; (irq - 8)));
-<span class="hot">        irq = IRQ_CASCADE;                    /* 接著把主機的 cascade 線也打開 */</span>
+<span class="hot">        irq = IRQ_CASCADE;                    <span class="cm">/* 接著把主機的 cascade 線也打開 */</span></span>
     }
     outb(PIC1_DATA, inb(PIC1_DATA) &amp; ~(uint8_t)(1 &lt;&lt; irq));
 }</code></pre>
@@ -692,22 +692,22 @@ bit 0 = <span style="color:var(--rsv)">0</span> 二進位計數(不用 BCD)。</
 </div>
 
 <pre data-src="kernel/pit.c:47-64" data-note="pit_init"><code>void pit_init(uint32_t hz) {
-    /* divisor 是 16-bit，0 有特殊意義（= 65536，最慢 ≈ 18.2 Hz，正是 DOS
-     * 時代著名的 18.2 ticks/s）。所以能要求的頻率大約是 19 Hz ~ 1193182 Hz，
-     * 超出範圍就 clamp 到極限——若默默截斷成低 16 bit，會設出一個
-     * 完全錯誤又不報錯的頻率（hz=0 更會直接除以零）。 */
+    <span class="cm">/* divisor 是 16-bit，0 有特殊意義（= 65536，最慢 ≈ 18.2 Hz，正是 DOS</span>
+<span class="cm">     * 時代著名的 18.2 ticks/s）。所以能要求的頻率大約是 19 Hz ~ 1193182 Hz，</span>
+<span class="cm">     * 超出範圍就 clamp 到極限——若默默截斷成低 16 bit，會設出一個</span>
+<span class="cm">     * 完全錯誤又不報錯的頻率（hz=0 更會直接除以零）。 */</span>
     uint32_t divisor = (hz != 0) ? (PIT_BASE_HZ / hz) : 65536u;
     if (divisor &gt; 65536u) {
-        divisor = 65536u;           /* hz &lt; 19：clamp 到最慢（送 0 = 65536）*/
+        divisor = 65536u;           <span class="cm">/* hz &lt; 19：clamp 到最慢（送 0 = 65536）*/</span>
     } else if (divisor == 0) {
-        divisor = 1;                /* hz &gt; 基頻：clamp 到最快（= 1193182 Hz）*/
+        divisor = 1;                <span class="cm">/* hz &gt; 基頻：clamp 到最快（= 1193182 Hz）*/</span>
     }
 
 <span class="hot">    outb(PIT_CMD, PIT_SET_CH0);</span>
-<span class="hot">    outb(PIT_CH0_DATA, (uint8_t)(divisor &amp; 0xFF));          /* 先低 byte */</span>
-<span class="hot">    outb(PIT_CH0_DATA, (uint8_t)((divisor &gt;&gt; 8) &amp; 0xFF));   /* 後高 byte */</span>
+<span class="hot">    outb(PIT_CH0_DATA, (uint8_t)(divisor &amp; 0xFF));          <span class="cm">/* 先低 byte */</span></span>
+<span class="hot">    outb(PIT_CH0_DATA, (uint8_t)((divisor &gt;&gt; 8) &amp; 0xFF));   <span class="cm">/* 後高 byte */</span></span>
 
-    irq_set_handler(0, pit_irq0);   /* 掛上 IRQ0 並打開遮罩 */
+    irq_set_handler(0, pit_irq0);   <span class="cm">/* 掛上 IRQ0 並打開遮罩 */</span>
 }</code></pre>
 
 <div class="callout warn">⚠️ 兩個 byte 的<strong>順序寫反,頻率就全錯</strong>:
@@ -770,7 +770,7 @@ INT_COMMON irq_common, irq_handler      <span class="cm">/* 硬體中斷 32~47 �
 送 EOI、<em>一定</em>返回」——被打斷的程式是無辜的,要若無其事地繼續跑。
 C 這邊是一張 16 格的分派表:</p>
 
-<pre data-src="kernel/irq.c:21-64" data-note="分派表與 irq_handler"><code>static irq_handler_t handlers[16];   /* .bss，開機清零 = 全部未註冊 */
+<pre data-src="kernel/irq.c:21-64" data-note="分派表與 irq_handler"><code>static irq_handler_t handlers[16];   <span class="cm">/* .bss，開機清零 = 全部未註冊 */</span>
 <span class="elide">…</span>
 void irq_handler(struct regs *r) {
 <span class="hot">    uint8_t irq = (uint8_t)(r-&gt;int_no - PIC_IRQ_BASE);</span>
@@ -779,13 +779,13 @@ void irq_handler(struct regs *r) {
 <span class="hot">        handlers[irq &amp; 15](r);</span>
     }
 
-    /* EOI 統一在這裡送，裝置 handler 不必自己記得。順序上「先處理、後 EOI」：
-     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。
-     *
-     * ⚠ spurious IRQ（IRQ7/15 的幽靈中斷）暫未處理：它進來時 handler 是
-     * NULL 會被跳過，但這裡照樣送出 non-specific EOI——真硬體上可能誤清
-     * 另一條真正服務中的 in-service bit。目前只開 IRQ0 踩不到；之後開更多
-     * 線時，IRQ7/15 要先讀 ISR 暫存器（OCW3 0x0B）確認不是幽靈才送 EOI。 */
+    <span class="cm">/* EOI 統一在這裡送，裝置 handler 不必自己記得。順序上「先處理、後 EOI」：</span>
+<span class="cm">     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。</span>
+<span class="cm">     *</span>
+<span class="cm">     * ⚠ spurious IRQ（IRQ7/15 的幽靈中斷）暫未處理：它進來時 handler 是</span>
+<span class="cm">     * NULL 會被跳過，但這裡照樣送出 non-specific EOI——真硬體上可能誤清</span>
+<span class="cm">     * 另一條真正服務中的 in-service bit。目前只開 IRQ0 踩不到；之後開更多</span>
+<span class="cm">     * 線時，IRQ7/15 要先讀 ISR 暫存器（OCW3 0x0B）確認不是幽靈才送 EOI。 */</span>
 <span class="hot">    pic_send_eoi(irq);</span>
 }</code></pre>
 
@@ -835,9 +835,9 @@ Step 12 的 shell 就是它的放大版(中斷收事件、主迴圈慢慢處理)
 
 <pre data-src="kernel/kernel.c:74-87" data-note="主迴圈"><code>    uint32_t sec = 0;
     while (sec &lt; DEMO_SECONDS) {
-        __asm__ volatile ("hlt");           /* 省電：沒中斷就別空轉 */
-        uint32_t t = pit_ticks();           /* 讀一次存下來：比較與列印
-                                             * 用同一個值，中間不會被中斷改掉 */
+        __asm__ volatile ("hlt");           <span class="cm">/* 省電：沒中斷就別空轉 */</span>
+        uint32_t t = pit_ticks();           <span class="cm">/* 讀一次存下來：比較與列印</span>
+<span class="cm">                                             * 用同一個值，中間不會被中斷改掉 */</span>
         if (t &gt;= (sec + 1) * PIT_HZ) {
             sec++;
             vga_write("  tick=");

@@ -510,43 +510,43 @@ ld 排完版自然知道 <code>kernel_main</code> 落在哪。組語與 C 之間
 
 <p>補齊之後,第一個 C 檔案 <code>kernel/kernel.c</code> 長這樣(Step 4 完成時的原檔,去掉檔頭說明)——不含任何標準標頭,全部自給自足:</p>
 
-<pre data-src="kernel/kernel.c:18-55" data-note="Step 4 的 C kernel"><code>/* freestanding 不保證有 &lt;stdint.h&gt;，自己定義會用到的型別 */
+<pre data-src="kernel/kernel.c:18-55" data-note="Step 4 的 C kernel"><code><span class="cm">/* freestanding 不保證有 &lt;stdint.h&gt;，自己定義會用到的型別 */</span>
 typedef unsigned char  uint8_t;
 typedef unsigned short uint16_t;
 
-/* -----------------------------------------------------------------------------
- * outb：把一個 byte 寫到指定的 I/O 埠。
- *   C 本身沒有 I/O 指令，必須用 inline 組語。約束子的意思：
- *     "a"(val)  → 把 val 放進 AL（outb 規定來源是 AL）
- *     "Nd"(port)→ 把 port 放進 DX，或當成 0~255 的立即數
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * outb：把一個 byte 寫到指定的 I/O 埠。</span>
+<span class="cm"> *   C 本身沒有 I/O 指令，必須用 inline 組語。約束子的意思：</span>
+<span class="cm"> *     "a"(val)  → 把 val 放進 AL（outb 規定來源是 AL）</span>
+<span class="cm"> *     "Nd"(port)→ 把 port 放進 DX，或當成 0~255 的立即數</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 static inline void outb(uint16_t port, uint8_t val) {
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
-#define VGA_MEM   ((volatile uint16_t *)0xB8000)  /* VGA 文字模式緩衝區起點 */
-#define VGA_COLS  80                              /* 文字模式一列 80 格 */
-#define COM1      0x3F8                           /* 序列埠 COM1 的資料埠 */
-#define ATTR      0x0F                            /* 顏色屬性：亮白字、黑底 */
+#define VGA_MEM   ((volatile uint16_t *)0xB8000)  <span class="cm">/* VGA 文字模式緩衝區起點 */</span>
+#define VGA_COLS  80                              <span class="cm">/* 文字模式一列 80 格 */</span>
+#define COM1      0x3F8                           <span class="cm">/* 序列埠 COM1 的資料埠 */</span>
+#define ATTR      0x0F                            <span class="cm">/* 顏色屬性：亮白字、黑底 */</span>
 
-/* -----------------------------------------------------------------------------
- * kernel_main：組語 trampoline 用 `call` 跳進來的 C 進入點（cdecl，無參數）
- * --------------------------------------------------------------------------- */
+<span class="cm">/* -----------------------------------------------------------------------------</span>
+<span class="cm"> * kernel_main：組語 trampoline 用 `call` 跳進來的 C 進入點（cdecl，無參數）</span>
+<span class="cm"> * --------------------------------------------------------------------------- */</span>
 void kernel_main(void) {
     const char *msg = "[C] kernel_main running -- we are in C now!";
 
-    /* 寫在第 2 列（row 1），才不會蓋掉 stage2 寫在第 1 列的 [PM] 訊息 */
+    <span class="cm">/* 寫在第 2 列（row 1），才不會蓋掉 stage2 寫在第 1 列的 [PM] 訊息 */</span>
 <span class="hot">    volatile uint16_t *vga = VGA_MEM + VGA_COLS;</span>
 
     for (int i = 0; msg[i] != '\0'; i++) {
-        /* VGA 每格 2 bytes：高 byte = 屬性、低 byte = 字元 */
+        <span class="cm">/* VGA 每格 2 bytes：高 byte = 屬性、低 byte = 字元 */</span>
         vga[i] = ((uint16_t)ATTR &lt;&lt; 8) | (uint8_t)msg[i];
-        outb(COM1, (uint8_t)msg[i]);   /* 同時送序列埠，讓無圖形介面也驗證得到 */
+        outb(COM1, (uint8_t)msg[i]);   <span class="cm">/* 同時送序列埠，讓無圖形介面也驗證得到 */</span>
     }
     outb(COM1, '\r');
     outb(COM1, '\n');
 
-    /* kernel_main 這一步不需要返回；返回後由 stage2.S 的 hlt 迴圈兜著。 */
+    <span class="cm">/* kernel_main 這一步不需要返回；返回後由 stage2.S 的 hlt 迴圈兜著。 */</span>
 }</code></pre>
 
 <ul>
@@ -859,26 +859,25 @@ trampoline 只需要一句 <code>call</code>;但 call 也得 push 返回位址,
 它同時解決兩件事:不足就補滿(Stage 1 讀固定磁區數,少了會載到垃圾)、
 超過就<strong>直接讓建置失敗</strong>並告訴你要調哪兩個地方:</p>
 
-<pre data-src="Makefile:23-115" data-note="Step 4 的建置規則"><code>
-# --- 工具鏈（Step 0 的 cross-compiler）---
+<pre data-src="Makefile:23-115" data-note="Step 4 的建置規則"><code><span class="cm"># --- 工具鏈（Step 0 的 cross-compiler）---</span>
 AS      = i686-elf-as
 CC      = i686-elf-gcc
 LD      = i686-elf-ld
 OBJCOPY = i686-elf-objcopy
 QEMU    = qemu-system-x86_64
 
-# freestanding：無作業系統、無標準函式庫、無 crt0
-#   -ffreestanding  不假設有 hosted 環境（不會自動連 libc、不認 main 為特殊）
-#   -O2 -Wall -Wextra  最佳化 + 開警告
+<span class="cm"># freestanding：無作業系統、無標準函式庫、無 crt0</span>
+<span class="cm">#   -ffreestanding  不假設有 hosted 環境（不會自動連 libc、不認 main 為特殊）</span>
+<span class="cm">#   -O2 -Wall -Wextra  最佳化 + 開警告</span>
 CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra
 
-# --- Stage 1（MBR，512 bytes，磁區 1）---
+<span class="cm"># --- Stage 1（MBR，512 bytes，磁區 1）---</span>
 BOOT_SRC   = boot/boot.S
 BOOT_OBJ   = build/boot.o
 BOOT_ELF   = build/boot.elf
 BOOT_BIN   = build/boot.bin
 
-# --- Stage 2 trampoline + C kernel（連結成一塊，磁區 2 起）---
+<span class="cm"># --- Stage 2 trampoline + C kernel（連結成一塊，磁區 2 起）---</span>
 STAGE2_SRC = boot/stage2.S
 KERNEL_SRC = kernel/kernel.c
 STAGE2_OBJ = build/stage2.o
@@ -886,8 +885,8 @@ KERNEL_OBJ = build/kernel.o
 STAGE2_ELF = build/stage2.elf
 STAGE2_BIN = build/stage2.bin
 
-# ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
-#    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
+<span class="cm"># ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。</span>
+<span class="cm">#    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。</span>
 STAGE2_SECTORS = 8
 
 OS_IMG     = build/os.img
@@ -896,9 +895,9 @@ OS_IMG     = build/os.img
 
 all: $(OS_IMG)
 
-# -----------------------------------------------------------------------------
-# Stage 1：boot.S → boot.bin（必須剛好 512 bytes，MBR 規格）
-# -----------------------------------------------------------------------------
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># Stage 1：boot.S → boot.bin（必須剛好 512 bytes，MBR 規格）</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
 $(BOOT_OBJ): $(BOOT_SRC)
 	@mkdir -p build
 	$(AS) -o $@ $&lt;
@@ -912,9 +911,9 @@ $(BOOT_BIN): $(BOOT_ELF)
 	if [ $$size -ne 512 ]; then echo "ERROR: boot.bin is $$size bytes, expected 512"; exit 1; fi
 	@echo "Built $@ (512 bytes)"
 
-# -----------------------------------------------------------------------------
-# Stage 2 trampoline（組語）+ C kernel → 連結 → stage2.bin
-# -----------------------------------------------------------------------------
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># Stage 2 trampoline（組語）+ C kernel → 連結 → stage2.bin</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
 $(STAGE2_OBJ): $(STAGE2_SRC)
 	@mkdir -p build
 	$(AS) -o $@ $&lt;
@@ -926,8 +925,8 @@ $(KERNEL_OBJ): $(KERNEL_SRC)
 $(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJ) boot/stage2.ld
 	$(LD) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJ)
 
-# objcopy 取出純二進位後，補零到剛好 STAGE2_SECTORS 個磁區（boot.S 會讀這麼多）。
-# 若映像已超過這個大小，代表該調大 STAGE2_SECTORS 與 boot.S 的 KERNEL_SECTORS。
+<span class="cm"># objcopy 取出純二進位後，補零到剛好 STAGE2_SECTORS 個磁區（boot.S 會讀這麼多）。</span>
+<span class="cm"># 若映像已超過這個大小，代表該調大 STAGE2_SECTORS 與 boot.S 的 KERNEL_SECTORS。</span>
 $(STAGE2_BIN): $(STAGE2_ELF)
 	$(OBJCOPY) -O binary $&lt; $@
 <span class="hot">	@bytes=$$(stat -c%s $@); max=$$(( $(STAGE2_SECTORS) * 512 )); \</span>
@@ -937,17 +936,17 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 <span class="hot">	truncate -s $$max $@; \</span>
 <span class="hot">	echo "Built $@ ($$bytes bytes payload, padded to $$max = $(STAGE2_SECTORS) sectors)"</span>
 
-# -----------------------------------------------------------------------------
-# 磁碟映像：Stage 1 ++ (Stage 2 + kernel)
-# -----------------------------------------------------------------------------
+<span class="cm"># -----------------------------------------------------------------------------</span>
+<span class="cm"># 磁碟映像：Stage 1 ++ (Stage 2 + kernel)</span>
+<span class="cm"># -----------------------------------------------------------------------------</span>
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN)
 	cat $(BOOT_BIN) $(STAGE2_BIN) &gt; $@
 	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
 
-# 用 QEMU 執行
-#   -nographic：輸出（含序列埠）直接進 terminal；離開：先按 Ctrl-A，再按 X
-#   註：進 protected mode 後寫到 VGA(0xB8000) 的字在 -nographic 下看不到，
-#       要看 VGA 畫面請改用有顯示的方式跑 QEMU；序列埠輸出則照常可見。
+<span class="cm"># 用 QEMU 執行</span>
+<span class="cm">#   -nographic：輸出（含序列埠）直接進 terminal；離開：先按 Ctrl-A，再按 X</span>
+<span class="cm">#   註：進 protected mode 後寫到 VGA(0xB8000) 的字在 -nographic 下看不到，</span>
+<span class="cm">#       要看 VGA 畫面請改用有顯示的方式跑 QEMU；序列埠輸出則照常可見。</span>
 run: $(OS_IMG)
 	$(QEMU) -drive format=raw,file=$(OS_IMG) -nographic
 

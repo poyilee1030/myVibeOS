@@ -505,27 +505,27 @@ S=0(系統描述符)、type=1110(<strong>32-bit interrupt gate</strong>:進門�
 這是「照硬體規格擺 bytes」的結構,一個 byte 都不能歪:</p>
 
 <pre data-src="kernel/idt.c:27-67" data-note="IDT 的資料結構與兩個函式"><code>#define IDT_ENTRIES  256
-#define CODE_SEL     0x08     /* GDT 裡的 kernel code 段（見 boot/stage2.S）*/
-#define GATE_INT32   0x8E     /* P=1, DPL=0, 32-bit interrupt gate */
+#define CODE_SEL     0x08     <span class="cm">/* GDT 裡的 kernel code 段（見 boot/stage2.S）*/</span>
+#define GATE_INT32   0x8E     <span class="cm">/* P=1, DPL=0, 32-bit interrupt gate */</span>
 
-/* 一格 gate descriptor。__attribute__((packed)) 禁止編譯器為了對齊而在
- * 欄位之間塞 padding——這是「照硬體規格擺 bytes」的結構，一個 byte 都不能歪。 */
+<span class="cm">/* 一格 gate descriptor。__attribute__((packed)) 禁止編譯器為了對齊而在</span>
+<span class="cm"> * 欄位之間塞 padding——這是「照硬體規格擺 bytes」的結構，一個 byte 都不能歪。 */</span>
 struct idt_entry {
-    uint16_t offset_low;      /* handler 位址 [15:0] */
-    uint16_t selector;        /* code segment 選擇子 */
-    uint8_t  zero;            /* 保留 */
-    uint8_t  type_attr;       /* P/DPL/S/type */
-    uint16_t offset_high;     /* handler 位址 [31:16] */
+    uint16_t offset_low;      <span class="cm">/* handler 位址 [15:0] */</span>
+    uint16_t selector;        <span class="cm">/* code segment 選擇子 */</span>
+    uint8_t  zero;            <span class="cm">/* 保留 */</span>
+    uint8_t  type_attr;       <span class="cm">/* P/DPL/S/type */</span>
+    uint16_t offset_high;     <span class="cm">/* handler 位址 [31:16] */</span>
 <span class="hot">} __attribute__((packed));</span>
 
-/* lidt 要吃的 6-byte 描述：表的大小-1 與線性位址（和 GDT 的 gdt_descriptor 同款）*/
+<span class="cm">/* lidt 要吃的 6-byte 描述：表的大小-1 與線性位址（和 GDT 的 gdt_descriptor 同款）*/</span>
 struct idt_ptr {
     uint16_t limit;
     uint32_t base;
 } __attribute__((packed));
 
-/* 表本體：未初始化 → 進 .bss，由 stage2.S 開機時清零。
- * 清零的格子 P=0（不存在），誤觸會變成一個查得到的例外，而不是亂跳。 */
+<span class="cm">/* 表本體：未初始化 → 進 .bss，由 stage2.S 開機時清零。</span>
+<span class="cm"> * 清零的格子 P=0（不存在），誤觸會變成一個查得到的例外，而不是亂跳。 */</span>
 <span class="hot">static struct idt_entry idt[IDT_ENTRIES];</span>
 static struct idt_ptr   idtp;
 
@@ -538,11 +538,11 @@ void idt_set_gate(uint8_t n, uint32_t handler) {
 }
 
 void idt_init(void) {
-<span class="hot">    idtp.limit = (uint16_t)(sizeof(idt) - 1);   /* 和 GDT 一樣：大小要減 1 */</span>
+<span class="hot">    idtp.limit = (uint16_t)(sizeof(idt) - 1);   <span class="cm">/* 和 GDT 一樣：大小要減 1 */</span></span>
     idtp.base  = (uint32_t)&amp;idt;
 
-    /* lidt 只是把「表在哪」記進 CPU 的 IDTR 暫存器；之後 CPU 每次接到中斷
-     * 都會即時來查這塊記憶體，所以先 lidt、後填格子也完全沒問題。 */
+    <span class="cm">/* lidt 只是把「表在哪」記進 CPU 的 IDTR 暫存器；之後 CPU 每次接到中斷</span>
+<span class="cm">     * 都會即時來查這塊記憶體，所以先 lidt、後填格子也完全沒問題。 */</span>
 <span class="hot">    __asm__ volatile ("lidt %0" : : "m"(idtp));</span>
 }</code></pre>
 
@@ -766,10 +766,10 @@ C 函式時方向旗標 DF 必須為 0,而 gcc <code>-O2</code> 會放心地用 
 </table>
 <div>
 <pre data-src="kernel/isr.h:19-24" data-note="struct regs:欄位順序 = 堆疊由低往高" style="margin:0"><code>struct regs {
-    uint32_t <span data-k="gs">gs</span>, <span data-k="fs">fs</span>, <span data-k="es">es</span>, <span data-k="ds">ds</span>;                          /* ① */
-    uint32_t <span data-k="edi">edi</span>, <span data-k="esi">esi</span>, <span data-k="ebp">ebp</span>, <span data-k="esp">esp</span>, <span data-k="ebx">ebx</span>, <span data-k="edx">edx</span>, <span data-k="ecx">ecx</span>, <span data-k="eax">eax</span>;  /* ② pusha 的順序 */
-    uint32_t <span data-k="int">int_no</span>, <span data-k="err">err_code</span>;                        /* ③ */
-    uint32_t <span data-k="eip">eip</span>, <span data-k="cs">cs</span>, <span data-k="eflags">eflags</span>;                         /* ④ */
+    uint32_t <span data-k="gs">gs</span>, <span data-k="fs">fs</span>, <span data-k="es">es</span>, <span data-k="ds">ds</span>;                          <span class="cm">/* ① */</span>
+    uint32_t <span data-k="edi">edi</span>, <span data-k="esi">esi</span>, <span data-k="ebp">ebp</span>, <span data-k="esp">esp</span>, <span data-k="ebx">ebx</span>, <span data-k="edx">edx</span>, <span data-k="ecx">ecx</span>, <span data-k="eax">eax</span>;  <span class="cm">/* ② pusha 的順序 */</span>
+    uint32_t <span data-k="int">int_no</span>, <span data-k="err">err_code</span>;                        <span class="cm">/* ③ */</span>
+    uint32_t <span data-k="eip">eip</span>, <span data-k="cs">cs</span>, <span data-k="eflags">eflags</span>;                         <span class="cm">/* ④ */</span>
 };</code></pre>
 <p class="stknote" style="margin-top:1rem">
 <b>三個位址值得記住:</b><br>
@@ -830,21 +830,21 @@ ring0 內例外沒有特權切換,CPU 不推 useresp/ss;有 user mode 之後這�
     vga_putchar('\n');
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
-    /* trap（中斷點/溢位）：eip 已指向下一條指令，返回就能繼續跑 */
+    <span class="cm">/* trap（中斷點/溢位）：eip 已指向下一條指令，返回就能繼續跑 */</span>
 <span class="hot">    if (r-&gt;int_no == 3 || r-&gt;int_no == 4) {</span>
 <span class="hot">        return;</span>
 <span class="hot">    }</span>
 
-    /* fault：返回會無限重複觸發。印出完整現場後停機（教學版 panic）。 */
+    <span class="cm">/* fault：返回會無限重複觸發。印出完整現場後停機（教學版 panic）。 */</span>
     vga_write("  ");
     print_reg("eax", r-&gt;eax); print_reg("  ebx", r-&gt;ebx);
     print_reg("  ecx", r-&gt;ecx); print_reg("  edx", r-&gt;edx);
     vga_putchar('\n');
     vga_write("  ");
     print_reg("esi", r-&gt;esi); print_reg("  edi", r-&gt;edi);
-    /* pusha 存的 esp 指向例外框架本身（int_no 處），對讀 dump 的人沒意義；
-     * 被中斷程式當下的 esp 要再跳過 int_no/err_code/eip/cs/eflags 共 20 bytes。
-     * （ring0 內例外沒有特權切換，CPU 不推 useresp/ss；有 user mode 後這裡要改。）*/
+    <span class="cm">/* pusha 存的 esp 指向例外框架本身（int_no 處），對讀 dump 的人沒意義；</span>
+<span class="cm">     * 被中斷程式當下的 esp 要再跳過 int_no/err_code/eip/cs/eflags 共 20 bytes。</span>
+<span class="cm">     * （ring0 內例外沒有特權切換，CPU 不推 useresp/ss；有 user mode 後這裡要改。）*/</span>
     print_reg("  ebp", r-&gt;ebp); print_reg("  esp", r-&gt;esp + 20);
     vga_putchar('\n');
     vga_write("  ");
@@ -918,7 +918,7 @@ C preprocessor」,gcc 會自動先 cpp 再組譯,將來 <code>.S</code> 才能 <
     "reserved (30)",                "reserved (31)",
 };
 
-/* print_hex32：印 "0x" + 固定 8 位十六進位（freestanding 沒 printf，自己來）*/
+<span class="cm">/* print_hex32：印 "0x" + 固定 8 位十六進位（freestanding 沒 printf，自己來）*/</span>
 static void print_hex32(uint32_t v) {
     static const char digits[] = "0123456789ABCDEF";
     vga_write("0x");
@@ -927,7 +927,7 @@ static void print_hex32(uint32_t v) {
     }
 }
 
-/* 印 " name=0x........"，讓暫存器 dump 一行行排整齊 */
+<span class="cm">/* 印 " name=0x........"，讓暫存器 dump 一行行排整齊 */</span>
 static void print_reg(const char *name, uint32_t v) {
     vga_write(name);
     vga_putchar('=');
@@ -937,23 +937,23 @@ static void print_reg(const char *name, uint32_t v) {
 
 <details class="src">
 <summary>kernel/kernel.c 的兩個實驗 <small>(§7 的輸出就是這兩段跑出來的)</small></summary>
-<pre data-src="kernel/kernel.c:31-50" data-note="兩個實驗"><code>    /* [test 1] 中斷點是 trap：eip 指向下一條指令，ISR 返回後從這裡繼續。 */
+<pre data-src="kernel/kernel.c:31-50" data-note="兩個實驗"><code>    <span class="cm">/* [test 1] 中斷點是 trap：eip 指向下一條指令，ISR 返回後從這裡繼續。 */</span>
     vga_write("[test 1] trigger breakpoint: int $3 (a trap; expect to come back)\n");
     __asm__ volatile ("int $3");
     vga_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
     vga_write("[test 1] back from ISR via iret -- kernel is still alive!\n\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
-    /* [test 2] 除以零是 fault：eip 指向 div 那條指令本身，返回只會再炸一次，
-     * 所以 isr_handler 對 fault 的策略是印出現場、停機。下一行的
-     * "NOT REACHED" 印不出來才是正確的。
-     *   用 inline 組語做，避免寫 C 的 1/0 造成未定義行為被編譯器整段拿掉。 */
+    <span class="cm">/* [test 2] 除以零是 fault：eip 指向 div 那條指令本身，返回只會再炸一次，</span>
+<span class="cm">     * 所以 isr_handler 對 fault 的策略是印出現場、停機。下一行的</span>
+<span class="cm">     * "NOT REACHED" 印不出來才是正確的。</span>
+<span class="cm">     *   用 inline 組語做，避免寫 C 的 1/0 造成未定義行為被編譯器整段拿掉。 */</span>
     vga_write("[test 2] trigger divide-by-zero (a fault; handler will halt)\n");
     __asm__ volatile (
         "movl $1, %%eax\n\t"
         "xorl %%edx, %%edx\n\t"
         "xorl %%ecx, %%ecx\n\t"
-        "divl %%ecx"                /* edx:eax / ecx，除數為 0 → #DE */
+        "divl %%ecx"                <span class="cm">/* edx:eax / ecx，除數為 0 → #DE */</span>
         : : : "eax", "ecx", "edx");
 
     vga_write("NOT REACHED: if you can read this, #DE was not caught.\n");</code></pre>
