@@ -14,6 +14,7 @@
   # path: system              （可省；不把 $HOME/opt/cross/bin 加進 PATH，模擬 Step 0 之前）
   # env: HOME=/tmp/s0home     （可省、可多行；實跑時覆蓋的環境變數，章裡要寫明）
   # start: 起點狀態的說明      （可省；會加在指令塊的標籤後面）
+  # after: step03/a20on       （可省；正式指令之前先靜默跑完那一支，模擬「接續上一段」）
   # ---
   make                        ← 這一行之後就是讀者要貼的指令，原樣出現在章裡的指令塊
   timeout 8 qemu-system-x86_64 ...
@@ -119,6 +120,12 @@ def run_one(key, name):
     env["LC_ALL"] = "C.UTF-8"
     env.pop("MAKEFLAGS", None)
     try:
+        if "after" in head:                # after: 章/名字 → 先靜默跑完那一支（含它的 setup），模擬「接續上一段」
+            akey, aname = head["after"].split("/", 1)
+            _, asetup, abody = parse(RUNS / akey / f"{aname}.sh")
+            for cmd in asetup + ["\n".join(abody)]:
+                subprocess.run(["bash", "-c", cmd], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=timeout)
         for cmd in setup:
             subprocess.run(["bash", "-c", cmd], cwd=wt, env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=timeout)

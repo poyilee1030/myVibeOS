@@ -20,8 +20,8 @@
 | 預備 A | 完成（未經使用者確認） | 中文 4749 字；3 張 SVG 截圖看過 |
 | Step 0 | 完成 | 中文 3485 字；1 張 SVG 看過；從零重建工具鏈驗證過指令 |
 | Step 1 | 完成 | 中文 3832 字；2 張 SVG 看過；實驗推翻兩個原本的預期（見 FACTS） |
-| Step 2 | 未開始 | |
-| Step 3 | 未開始 | ← 寫完這章停下來問使用者 |
+| Step 2 | 完成 | 中文 3259 字；1 張 SVG 看過 |
+| Step 3 | 完成 | 中文 3420 字；2 張 SVG＋VGA 截圖看過。**寫到一半的停頓點：在這裡問了使用者** |
 | Step 4 | 未開始 | |
 | Step 5 | 未開始 | |
 | Step 6 | 未開始 | |
@@ -62,7 +62,14 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
 | Step 1 1.1 | Step 3 切 PM 時 serial 少字的現象再出現一次 | |
 | Step 1 reset 輸出 ① | Step 3 用到「QEMU 一開機 A20=1」 | |
 | Step 1 reset 輸出 ③ | Step 3 把 CR0.PE 設成 1 | |
-| Step 1 why 表 | Step 2 用 DL 讀磁碟 | |
+| Step 1 why 表 | Step 2 用 DL 讀磁碟 | Step 2 ✓ |
+| Step 1 1.1 | Step 3 切 PM 時 serial 少字 | Step 3 ✓ |
+| Step 2 image | Step 4 Makefile 改成 STAGE2_SECTORS 補零並報錯 | |
+| Step 2 run | Step 4 起 Stage 2 與 C kernel 連成一塊，KERNEL_SECTORS 名副其實 | |
+| Step 3 why | ROADMAP Step 9 的 E820 要在切 PM 前呼叫（本書範圍外，Step 9 時兌現） | |
+| Step 3 farjump | Step 6 建 IDT 之前 sti 一樣 triple fault | |
+| Step 3 pmentry | Step 5 完整介紹 VGA、正式初始化 16550 UART | |
+| Step 3 next | Step 4：設堆疊、清 .bss、cdecl call kernel_main、Makefile 改 i686-elf-gcc | |
 | 預備 A 小結 | Step 0 用 readelf 比較 cross gcc 與系統 gcc 的產物 | |
 
 ## 「本書沒有驗證的事」（收進總結章）
@@ -76,4 +83,6 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
 
 - GAS `-al` 清單會截斷過長的行，截在 UTF-8 中間 → 範例第一行註解的中文被切成亂碼。輸出塊用 `lines=` 避開那一行。
 - `objdump -d` 反組譯 .code16 程式要 `-m i8086`。
-- Chrome headless 截長頁要給夠高的 `--window-size`（pa 約 18000px），shot.py 會提醒。
+- Chrome headless 截長頁要給夠高的 `--window-size`（pa 約 18000px），shot.py 會提醒。`--figs` 只截圖。
+- run.py 的 `# after:` 讓一支指令接在另一支之後（同一個 worktree）。
+- QEMU VGA 截圖：`python3 docs/_build/tools/vgashot.py <rev> <秒> docs/_build/figs/x.png [映像]`，章裡用 `@@DATA:figs/x.png@@`。

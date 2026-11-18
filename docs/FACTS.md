@@ -69,6 +69,24 @@
 - 程式超過 510：GAS **只警告** `.space, .nops or .fill with negative value, ignored`；Makefile 檢查擋下 `ERROR: boot.bin is 549 bytes, expected 512`。
 - Makefile `AS = as   # 註解`：GNU make 把 # 前的空白算進值，指令顯示成 `as                     --32`。
 
+## Step 2 查證（cc48004，2026-11-18）
+
+- os.img = 512 + 1024 = 1536 bytes；stage2.bin 開頭 `be 21 7e e8 0a 00 be 00 80 …`，記憶體 0x7E00 相同；0x8000 是 "Stage2: this tex…"。
+- KERNEL_SECTORS=1：第二行不見，0x8000 起 16 bytes 全 0（stage2.S 註解的預測在 QEMU 成立）。
+- 只拿 boot.bin（512 bytes）當硬碟：`Stage1: DISK READ ERROR`（重試 3 次）。
+- `-drive if=floppy ... -boot a`：從軟碟開機成功（DL=0x00）；DL 寫死 0x80 → 軟碟開機時 DISK READ ERROR。
+- Makefile 只檢查 stage2.bin 是 512 的非零倍數，不檢查和 KERNEL_SECTORS 一致；Step 4（8400964）改成 STAGE2_SECTORS 補零＋超過就報錯。
+
+## Step 3 查證（b07b008，2026-11-18）
+
+- stage2.bin 仍 1024 bytes（.org 1024）；protected_mode_entry 0x7E3C、gdt_start 0x7E78、gdt_code 0x7E80、gdt_data 0x7E88、gdt_descriptor 0x7E90。
+- GDT bytes：null 8×00；code `ff ff 00 00 00 9a cf 00`；data `ff ff 00 00 00 92 cf 00`；descriptor `17 00 78 7e 00 00`。
+- 切換後 info registers：EIP=7e71（HLT=1）、CS=0008 base 0 limit ffffffff attr cf9a（CS32）、SS/DS=0010 attr cf93、GDT=7e78/17、CR0=00000011、A20=1。
+- VGA：`[PM] 32-bit protected mode active!` 寫在第 0 列，蓋掉 SeaBIOS 版本字串（剩 `3-2)`），`\r\n` 畫成 ♪ ◙；real mode 最後一則訊息在 VGA 上完整，serial 上少最後 `.`＋CRLF。
+- 拿掉 ljmp：正常跑 5 秒重開機 23 次；`-no-reboot -d int,cpu_reset`：v=0d e=7c04 → v=08 e=0000 → Triple fault（QEMU 結束碼 0）。機制（ret 彈錯、IDTR 是 IVT）為推論。
+- A20 probe（寫 FFFF:0510 讀 0000:0500）：預設 A20 on → 不同；port 0x92 清 bit1 → 繞回，但仍能進 PM（所有位址 < 1MB）。enable_a20 在 QEMU 上直接走 jnz（已開）。
+- probe 插在 msg_rm: 前面時要加 .code16（第一次漏了 → 整個錯位，連 [PM] 都沒印）。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。
@@ -81,6 +99,6 @@
 
 ## 實測現象（還沒寫進章）
 
-- Step 7（a1a3f28）的 serial 輸出：`Stage2 (real mode): ... entering protected mode..[PM] 32-bit ...` —— 訊息原文結尾是 `...\r\n`，serial 上少了最後一個 `.` 和 CRLF，`[PM]` 直接接在後面。推測：SeaBIOS 把 int 0x10 的輸出鏡像到 serial 時有緩衝，切 protected mode 前沒送完。**機制待 Step 3 查證**（VGA 畫面上應該是完整的）。
+- （已寫進 Step 1、Step 3）serial 少最後 3 個 bytes 的現象：每次都是最後一個可見字元＋CRLF。
 - QEMU `-nographic` 的輸出開頭有 ESC 控制碼（`ESC c`、`ESC [?7l`、`ESC [2J`）與 iPXE 的 `Press Ctrl-B ...\r<空白>\r` 自我擦除行；run.py 的正規化會讓這行變空白。
 - `timeout 4` 的 Step 7 只來得及印到 tick=300（QEMU + SeaBIOS 開機約 1 秒）。
