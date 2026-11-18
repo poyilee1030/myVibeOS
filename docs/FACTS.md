@@ -87,6 +87,16 @@
 - A20 probe（寫 FFFF:0510 讀 0000:0500）：預設 A20 on → 不同；port 0x92 清 bit1 → 繞回，但仍能進 PM（所有位址 < 1MB）。enable_a20 在 QEMU 上直接走 jnz（已開）。
 - probe 插在 msg_rm: 前面時要加 .code16（第一次漏了 → 整個錯位，連 [PM] 都沒印）。
 
+## Step 4 查證（8400964，2026-11-18）
+
+- stage2.bin payload 408 bytes → 補零 4096（8 磁區）；os.img 4608。
+- nm：_stage2 7e00、protected_mode_entry 7e3c、kernel_main 7f20、__bss_start = __bss_end = 7f98（**.bss 空**）；.text 7e00 size 0x16b、.rodata 7f6c size 0x2c（43 字元字串＋NUL）。
+- call kernel_main = `e8 9a 00 00 00`（7e81，下一條 7e86 + 0x9a = 7f20）；rep stosb 的 ECX = 0。
+- 加 64 KB 全域 big（.bss 7fc0–17fc0）＋拿掉 rep stosb ＋ -device loader 把 0x10000 起填 0xFF：big[60000] 仍是 0；`xp 0x16a20` 重置時 0xff、開機 2 秒後 0x00 → **SeaBIOS POST 清掉低位記憶體**。static 的 big 會被 -O2 整個最佳化掉（要用全域）。
+- .bss 非空時 i686-elf-ld 警告 `LOAD segment with RWX permissions`；Step 5（5285ef1）的 Makefile 加 --no-warn-rwx-segments。
+- cdecl.c（-O2）：push $3/$2/$1、call（R_386_PC32 add3）、add $0x10,%esp、回傳 eax；add3 從 8/0xc/0x10(%ebp) 讀；i686-elf-gcc -O2 仍保留 frame pointer。
+- kernel.c 第 8、18 行註解「freestanding 不保證有 stdint.h」與 C 標準及 Step 0 實測不符 → Step 4 warn 框；Step 5 types.h 註解已改正。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。

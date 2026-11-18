@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 4：跳進 C kernel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step03.html">← 前章 Step 3：A20、GDT、Protected Mode</a>
+  <a href="step05.html">後章 → Step 5：VGA 文字模式</a>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 04</span><span class="phase">階段一 · 從開機到進入 C 的世界</span></div>
+  <h1>設好堆疊與 .bss，跳進 C 的 kernel_main</h1>
+  <div class="lede"><p>Step 3 讓 CPU 進了 32-bit protected mode，但程式還是手寫的組語。這一章讓 kernel 改用 C 寫：Stage 2 在進入 32-bit 之後<strong class="k">設好堆疊、清空 <code>.bss</code>，用 cdecl 呼叫慣例 <code>call kernel_main</code></strong>；linker 把組語的 Stage 2 與 C 的 kernel 連成一整塊，Stage 1 一次讀進來。Makefile 也從這一步起換成 <a href="step00.html">Step 0</a> 編的 <code>i686-elf-</code> 工具鏈。
+章裡用 <code>nm</code>、<code>objdump</code> 看每個符號落在哪裡、C 編譯器怎麼傳參數，並且試一次「不清 <code>.bss</code>」：結果在 QEMU 上看不出差別，原因本身就值得一講。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#layout">4.4</a></td><td><code>boot/stage2.ld</code>（修改）</td><td>讓 <code>.text.boot</code> 排第一、匯出 <code>__bss_start</code> / <code>__bss_end</code></td></tr>
+<tr><td class="num"><a href="#trampoline">4.5</a></td><td><code>boot/stage2.S</code>（修改）</td><td>進入點放進 <code>.text.boot</code>；32-bit 之後設 ESP、清 <code>.bss</code>、<code>call kernel_main</code></td></tr>
+<tr><td class="num"><a href="#cdecl">4.6</a></td><td><code class="new">docs/examples/step04/cdecl.c</code></td><td>三個參數的函式，看 cdecl 怎麼傳參數</td></tr>
+<tr><td class="num"><a href="#kernel">4.7</a></td><td><code class="new">kernel/kernel.c</code></td><td>第一支 C：寫一行字到 VGA 第 2 列與 COM1</td></tr>
+<tr><td class="num"><a href="#make">4.8</a></td><td><code>Makefile</code>（修改）</td><td>改用 <code>i686-elf-*</code>、加 <code>CFLAGS</code>、連結兩個目的檔、補零到 <code>STAGE2_SECTORS</code> 個磁區</td></tr>
+<tr><td class="num"><a href="#make">4.8</a></td><td><code>boot/boot.S</code>（修改）</td><td><code>KERNEL_SECTORS</code> 從 2 改成 8（必須和 Makefile 一致）</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>Stage 2 進 32-bit 後把 ESP 設成 0x90000、用 <code>rep stosb</code> 清 <code>.bss</code>、<code>call kernel_main</code>；linker 把 <code>stage2.o</code> 和 <code>kernel.o</code> 連成 408 bytes，<code>kernel_main</code> 在 0x7F20，補零到 8 個磁區。serial 印出 <code>[C] kernel_main running -- we are in C now!</code>。這一步的 <code>.bss</code> 其實是空的（起訖都是 0x7F98）；而且 SeaBIOS 開機時會把低位記憶體清成 0，所以在 QEMU 上拿掉清 <code>.bss</code> 的程式也測不出錯。</dd>
+<dt>誰和誰互動</dt><dd>主機上 <code>i686-elf-gcc</code> 編 <code>kernel.c</code>，<code>i686-elf-ld</code> 照 <code>stage2.ld</code> 把兩個目的檔排成一塊；Stage 1 把 8 個磁區讀到 0x7E00；我們的組語準備好堆疊與 <code>.bss</code>，用 <code>call</code> 進入 C；C 用 inline asm 的 <code>outb</code> 寫 COM1、用指標直接寫 VGA 記憶體。</dd>
+<dt>這一章不講</dt><dd>不寫完整的 VGA 驅動（換行、捲動、游標都是 Step 5）；不處理中斷（Step 6）；沒有 libc，也不連結 libgcc（<a href="step00.html#libgcc">Step 0 的 0.6</a>）；kernel 不搬到 1 MB 以上，repo 從頭到尾都放在 0x7E00 之後。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>8400964</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step04 8400964
+cd ../myvibeos-step04</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step04</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">4.1</span>從組語跳進 C</h2>
+<h3>先跑一次：建置並開機</h3>
+<div class="cmdblock" data-run="step04/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+timeout 3 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic &gt; build/boot.log 2&gt;&amp;1
+tail -n 3 build/boot.log</pre></div>
+<div class="outblock" data-run="step04/boot" data-lines="1-14"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">i686-elf-as -o build/boot.o boot/boot.S  <span class="mk">①</span>
+i686-elf-ld -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/kernel.o kernel/kernel.c  <span class="mk">②</span>
+i686-elf-ld -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (408 bytes payload, padded to 4096 = 8 sectors)  <span class="mk">③</span>
+cat build/boot.bin build/stage2.bin &gt; build/os.img
+Built build/os.img (4608 bytes total)
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode..[PM] 32-bit protected mode active!
+[C] kernel_main running -- we are in C now!  <span class="mk">④</span>
+qemu-system-x86_64: terminating on signal 15 from pid 3504941 (timeout)</pre></div>
+<ol class="marks">
+<li><b>①</b>工具鏈換成 <code>i686-elf-as</code> / <code>-ld</code> / <code>-objcopy</code>，不用再寫 <code>--32</code>、<code>-m elf_i386</code>：cross 工具的預設目標本來就是 32-bit i386。Makefile 變數也不再帶註解，<code>as</code> 後面那串空白（<a href="step01.html#make">Step 1 的 1.7</a>）不見了。</li>
+<li><b>②</b><code>kernel.c</code> 由 <code>i686-elf-gcc</code> 以 <code>-ffreestanding -O2</code> 編譯；下一行 <code>ld</code> 把 <code>stage2.o</code> 和 <code>kernel.o</code> 連成一個 <code>stage2.elf</code>。</li>
+<li><b>③</b>連出來的內容只有 408 bytes，補零到 8 個磁區（4096 bytes）。Stage 1 也改成讀 8 個磁區。</li>
+<li><b>④</b><strong class="ok">這一行是 C 程式印的。</strong>（serial 上少字的老問題這次只影響 real mode 的那一行，C 的這行結尾有 <code>\r\n</code>，是 kernel 自己用 <code>outb</code> 送的，不經過 BIOS。）</li>
+</ol>
+
+<h2 id="why"><span class="no">4.2</span>C 需要組語先準備好什麼</h2>
+<p>一般的 Linux 程式，<code>main</code> 被呼叫之前，作業系統和 C 執行期函式庫（crt0）已經做了一堆事。裸機上沒有人做，Stage 2 要自己來：</p>
+<div class="tablewrap"><table>
+<tr><th>C 的假設</th><th>平常誰負責</th><th>myVibeOS 誰負責</th><th>在哪一節</th></tr>
+<tr><td>有一個能用的堆疊（區域變數、返回位址、參數）</td><td>作業系統建 process 時給</td><td>stage2.S：<code>movl $0x90000, %esp</code></td><td><a href="#trampoline">4.5</a></td></tr>
+<tr><td>沒有初值的全域變數（<code>.bss</code>）一開始是 0</td><td>作業系統對應零頁，或 crt0 清掉</td><td>stage2.S：<code>rep stosb</code> 清 <code>__bss_start</code> 到 <code>__bss_end</code></td><td><a href="#trampoline">4.5</a></td></tr>
+<tr><td>程式從某個函式開始、照呼叫慣例傳參數</td><td>crt0 呼叫 <code>main(argc, argv)</code></td><td>stage2.S：<code>call kernel_main</code>（cdecl、無參數）</td><td><a href="#cdecl">4.6</a></td></tr>
+<tr><td>程式碼和資料在 linker 算好的位址</td><td>作業系統的載入器照 ELF 檔頭放</td><td>Stage 1 把整塊讀到 0x7E00；<code>stage2.ld</code> 也從 0x7E00 算</td><td><a href="#layout">4.4</a></td></tr>
+<tr><td>有標準函式庫</td><td>libc</td><td>沒有；連 <code>outb</code> 都要自己用 inline asm 寫</td><td><a href="#kernel">4.7</a></td></tr>
+</table></div>
+<div class="ask"><p class="q">從組語的 bootloader 跳進 C 的 kernel 之前，要先準備哪些事？</p>
+<p><strong>至少三件：設堆疊、清 <code>.bss</code>、用 C 的呼叫慣例呼叫進入點。</strong>前提是已經在 32-bit 模式、段暫存器設好，而且程式碼被載到 linker 假設的位址。</p>
+<p>myVibeOS 的 Stage 2 在 far jump 進 32-bit 之後：段暫存器載入 data 選擇子、<code>movl $0x90000, %esp</code>、<code>cld</code> 之後用 <code>rep stosb</code> 把 linker script 匯出的 <code>__bss_start</code> 到 <code>__bss_end</code> 清成 0，最後 <code>call kernel_main</code>。C 的那一邊要用 <code>-ffreestanding</code> 編、不能用 libc。</p>
+<p>邊界：清 <code>.bss</code> 在 QEMU 上可能看不出必要性。我試過拿掉它，64 KB 的 <code>.bss</code> 照樣是 0，因為 SeaBIOS 開機時把低位記憶體清掉了；實體機器或其他 BIOS 不保證，所以這一步不能省。另外 <code>kernel_main</code> 返回之後要有地方接住（repo 用 <code>cli; hlt</code> 迴圈）。</p></div>
+
+<h2 id="journey"><span class="no">4.3</span>全景：一塊 4 KB 的 Stage 2 + kernel</h2>
+<p class="legend"><span class="host">主機上的工具鏈</span><span class="asm">我們寫的組語</span><span class="cc">我們寫的 C</span></p>
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 300" role="img" aria-label="上排：stage2.S 與 kernel.c 分別組譯、編譯成目的檔，ld 照 stage2.ld 連成 stage2.elf，objcopy 取出 408 bytes 再補零到 4096 bytes。下排：記憶體 0x7E00 起依序是 .text.boot、.text 裡的 kernel_main、.rodata、空的 .bss、補的 0；0x90000 是堆疊頂端，往低位址長">
+<defs><marker id="s4-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="20" width="120" height="40" rx="5"/>
+<text class="s-mono" x="80" y="45" text-anchor="middle">stage2.S</text>
+<rect class="s-box r-c" x="20" y="72" width="120" height="40" rx="5"/>
+<text class="s-mono" x="80" y="97" text-anchor="middle">kernel.c</text>
+<a class="figlink" href="#layout"><rect class="s-box r-host" x="200" y="40" width="190" height="56" rx="5"/>
+<text class="s-lbl" x="295" y="64" text-anchor="middle">i686-elf-ld</text>
+<text class="s-sm" x="295" y="84" text-anchor="middle">照 stage2.ld 排成一塊</text></a>
+<a class="figlink" href="#make"><rect class="s-box r-host" x="450" y="40" width="190" height="56" rx="5"/>
+<text class="s-lbl" x="545" y="64" text-anchor="middle">objcopy＋補零</text>
+<text class="s-sm" x="545" y="84" text-anchor="middle">408 bytes → 8 個磁區</text></a>
+<rect class="s-box r-host" x="700" y="40" width="180" height="56" rx="5"/>
+<text class="s-lbl" x="790" y="64" text-anchor="middle">os.img 的磁區 2–9</text>
+<text class="s-sm" x="790" y="84" text-anchor="middle">Stage 1 一次讀進 0x7E00</text>
+<line x1="140" y1="40" x2="196" y2="60" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s4-ar)"/>
+<line x1="140" y1="92" x2="196" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s4-ar)"/>
+<line x1="390" y1="68" x2="446" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s4-ar)"/>
+<line x1="640" y1="68" x2="696" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s4-ar)"/>
+<text class="s-head" x="20" y="160">記憶體（不依比例）</text>
+<a class="figlink" href="#layout"><rect class="s-box r-asm" x="20" y="172" width="130" height="50"/>
+<text class="s-sm" x="85" y="194" text-anchor="middle">.text.boot</text>
+<text class="s-sm" x="85" y="212" text-anchor="middle">_stage2、PM 進入點</text></a>
+<a class="figlink" href="#kernel"><rect class="s-box r-c" x="150" y="172" width="110" height="50"/>
+<text class="s-sm" x="205" y="194" text-anchor="middle">.text</text>
+<text class="s-sm" x="205" y="212" text-anchor="middle">kernel_main</text></a>
+<rect class="s-box r-c" x="260" y="172" width="80" height="50"/>
+<text class="s-sm" x="300" y="194" text-anchor="middle">.rodata</text>
+<text class="s-sm" x="300" y="212" text-anchor="middle">字串</text>
+<a class="figlink" href="#trampoline"><rect class="s-box" x="340" y="172" width="70" height="50"/>
+<text class="s-sm" x="375" y="194" text-anchor="middle">.bss</text>
+<text class="s-sm" x="375" y="212" text-anchor="middle">（空）</text></a>
+<rect class="s-box" x="410" y="172" width="150" height="50"/>
+<text class="s-sm" x="485" y="202" text-anchor="middle">補的 0（也被讀進來）</text>
+<rect class="s-box" x="560" y="172" width="210" height="50"/>
+<text class="s-sm" x="665" y="194" text-anchor="middle">可用</text>
+<text class="s-sm" x="665" y="212" text-anchor="middle">← 堆疊往這邊長</text>
+<a class="figlink" href="#trampoline"><rect class="s-box r-asm" x="770" y="172" width="110" height="50"/>
+<text class="s-sm" x="825" y="194" text-anchor="middle">ESP 起點</text>
+<text class="s-sm" x="825" y="212" text-anchor="middle">0x90000</text></a>
+<text class="s-mono" x="20" y="240">0x7E00</text>
+<text class="s-mono" x="150" y="256">0x7F20</text>
+<text class="s-mono" x="260" y="240">0x7F6C</text>
+<text class="s-mono" x="340" y="256">0x7F98</text>
+<text class="s-mono" x="560" y="240">0x8E00</text>
+<text class="s-mono" x="770" y="256">0x90000</text>
+<text class="s-sm" x="450" y="288" text-anchor="middle">0x7E00 到 0x8DFF 是 Stage 1 讀進來的 8 個磁區；位址全部來自 nm 與 objdump -h 的實測（<a href="#layout">4.4</a>）</text>
+</svg>
+<figcaption>圖 4.1 — 組語與 C 被連成同一塊。Stage 1 不需要知道 C 在哪裡，<code>call kernel_main</code> 的位址是 linker 填的。方框可以點。</figcaption>
+</figure>
+
+<h2 id="layout"><span class="no">4.4</span>stage2.ld：誰排第一、.bss 從哪到哪</h2>
+<h3>先跑一次：看符號與 section 的位址</h3>
+<div class="cmdblock" data-run="step04/layout"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">nm -n build/stage2.elf | grep -E ' (_stage2|protected_mode_entry|kernel_main|__bss_start|__bss_end)$'
+i686-elf-objdump -h build/stage2.elf | grep -E '^ +[0-9]+ '</pre></div>
+<div class="outblock" data-run="step04/layout" data-lines="1-7"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00007e00 T _stage2  <span class="mk">①</span>
+00007e3c t protected_mode_entry
+00007f20 T kernel_main  <span class="mk">②</span>
+00007f98 R __bss_end  <span class="mk">③</span>
+00007f98 R __bss_start
+  0 .text         0000016b  00007e00  00007e00  00000e00  2**4  <span class="mk">④</span>
+  1 .rodata       0000002c  00007f6c  00007f6c  00000f6c  2**2  <span class="mk">⑤</span></pre></div>
+<ol class="marks">
+<li><b>①</b><code>_stage2</code> 在 0x7E00：Stage 1 的 <code>ljmp $0, $0x7E00</code> 跳到的就是它。</li>
+<li><b>②</b><code>kernel_main</code> 在 0x7F20，緊接在組語後面（中間的空隙是對齊用的）。</li>
+<li><b>③</b><code>__bss_end</code> 和 <code>__bss_start</code> 一樣是 0x7F98：<strong class="k">這一步的 <code>.bss</code> 是空的</strong>。<code>kernel.c</code> 沒有任何沒初值的全域變數，<code>.bss</code> section 甚至沒出現在下面的清單裡。</li>
+<li><b>④</b><code>.text</code> 從 0x7E00 起、0x16B bytes：組語與 C 的程式碼都在這裡。</li>
+<li><b>⑤</b><code>.rodata</code> 在 0x7F6C、0x2C = 44 bytes：C 的字串常數 <code>"[C] kernel_main running -- we are in C now!"</code>（43 個字元加結尾的 0）。</li>
+</ol>
+<figure class="listing" data-src="boot/stage2.ld" data-rev="8400964" data-lines="20-42"><figcaption>boot/stage2.ld@8400964:20–42 — ENTRY、.text.boot 排在 .text 前面、.bss 前後各定義一個符號、丟掉不需要的 section</figcaption><pre><span class="ln" data-n="20"><span class="t-kw">ENTRY</span>(_stage2)</span><span class="ln" data-n="21"></span><span class="ln" data-n="22"><span class="t-kw">SECTIONS</span> {</span><span class="ln" data-n="23">    . = <span class="t-num">0x7E00</span>;</span><span class="ln" data-n="24"></span><span class="ln" data-n="25">    .text : {</span><span class="ln hot" data-n="26">        *(.text.boot)       <span class="t-cmt">/* stage2 進入點，必須在最前面 → 落在 0x7E00 */</span></span><span class="ln hot" data-n="27">        *(.text)            <span class="t-cmt">/* 其餘程式碼，含 C kernel */</span></span><span class="ln" data-n="28">    }</span><span class="ln" data-n="29"></span><span class="ln" data-n="30">    .rodata : { *(.rodata) *(.rodata.*) }   <span class="t-cmt">/* 唯讀資料，如 C 的字串常數 */</span></span><span class="ln" data-n="31">    .data   : { *(.data) }                   <span class="t-cmt">/* 有初值的全域變數 */</span></span><span class="ln" data-n="32"></span><span class="ln" data-n="33">    .bss : {</span><span class="ln hot" data-n="34">        __bss_start = .;</span><span class="ln" data-n="35">        *(.bss)</span><span class="ln" data-n="36">        *(COMMON)</span><span class="ln hot" data-n="37">        __bss_end = .;</span><span class="ln" data-n="38">    }</span><span class="ln" data-n="39"></span><span class="ln" data-n="40">    <span class="t-cmt">/* 丟掉編譯器附帶、開機用不到的 section，讓 objcopy 出來的純二進位乾淨 */</span></span><span class="ln hot" data-n="41">    <span class="t-kw">/DISCARD/</span> : { *(.comment) *(.note*) *(.eh_frame) }</span><span class="ln" data-n="42">}</span></pre></figure>
+<p>兩個設計（第 11–16 行的註解也寫了）：</p>
+<div class="tablewrap"><table>
+<tr><th>設計</th><th>為什麼</th></tr>
+<tr><td>第 26 行先放 <code>.text.boot</code>，第 27 行才放 <code>.text</code></td><td>stage2.S 把進入點放在 <code>.section .text.boot</code>。只寫 <code>*(.text)</code> 的話，<code>kernel.o</code> 的程式碼可能排在 <code>stage2.o</code> 前面，0x7E00 就不是 <code>_stage2</code> 了。現在 <code>stage2.o</code> 剛好在指令列的第一個，不分 section 也能動，但那是巧合</td></tr>
+<tr><td>第 34、37 行在 <code>.bss</code> 前後定義 <code>__bss_start</code>、<code>__bss_end</code></td><td>linker script 裡的 <code>.</code> 是目前位址，在這裡給它取名字，組語就能用 <code>$__bss_start</code> 拿到位址；兩者相減就是要清的 byte 數</td></tr>
+<tr><td>第 41 行 <code>/DISCARD/</code></td><td>編譯器會附帶 <code>.comment</code>（gcc 版本字串）、<code>.eh_frame</code>（例外處理表）這類開機用不到的 section；不丟掉的話 <code>objcopy -O binary</code> 會把它們也放進映像</td></tr>
+</table></div>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>ROADMAP 的 Step 4 寫「linker script 把 kernel 放到固定位址（如 <code>0x100000</code>）」，常見錯誤還列了「忘了 Multiboot header」。repo 實際上把 kernel 和 Stage 2 連在一起、放在 0x7E00 之後，沒有 Multiboot header（那是給 GRUB 這類 bootloader 看的，自己寫 bootloader 用不到）。到 Step 7 都是這樣。</div>
+<h3>為什麼放在 0x7E00，不放 0x100000</h3>
+<p>repo 沒有記錄理由。下面是事後對照：</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>0x7E00（repo 的做法）</th><th>0x100000（1 MB，ROADMAP 寫的）</th></tr>
+<tr><td>Stage 1 怎麼放進去</td><td><code>int 0x13</code> 直接讀到 ES:BX = 0000:7E00</td><td>real mode 的 ES:BX 最多到 0x10FFEF，<code>int 0x13</code> 一般不能直接寫到 1 MB 以上；要先讀到低位址、切到 protected mode 再複製，或用 unreal mode</td></tr>
+<tr><td>和 Stage 2 的關係</td><td>連成一塊，<code>call kernel_main</code> 由 linker 解析</td><td>兩個獨立的映像，要約定 kernel 的進入點位址</td></tr>
+<tr><td>能長多大</td><td>到堆疊（0x90000）之前約 550 KB；目前真正的限制是「只讀第一條磁軌」（<a href="step02.html#int13">Step 2 的 2.4</a>）</td><td>幾乎不受限</td></tr>
+<tr><td>和 GRUB、Linux 的慣例</td><td>不同</td><td>相同（Multiboot kernel 多半載到 1 MB）</td></tr>
+</table></div>
+<p>在「自己寫 bootloader、kernel 還很小」的條件下，0x7E00 少了一次複製與一個約定。kernel 長到一條磁軌放不下時，這個設計要跟著改。</p>
+
+<h2 id="trampoline"><span class="no">4.5</span>trampoline：設堆疊、清 .bss、call kernel_main</h2>
+<h3>先跑一次：看組語怎麼呼叫 C</h3>
+<div class="cmdblock" data-run="step04/call"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">i686-elf-objdump -d build/stage2.elf | grep -B6 -A2 'call.*&lt;kernel_main&gt;'</pre></div>
+<div class="outblock" data-run="step04/call" data-lines="1-9"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">    7e70:	fc                   	cld
+    7e71:	bf 98 7f 00 00       	mov    $0x7f98,%edi  <span class="mk">①</span>
+    7e76:	b9 98 7f 00 00       	mov    $0x7f98,%ecx  <span class="mk">②</span>
+    7e7b:	29 f9                	sub    %edi,%ecx
+    7e7d:	31 c0                	xor    %eax,%eax
+    7e7f:	f3 aa                	rep stos %al,%es:(%edi)  <span class="mk">③</span>
+    7e81:	e8 9a 00 00 00       	call   7f20 &lt;kernel_main&gt;  <span class="mk">④</span>
+    7e86:	fa                   	cli
+    7e87:	f4                   	hlt</pre></div>
+<ol class="marks">
+<li><b>①</b><code>$__bss_start</code> 被 linker 填成 0x7F98，</li>
+<li><b>②</b><code>$__bss_end</code> 也是 0x7F98，相減得 ECX = 0。</li>
+<li><b>③</b><code>rep stosb</code> 重複 ECX 次「把 AL 寫到 ES:EDI、EDI 加 1」；ECX 是 0，一次都不做。</li>
+<li><b>④</b><code>call kernel_main</code> 的機器碼 <code>e8 9a 00 00 00</code>：<code>e8</code> 是相對呼叫，0x9A 是從下一條指令（0x7E86）到 <code>kernel_main</code>（0x7F20）的距離。這個數是 linker 算的。</li>
+</ol>
+<figure class="listing" data-src="boot/stage2.S" data-rev="8400964" data-lines="83-92"><figcaption>boot/stage2.S@8400964:83–92 — 32-bit 進入點：載入資料段選擇子、設 ESP（① 堆疊）</figcaption><pre><span class="ln" data-n="83"><span class="t-kw">.code32</span></span><span class="ln" data-n="84">protected_mode_entry:</span><span class="ln" data-n="85">    <span class="t-cmt">/* far jump 只換了 CS；其餘段暫存器要全部重設成資料區段選擇子 */</span></span><span class="ln hot" data-n="86">    movw    <span class="t-num">$DATA_SEL</span>, <span class="t-reg">%ax</span></span><span class="ln" data-n="87">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ds</span></span><span class="ln" data-n="88">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%es</span></span><span class="ln" data-n="89">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%fs</span></span><span class="ln" data-n="90">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%gs</span></span><span class="ln hot" data-n="91">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ss</span></span><span class="ln hot" data-n="92">    movl    <span class="t-num">$0x90000</span>, <span class="t-reg">%esp</span>      <span class="t-cmt">/* ① 設 32-bit 堆疊（往低位址長，0x90000 以下都可用） */</span></span></pre></figure>
+<figure class="listing" data-src="boot/stage2.S" data-rev="8400964" data-lines="110-125"><figcaption>boot/stage2.S@8400964:110–125 — ② 清 .bss、③ call kernel_main；返回的話就停機</figcaption><pre><span class="ln" data-n="110">    <span class="t-cmt">/* ② 清空 .bss：C 假設未初始化的全域變數一開始是 0，裸機要自己清。</span></span><span class="ln" data-n="111"><span class="t-cmt">     *    __bss_start / __bss_end 這兩個邊界符號由 stage2.ld 定義。 */</span></span><span class="ln hot" data-n="112">    cld                         <span class="t-cmt">/* rep stosb 往「位址遞增」方向寫，需 DF=0 */</span></span><span class="ln hot" data-n="113">    movl    <span class="t-num">$__bss_start</span>, <span class="t-reg">%edi</span></span><span class="ln hot" data-n="114">    movl    <span class="t-num">$__bss_end</span>, <span class="t-reg">%ecx</span></span><span class="ln hot" data-n="115">    subl    <span class="t-reg">%edi</span>, <span class="t-reg">%ecx</span>          <span class="t-cmt">/* ecx = bss 的 byte 數 */</span></span><span class="ln" data-n="116">    xorl    <span class="t-reg">%eax</span>, <span class="t-reg">%eax</span></span><span class="ln hot" data-n="117">    rep     stosb               <span class="t-cmt">/* 把 [edi..edi+ecx) 全部寫 0 */</span></span><span class="ln" data-n="118"></span><span class="ln" data-n="119">    <span class="t-cmt">/* ③ 把棒子交給 C（cdecl：無參數，直接 call；返回值忽略）。 */</span></span><span class="ln hot" data-n="120">    call    kernel_main</span><span class="ln" data-n="121"></span><span class="ln" data-n="122">    <span class="t-cmt">/* kernel_main 返回的話（這一步它不會），就停在這裡。 */</span></span><span class="ln hot" data-n="123">    cli</span><span class="ln hot" data-n="124"><span class="t-num">3</span>:  hlt</span><span class="ln" data-n="125">    jmp     <span class="t-num">3</span>b</span></pre></figure>
+<p>堆疊頂端選 0x90000：往下長，到 0x8E00（8 個磁區的結尾）之間有 500 多 KB；往上 0x9FC00 附近是 BIOS 的擴充資料區（EBDA），0xA0000 起是顯示記憶體，都不能碰。第 112 行的 <code>cld</code> 是 <a href="pa.html#labels">預備 A 的 A.5</a> 旗標表裡的 DF：<code>rep stosb</code> 往高位址走的前提。</p>
+<h3>再跑一次：拿掉清 .bss 的那一行</h3>
+<p>這一步的 <code>.bss</code> 是空的，清不清都一樣。加一個 64 KB 的全域陣列 <code>big</code>（沒有初值，進 <code>.bss</code>），刪掉 <code>rep stosb</code>，再用 QEMU 的 <code>-device loader</code> 在開機前把 0x10000 起的 64 KB 填成 0xFF，看 <code>big[60000]</code>（位址 0x16A20）是不是 0；最後兩次 <code>xp</code> 分別看重置當下與開機兩秒後的那個位址：</p>
+<div class="cmdblock" data-run="step04/bss"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt;&gt; kernel/kernel.c &lt;&lt;'PROBE'
+
+char big[65536];                /* 64 KB 的 .bss，遠超過 Stage 1 載入的 8 個磁區 */
+void bss_probe(void) {          /* big[60000] 是 0 印 Z，不是 0 印 G */
+    outb(COM1, big[60000] == 0 ? 'Z' : 'G');
+    outb(COM1, '\r');
+    outb(COM1, '\n');
+}
+PROBE
+sed -i 's/^    call    kernel_main$/    call    kernel_main\n    call    bss_probe/' boot/stage2.S
+sed -i '/rep     stosb/d' boot/stage2.S
+make 2&gt;&amp;1 | grep warning
+nm -n build/stage2.elf | grep -E 'big|__bss'
+head -c 65536 /dev/zero | tr '\0' '\377' &gt; build/ff.bin
+timeout 3 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
+    -device loader,file=build/ff.bin,addr=0x10000 &gt; build/boot.log 2&gt;&amp;1
+tail -n 2 build/boot.log | head -n 1
+printf 'xp /4xb 0x16a20\nquit\n' | qemu-system-x86_64 -S -drive format=raw,file=build/os.img \
+    -display none -monitor stdio -device loader,file=build/ff.bin,addr=0x10000 2&gt;&amp;1 | grep -a ': 0x'
+(sleep 2; printf 'xp /4xb 0x16a20\nquit\n') | qemu-system-x86_64 -drive format=raw,file=build/os.img \
+    -display none -monitor stdio -device loader,file=build/ff.bin,addr=0x10000 2&gt;&amp;1 | grep -a ': 0x'
+git checkout boot/stage2.S kernel/kernel.c</pre></div>
+<div class="outblock" data-run="step04/bss" data-lines="1-8"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">i686-elf-ld: warning: build/stage2.elf has a LOAD segment with RWX permissions  <span class="mk">①</span>
+00007fc0 B __bss_start
+00007fc0 B big
+00017fc0 B __bss_end  <span class="mk">②</span>
+Z  <span class="mk">③</span>
+0000000000016a20: 0xff 0xff 0xff 0xff  <span class="mk">④</span>
+0000000000016a20: 0x00 0x00 0x00 0x00  <span class="mk">⑤</span>
+Updated 2 paths from the index</pre></div>
+<ol class="marks">
+<li><b>①</b>有了非空的 <code>.bss</code>，ld 開始警告「有一個可讀寫又可執行（RWX）的 segment」：程式碼和可寫的資料被放在同一個載入區段。這在扁平映像裡是必然的，<a href="step05.html">Step 5</a> 的 Makefile 加了 <code>--no-warn-rwx-segments</code> 把它關掉。</li>
+<li><b>②</b><code>.bss</code> 現在從 0x7FC0 到 0x17FC0，遠超過 Stage 1 讀進來的範圍（0x8DFF）。</li>
+<li><b>③</b>沒有清 <code>.bss</code>，<code>big[60000]</code> 還是 0（印出 Z）。</li>
+<li><b>④</b>重置當下（<code>-S</code>），0x16A20 確實是 loader 填的 0xFF，</li>
+<li><b>⑤</b>開機兩秒後變成 0：<strong class="k">SeaBIOS 在 POST 時把這段記憶體清掉了</strong>。所以在 QEMU 上，<code>.bss</code> 不清也是 0。</li>
+</ol>
+<p>這個實驗證明的是「在 QEMU 上測不出來」，不是「不用清」。C 標準規定沒有初值的全域變數從 0 開始，程式也常這樣假設（例如 <a href="step06.html">Step 6</a> 的 IDT 依賴清零的格子代表「不存在」）。實體機器的記憶體內容、別的 BIOS、或是 kernel 自己重新啟動時，都不保證是 0。另外還有一種情況不靠 BIOS：<code>.bss</code> 落在 Stage 1 讀進來的範圍內時，會被映像的補零蓋成 0（這一步的 0x7F98 就在 0x8DFF 之內）。</p>
+<div class="ask"><p class="q"><code>.bss</code> 是什麼？kernel 為什麼要自己清？</p>
+<p><strong><code>.bss</code> 放的是沒有初值（或初值為 0）的全域與 static 變數。</strong>它在執行檔裡不佔空間，只記錄大小；C 標準保證這些變數從 0 開始，平常由作業系統或 crt0 負責清零。裸機沒有人做，所以 bootloader 要用 linker script 匯出的邊界符號，在呼叫 C 之前自己清。</p>
+<p>myVibeOS 的 Stage 2 用 <code>cld</code>、<code>rep stosb</code> 清 <code>__bss_start</code> 到 <code>__bss_end</code>。有趣的是我試過拿掉這一步，在 QEMU 上 64 KB 的 <code>.bss</code> 仍然是 0：我在開機前把那段記憶體填成 0xFF，兩秒後再看已經是 0，因為 SeaBIOS 在 POST 時把低位記憶體清掉了。</p>
+<p>所以這是一個模擬器上測不出來的錯，實體機器、其他韌體、或 kernel 自己重新啟動時才會出現，症狀是某個全域變數一開始就有奇怪的值。清 <code>.bss</code> 不能因為測試通過就省掉。</p></div>
+
+<h2 id="cdecl"><span class="no">4.6</span>cdecl：C 怎麼傳參數、放回傳值</h2>
+<h3>先跑一次：看三個參數的函式被編成什麼</h3>
+<p><code>kernel_main</code> 沒有參數，看不出呼叫慣例。用一個三個參數的小函式看（<code>noinline</code> 讓 gcc 不要把它直接展開）：</p>
+<div class="cmdblock" data-run="step04/cdecl"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/s4
+i686-elf-gcc -ffreestanding -O2 -c -o /tmp/s4/cdecl.o docs/examples/step04/cdecl.c
+i686-elf-objdump -dr --no-show-raw-insn /tmp/s4/cdecl.o | grep -A22 '&lt;add3&gt;:'</pre></div>
+<div class="outblock" data-run="step04/cdecl" data-lines="1-23"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00000000 &lt;add3&gt;:
+   0:	push   %ebp
+   1:	mov    %esp,%ebp
+   3:	mov    0xc(%ebp),%eax  <span class="mk">①</span>
+   6:	add    0x8(%ebp),%eax  <span class="mk">②</span>
+   9:	add    0x10(%ebp),%eax  <span class="mk">③</span>
+   c:	pop    %ebp
+   d:	ret
+   e:	xchg   %ax,%ax
+
+00000010 &lt;caller&gt;:
+  10:	push   %ebp
+  11:	mov    %esp,%ebp
+  13:	sub    $0xc,%esp
+  16:	push   $0x3  <span class="mk">④</span>
+  18:	push   $0x2
+  1a:	push   $0x1  <span class="mk">⑤</span>
+  1c:	call   1d &lt;caller+0xd&gt;  <span class="mk">⑥</span>
+			1d: R_386_PC32	add3  <span class="mk">⑦</span>
+  21:	add    $0x10,%esp  <span class="mk">⑧</span>
+  24:	leave
+  25:	add    $0xa,%eax  <span class="mk">⑨</span>
+  28:	ret</pre></div>
+<ol class="marks">
+<li><b>①</b><code>add3</code> 裡，<code>b</code> 在 <code>0xc(%ebp)</code>，</li>
+<li><b>②</b><code>a</code> 在 <code>0x8(%ebp)</code>，</li>
+<li><b>③</b><code>c</code> 在 <code>0x10(%ebp)</code>：參數都在堆疊上，越後面的參數位址越高。結果留在 EAX。</li>
+<li><b>④</b>呼叫的一方先 push 第三個參數 3，</li>
+<li><b>⑤</b>最後 push 第一個參數 1：<strong class="k">參數從右到左 push</strong>，所以第一個參數離返回位址最近。</li>
+<li><b>⑥</b><code>call</code> 的目標在目的檔裡還是空的，</li>
+<li><b>⑦</b>這一行是 relocation：「這裡要填 <code>add3</code> 的相對位址」，由 linker 處理。上面 <code>call kernel_main</code> 的 0x9A 就是這樣填出來的。</li>
+<li><b>⑧</b>呼叫回來後，<strong>呼叫的一方</strong>把堆疊指標加回去（3 個參數 12 bytes，加上前面為了對齊多減的 12 bytes，共 0x10）。</li>
+<li><b>⑨</b>回傳值在 EAX：<code>add3</code> 的結果直接加 10 回傳。</li>
+</ol>
+<figure class="fig" id="f-cdecl">
+<svg viewBox="0 0 900 260" role="img" aria-label="add3 執行時的堆疊，由高位址到低位址：c = 3 在 ebp+16，b = 2 在 ebp+12，a = 1 在 ebp+8，返回位址在 ebp+4，舊的 ebp 在 ebp。呼叫者從右到左 push 參數、call 推返回位址，被呼叫者 push ebp 並把 esp 存進 ebp">
+<defs><marker id="s4-ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--c-cpu)"/></marker></defs>
+<text class="s-head" x="330" y="24" text-anchor="middle">add3 執行時的堆疊（高位址在上）</text>
+<rect class="s-box r-c" x="250" y="36" width="160" height="34"/><text class="s-mono" x="330" y="58" text-anchor="middle">c = 3</text>
+<rect class="s-box r-c" x="250" y="70" width="160" height="34"/><text class="s-mono" x="330" y="92" text-anchor="middle">b = 2</text>
+<rect class="s-box r-c" x="250" y="104" width="160" height="34"/><text class="s-mono" x="330" y="126" text-anchor="middle">a = 1</text>
+<rect class="s-box r-cpu" x="250" y="138" width="160" height="34"/><text class="s-mono" x="330" y="160" text-anchor="middle">返回位址</text>
+<rect class="s-box r-c" x="250" y="172" width="160" height="34"/><text class="s-mono" x="330" y="194" text-anchor="middle">舊的 EBP</text>
+<text class="s-mono" x="236" y="58" text-anchor="end">EBP+16</text>
+<text class="s-mono" x="236" y="92" text-anchor="end">EBP+12</text>
+<text class="s-mono" x="236" y="126" text-anchor="end">EBP+8</text>
+<text class="s-mono" x="236" y="160" text-anchor="end">EBP+4</text>
+<line x1="470" y1="189" x2="414" y2="189" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#s4-ar2)"/>
+<text class="s-key" x="476" y="193">EBP = ESP</text>
+<text class="s-sm" x="440" y="58">呼叫者 push $0x3（最先）</text>
+<text class="s-sm" x="440" y="92">呼叫者 push $0x2</text>
+<text class="s-sm" x="440" y="126">呼叫者 push $0x1（最後）</text>
+<text class="s-sm" x="440" y="160">call 自動推</text>
+<text class="s-sm" x="590" y="193">add3 的 push %ebp; mov %esp,%ebp</text>
+<text class="s-sm" x="450" y="236" text-anchor="middle">返回值放 EAX；EAX、ECX、EDX 呼叫者自己保存，EBX、ESI、EDI、EBP 被呼叫者用了要還原；ret 之後呼叫者 add esp 清掉參數</text>
+</svg>
+<figcaption>圖 4.2 — cdecl 的堆疊框架。和<a href="pa.html#f-stack">預備 A 的 16-bit 堆疊圖</a>一樣往低位址長，只是每格 4 bytes。</figcaption>
+</figure>
+<p>為什麼重要：<a href="step06.html">Step 6</a> 的中斷 stub 用組語呼叫 C 的處理函式，就是自己照這套規則把一個指標 push 上去再 <code>call</code>；C 函式回來後由組語 <code>addl $4, %esp</code> 清掉。哪些暫存器 C 函式會保留、哪些不保證，也決定了 stub 要自己存哪些暫存器。</p>
+<div class="ask"><p class="q">說明 32-bit x86 的 cdecl 呼叫慣例。</p>
+<p><strong>參數由右到左 push 到堆疊上，回傳值放 EAX，呼叫者在 <code>call</code> 回來後自己清掉參數。</strong>進入函式時 <code>[esp]</code> 是返回位址、<code>[esp+4]</code> 是第一個參數；建了框架之後是 <code>[ebp+8]</code>。</p>
+<p>我用 <code>i686-elf-gcc -O2</code> 編一個三個參數的函式看過：呼叫端 <code>push $3; push $2; push $1; call</code>，回來後 <code>add $0x10, %esp</code>（12 bytes 參數加對齊）；被呼叫端從 <code>0x8(%ebp)</code>、<code>0xc(%ebp)</code>、<code>0x10(%ebp)</code> 讀參數，結果留在 EAX。暫存器的分工是 EAX、ECX、EDX 由呼叫者保存，EBX、ESI、EDI、EBP 由被呼叫者保存。</p>
+<p>邊界：這是 32-bit 的規則。x86-64 的 System V ABI 前六個整數參數放暫存器（RDI、RSI、RDX、RCX、R8、R9），堆疊要 16 bytes 對齊。組語呼叫 C 時（bootloader、中斷 stub）必須照目標 ABI 自己準備。</p></div>
+
+<h2 id="kernel"><span class="no">4.7</span>kernel.c：第一支 C</h2>
+<!--norun: 這一段程式的實跑輸出是 4.1 的 [C] 那一行-->
+<p>執行結果是 <a href="#run">4.1</a> 的最後一行。整支程式：</p>
+<figure class="listing" data-src="kernel/kernel.c" data-rev="8400964" data-lines="18-55"><figcaption>kernel/kernel.c@8400964:18–55 — 自己定義型別、用 inline asm 寫 outb、寫 VGA 第 2 列與 COM1</figcaption><pre><span class="ln" data-n="18"><span class="t-cmt">/* freestanding 不保證有 &lt;stdint.h&gt;，自己定義會用到的型別 */</span></span><span class="ln hot" data-n="19"><span class="t-kw">typedef</span> <span class="t-kw">unsigned</span> <span class="t-kw">char</span>  <span class="t-kw">uint8_t</span>;</span><span class="ln hot" data-n="20"><span class="t-kw">typedef</span> <span class="t-kw">unsigned</span> <span class="t-kw">short</span> <span class="t-kw">uint16_t</span>;</span><span class="ln" data-n="21"></span><span class="ln" data-n="22"><span class="t-cmt">/* -----------------------------------------------------------------------------</span></span><span class="ln" data-n="23"><span class="t-cmt"> * outb：把一個 byte 寫到指定的 I/O 埠。</span></span><span class="ln" data-n="24"><span class="t-cmt"> *   C 本身沒有 I/O 指令，必須用 inline 組語。約束子的意思：</span></span><span class="ln" data-n="25"><span class="t-cmt"> *     "a"(val)  → 把 val 放進 AL（outb 規定來源是 AL）</span></span><span class="ln" data-n="26"><span class="t-cmt"> *     "Nd"(port)→ 把 port 放進 DX，或當成 0~255 的立即數</span></span><span class="ln" data-n="27"><span class="t-cmt"> * --------------------------------------------------------------------------- */</span></span><span class="ln hot" data-n="28"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">void</span> outb(<span class="t-kw">uint16_t</span> port, <span class="t-kw">uint8_t</span> val) {</span><span class="ln hot" data-n="29">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"outb %0, %1"</span> : : <span class="t-str">"a"</span>(val), <span class="t-str">"Nd"</span>(port));</span><span class="ln" data-n="30">}</span><span class="ln" data-n="31"></span><span class="ln hot" data-n="32"><span class="t-kw">#define</span> VGA_MEM   ((<span class="t-kw">volatile</span> <span class="t-kw">uint16_t</span> *)<span class="t-num">0xB8000</span>)  <span class="t-cmt">/* VGA 文字模式緩衝區起點 */</span></span><span class="ln" data-n="33"><span class="t-kw">#define</span> VGA_COLS  <span class="t-num">80</span>                              <span class="t-cmt">/* 文字模式一列 80 格 */</span></span><span class="ln" data-n="34"><span class="t-kw">#define</span> COM1      <span class="t-num">0x3F8</span>                           <span class="t-cmt">/* 序列埠 COM1 的資料埠 */</span></span><span class="ln" data-n="35"><span class="t-kw">#define</span> ATTR      <span class="t-num">0x0F</span>                            <span class="t-cmt">/* 顏色屬性：亮白字、黑底 */</span></span><span class="ln" data-n="36"></span><span class="ln" data-n="37"><span class="t-cmt">/* -----------------------------------------------------------------------------</span></span><span class="ln" data-n="38"><span class="t-cmt"> * kernel_main：組語 trampoline 用 `call` 跳進來的 C 進入點（cdecl，無參數）</span></span><span class="ln" data-n="39"><span class="t-cmt"> * --------------------------------------------------------------------------- */</span></span><span class="ln" data-n="40"><span class="t-kw">void</span> kernel_main(<span class="t-kw">void</span>) {</span><span class="ln" data-n="41">    <span class="t-kw">const</span> <span class="t-kw">char</span> *msg = <span class="t-str">"[C] kernel_main running -- we are in C now!"</span>;</span><span class="ln" data-n="42"></span><span class="ln" data-n="43">    <span class="t-cmt">/* 寫在第 2 列（row 1），才不會蓋掉 stage2 寫在第 1 列的 [PM] 訊息 */</span></span><span class="ln hot" data-n="44">    <span class="t-kw">volatile</span> <span class="t-kw">uint16_t</span> *vga = VGA_MEM + VGA_COLS;</span><span class="ln" data-n="45"></span><span class="ln" data-n="46">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; msg[i] != <span class="t-str">'\0'</span>; i++) {</span><span class="ln" data-n="47">        <span class="t-cmt">/* VGA 每格 2 bytes：高 byte = 屬性、低 byte = 字元 */</span></span><span class="ln hot" data-n="48">        vga[i] = ((<span class="t-kw">uint16_t</span>)ATTR &lt;&lt; <span class="t-num">8</span>) | (<span class="t-kw">uint8_t</span>)msg[i];</span><span class="ln hot" data-n="49">        outb(COM1, (<span class="t-kw">uint8_t</span>)msg[i]);   <span class="t-cmt">/* 同時送序列埠，讓無圖形介面也驗證得到 */</span></span><span class="ln" data-n="50">    }</span><span class="ln" data-n="51">    outb(COM1, <span class="t-str">'\r'</span>);</span><span class="ln" data-n="52">    outb(COM1, <span class="t-str">'\n'</span>);</span><span class="ln" data-n="53"></span><span class="ln" data-n="54">    <span class="t-cmt">/* kernel_main 這一步不需要返回；返回後由 stage2.S 的 hlt 迴圈兜著。 */</span></span><span class="ln" data-n="55">}</span></pre></figure>
+<div class="tablewrap"><table>
+<tr><th>行</th><th>寫法</th><th>為什麼</th></tr>
+<tr><td class="num">28–30</td><td><code>__asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port))</code></td><td>C 沒有 I/O 指令，用 gcc 的 inline asm：<code>"a"</code> 要求 val 放 AL、<code>"Nd"</code> 讓 port 放 DX 或當成 0–255 的立即數。<code>volatile</code> 防止編譯器把這段當成沒有效果而刪掉。完整的語法 <a href="step05.html">Step 5</a> 搬到 <code>io.h</code> 時再講</td></tr>
+<tr><td class="num">32</td><td><code>(volatile uint16_t *)0xB8000</code></td><td>把一個整數轉成指標，就能直接寫 VGA 記憶體。<code>volatile</code> 告訴編譯器「寫這個位址有副作用」，不能合併或省略</td></tr>
+<tr><td class="num">44</td><td><code>VGA_MEM + VGA_COLS</code></td><td>指標加 80 是跳過 80 格（每格 2 bytes），也就是從第 2 列開始寫，不蓋掉 Stage 2 在第 1 列寫的 <code>[PM]</code></td></tr>
+<tr><td class="num">48</td><td><code>((uint16_t)ATTR &lt;&lt; 8) | (uint8_t)msg[i]</code></td><td>一格 16 bits：高 byte 是顏色、低 byte 是字元；x86 是 little-endian，寫進記憶體就是「字元、顏色」的順序，和 Step 3 的組語一樣</td></tr>
+</table></div>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>第 8 行與第 18 行的註解說 freestanding 環境「不保證有 <code>&lt;stdint.h&gt;</code>」、「連 uint8_t 這種型別都要自己定義」。C 標準其實規定 freestanding 實作要提供 <code>stdint.h</code>，<a href="step00.html">Step 0</a> 的 <a href="step00.html#pipeline">Step 0 的 0.2</a> 也實測過 <code>i686-elf-gcc</code> 附了它、<code>#include &lt;stdint.h&gt;</code> 編得過。自己定義不是錯，但理由不對。到了 <a href="step05.html">Step 5</a>，新的 <code>types.h</code> 註解改成「freestanding 環境其實有提供 <code>&lt;stdint.h&gt;</code>，但我們自己定義一份」。</div>
+<p>注意 <code>kernel_main</code> 沒有 <code>main</code>：<code>-ffreestanding</code> 下 <code>main</code> 不是特別的函式，叫什麼都行，只要組語 <code>call</code> 的名字對得上。字串常數放在 <code>.rodata</code>（<a href="#layout">4.4</a> 的 ⑤），由 Stage 1 和程式碼一起讀進來。</p>
+
+<h2 id="make"><span class="no">4.8</span>Makefile：換工具鏈、補零到固定磁區數</h2>
+<!--norun: 建置輸出在 4.1-->
+<p>建置的輸出在 <a href="#run">4.1</a>。和 Step 3 比，變了三件事：</p>
+<figure class="listing" data-src="Makefile" data-rev="8400964" data-lines="23-33"><figcaption>Makefile@8400964:23–33 — 工具鏈換成 i686-elf-*；C 的編譯旗標</figcaption><pre><span class="ln" data-n="23"><span class="t-cmt"># --- 工具鏈（Step 0 的 cross-compiler）---</span></span><span class="ln hot" data-n="24">AS      = i686-elf-as</span><span class="ln hot" data-n="25">CC      = i686-elf-gcc</span><span class="ln hot" data-n="26">LD      = i686-elf-ld</span><span class="ln hot" data-n="27">OBJCOPY = i686-elf-objcopy</span><span class="ln" data-n="28">QEMU    = qemu-system-x86_64</span><span class="ln" data-n="29"></span><span class="ln" data-n="30"><span class="t-cmt"># freestanding：無作業系統、無標準函式庫、無 crt0</span></span><span class="ln" data-n="31"><span class="t-cmt">#   -ffreestanding  不假設有 hosted 環境（不會自動連 libc、不認 main 為特殊）</span></span><span class="ln" data-n="32"><span class="t-cmt">#   -O2 -Wall -Wextra  最佳化 + 開警告</span></span><span class="ln hot" data-n="33">CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra</span></pre></figure>
+<figure class="listing" data-src="Makefile" data-rev="8400964" data-lines="49-51"><figcaption>Makefile@8400964:49–51 — 第二階段映像的磁區數，必須和 boot.S 的 KERNEL_SECTORS 一致</figcaption><pre><span class="ln" data-n="49"><span class="t-cmt"># ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。</span></span><span class="ln" data-n="50"><span class="t-cmt">#    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。</span></span><span class="ln hot" data-n="51">STAGE2_SECTORS = <span class="t-num">8</span></span></pre></figure>
+<figure class="listing" data-src="Makefile" data-rev="8400964" data-lines="86-98"><figcaption>Makefile@8400964:86–98 — 連結兩個目的檔；超過 STAGE2_SECTORS 就報錯，否則補零到剛好這麼多磁區</figcaption><pre><span class="ln" data-n="86">$(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJ) boot/stage2.ld</span><span class="ln hot" data-n="87">	$(LD) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJ)</span><span class="ln" data-n="88"></span><span class="ln" data-n="89"><span class="t-cmt"># objcopy 取出純二進位後，補零到剛好 STAGE2_SECTORS 個磁區（boot.S 會讀這麼多）。</span></span><span class="ln" data-n="90"><span class="t-cmt"># 若映像已超過這個大小，代表該調大 STAGE2_SECTORS 與 boot.S 的 KERNEL_SECTORS。</span></span><span class="ln" data-n="91">$(STAGE2_BIN): $(STAGE2_ELF)</span><span class="ln" data-n="92">	$(OBJCOPY) -O binary $&lt; $@</span><span class="ln hot" data-n="93">	@bytes=$$(stat -c%s $@); max=$$(( $(STAGE2_SECTORS) * <span class="t-num">512</span> )); \</span><span class="ln hot" data-n="94">	if [ $$bytes -gt $$max ]; then \</span><span class="ln" data-n="95">		echo <span class="t-str">"ERROR: stage2 image is $$bytes bytes &gt; $$max (STAGE2_SECTORS=$(STAGE2_SECTORS))."</span>; \</span><span class="ln" data-n="96">		echo <span class="t-str">"       Bump STAGE2_SECTORS in Makefile and KERNEL_SECTORS in boot/boot.S."</span>; exit <span class="t-num">1</span>; fi; \</span><span class="ln hot" data-n="97">	truncate -s $$max $@; \</span><span class="ln" data-n="98">	echo <span class="t-str">"Built $@ ($$bytes bytes payload, padded to $$max = $(STAGE2_SECTORS) sectors)"</span></span></pre></figure>
+<div class="tablewrap"><table>
+<tr><th>變更</th><th>內容</th></tr>
+<tr><td>工具鏈</td><td>四個工具都換成 cross 版本；<code>-std=gnu99</code>（C99 加 GNU 擴充，inline asm 要用）、<code>-ffreestanding</code>、<code>-O2 -Wall -Wextra</code></td></tr>
+<tr><td>補零到固定大小</td><td><a href="step02.html#image">Step 2 的 2.7</a> 提過的缺口補上了：映像超過 <code>STAGE2_SECTORS</code> × 512 就報錯，否則用 <code>truncate</code> 補到剛好這麼大，Stage 1 讀的磁區數和映像一致</td></tr>
+<tr><td>同一個數字寫兩次</td><td><code>STAGE2_SECTORS = 8</code>（Makefile）與 <code>.set KERNEL_SECTORS, 8</code>（boot.S）必須相同，靠兩邊的註解提醒，沒有程式檢查。改一邊忘了另一邊，建置照樣成功</td></tr>
+</table></div>
+<figure class="listing" data-src="boot/boot.S" data-rev="8400964" data-lines="30-36"><figcaption>boot/boot.S@8400964:30–36 — boot.S 這邊的 8，註解說明要和 Makefile 一致</figcaption><pre><span class="ln" data-n="30"><span class="t-cmt">/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------</span></span><span class="ln" data-n="31"><span class="t-cmt"> * ⚠️ KERNEL_SECTORS 必須涵蓋「Stage 2 trampoline + C kernel」連結後的實際大小。</span></span><span class="ln hot" data-n="32"><span class="t-cmt"> *    這個數字必須和 Makefile 的 STAGE2_SECTORS 一致（Makefile 會把映像補零到這麼多磁區）。</span></span><span class="ln" data-n="33"><span class="t-cmt"> *    kernel 變大、超過這個磁區數時，兩邊要一起調大。</span></span><span class="ln" data-n="34"><span class="t-cmt"> *    （8 磁區 = 4KB；從磁區 2 起讀到磁區 9，仍在第一條磁軌內，不觸碰 CHS 幾何問題。）</span></span><span class="ln" data-n="35"><span class="t-cmt"> */</span></span><span class="ln hot" data-n="36"><span class="t-kw">.set</span> KERNEL_SECTORS, <span class="t-num">8</span>          <span class="t-cmt">/* 要讀幾個磁區 */</span></span></pre></figure>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>同一個 <code>boot.S</code> 的第 63 行還留著 Step 2 的註解：「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」。這一步起實際讀 8 個磁區，範圍是 0x7E00–0x8DFF；Step 6 改成 16 個之後是 0x7E00–0x9DFF。註解從此沒有更新過，結論「沒有跨越 64 KB 段邊界」倒是仍然成立。</div>
+
+<h2 id="pitfalls"><span class="no">4.9</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>進入點不在 0x7E00</h3><dl><dt>症狀</dt><dd>Stage 1 印完 <code>read OK</code> 就當機或重開</dd><dt>後果</dt><dd>0x7E00 放的是別的函式（例如 C 的程式碼），從中間開始執行</dd><dt>正解</dt><dd>進入點放進專屬 section，linker script 把它排第一；<code>nm -n</code> 確認 0x7E00 是 <code>_stage2</code></dd></dl></div>
+<div class="pit"><h3>呼叫 C 之前沒設堆疊</h3><dl><dt>症狀</dt><dd><code>call</code> 一進去就出錯，或區域變數蓋掉程式</dd><dt>後果</dt><dd>ESP 是 real mode 留下的值，<code>call</code> 把返回位址推到不知道哪裡</dd><dt>正解</dt><dd>進 32-bit 後先 <code>movl $0x90000, %esp</code>，再呼叫任何東西</dd></dl></div>
+<div class="pit"><h3>以為 .bss 一定是 0</h3><dl><dt>症狀</dt><dd>QEMU 上一切正常，實體機器上某個全域變數一開始就是怪值</dd><dt>後果</dt><dd>QEMU 的 SeaBIOS 會清低位記憶體，掩蓋了這個錯（<a href="#trampoline">4.5</a> 的實驗）</dd><dt>正解</dt><dd>呼叫 C 之前用 <code>__bss_start</code>、<code>__bss_end</code> 清零；<code>rep stosb</code> 前要 <code>cld</code></dd></dl></div>
+<div class="pit"><h3>用系統的 gcc 編 kernel.c</h3><dl><dt>症狀</dt><dd>連結錯誤（格式不符），或產生 64-bit 程式碼</dd><dt>後果</dt><dd>見 <a href="step00.html#why">Step 0 的 0.1</a></dd><dt>正解</dt><dd><code>CC = i686-elf-gcc</code>，加 <code>-ffreestanding</code></dd></dl></div>
+<div class="pit"><h3>kernel 長大，磁區數只改一邊</h3><dl><dt>症狀</dt><dd>只改 Makefile：開機後 C 的後半段是 0；只改 boot.S：讀到磁碟結尾之外，<code>DISK READ ERROR</code></dd><dt>後果</dt><dd>兩個數字沒有程式檢查一致</dd><dt>正解</dt><dd><code>STAGE2_SECTORS</code> 與 <code>KERNEL_SECTORS</code> 一起改；Makefile 超過時會報錯提醒</dd></dl></div>
+<div class="pit"><h3>VGA 指標沒有 volatile</h3><dl><dt>症狀</dt><dd><code>-O2</code> 時畫面少字或完全沒字</dd><dt>後果</dt><dd>編譯器以為寫進去的值沒人讀，合併或刪掉寫入</dd><dt>正解</dt><dd>硬體對應的位址一律用 <code>volatile</code> 指標</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">4.10</span>小結與下一步</h2>
+<ul>
+<li>C 需要堆疊、清零的 <code>.bss</code>、照呼叫慣例的進入點；裸機上這三件都由 Stage 2 的組語準備（<a href="#why">4.2</a>、<a href="#trampoline">4.5</a>）。</li>
+<li><code>stage2.ld</code> 讓 <code>.text.boot</code> 排第一、匯出 <code>.bss</code> 的邊界；組語與 C 連成一塊，<code>kernel_main</code> 在 0x7F20（<a href="#layout">4.4</a>）。</li>
+<li>這一步的 <code>.bss</code> 是空的；拿掉清零的程式在 QEMU 上也測不出錯，因為 SeaBIOS 會清低位記憶體（<a href="#trampoline">4.5</a>）。</li>
+<li>cdecl：參數由右到左 push、回傳值在 EAX、呼叫者清堆疊（<a href="#cdecl">4.6</a>）。</li>
+<li>Makefile 換成 cross 工具鏈並補零到 <code>STAGE2_SECTORS</code>；這個數字和 boot.S 的 <code>KERNEL_SECTORS</code> 要手動保持一致（<a href="#make">4.8</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：<code>kernel_main</code> 只會把一行字寫到固定的位置，沒有換行、捲動、游標，也不知道畫面寫到哪裡。<a href="step05.html">Step 5</a> 寫一個真正的 VGA 文字模式驅動（<code>vga_putchar</code>、捲動、硬體游標），並把 <code>outb</code> 搬進共用的 <code>io.h</code>、把輸出同步鏡像到正式初始化過的 COM1。cdecl 的完整規則見 System V i386 ABI 文件第 3 章；gcc inline asm 的語法見 gcc 手冊的「Extended Asm」一節。</p>
+<details class="quiz"><summary>自我測驗 1：<code>stage2.ld</code> 為什麼要把 <code>*(.text.boot)</code> 寫在 <code>*(.text)</code> 前面？</summary><p>Stage 1 跳到固定位址 0x7E00，那裡必須是 <code>_stage2</code>。進入點放在 <code>.text.boot</code>，排在所有 <code>.text</code> 之前，不管目的檔在指令列上的順序如何，<code>_stage2</code> 都會在 0x7E00。</p></details>
+<details class="quiz"><summary>自我測驗 2：這一步的 <code>rep stosb</code> 實際清了幾個 bytes？為什麼？</summary><p>0 個。<code>kernel.c</code> 沒有沒初值的全域變數，<code>__bss_start</code> 與 <code>__bss_end</code> 都是 0x7F98，ECX = 0。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>add3(1, 2, 3)</code> 的參數依什麼順序 push？進入 <code>add3</code> 並建好框架後，<code>a</code> 在哪裡？</summary><p>3、2、1 的順序（由右到左）。建好框架後 <code>a</code> 在 <code>8(%ebp)</code>：<code>4(%ebp)</code> 是返回位址、<code>0(%ebp)</code> 是舊的 EBP。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>kernel.c</code> 從第 2 列開始寫，為什麼是 <code>VGA_MEM + VGA_COLS</code>，而不是加 160？</summary><p><code>VGA_MEM</code> 是 <code>uint16_t</code> 指標，加 1 就前進一格（2 bytes）。加 80 格剛好是 160 bytes，也就是一整列。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step03.html">← 前章 Step 3：A20、GDT、Protected Mode</a>
+  <a href="step05.html">後章 → Step 5：VGA 文字模式</a>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>8400964</code>（<code>git show 8400964:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step04/</code>，實跑日期 2026-11-18，QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45）。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step04.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
