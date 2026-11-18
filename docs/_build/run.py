@@ -26,7 +26,7 @@ PATH 裡有 Step 0 裝好的 $HOME/opt/cross/bin。這支腳本照這個狀態�
 存檔：
   runs/<章>/<名字>.raw   原始輸出（stdout + stderr）
   runs/<章>/<名字>.txt   正規化之後的輸出：去掉終端控制碼（ESC 開頭的序列），
-                         照終端機的行為處理單獨的 CR（後面的字從行首蓋掉前面的字），
+                         照終端機的行為處理單獨的 CR（回到行首）與 BS（左移一格），之後的字蓋掉原本的，
                          去掉行尾空白。這就是 `cat` 到終端機上看到的樣子。
   runs/<章>/<名字>.json  日期、commit、結束碼、耗時
 """
@@ -80,11 +80,19 @@ def normalize(raw):
     out = []
     for line in text.split("\n"):
         line = line.rstrip("\r")
-        if "\r" in line:                       # 單獨的 CR：後面的段落從行首蓋掉前面的
-            buf = []
-            for seg in line.split("\r"):
-                seg_chars = list(seg)
-                buf[: len(seg_chars)] = seg_chars
+        if "\r" in line or "\b" in line:      # 照終端機的行為：CR 回到行首、BS 左移一格，之後的字蓋掉原本的
+            buf, col = [], 0
+            for ch in line:
+                if ch == "\r":
+                    col = 0
+                elif ch == "\b":
+                    col = max(0, col - 1)
+                else:
+                    if col < len(buf):
+                        buf[col] = ch
+                    else:
+                        buf.append(ch)
+                    col += 1
             line = "".join(buf)
         line = "".join(ch for ch in line if ch == "\t" or ch >= " ")
         out.append(line.rstrip())

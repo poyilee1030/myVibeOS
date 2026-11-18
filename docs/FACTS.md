@@ -97,6 +97,16 @@
 - cdecl.c（-O2）：push $3/$2/$1、call（R_386_PC32 add3）、add $0x10,%esp、回傳 eax；add3 從 8/0xc/0x10(%ebp) 讀；i686-elf-gcc -O2 仍保留 frame pointer。
 - kernel.c 第 8、18 行註解「freestanding 不保證有 stdint.h」與 C 標準及 Step 0 實測不符 → Step 4 warn 框；Step 5 types.h 註解已改正。
 
+## Step 5 查證（c49dd25，2026-11-18）
+
+- vga.c / serial.c / io.h / types.h / vga.h / serial.h 在 c49dd25 與 a1a3f28 完全相同。
+- stage2 payload 1828 bytes（8 磁區）；kernel 印 47 列 → VGA 最上面是 line 22；0xB8000 = `6c 07 69 07 6e 07 65 07 20 07 32 07 32 07 3a 07`。
+- serial 上完整 47 行（WRAP demo 一行、backspace!!）；VGA 截圖：WRAP 在第 80 欄折行、tab 到第 8 欄、游標綠色（捲動時用 cur_color 填空白）、[PM]/[C] 被 vga_init 清掉。
+- objdump：outb(0x3D4…) → `mov $0x3d4,%edx; out %al,(%dx)`；serial 0x3F9/0x3FB 也走 DX。
+- serial.c:24 MCR 0x0B 註解「RTS/DSR」應為 DTR/RTS/OUT2 → Step 5 warn 框。
+- 94dd822 commit 訊息：Step 5 第一版拿掉 COM1 輸出導致 headless 驗證失效（regressed），review 補 serial.c 鏡像 → 常見錯誤素材。
+- run.py 正規化加上 BS（左移一格）；step01/nosig 第 28 行（iPXE 用 BS 擦掉 Press Ctrl-B）跟著變，不在頁面引用範圍內。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。

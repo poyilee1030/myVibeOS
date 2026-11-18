@@ -24,7 +24,7 @@
 | Step 2 | 完成 | 中文 3259 字；1 張 SVG 看過 |
 | Step 3 | 完成 | 中文 3420 字；2 張 SVG＋VGA 截圖看過。**寫到一半的停頓點：在這裡問了使用者** |
 | Step 4 | 完成 | 中文 3526 字；2 張 SVG 看過 |
-| Step 5 | 未開始 | |
+| Step 5 | 完成 | 中文 3316 字；2 張 SVG＋VGA 截圖看過 |
 | Step 6 | 未開始 | |
 | Step 7 | 未開始 | |
 | 收尾 | 未開始 | CLAUDE.md、ROADMAP DoD、退役 check-docs.py、全書驗收、PR |

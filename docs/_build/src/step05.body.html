@@ -1,0 +1,233 @@
+<!--LEDE-->
+<p>Step 4 的 <code>kernel_main</code> 直接把字寫到 0xB8000 的固定位置，不會換行，也不知道畫面寫到哪裡。這一章寫一個真正的 <strong class="k">VGA 文字模式驅動</strong>：<code>vga_putchar</code> 記住游標位置、處理 <code>\n</code> <code>\r</code> <code>\b</code> <code>\t</code>、寫到第 80 欄自動換行、寫滿 25 列就把整個畫面往上捲，並且移動閃爍的硬體游標。
+同時把 <code>outb</code> / <code>inb</code> 搬進共用的 <code>io.h</code>，加一個 16550 序列埠驅動：VGA 印的每個字都同步送到 COM1，<code>-nographic</code> 的 QEMU 才看得到 kernel 的輸出。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>vga.c</code> 把 0xB8000 當成 80 × 25、每格 2 bytes（低 byte 字元、高 byte 顏色）的陣列；kernel 印了 47 列文字，畫面只留最後 25 列，最上面是 <code>line 22</code>。記憶體 0xB8000 起是 <code>6c 07 69 07 6e 07 65 07</code>，也就是淺灰色的 <code>line</code>。每個字同時送到設成 38400 bps 的 COM1，serial 上是完整的 47 行。</dd>
+<dt>誰和誰互動</dt><dd><code>kernel_main</code> 只呼叫 <code>vga_write</code> / <code>vga_putchar</code>；VGA 驅動寫顯示記憶體（memory-mapped I/O）、寫 CRTC 的 0x3D4 / 0x3D5 移動游標（port I/O），每個字再交給 serial 驅動寫 16550 UART 的暫存器。<code>io.h</code> 的 inline asm 提供 <code>inb</code> / <code>outb</code> 給所有驅動用。</dd>
+<dt>這一章不講</dt><dd>不讀鍵盤（Step 8）；沒有 <code>printf</code>，只有一個 <code>print_dec</code>；不切換顯示模式、沒有圖形；UART 只送不收、不用中斷。</dd>
+<!--FILES-->
+kernel/vga.h | 驅動的公開介面：16 色的 enum 與五個函式
+kernel/vga.c | VGA 文字模式驅動：格子、顏色、捲動、硬體游標
+kernel/io.h | <code>inb</code> / <code>outb</code>：inline asm，全 kernel 共用 | inline
+kernel/serial.c | 16550 COM1：初始化、等 THR 空了再送、<code>\n</code> 補成 <code>\r\n</code>
+kernel/serial.h | serial 的公開介面 | serial
+kernel/types.h | 自己定義的 <code>uint8_t</code>…<code>uint64_t</code>、<code>size_t</code> | make
+kernel/kernel.c | 印 banner、40 行文字、換行／Tab／退格示範 | make
+Makefile | pattern rule 編所有 <code>kernel/*.c</code>、標頭相依、關掉 RWX 警告 | make
+<!--BODY-->
+<h2 id="run">VGA 驅動印出 47 列，畫面捲動</h2>
+<h3>先跑一次：建置並開機</h3>
+@@C run=step05/boot@@
+@@O run=step05/boot lines=6-11,21-28,64-71 marks=8,9,11,25,67,69@@
+<ol class="marks">
+<li>三個 C 檔各編一個目的檔：<code>kernel.c</code>、<code>vga.c</code>、<code>serial.c</code>（都用同一條 pattern rule，@@S:make@@）。</li>
+<li>連結時多了 <code>--no-warn-rwx-segments</code>：這一步開始有 <code>.bss</code>（<code>vga.c</code> 的游標位置），@@S:step04#trampoline@@ 看過的 RWX 警告會出現，Makefile 把它關掉。</li>
+<li>內容變成 1828 bytes，仍在 8 個磁區之內。</li>
+<li>從這行起是 kernel 印的，經由 <code>vga_putchar</code> 同時送到 serial。</li>
+<li>serial 上這一行是完整的一長行：終端機自己會折行，我們不必管。VGA 那邊是驅動在第 80 欄把它折成兩列（下面的畫面）。</li>
+<li><code>backspaceXX\b\b!!</code>：驅動把兩個 <code>\b</code> 也送到 serial，終端機往回退兩格再印 <code>!!</code>，結果是 <code>backspace!!</code>。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step05-vga.png@@" alt="QEMU 的 VGA 畫面：前 19 列是淺灰色的 line 22 到 line 40，接著兩列黃色的 WRAP demo 被折成兩列，然後 tab: 與 after-tab 之間空了一段、backspace!!，最後一列綠色的 VGA driver OK，最下面一列是綠色的游標"><figcaption>@@SCR:s-vga@@ — 開機兩秒後的 VGA 畫面。banner 與 line 1–21 已經被捲出畫面；黃色那行在第 80 欄被折開；最底下閃爍的游標是綠色的。</figcaption></figure>
+<p>畫面上能對照的四件事：最上面是 <code>line 22</code>（kernel 一共印了 47 列，加上游標所在的空白列是 48 列，畫面只留最後 25 列）；黃色的 <code>WRAP demo</code> 在第 80 欄折行，第二列開頭的空白是原本句子裡的空格；<code>tab:</code> 之後跳到第 8 欄；游標是綠色的，因為捲動時新的一列用當時的顏色（綠色）填空白，而硬體游標用那一格的前景色畫。Step 3、Step 4 留在左上角的 <code>[PM]</code>、<code>[C]</code> 不見了：<code>vga_init</code> 一開始就清了畫面。</p>
+
+<h2 id="why">為什麼要一個驅動</h2>
+<p>Step 4 的寫法是「算好位址、直接寫」。kernel 只要想多印一行，就得自己算列號、處理換行與畫面寫滿。把這些集中到一個模組，其他程式只看到「印一個字」：</p>
+<div class="tablewrap"><table>
+<tr><th>問題</th><th>Step 4（直接寫 0xB8000）</th><th>Step 5（<code>vga.c</code>）</th></tr>
+<tr><td>下一個字寫在哪</td><td>呼叫者自己算</td><td>驅動記住 <code>cursor_row</code> / <code>cursor_col</code></td></tr>
+<tr><td>換行、Tab、退格</td><td>沒有</td><td><code>vga_putchar</code> 的 <code>switch</code> 處理</td></tr>
+<tr><td>寫滿 25 列</td><td>寫出畫面外，蓋掉別的記憶體</td><td>整個畫面往上捲一列</td></tr>
+<tr><td>閃爍的游標</td><td>停在 BIOS 留下的位置</td><td>每印一個字就移到新位置</td></tr>
+<tr><td>headless 看得到嗎</td><td>另外手動寫 COM1</td><td>每個字自動鏡像到 serial</td></tr>
+</table></div>
+<p>模組的分工：<code>types.h</code> 定義型別、<code>io.h</code> 提供 port I/O、<code>serial.c</code> 只管 UART、<code>vga.c</code> 只管畫面（外加鏡像到 serial）。<code>kernel.c</code> 只 <code>#include "vga.h"</code>，看不到 0xB8000 或任何 port 號碼。</p>
+<p><code>types.h</code> 的開頭註解回答了 @@S:step00#pipeline@@ 留下的問題：「freestanding 環境其實有提供 <code>&lt;stdint.h&gt;</code>，但我們自己定義一份」，理由是名稱一目了然、全 kernel 用同一組寬度明確的型別。Step 4 那句「不保證有 stdint.h」的錯誤說法（@@S:step04#kernel@@）在這裡被改正了。</p>
+
+<h2 id="cells">VGA 文字緩衝區：80 × 25 格，每格 2 bytes</h2>
+<h3>先跑一次：看 0xB8000 的前 16 bytes</h3>
+@@C run=step05/cells@@
+@@O run=step05/cells marks=1,2@@
+<ol class="marks">
+<li>每兩個 byte 一格：<code>6c</code> 是 <code>'l'</code>、<code>07</code> 是顏色（淺灰字、黑底），接著 <code>69 07</code> 是 <code>'i'</code>…，這是畫面第一列的 <code>line</code>。</li>
+<li><code>20 07</code> 是空白，<code>32 07 32 07</code> 是 <code>22</code>：和畫面最上面那列 <code>line 22:</code> 對得上。</li>
+</ol>
+<figure class="fig" id="f-cell">
+<svg viewBox="0 0 900 270" role="img" aria-label="VGA 文字畫面是 80 欄 25 列的格子，第 y 列第 x 欄的格號是 y × 80 + x，位址是 0xB8000 加兩倍格號。每格 2 bytes：低位址的 byte 是字元，高位址的 byte 是顏色屬性，屬性的高 4 bits 是背景色、低 4 bits 是前景色">
+<text class="s-head" x="20" y="24">畫面（80 欄 × 25 列）</text>
+<rect class="s-box r-dev" x="20" y="34" width="300" height="160"/>
+<line class="axis" x1="20" y1="54" x2="320" y2="54"/>
+<line class="axis" x1="20" y1="74" x2="320" y2="74"/>
+<line class="axis" x1="50" y1="34" x2="50" y2="194"/>
+<line class="axis" x1="80" y1="34" x2="80" y2="194"/>
+<rect x="80" y="54" width="30" height="20" fill="var(--amber)" fill-opacity="0.35"/>
+<text class="s-mono" x="35" y="48" text-anchor="middle">0</text>
+<text class="s-mono" x="65" y="48" text-anchor="middle">1</text>
+<text class="s-mono" x="95" y="68" text-anchor="middle">x=2</text>
+<text class="s-sm" x="170" y="130" text-anchor="middle">…</text>
+<text class="s-mono" x="20" y="212">格號 = y × 80 + x　（反白那格：1 × 80 + 2 = 82）</text>
+<text class="s-mono" x="20" y="230">位址 = 0xB8000 + 2 × 格號 = 0xB80A4</text>
+<text class="s-sm" x="20" y="252">vga.c 用 uint16_t 指標：VGA_MEM[格號] 一次寫一整格</text>
+<text class="s-head" x="400" y="24">一格的 2 bytes（little-endian）</text>
+<rect class="s-box r-dev" x="400" y="34" width="200" height="50"/>
+<text class="s-hex" x="500" y="66" text-anchor="middle">6c = 'l'</text>
+<rect class="s-box r-dev" x="600" y="34" width="200" height="50"/>
+<text class="s-hex hl" x="700" y="66" text-anchor="middle">07</text>
+<text class="s-sm" x="500" y="102" text-anchor="middle">低位址：字元（code page 437）</text>
+<text class="s-sm" x="700" y="102" text-anchor="middle">高位址：屬性（顏色）</text>
+<line class="axis" x1="700" y1="108" x2="600" y2="140"/>
+<rect class="s-box" x="440" y="146" width="160" height="40"/>
+<text class="s-hex" x="520" y="173" text-anchor="middle">0 0 0 0</text>
+<rect class="s-box" x="600" y="146" width="160" height="40"/>
+<text class="s-hex" x="680" y="173" text-anchor="middle">0 1 1 1</text>
+<text class="s-sm" x="520" y="206" text-anchor="middle">bit 7–4：背景色 0 = 黑</text>
+<text class="s-sm" x="680" y="206" text-anchor="middle">bit 3–0：前景色 7 = 淺灰</text>
+<text class="s-mono" x="600" y="232" text-anchor="middle">make_entry(c, color) = c | (color &lt;&lt; 8)</text>
+<text class="s-sm" x="600" y="252" text-anchor="middle">16-bit 的值寫進記憶體時低 byte 在前，所以字元在偶數位址、顏色在奇數位址</text>
+</svg>
+<figcaption>@@FIG:f-cell@@ — 座標、格號、位址與一格的兩個 bytes。屬性的 bit 7 在預設設定下是「閃爍」而不是背景色的亮度，所以背景只用得到 8 種顏色。</figcaption>
+</figure>
+@@L path=kernel/vga.c lines=25-27,46-58 hot=25,56,57 cap="文字緩衝區的位址與大小、驅動的三個狀態、組合屬性與一格內容"@@
+@@L path=kernel/vga.h lines=12-18 hot=14 cap="16 種顏色：屬性的 4 bits 可以表示的值"@@
+<p>這 16 種顏色也是本書圖例配色的來源（見<a href="index.html#howto">怎麼讀</a>）。<code>VGA_MEM</code> 定義成 <code>volatile uint16_t *</code>：<code>uint16_t</code> 讓索引就是格號，<code>volatile</code> 讓編譯器不能省略或合併對顯示記憶體的寫入（@@S:step04#kernel@@）。</p>
+<div class="ask"><p class="q">VGA 文字模式怎麼在螢幕上印字？</p>
+<p><strong>開機後顯示卡預設在 80 × 25 的文字模式，畫面對應到實體位址 0xB8000 起的 4000 bytes。</strong>每格 2 bytes：低 byte 是字元（code page 437），高 byte 是屬性，高 4 bits 背景色、低 4 bits 前景色。第 y 列第 x 欄在 <code>0xB8000 + 2 × (y × 80 + x)</code>。</p>
+<p>寫那塊記憶體，字就出現在畫面上，這叫 memory-mapped I/O。我用 QEMU monitor 看過 0xB8000：<code>6c 07 69 07 6e 07 65 07</code>，就是淺灰色的 <code>line</code>。驅動要自己記游標、處理換行與捲動；閃爍的硬體游標則要寫 CRTC 的 I/O port 0x3D4 / 0x3D5。</p>
+<p>邊界：這只在 BIOS 開機、還在文字模式時成立；UEFI 開機通常是圖形的 framebuffer，要自己畫字型。忘了屬性 byte（寫 0）會變成黑底黑字，什麼都看不到。</p></div>
+
+<h2 id="putchar">vga_putchar：控制字元、換行、捲動</h2>
+<!--norun: 實跑結果是 5.1 的 serial 輸出與 VGA 畫面-->
+<p>結果在 @@S:run@@。<code>vga_putchar</code> 的流程：</p>
+<figure class="fig" id="f-putchar">
+<svg viewBox="0 0 900 300" role="img" aria-label="vga_putchar 的流程：先把字元鏡像到 serial；依字元分成換行、歸位、退格、Tab 與一般字元五條路；之後檢查是否超過第 80 欄、超過就換行；再檢查是否超過第 25 列、超過就捲動；最後更新硬體游標">
+<defs><marker id="s5-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="20" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="120" y="42" text-anchor="middle">① serial_putchar(c)</text>
+<text class="s-sm" x="120" y="60" text-anchor="middle">第 124 行：先鏡像到 COM1</text>
+<rect class="s-box r-c" x="20" y="100" width="860" height="80" rx="6"/>
+<text class="s-lbl" x="40" y="120">② switch (c)　第 126–143 行</text>
+<rect class="s-box" x="40" y="132" width="150" height="38" rx="4"/>
+<text class="s-mono" x="115" y="155" text-anchor="middle">'\n'：col=0、row++</text>
+<rect class="s-box" x="205" y="132" width="130" height="38" rx="4"/>
+<text class="s-mono" x="270" y="155" text-anchor="middle">'\r'：col=0</text>
+<rect class="s-box" x="350" y="132" width="150" height="38" rx="4"/>
+<text class="s-mono" x="425" y="155" text-anchor="middle">'\b'：col--（不擦）</text>
+<rect class="s-box" x="515" y="132" width="160" height="38" rx="4"/>
+<text class="s-mono" x="595" y="155" text-anchor="middle">'\t'：跳到 8 的倍數</text>
+<rect class="s-box r-dev" x="690" y="132" width="175" height="38" rx="4"/>
+<text class="s-mono" x="777" y="155" text-anchor="middle">其他：寫一格、col++</text>
+<rect class="s-box r-c" x="20" y="210" width="260" height="56" rx="6"/>
+<text class="s-lbl" x="150" y="233" text-anchor="middle">③ col ≥ 80 → 換到下一列</text>
+<text class="s-sm" x="150" y="252" text-anchor="middle">第 146–149 行：自動換行</text>
+<rect class="s-box r-c" x="320" y="210" width="260" height="56" rx="6"/>
+<text class="s-lbl" x="450" y="233" text-anchor="middle">④ row ≥ 25 → scroll()</text>
+<text class="s-sm" x="450" y="252" text-anchor="middle">第 150–152 行；scroll 在第 86–98 行</text>
+<rect class="s-box r-dev" x="620" y="210" width="260" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="233" text-anchor="middle">⑤ update_hw_cursor()</text>
+<text class="s-sm" x="750" y="252" text-anchor="middle">第 153 行：寫 CRTC 0x3D4 / 0x3D5</text>
+<line x1="120" y1="70" x2="120" y2="96" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s5-ar)"/>
+<line x1="150" y1="180" x2="150" y2="206" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s5-ar)"/>
+<line x1="280" y1="238" x2="316" y2="238" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s5-ar)"/>
+<line x1="580" y1="238" x2="616" y2="238" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s5-ar)"/>
+<text class="s-sm" x="450" y="290" text-anchor="middle">行號是 vga.c@c49dd25；五條路最後都匯到 ③，每印一個字元都會走完 ③④⑤</text>
+</svg>
+<figcaption>@@FIG:f-putchar@@ — <code>vga_putchar</code> 一個字元的流程。只有「其他字元」那條路會寫顯示記憶體，控制字元只移動游標。</figcaption>
+</figure>
+@@L path=kernel/vga.c lines=123-154 hot=124,128,129,132,135,138,141,146,150,151,153 cap="vga_putchar：鏡像、五種字元、自動換行、捲動、更新游標"@@
+@@L path=kernel/vga.c lines=86-98 hot=90,95,97 cap="scroll：第 1–24 列往上搬一列，最後一列填空白"@@
+<p>幾個細節：</p>
+<div class="tablewrap"><table>
+<tr><th>寫法</th><th>為什麼</th></tr>
+<tr><td>Tab：<code>(cursor_col + 8) &amp; ~7</code></td><td>先加 8 再把低 3 bits 清掉，結果是下一個 8 的倍數。在第 0 欄是 8，在第 5 欄也是 8（畫面上 <code>tab:</code> 之後的 <code>after-tab</code> 從第 8 欄開始）</td></tr>
+<tr><td>退格不擦字</td><td>只把游標左移；後面印的字蓋掉原本的。<code>backspaceXX\b\b!!</code> 因此變成 <code>backspace!!</code>。Step 12 做 shell 的行編輯時，要自己印一個空白把字擦掉</td></tr>
+<tr><td>捲動逐格複製</td><td>把第 y 列搬到 y − 1，共 24 × 80 = 1920 格，再把最後一列填成目前顏色的空白。這也是 @@S:run@@ 游標變綠色的原因</td></tr>
+<tr><td>先換行、再判斷捲動</td><td>③ 讓 row 可能變成 25，④ 立刻捲回 24；所以任何時候游標都在畫面內，寫入不會超出 4000 bytes</td></tr>
+</table></div>
+
+<div class="ask"><p class="q">文字模式的終端機怎麼做到「印滿就往上捲」？</p>
+<p><strong>把第 1–24 列整個往上搬一列，最後一列填成空白，游標停在最後一列。</strong>VGA 文字緩衝區就是記憶體，搬移就是 1920 次 16-bit 的複製（24 列 × 80 格）。myVibeOS 的 <code>vga_putchar</code> 每印一個字元都先處理換行（超過第 80 欄就換到下一列），再檢查列數是否到 25，到了就呼叫 <code>scroll</code>，所以游標永遠在畫面內。</p>
+<p>我在 QEMU 裡印了 47 列，畫面最上面剩 <code>line 22</code>，前面的內容就沒了：這個驅動沒有保留捲出去的內容。</p>
+<p>代價與改進：逐格複製很簡單但每次都搬整個畫面；真正的終端機會保留一段 scrollback 緩衝區，或利用 VGA 的「起始位址」暫存器讓硬體從別的位置開始顯示，不必搬資料。</p></div>
+
+<h2 id="cursor">硬體游標：CRTC 的兩個 I/O port</h2>
+<!--norun: 游標的位置與顏色見 5.1 的 VGA 畫面-->
+<p>畫面上閃爍的游標不在顯示記憶體裡，而是顯示卡的 CRT 控制器（CRTC）照它的暫存器畫出來的。CRTC 有幾十個暫存器，只用兩個 I/O port 存取：先把「暫存器編號」寫到 0x3D4，再從 0x3D5 讀寫那個暫存器。</p>
+@@L path=kernel/vga.c lines=31-43 hot=31,32,38,39 cap="CRTC 的 index / data port，與四個暫存器編號"@@
+@@L path=kernel/vga.c lines=64-81 hot=65,66,67,68,69,78,80 cap="update_hw_cursor：格號拆成高低兩個 byte；enable_hw_cursor：設定游標形狀"@@
+<p>游標位置用格號表示（和 @@F:f-cell@@ 一樣是 <code>row × 80 + col</code>），16 bits 分兩次寫進暫存器 14（高 byte）與 15（低 byte）。<code>enable_hw_cursor</code> 設定游標從第 14 條掃描線畫到第 15 條，也就是格子底部的一條橫線；暫存器 0x0A 的 bit 5 是「關閉游標」，所以第 78 行要把它清掉。這些暫存器編號 14、15 和掃描線 14、15 剛好是同樣的數字，repo 在 review 之後把它們各自取了名字（第 36–43 行），避免混在一起。</p>
+
+<h2 id="inline">io.h：用 inline asm 寫 inb / outb</h2>
+<h3>先跑一次：看 outb 被編成什麼</h3>
+@@C run=step05/inline@@
+@@O run=step05/inline marks=1,4,9@@
+<ol class="marks">
+<li><code>vga.o</code> 裡，port 號碼 0x3D4 先放進 EDX，</li>
+<li>再執行 <code>out %al,(%dx)</code>：outb 沒有變成函式呼叫，直接展開成一條 <code>out</code> 指令（<code>static inline</code> 的效果）。</li>
+<li><code>serial.o</code> 裡的 0x3F9（COM1 + 1）也一樣經過 EDX。這兩個 port 都大於 255，只能用 DX 傳；<a href="step07.html">Step 7</a> 的 PIC port 0x20、0x21 小於 256，會直接編成立即數。</li>
+</ol>
+@@L path=kernel/io.h lines=12-26 hot=16,24 cap="outb、inb：gcc 的 extended asm"@@
+<p>gcc 的 extended asm 寫成 <code>__asm__ volatile ("指令樣板" : 輸出 : 輸入)</code>，<code>%0</code>、<code>%1</code> 依序代表後面列出的運算元：</p>
+<div class="tablewrap"><table>
+<tr><th>寫法</th><th>意思</th></tr>
+<tr><td><code>"a"(val)</code></td><td>輸入：把 <code>val</code> 放進 EAX 家族（這裡是 8-bit，所以是 AL）。<code>out</code> 指令規定資料一定從 AL 出去</td></tr>
+<tr><td><code>"Nd"(port)</code></td><td>輸入：<code>N</code> 是 0–255 的常數，<code>d</code> 是 EDX 家族。port 是小常數時編成 <code>out %al, $0x21</code>，否則放 DX</td></tr>
+<tr><td><code>"=a"(ret)</code></td><td>輸出：指令執行完，從 AL 取出結果放進 <code>ret</code></td></tr>
+<tr><td><code>volatile</code></td><td><code>outb</code> 沒有輸出，編譯器會以為這段沒有作用而刪掉；<code>volatile</code> 要求它照寫的次數與順序留著</td></tr>
+<tr><td>樣板裡的 <code>outb %0, %1</code></td><td>AT&amp;T 語法，來源在前（@@S:pa#att@@）</td></tr>
+</table></div>
+<div class="ask"><p class="q">C 程式怎麼存取 x86 的 I/O port？<code>volatile</code> 在這裡做什麼？</p>
+<p><strong>C 沒有 I/O 指令，要用 inline asm 包成 <code>inb</code> / <code>outb</code>。</strong>gcc 的寫法是 <code>__asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port))</code>：<code>"a"</code> 把資料放進 AL，<code>"Nd"</code> 讓 port 是小常數時直接編成立即數、否則放進 DX，這正好是 <code>out</code> 指令的兩種格式。</p>
+<p><code>volatile</code> 是必要的：<code>outb</code> 沒有輸出值，編譯器會以為它沒效果而刪掉或搬動。我用 <code>objdump</code> 看過，<code>static inline</code> 的 <code>outb</code> 直接展開成 <code>mov $0x3d4,%edx; out %al,(%dx)</code>，沒有函式呼叫的成本。</p>
+<p>邊界：<code>volatile</code> 只保證這段 asm 不被刪、和其他 <code>volatile</code> 操作的順序不變，不是記憶體屏障；要阻止編譯器把一般的記憶體存取搬過它，還要加 <code>"memory"</code> clobber。</p></div>
+
+<h2 id="serial">serial.c：16550 UART 與鏡像</h2>
+<!--norun: 實跑結果是 5.1 的 serial 輸出-->
+<p>結果就是 @@S:run@@ 那串 serial 輸出。<code>vga_init</code> 第一件事呼叫 <code>serial_init</code>，<code>vga_putchar</code> 第一件事呼叫 <code>serial_putchar</code>：</p>
+@@L path=kernel/serial.c lines=17-40 hot=19,20,22,23,24,30,36,37 cap="serial_init：設鮑率除數與資料格式；送一個 byte 前等 THR 空；\\n 補成 \\r\\n"@@
+<div class="tablewrap"><table>
+<tr><th>行</th><th>寫什麼</th><th>意思</th></tr>
+<tr><td class="num">19–21</td><td>LCR = 0x80，再寫除數 3</td><td>LCR 的 bit 7（DLAB）打開時，+0、+1 兩個位址變成「鮑率除數」。UART 的基頻是 115200，除以 3 是 38400 bps</td></tr>
+<tr><td class="num">22</td><td>LCR = 0x03</td><td>8 個資料位元、無同位、1 個停止位元（常說的 8N1），同時關掉 DLAB</td></tr>
+<tr><td class="num">23</td><td>FCR = 0xC7</td><td>打開 FIFO、清空收發緩衝區</td></tr>
+<tr><td class="num">30</td><td>等 LSR 的 bit 5</td><td>bit 5 = 1 表示發送保持暫存器（THR）空了；不等就寫，會蓋掉還沒送出的 byte</td></tr>
+<tr><td class="num">36–38</td><td><code>\n</code> 前補 <code>\r</code></td><td>終端機需要 CR 回到行首、LF 換行；VGA 驅動把 <code>\n</code> 解釋成兩件事一起做</td></tr>
+</table></div>
+<p>QEMU 的模擬 UART 不在乎鮑率，Step 3 不初始化也能輸出；但實體機器上這些設定都要對，接收端的終端機也要設成 38400 8N1。</p>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>第 24 行寫 <code>0x0B</code>，註解說「拉起 RTS/DSR、開 OUT2」。0x0B 是 bit 0（DTR）、bit 1（RTS）、bit 3（OUT2）；DSR 是對方送過來的狀態訊號，在另一個暫存器裡唸得到，不能由這裡「拉起」。註解把 DTR 寫成了 DSR，程式本身沒有問題。</div>
+<p>這個模組是 review 之後才加的：repo 的 commit 訊息記錄，Step 5 的第一版把 Step 4 寫 COM1 的程式拿掉、只寫 VGA，結果 <code>-nographic</code> 與自動驗證都看不到輸出（「regressed when Step 5 dropped COM1 output」），review 才補上 <code>serial.c</code> 與鏡像。這也是為什麼「VGA 驅動順便初始化 serial」：鏡像的需求來自 VGA 驅動，放在一起最不會漏。</p>
+
+<div class="ask"><p class="q">寫 kernel 時為什麼要把輸出同時送到序列埠？</p>
+<p><strong>因為序列埠的輸出可以被另一台機器（或 QEMU 的終端機）收下來、存成文字檔，</strong>VGA 畫面只能用眼睛看，而且捲出去就沒了。用 <code>qemu -nographic</code> 時 serial 直接接到終端機，自動化測試也只能讀 serial。</p>
+<p>myVibeOS 在 VGA 驅動最底層的 <code>vga_putchar</code> 把每個字元鏡像到 COM1，所有經過 VGA 印的東西 serial 上都有。repo 的歷史裡就有反例：Step 5 第一版只寫 VGA，headless 的驗證全部看不到輸出，review 才補回 serial。</p>
+<p>代價：每個字元都要等 UART 的發送暫存器空了才寫，序列埠比寫記憶體慢得多；kernel 印大量文字時會被拖慢。實體機器上的 UART 也要正確初始化（鮑率、資料格式），接收端設定要一致。</p></div>
+
+<h2 id="make">kernel.c 與 Makefile</h2>
+<!--norun: 建置輸出與執行結果在 5.1-->
+<p><code>kernel_main</code> 先 <code>vga_init</code>，再用不同顏色印 banner、40 行文字、超過 80 欄的一行、Tab 與退格的示範。沒有 <code>printf</code>，數字用自己寫的 <code>print_dec</code> 印：</p>
+@@L path=kernel/kernel.c lines=13-29 hot=16,22,23,24,26,27 cap="print_dec：從低位數往高位數存進 buf，再反過來印"@@
+<p><code>buf[10]</code> 剛好放得下 32-bit 無號數的最大值 4294967295（10 位）；<code>% 10</code>、<code>/ 10</code> 是 32-bit 的除法，不需要 libgcc（@@S:step00#libgcc@@）。Makefile 改成 pattern rule，之後每加一個 <code>.c</code> 只要在 <code>KERNEL_OBJS</code> 多寫一個名字：</p>
+@@L path=Makefile lines=35-38,52-55,89-92 hot=38,53,54,90 cap="LDFLAGS 關掉 RWX 警告；KERNEL_OBJS 與 HEADERS；一條規則編所有 kernel/*.c"@@
+<p><code>build/%.o: kernel/%.c $(HEADERS)</code> 讓每個目的檔都相依所有標頭：改了任何一個 <code>.h</code>，所有 C 檔都重編。粗糙但不會漏；精細的做法是用 <code>-MMD</code> 讓 gcc 產生每個檔案真正的相依清單。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>座標換算成 byte 位移時算錯</h3><dl><dt>症狀</dt><dd>字出現在錯的位置，或每隔一格才有字</dd><dt>後果</dt><dd>用 <code>uint8_t*</code> 卻沒乘 2，或用 <code>uint16_t*</code> 又乘了 2</dd><dt>正解</dt><dd>用 <code>uint16_t*</code>，索引就是 <code>y * 80 + x</code>（@@F:f-cell@@）</dd></dl></div>
+<div class="pit"><h3>屬性 byte 是 0</h3><dl><dt>症狀</dt><dd>程式有跑，畫面一片黑</dd><dt>後果</dt><dd>0 是黑底黑字</dd><dt>正解</dt><dd><code>vga_init</code> 先設預設顏色；<code>cur_color</code> 的初值不要依賴 <code>.bss</code> 的 0</dd></dl></div>
+<div class="pit"><h3>寫超出畫面</h3><dl><dt>症狀</dt><dd>印多了以後，別的資料或程式莫名被改掉</dd><dt>後果</dt><dd>0xB8FA0 之後寫到顯示記憶體的其他頁或別的地方</dd><dt>正解</dt><dd>換行後立刻檢查 row，滿了就捲動（@@S:putchar@@ 的 ③④）</dd></dl></div>
+<div class="pit"><h3>游標停在原地</h3><dl><dt>症狀</dt><dd>字照常出現，閃爍的游標卻停在左上角或 BIOS 留下的位置</dd><dt>後果</dt><dd>只寫了顯示記憶體，沒寫 CRTC</dd><dt>正解</dt><dd>每次移動後寫暫存器 14、15（@@S:cursor@@）</dd></dl></div>
+<div class="pit"><h3>VGA 驅動不再寫 serial</h3><dl><dt>症狀</dt><dd><code>-nographic</code> 或自動測試看不到任何 kernel 輸出</dd><dt>後果</dt><dd>repo 的 Step 5 第一版就發生過，review 才發現</dd><dt>正解</dt><dd>在最底層的 <code>vga_putchar</code> 鏡像到 serial（@@S:serial@@）</dd></dl></div>
+<div class="pit"><h3>outb 少了 volatile</h3><dl><dt>症狀</dt><dd><code>-O2</code> 下硬體沒反應，<code>-O0</code> 卻正常</dd><dt>後果</dt><dd>沒有輸出的 asm 被編譯器刪掉或合併</dd><dt>正解</dt><dd><code>__asm__ volatile</code>（@@S:inline@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>VGA 文字模式是 0xB8000 起 80 × 25 格、每格 2 bytes 的陣列：字元在偶數位址、顏色在奇數位址（@@S:cells@@）。</li>
+<li><code>vga_putchar</code> 處理四種控制字元、在第 80 欄換行、滿 25 列就捲動；47 列文字之後畫面最上面是 <code>line 22</code>（@@S:run@@、@@S:putchar@@）。</li>
+<li>硬體游標由 CRTC 畫，經 0x3D4 / 0x3D5 寫暫存器 14、15（@@S:cursor@@）。</li>
+<li><code>io.h</code> 用 extended asm 包出 <code>inb</code> / <code>outb</code>，<code>"Nd"</code> 決定 port 用立即數還是 DX，<code>volatile</code> 不讓它被刪（@@S:inline@@）。</li>
+<li>16550 UART 設成 38400 8N1，送之前等 THR 空；VGA 印的每個字都鏡像到 COM1（@@S:serial@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：kernel 出錯時沒有任何反應：除以零、存取不存在的記憶體，CPU 會發出例外，但沒有人接，結果就是 @@S:step03#farjump@@ 看過的 triple fault、重開機。<a href="step06.html">Step 6</a> 建 IDT 與 32 個例外的處理程式，讓 kernel 能在出錯時印出暫存器並停下來。VGA 暫存器的完整說明見 OSDev Wiki 的「Text Mode Cursor」與「VGA Hardware」，16550 的暫存器見 OSDev Wiki 的「Serial Ports」。</p>
+<details class="quiz"><summary>自我測驗 1：第 3 列第 10 欄（從 0 起算）的字元在哪個位址？顏色在哪個位址？</summary><p>格號 3 × 80 + 10 = 250，字元在 0xB8000 + 500 = 0xB81F4，顏色在下一個 byte 0xB81F5。</p></details>
+<details class="quiz"><summary>自我測驗 2：游標在第 13 欄時印一個 <code>\t</code>，游標會到第幾欄？</summary><p>(13 + 8) &amp; ~7 = 21 &amp; ~7 = 16。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>outb(0x3D4, 14)</code> 和 <code>outb(0x21, 0xFF)</code> 編出來的 <code>out</code> 指令有什麼不同？</summary><p>0x3D4 大於 255，port 必須放在 DX：<code>out %al,(%dx)</code>。0x21 是小於 256 的常數，<code>"N"</code> 約束讓它直接編成 <code>out %al,$0x21</code>。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 serial 上那行很長的 <code>WRAP demo</code> 是一整行，VGA 上卻被折成兩列？</summary><p>折行是 VGA 驅動在第 80 欄自己做的（<code>cursor_col &gt;= VGA_COLS</code>）；送到 serial 的是原始字元，沒有換行符號，由終端機視窗決定怎麼顯示。</p></details>
