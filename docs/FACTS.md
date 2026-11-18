@@ -107,6 +107,16 @@
 - 94dd822 commit 訊息：Step 5 第一版拿掉 COM1 輸出導致 headless 驗證失效（regressed），review 補 serial.c 鏡像 → 常見錯誤素材。
 - run.py 正規化加上 BS（左移一格）；step01/nosig 第 28 行（iPXE 用 BS 擦掉 Press Ctrl-B）跟著變，不在頁面引用範圍內。
 
+## Step 6 查證（338e072，2026-11-18）
+
+- idt.c / isr.c / isr.h / idt.h 在 338e072 與 a1a3f28 相同；isr_stubs.S 在 Step 7 加了 IRQ 部分。
+- payload 4481 bytes → 16 磁區；KERNEL_SECTORS / STAGE2_SECTORS = 16。
+- int3 在 0x7F93（cc），handler eip=0x7F94；div %ecx 在 0x7FCB，handler eip=0x7FCB。
+- dump：esp=0x8FFE0（與 QEMU -d int 的 SP 相同 → +20 正確）、ebp=0x8FFF8、edi=0x97E0（rep stosb 留下的 __bss_end）、eflags=0x46。
+- isr0 0x892C、isr3 0x8947、isr8 0x8974；idt 0x8FE0（.bss，b）；IDTR=8fe0/7ff；gate0 bytes `2c 89 08 00 00 8e 00 00`。
+- ISR_NOERR 0 → ISR_ERR 0：err=0x7FCB（eip）、eip=0x8（cs）、cs=0x46（eflags）、eflags=0x8C68、esp 差 4。
+- iret → ret：**沒有 triple fault**（timeout 124），兩個測試輸出與正確版相同；kernel_main 有 frame pointer（push ebp / leave），leave 還原 ESP。EFLAGS 沒還原（IF 本來就是 0 所以看不出）→ Step 7 驗證「ret 讓 IF 停在 0、tick 只跳一次」。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。

@@ -25,7 +25,7 @@
 | Step 3 | 完成 | 中文 3420 字；2 張 SVG＋VGA 截圖看過。**寫到一半的停頓點：在這裡問了使用者** |
 | Step 4 | 完成 | 中文 3526 字；2 張 SVG 看過 |
 | Step 5 | 完成 | 中文 3316 字；2 張 SVG＋VGA 截圖看過 |
-| Step 6 | 未開始 | |
+| Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 未開始 | |
 | 收尾 | 未開始 | CLAUDE.md、ROADMAP DoD、退役 check-docs.py、全書驗收、PR |
 
@@ -68,7 +68,9 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
 | Step 2 image | Step 4 Makefile 改成 STAGE2_SECTORS 補零並報錯 | |
 | Step 2 run | Step 4 起 Stage 2 與 C kernel 連成一塊，KERNEL_SECTORS 名副其實 | |
 | Step 3 why | ROADMAP Step 9 的 E820 要在切 PM 前呼叫（本書範圍外，Step 9 時兌現） | |
-| Step 3 farjump | Step 6 建 IDT 之前 sti 一樣 triple fault | |
+| Step 3 farjump | Step 6 建 IDT 之前 sti 一樣 triple fault | Step 6 why ✓（改為引用） |
+| Step 6 handler | **Step 7 驗證：stub 用 ret 代替 iret → IF 停在 0，之後收不到中斷** | |
+| Step 6 make | Step 7 isr_stubs.S #include "pic.h" | |
 | Step 3 pmentry | Step 5 完整介紹 VGA、正式初始化 16550 UART | |
 | Step 3 next | Step 4：設堆疊、清 .bss、cdecl call kernel_main、Makefile 改 i686-elf-gcc | |
 | 預備 A 小結 | Step 0 用 readelf 比較 cross gcc 與系統 gcc 的產物 | |

@@ -381,6 +381,9 @@ def resolve_refs(text, key, secs, figs):
         k, _, sid = target.rpartition("#")
         k = k or key
         if k not in secs:
+            if k in BY_KEY:   # 後面的章還沒寫：先連到檔案與錨點，那一章寫好後重建就會帶出節號
+                print(f"⚠ 參照 {target}：{k} 還沒有原稿，暫時只寫章名")
+                return f'<a href="{BY_KEY[k]["file"]}#{sid}">{BY_KEY[k]["label"]}</a>'
             raise BuildError(f"參照 {target}：找不到章 {k} 的原稿")
         for i, no, _t in secs[k]:
             if i == sid:
