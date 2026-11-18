@@ -1,0 +1,146 @@
+# 事實清單（寫作用，不進教材）
+
+每章寫完追加查證到的事實。後面的章不得與這裡矛盾；推翻舊事實時回頭改舊章並在這裡註明。
+
+## 環境（2026-11-18）
+
+- Ubuntu 24.04.4 LTS；QEMU 8.2.2（Debian 1:8.2.2+ds-0ubuntu1.18）；SeaBIOS 1.16.3-debian-1.16.3-2（QEMU 內建）
+- i686-elf-gcc 15.2.0、GNU binutils 2.45（i686-elf-as）、NASM 2.16.01，cross toolchain 在 `$HOME/opt/cross/bin`
+- `~/.bashrc` 沒有把 cross toolchain 放進 PATH；run.py 自己加。教材在 index 與 Step 0 叫讀者加。
+
+## 各章釘的 commit
+
+| 章 | commit | 說明 |
+|---|---|---|
+| 預備 A | — | 範例 docs/examples/pa/（rev=WT）；repo 節錄 boot.S@a12b06b、boot.S@cc48004、stage2.S@b07b008 |
+| Step 0 | 2ccc31d | build-gcc.sh 補註解版（e32993c 是 Step 0 原始 commit） |
+| Step 1 | a12b06b | |
+| Step 2 | cc48004 | 1f13e06 + 註解補充（數字標籤說明），行為不變 |
+| Step 3 | b07b008 | |
+| Step 4 | 8400964 | |
+| Step 5 | c49dd25 | |
+| Step 6 | 338e072 | |
+| Step 7 | a1a3f28 | |
+
+## 名詞首見處（章、小節）
+
+| 名詞 | 首見 | 備註 |
+|---|---|---|
+| AT&T / Intel 語法 | 預備 A A.1、A.3 | |
+| operand-size prefix 0x66 | 預備 A A.2 | |
+| little-endian | 預備 A A.1 ② | |
+| 段:偏移、實體位址 | 預備 A A.4 | |
+| A20（名稱） | 預備 A A.4 ④ | 機制在 Step 3 |
+| selector（名稱） | 預備 A A.4 說明框 | 機制在 Step 3 |
+| ZF / CF / IF / DF | 預備 A A.5 | |
+| 數字標籤 1b / 2f | 預備 A A.5 | repo 從 Step 2（cc48004）起使用 |
+| directive（假指令）、location counter `.` | 預備 A A.6 | |
+| push/pop/call/ret/pusha/popa、堆疊往低位址長 | 預備 A A.7 | |
+| xxd、objdump -m i8086、as -al | 預備 A | |
+
+## 查證到的數字
+
+- first.S 組出 16 bytes：`fa 31 c0 8e d8 bc 00 7c fb b4 0e b0 41 cd 10 f4`；NASM（first.asm）組出逐 byte 相同。
+- `.code16` 的 `movl $1,%eax` = `66 B8 01 00 00 00`（6 bytes）；`.code32` 的 = `B8 01 00 00 00`（5 bytes）；`.code32` 的 `movw` 要 `66`。
+- 不加 `-m i8086` 反組譯 first.o：`bc 00 7c fb b4` 被解成 `mov $0xb4fb7c00,%esp`。
+- labels.S：`jz 2f` = `74 04`、`jmp 1b` = `EB F7`、`.asciz "OK"` = `4F 4B 00`、`.word 0xAA55` = `55 AA`。
+- GAS 錯誤訊息：`` Error: `%al' not allowed with `movw' ``。
+- repo 組語的指令與假指令出現次數（a1a3f28，boot.S + stage2.S + isr_stubs.S，粗略 grep，註解剝除不完全，**不要寫進頁面當精確數字**）：movw 26、movb 14、jmp 10、movl 8、call 7 …；.byte 10、.set 7、.global 7、.word 6、.asciz 5 …。沒有乘除法、沒有 base,index,scale 定址。
+
+## Step 0 查證（2026-11-18）
+
+- binutils 2.45 從零建置（含下載）47.3 秒；build-gcc.sh（gcc 15.2.0 + libgcc，含 46 秒下載 96.3 MB）real 6m19.7s、user 50m8s、sys 2m58s，12 核心。腳本註解寫「約 8–15 分鐘」→ 這台更快，章裡照實寫。
+- binutils 裝出 16 個工具（i686-elf-addr2line … strip）。
+- 系統 gcc：`x86_64-linux-gnu`；hello.c → ELF64 / X86-64 / interpreter /lib64/ld-linux-x86-64.so.2 / NEEDED libc.so.6。
+- i686-elf-gcc：`i686-elf`；`stdio.h`、`string.h` 找不到；gcc 附的標頭（不含 *intrin*）23 個，含 stdint.h、stddef.h、stdbool.h、stdarg.h、limits.h、float.h。
+- div64.c：目的檔 `U __udivdi3`；`i686-elf-ld` 連結失敗 `undefined reference to `__udivdi3'`；gcc driver `-nostdlib ... -lgcc` 成功，`__udivdi3` 在 0x08048090（預設 text 位址 0x08048000）。
+- **repo 從來沒有連結 libgcc**（Makefile 直接 `$(LD)`，無 -lgcc）；目前 kernel 沒有 64-bit 除法。
+- **Step 1–3 的 Makefile 用系統的 `as --32`、`ld -m elf_i386`、`objcopy`**；Step 4（8400964）起才換成 i686-elf-*。
+- gcc `--enable-languages=c,c++`，repo 沒有 C++。
+
+## Step 1 查證（a12b06b，2026-11-18）
+
+- boot.bin：程式碼 0x00–0x21（34 bytes）、msg 0x22–0x2E（13 bytes）、共 47 bytes；0x2F–0x1FD 補 0（463 bytes）；0x1FE `55 aa`。
+- nm：_start 7c00、print_loop 7c10、halt 7c1e、msg 7c22；.text 0x7c00 大小 0x200。boot.elf 3948 bytes、boot.o 1064 bytes。
+- QEMU 重置（-S）：EIP=0000fff0、CS=f000 base ffff0000、CR0=60000010、**A20=1（QEMU 一開機 A20 就是開的）**。
+- **serial 上 `Hello, OS` 少了最後的 `!` 與 CRLF**；把 halt 的 cli 換成 sti → 完整。推論：SeaBIOS 的 serial 鏡像在中斷時才把剩下的字送出（沒讀 SeaBIOS 原始碼確認）。Step 7 的 `mode..[PM]` 是同一個現象。
+- 簽名改 00 00：`Boot failed: not a bootable disk` → Floppy → DVD/CD → iPXE。
+- 連結位址改 0：msg=0x22，**什麼都沒印**；0x20 起 IVT bytes `a5 fe 00 f0 87 e9 00 f0`（int 8 = F000:FEA5），0x22 是 0x00。
+- 程式超過 510：GAS **只警告** `.space, .nops or .fill with negative value, ignored`；Makefile 檢查擋下 `ERROR: boot.bin is 549 bytes, expected 512`。
+- Makefile `AS = as   # 註解`：GNU make 把 # 前的空白算進值，指令顯示成 `as                     --32`。
+
+## Step 2 查證（cc48004，2026-11-18）
+
+- os.img = 512 + 1024 = 1536 bytes；stage2.bin 開頭 `be 21 7e e8 0a 00 be 00 80 …`，記憶體 0x7E00 相同；0x8000 是 "Stage2: this tex…"。
+- KERNEL_SECTORS=1：第二行不見，0x8000 起 16 bytes 全 0（stage2.S 註解的預測在 QEMU 成立）。
+- 只拿 boot.bin（512 bytes）當硬碟：`Stage1: DISK READ ERROR`（重試 3 次）。
+- `-drive if=floppy ... -boot a`：從軟碟開機成功（DL=0x00）；DL 寫死 0x80 → 軟碟開機時 DISK READ ERROR。
+- Makefile 只檢查 stage2.bin 是 512 的非零倍數，不檢查和 KERNEL_SECTORS 一致；Step 4（8400964）改成 STAGE2_SECTORS 補零＋超過就報錯。
+
+## Step 3 查證（b07b008，2026-11-18）
+
+- stage2.bin 仍 1024 bytes（.org 1024）；protected_mode_entry 0x7E3C、gdt_start 0x7E78、gdt_code 0x7E80、gdt_data 0x7E88、gdt_descriptor 0x7E90。
+- GDT bytes：null 8×00；code `ff ff 00 00 00 9a cf 00`；data `ff ff 00 00 00 92 cf 00`；descriptor `17 00 78 7e 00 00`。
+- 切換後 info registers：EIP=7e71（HLT=1）、CS=0008 base 0 limit ffffffff attr cf9a（CS32）、SS/DS=0010 attr cf93、GDT=7e78/17、CR0=00000011、A20=1。
+- VGA：`[PM] 32-bit protected mode active!` 寫在第 0 列，蓋掉 SeaBIOS 版本字串（剩 `3-2)`），`\r\n` 畫成 ♪ ◙；real mode 最後一則訊息在 VGA 上完整，serial 上少最後 `.`＋CRLF。
+- 拿掉 ljmp：正常跑 5 秒重開機 23 次；`-no-reboot -d int,cpu_reset`：v=0d e=7c04 → v=08 e=0000 → Triple fault（QEMU 結束碼 0）。機制（ret 彈錯、IDTR 是 IVT）為推論。
+- A20 probe（寫 FFFF:0510 讀 0000:0500）：預設 A20 on → 不同；port 0x92 清 bit1 → 繞回，但仍能進 PM（所有位址 < 1MB）。enable_a20 在 QEMU 上直接走 jnz（已開）。
+- probe 插在 msg_rm: 前面時要加 .code16（第一次漏了 → 整個錯位，連 [PM] 都沒印）。
+
+## Step 4 查證（8400964，2026-11-18）
+
+- stage2.bin payload 408 bytes → 補零 4096（8 磁區）；os.img 4608。
+- nm：_stage2 7e00、protected_mode_entry 7e3c、kernel_main 7f20、__bss_start = __bss_end = 7f98（**.bss 空**）；.text 7e00 size 0x16b、.rodata 7f6c size 0x2c（43 字元字串＋NUL）。
+- call kernel_main = `e8 9a 00 00 00`（7e81，下一條 7e86 + 0x9a = 7f20）；rep stosb 的 ECX = 0。
+- 加 64 KB 全域 big（.bss 7fc0–17fc0）＋拿掉 rep stosb ＋ -device loader 把 0x10000 起填 0xFF：big[60000] 仍是 0；`xp 0x16a20` 重置時 0xff、開機 2 秒後 0x00 → **SeaBIOS POST 清掉低位記憶體**。static 的 big 會被 -O2 整個最佳化掉（要用全域）。
+- .bss 非空時 i686-elf-ld 警告 `LOAD segment with RWX permissions`；Step 5（5285ef1）的 Makefile 加 --no-warn-rwx-segments。
+- cdecl.c（-O2）：push $3/$2/$1、call（R_386_PC32 add3）、add $0x10,%esp、回傳 eax；add3 從 8/0xc/0x10(%ebp) 讀；i686-elf-gcc -O2 仍保留 frame pointer。
+- kernel.c 第 8、18 行註解「freestanding 不保證有 stdint.h」與 C 標準及 Step 0 實測不符 → Step 4 warn 框；Step 5 types.h 註解已改正。
+
+## Step 5 查證（c49dd25，2026-11-18）
+
+- vga.c / serial.c / io.h / types.h / vga.h / serial.h 在 c49dd25 與 a1a3f28 完全相同。
+- stage2 payload 1828 bytes（8 磁區）；kernel 印 47 列 → VGA 最上面是 line 22；0xB8000 = `6c 07 69 07 6e 07 65 07 20 07 32 07 32 07 3a 07`。
+- serial 上完整 47 行（WRAP demo 一行、backspace!!）；VGA 截圖：WRAP 在第 80 欄折行、tab 到第 8 欄、游標綠色（捲動時用 cur_color 填空白）、[PM]/[C] 被 vga_init 清掉。
+- objdump：outb(0x3D4…) → `mov $0x3d4,%edx; out %al,(%dx)`；serial 0x3F9/0x3FB 也走 DX。
+- serial.c:24 MCR 0x0B 註解「RTS/DSR」應為 DTR/RTS/OUT2 → Step 5 warn 框。
+- 94dd822 commit 訊息：Step 5 第一版拿掉 COM1 輸出導致 headless 驗證失效（regressed），review 補 serial.c 鏡像 → 常見錯誤素材。
+- run.py 正規化加上 BS（左移一格）；step01/nosig 第 28 行（iPXE 用 BS 擦掉 Press Ctrl-B）跟著變，不在頁面引用範圍內。
+
+## Step 6 查證（338e072，2026-11-18）
+
+- idt.c / isr.c / isr.h / idt.h 在 338e072 與 a1a3f28 相同；isr_stubs.S 在 Step 7 加了 IRQ 部分。
+- payload 4481 bytes → 16 磁區；KERNEL_SECTORS / STAGE2_SECTORS = 16。
+- int3 在 0x7F93（cc），handler eip=0x7F94；div %ecx 在 0x7FCB，handler eip=0x7FCB。
+- dump：esp=0x8FFE0（與 QEMU -d int 的 SP 相同 → +20 正確）、ebp=0x8FFF8、edi=0x97E0（rep stosb 留下的 __bss_end）、eflags=0x46。
+- isr0 0x892C、isr3 0x8947、isr8 0x8974；idt 0x8FE0（.bss，b）；IDTR=8fe0/7ff；gate0 bytes `2c 89 08 00 00 8e 00 00`。
+- ISR_NOERR 0 → ISR_ERR 0：err=0x7FCB（eip）、eip=0x8（cs）、cs=0x46（eflags）、eflags=0x8C68、esp 差 4。
+- iret → ret：**沒有 triple fault**（timeout 124），兩個測試輸出與正確版相同；kernel_main 有 frame pointer（push ebp / leave），leave 還原 ESP。EFLAGS 沒還原（IF 本來就是 0 所以看不出）→ Step 7 驗證「ret 讓 IF 停在 0、tick 只跳一次」。
+
+## Step 7 查證（a1a3f28，2026-11-18）
+
+- payload 5915 bytes（16 磁區）；timeout 8 → tick=100…500、PASS。
+- info pic：pic0 irq_base=20 imr=fe isr=00；pic1 irq_base=28 imr=ff。
+- 前處理後 `pushl $(32 + \n)`；irq0 = push $0x0、push $0x20、jmp irq_common；pic.o 的 out 用立即數（$0x20、$0x80、$0xa0）。
+- 拿掉 EOI：4 秒後 ticks=1（註解預測成立）。
+- 不 remap：sti 後 `EXC 0x8 Double Fault err=0x80E1 eip=0x8`（IRQ 不推 error code，isr8 是 ISR_ERR → 錯一格）。
+- 拿掉 volatile：照常運作（主迴圈 call pit_ticks @0x80e1，跨檔函式呼叫迫使重讀）→ 註解的預測在這組條件下不成立，但 inline/LTO 時會。
+- stub 用 ret：ticks=1、EIP=0x80e1 HLT=1、EFL=0x93（IF=0）→ Step 6 預告成立。
+- 除數 11931 → 100.0069 Hz；除數 0 = 65536 → 18.2065 Hz。
+- Step 3 原本寫「Step 6 會再看到 triple fault（建 IDT 前開中斷）」→ Step 6 沒有這個實驗，已改成指向 Step 6 的目的與 Step 7 的 noremap 實驗。
+
+## 文件與程式不一致（repo 不改，寫進章）
+
+1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。
+2. ROADMAP Step 4 寫 kernel 放 0x100000、Multiboot header；實際 kernel 連結在 0x7E00 之後（stage2.ld）。→ Step 4。
+3. ROADMAP PR #0 寫裝 nasm；repo 全部 GAS。→ 預備 A A.8（已寫）。
+4. kernel.c 印的名字是 `vibeOS` 不是 `myVibeOS`（瑣碎，可不寫）。
+5. boot.S（a12b06b）第 6 行「CPU 從固定位址 0xFFFF0 開始執行 BIOS」：real mode 算法；實際第一次取指令在 0xFFFFFFF0（CS base=ffff0000）。→ Step 1 說明框（已寫，非 warn）。
+6. build-gcc.sh「12 核心約 8–15 分鐘」→ 實測 6m20s（含下載）。→ Step 0（已寫）。
+7. **我這次改寫引入的**：HEAD 的 stage2.S:52、stage2.S:128、build-gcc.sh:8 註解指向 docs/step3-detail.html、docs/step0-detail.html，ROADMAP 也寫 stepN-detail.html；舊版搬到 docs-old/ 之後這些路徑失效。→ 2026-11-18 使用者同意，已改成 docs/step03.html#a20、#gdt 與 docs/step00.html#binutils（只改註解，一行換一行）。
+
+## 實測現象（還沒寫進章）
+
+- （已寫進 Step 1、Step 3）serial 少最後 3 個 bytes 的現象：每次都是最後一個可見字元＋CRLF。
+- QEMU `-nographic` 的輸出開頭有 ESC 控制碼（`ESC c`、`ESC [?7l`、`ESC [2J`）與 iPXE 的 `Press Ctrl-B ...\r<空白>\r` 自我擦除行；run.py 的正規化會讓這行變空白。
+- `timeout 4` 的 Step 7 只來得及印到 tick=300（QEMU + SeaBIOS 開機約 1 秒）。

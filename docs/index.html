@@ -1,128 +1,287 @@
 <!DOCTYPE html>
-<!-- hand-crafted: 本頁為手工設計的目錄頁;內容與版面直接在此維護。 -->
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>myVibeOS 教學文件目錄</title>
+<title>myVibeOS 教材</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
 <style>
-:root{
-  --bg:#0d1117; --panel:#161b22; --panel2:#1c2128; --border:#30363d;
-  --fg:#e6edf3; --muted:#9198a1; --accent:#58a6ff; --green:#3fb950;
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
 }
-*{box-sizing:border-box}
-html{color-scheme:dark}
-body{margin:0;background:var(--bg);color:var(--fg);
-  font:16px/1.85 system-ui,-apple-system,"Segoe UI",Roboto,
-       "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;
-  -webkit-font-smoothing:antialiased}
-main{max-width:67.5rem;margin:0 auto;padding:2.2rem 1.25rem 4rem}
-a{color:var(--accent);text-decoration:none}
-a:hover{text-decoration:underline}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;
-     font-size:.88em;background:#2d333b;padding:.12em .4em;border-radius:6px}
-strong{color:#fff}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
 
-.hero{background:linear-gradient(135deg,#161b22 0%,#1a2233 100%);
-      border:1px solid var(--border);border-radius:12px;padding:1.6rem 1.8rem;margin:0 0 2rem}
-.hero h1{font-size:1.75rem;line-height:1.4;margin:.2rem 0 .6rem}
-.hero p{color:#c9d1d9;margin:.4rem 0 0;font-size:.95rem}
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
 
-ol.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.7rem}
-ol.steps a{display:flex;gap:1rem;align-items:baseline;color:var(--fg);
-    border:1px solid var(--border);border-radius:12px;background:var(--panel);
-    padding:.85rem 1.1rem;transition:background .12s,border-color .12s}
-ol.steps a:hover{text-decoration:none;background:var(--panel2);border-color:#388bfd88}
-ol.steps .badge{flex:0 0 auto;font:700 .74rem/1 ui-monospace,monospace;letter-spacing:.1em;
-    color:#0d1117;background:var(--accent);border-radius:999px;padding:.38em .8em}
-ol.steps .body{min-width:0}
-ol.steps .t{display:block;font-weight:600;font-size:1.02rem;line-height:1.5}
-ol.steps .d{display:block;color:var(--muted);font-size:.86rem;line-height:1.6;margin-top:.15rem}
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
 
-.aux{margin-top:2rem;color:var(--muted);font-size:.9rem;border:1px dashed var(--border);
-     border-radius:10px;padding:.7rem 1.1rem}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--border);
-    font-size:.85rem;color:var(--muted)}
-.howto{background:var(--panel,#161b22);border:1px solid #30363d;border-radius:12px;padding:1rem 1.3rem;margin:0 0 2rem}
-.howto h2{font-size:1.05rem;margin:.2rem 0 .6rem}
-.howto ul{margin:.4rem 0;padding-left:1.3rem}
-.howto li{margin:.35rem 0}
-.howto .tag{display:inline-block;font:600 .72rem/1.6 system-ui,sans-serif;padding:0 .5em;border-radius:5px;border:1px solid #30363d;margin-right:.3em}
-.howto .t-cmd{color:#7ee787;background:#10261a;border-color:#3fb950}
-.howto .t-src{color:#9fc4ff;font-family:ui-monospace,monospace;font-weight:400}
-.howto .t-ill{color:#9198a1;border-style:dashed}
-.howto .t-ann{color:#d2a8ff;font-style:italic;border:none;padding:0}
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
-<main>
+<div class="page">
 
-<div class="hero">
-<h1>myVibeOS 教學文件目錄</h1>
-<p>從 bootloader 到互動式終端機的逐步詳解。每一個 step 對應一個 PR——
-先講「為什麼」,再逐段拆解程式碼,配上圖解、實測輸出與常見錯誤。
-路線圖見 repo 根目錄的 <code>ROADMAP.md</code>。</p>
-</div>
+<header class="hero">
+  <div class="badge"><span class="step">myVibeOS</span><span class="phase">x86 32-bit · QEMU · 一個 step 一章</span></div>
+  <h1>從 512 bytes 的開機磁區，寫到會跳動的計時器中斷</h1>
+  <div class="lede">
+    <p>這本書跟著 myVibeOS 這個 repo 走：從 BIOS 讀進來的第一個磁區開始，一步一步做出一個在 QEMU 上跑的 x86 作業系統。
+    repo 的每一個 step 是一個 PR，這本書的每一章就對應一個 step，<strong class="k">節錄釘在那個 step 的 commit</strong>，
+    章裡的每一段輸出都是在那個 commit 上真的跑出來的。</p>
+    <p>目前寫到 Step 7：kernel 已經在 32-bit protected mode 裡用 C 執行，能在 VGA 畫面上印字、接住 CPU 例外，
+    並且每秒收到 100 次計時器中斷。最終目標（ROADMAP 的 Step 12）是一個能用鍵盤打字、有內建指令的終端機。</p>
+  </div>
+</header>
 
-<div class="howto">
-<h2>怎麼讀這本書</h2>
-<ul>
-<li><strong>每章都附一條「切回本章快照」的指令</strong>(<code>git switch --detach …</code>)。repo 會一路往前長,
-直接在 <code>main</code> 上跑只會得到最新一章的畫面;切到該章的快照,章裡的每一段輸出都能逐字重現。
-看完用 <code>git switch main</code> 回來。</li>
-<li>指令裡說的「<strong>repo 根目錄</strong>」,就是 <code>git clone</code> 下來之後 <code>cd</code> 進去的那一層(有 <code>Makefile</code> 的地方)。</li>
-<li>程式碼塊有四種,外框各自標明身分:
-<ul>
-<li><span class="tag t-cmd">▶ 貼上執行 · 在哪個目錄</span>要你自己跑的指令,標題寫著要在哪裡跑、需要什麼前置狀態。</li>
-<li><span class="tag">黑底無標題</span>真跑出來的輸出,一字未改;行尾的圓形編號對應下方的逐點解讀。</li>
-<li><span class="tag t-src">檔名:起–迄 — 說明</span>repo 原始碼的逐字節錄,行號對的是該章快照。
-<span class="tag t-ann">/* 紫色斜體 */</span>是為了教學補上的註解,原始碼裡沒有;單獨一行的 <code>…</code> 表示中間省略。</li>
-<li><span class="tag t-ill">示意 · 不是 repo 裡的程式碼</span>公式、反組譯視角、假想的例子。</li>
-</ul></li>
-<li>圖裡的<strong>顏色固定代表「誰在做這件事」</strong>:紫 = CPU / BIOS 自動完成、黃 = 我們寫的組語、
-藍 = 我們寫的 C、橘 = 外部硬體。</li>
-</ul>
-</div>
+<h2 id="reader">這本書寫給誰</h2>
+<div class="tablewrap"><table>
+<tr><th>你需要會的</th><th>這本書會教的</th></tr>
+<tr><td>讀寫 C：指標、結構、位元運算、<code>static</code> 與 <code>volatile</code> 大概是什麼意思</td>
+<td>x86 組語（AT&amp;T 語法）從頭讀起：<a href="pa.html">預備 A</a> 一章專門處理，之後各章遇到新指令再補</td></tr>
+<tr><td>在 Linux 的終端機裡下指令、用 <code>make</code></td>
+<td>自己編 cross-compiler、寫 linker script、用 <code>objdump</code> / <code>readelf</code> / <code>xxd</code> 看產物</td></tr>
+<tr><td>知道「作業系統管記憶體、管中斷」這種程度的概念</td>
+<td>real mode、protected mode、GDT、IDT、PIC、PIT 實際長什麼樣、怎麼一個 byte 一個 byte 設起來</td></tr>
+</table></div>
+<p>每章有 3–5 個「<strong>面試怎麼答</strong>」框，放在講到那個主題的小節結尾。答案的順序固定是「結論 → 理由 → 代價或邊界」，
+用的數字都是那一章實際量到的。</p>
 
-<ol class="steps">
-<li><a href="step0-detail.html"><span class="badge">STEP 0</span><span class="body">
-<span class="t">建立 i686-elf Cross-Compiler</span>
-<span class="d">為什麼不能用系統 gcc——自建 binutils + gcc 裸機工具鏈,之後每一步都靠它。</span>
-</span></a></li>
-<li><a href="step1-detail.html"><span class="badge">STEP 1</span><span class="body">
-<span class="t">最小 Real Mode Bootloader</span>
-<span class="d">通電之後發生什麼事:BIOS 開機鏈、0x7C00、512 bytes 與 0xAA55 簽名、int 0x10 印字。</span>
-</span></a></li>
-<li><a href="step2-detail.html"><span class="badge">STEP 2</span><span class="body">
-<span class="t">Bootloader 從磁碟載入 Stage 2</span>
-<span class="d">突破 512 bytes:int 0x13 讀磁區、CHS 定址、兩階段開機與載入重試。</span>
-</span></a></li>
-<li><a href="step3-detail.html"><span class="badge">STEP 3</span><span class="body">
-<span class="t">開 A20、建立 GDT、切換到 Protected Mode</span>
-<span class="d">16-bit → 32-bit 的單行道:A20 的歷史包袱、描述符解剖、CR0.PE 與 far jump。</span>
-</span></a></li>
-<li><a href="step4-detail.html"><span class="badge">STEP 4</span><span class="body">
-<span class="t">設好 stack,跳進 C kernel</span>
-<span class="d">freestanding C 環境:linker script、清 .bss、cdecl——從此 kernel 主要用 C 寫。</span>
-</span></a></li>
-<li><a href="step5-detail.html"><span class="badge">STEP 5</span><span class="body">
-<span class="t">VGA 文字模式驅動</span>
-<span class="d">0xB8000 文字緩衝區、屬性 byte 與 16 色、捲動、硬體游標,外加序列埠鏡像。</span>
-</span></a></li>
-<li><a href="step6-detail.html"><span class="badge">STEP 6</span><span class="body">
-<span class="t">IDT 與中斷處理框架</span>
-<span class="d">256 格 IDT、32 個 ISR stub、trap vs fault——kernel 從此能接住例外,不再重開機。</span>
-</span></a></li>
-<li><a href="step7-detail.html"><span class="badge">STEP 7</span><span class="body">
-<span class="t">PIC remap 與 PIT 計時器</span>
-<span class="d">8259 主從、IRQ 搬到向量 32~47、EOI 與遮罩、1.19 MHz 分頻——第一個硬體中斷,kernel 有了心跳。</span>
-</span></a></li>
+<h2 id="howto">怎麼讀</h2>
+<h3>先把 cross-compiler 放進 PATH</h3>
+<p><a href="step00.html">Step 0</a> 會把 <code>i686-elf-gcc</code> 一族裝到 <code>$HOME/opt/cross/bin</code>。之後每一章的指令都假設它在 PATH 裡：
+在 <code>~/.bashrc</code> 加一行 <code>export PATH="$HOME/opt/cross/bin:$PATH"</code>，開一個新的終端機。</p>
+<h3>每章在自己的 worktree 裡跑</h3>
+<p>repo 會一路往前長，直接在 <code>main</code> 上跑只會得到最新一章的畫面。每章的章首有一段指令，用 <code>git worktree</code>
+在 repo 旁邊開一個那一章 commit 的目錄（例如 <code>../myvibeos-step01</code>），章裡的指令都在那個目錄的根目錄跑。
+教材本身留在原本的 repo，不會因為切 commit 而消失。預備 A 的範例在 <code>docs/examples/</code>，直接在 repo 根目錄跑。</p>
+<h3>頁面上的幾種方塊</h3>
+<div class="tablewrap"><table>
+<tr><th>長相</th><th>是什麼</th></tr>
+<tr><td>綠色左邊條，上方一行綠字寫「在哪裡貼上執行」</td><td>要你自己跑的指令，原樣貼上就能跑。教材產生器從 <code>docs/_build/runs/</code> 的指令檔取出，那些指令檔都在乾淨的 worktree 裡實跑過</td></tr>
+<tr><td>深色框，上方寫「實際輸出（日期）」，行尾有 ①②③</td><td>上面那段指令真的跑出來的輸出，下方逐點解讀每個編號「這行證明了什麼」。只取部分行時，框下會註明省略了什麼</td></tr>
+<tr><td>外框標題是 <code>檔名@commit:起–迄</code></td><td>repo 原始碼的逐字節錄，左邊是原始檔的行號，黃色左邊條是這一段的重點行。單獨一行的 <code>…</code> 表示中間省略</td></tr>
+<tr><td>藍色左邊條，標「面試怎麼答」</td><td>面試題與答法</td></tr>
+<tr><td>紅色框，標「讀 code 不盡信文件」</td><td>repo 的註解或 ROADMAP 和程式實際行為不一致的地方。repo 沒有改，書裡寫明差在哪</td></tr>
+</table></div>
+<p>QEMU 的輸出會帶終端機控制碼（清畫面、關換行之類的 <code>ESC [</code> 序列）和 CR。存檔與頁面上去掉了這些控制碼，
+單獨的 CR（回到行首）與退格 BS（左移一格）照終端機的行為處理，之後的字蓋掉原本的，所以你看到的就是 <code>cat</code> 到終端機上的樣子。做法寫在 <code>docs/_build/run.py</code>。</p>
+<h3>圖的顏色代表「誰在做這件事」</h3>
+<p class="legend"><span class="host">主機上的工具鏈（make、as、ld、QEMU 指令）</span><span class="bios">BIOS／韌體</span><span class="cpu">CPU 自己做的事</span><span class="asm">我們寫的組語</span><span class="cc">我們寫的 C</span><span class="dev">周邊硬體（磁碟、VGA、UART、PIC、PIT）</span></p>
+<p>全書每一張圖都用同一組顏色，同一個顏色永遠代表同一種執行者。</p>
+
+<h2 id="toc">章節</h2>
+<ol class="toc">
+<li><a href="pa.html"><span class="tb">預備 A</span><span><span class="tt">讀懂 x86 組語：AT&T 語法、暫存器與段:偏移定址</span><span class="td">預備知識 · 教材範例</span></span></a></li>
+<li><a href="step00.html"><span class="tb">STEP 00</span><span><span class="tt">自己編一套 i686-elf cross-compiler</span><span class="td">階段一 · 從開機到進入 C 的世界 · commit <code>2ccc31d</code></span></span></a></li>
+<li><a href="step01.html"><span class="tb">STEP 01</span><span><span class="tt">Real Mode 的第一個 512 bytes：MBR bootloader</span><span class="td">階段一 · 從開機到進入 C 的世界 · commit <code>a12b06b</code></span></span></a></li>
+<li><a href="step02.html"><span class="tb">STEP 02</span><span><span class="tt">用 int 0x13 從磁碟載入 Stage 2</span><span class="td">階段一 · 從開機到進入 C 的世界 · commit <code>cc48004</code></span></span></a></li>
+<li><a href="step03.html"><span class="tb">STEP 03</span><span><span class="tt">開 A20、建 GDT，切進 32-bit Protected Mode</span><span class="td">階段一 · 從開機到進入 C 的世界 · commit <code>b07b008</code></span></span></a></li>
+<li><a href="step04.html"><span class="tb">STEP 04</span><span><span class="tt">設好堆疊與 .bss，跳進 C 的 kernel_main</span><span class="td">階段一 · 從開機到進入 C 的世界 · commit <code>8400964</code></span></span></a></li>
+<li><a href="step05.html"><span class="tb">STEP 05</span><span><span class="tt">VGA 文字模式驅動與 COM1 鏡像</span><span class="td">階段二 · 基本輸出與輸入 · commit <code>c49dd25</code></span></span></a></li>
+<li><a href="step06.html"><span class="tb">STEP 06</span><span><span class="tt">IDT 與 32 個 CPU 例外的中斷框架</span><span class="td">階段二 · 基本輸出與輸入 · commit <code>338e072</code></span></span></a></li>
+<li><a href="step07.html"><span class="tb">STEP 07</span><span><span class="tt">PIC remap 與 PIT 計時器：第一個硬體中斷</span><span class="td">階段二 · 基本輸出與輸入 · commit <code>a1a3f28</code></span></span></a></li>
+<li class="later"><span>STEP 08</span><span>PS/2 鍵盤驅動（程式還沒寫，做完那一步時隨 PR 加一章）</span></li>
+<li class="later"><span>STEP 09</span><span>實體記憶體管理（PMM）（程式還沒寫，做完那一步時隨 PR 加一章）</span></li>
+<li class="later"><span>STEP 10</span><span>分頁 Paging（程式還沒寫，做完那一步時隨 PR 加一章）</span></li>
+<li class="later"><span>STEP 11</span><span>Heap 與 kmalloc（程式還沒寫，做完那一步時隨 PR 加一章）</span></li>
+<li class="later"><span>STEP 12</span><span>互動式 Shell（程式還沒寫，做完那一步時隨 PR 加一章）</span></li>
 </ol>
+<p class="small">寫作前的規劃見 <a href="outline.html">教材大綱</a>。</p>
 
-<p class="aux">📄 每一頁都是<strong>手工設計、單檔離線可讀</strong>的 HTML,
-圖解、互動與細節以本站為準。</p>
+<h2 id="versions">版本聲明</h2>
+<p>每章釘在下面的 commit。節錄用 <code>git show &lt;commit&gt;:&lt;路徑&gt;</code> 取行，輸出在那個 commit 的乾淨 worktree 裡實跑。</p>
+<div class="tablewrap"><table>
+<tr><th>章</th><th>commit</th><th>那個 commit 是什麼</th></tr>
+<tr><td>預備 A</td><td class="num">—</td><td>範例在 <code>docs/examples/pa/</code>；引用 repo 的短節錄各自標 commit</td></tr>
+<tr><td>Step 0</td><td class="num">2ccc31d</td><td>Polish: document build-gcc.sh to teaching-grade clarity（Step 0 的 <code>build-gcc.sh</code> 補齊註解，行為不變）</td></tr>
+<tr><td>Step 1</td><td class="num">a12b06b</td><td>Step 1: minimal real-mode bootloader</td></tr>
+<tr><td>Step 2</td><td class="num">cc48004</td><td>Polish: explain GAS numeric local labels（Step 2 的程式只補註解）</td></tr>
+<tr><td>Step 3</td><td class="num">b07b008</td><td>Step 3: enable A20, build GDT, switch to protected mode</td></tr>
+<tr><td>Step 4</td><td class="num">8400964</td><td>Step 4: set up a freestanding C environment, jump into kernel_main</td></tr>
+<tr><td>Step 5</td><td class="num">c49dd25</td><td>Step 5 的最後一個 commit（含 review 修正：serial 鏡像）</td></tr>
+<tr><td>Step 6</td><td class="num">338e072</td><td>Step 6: IDT &amp; ISR interrupt framework</td></tr>
+<tr><td>Step 7</td><td class="num">a1a3f28</td><td>Step 7: PIC remap + PIT 計時器</td></tr>
+</table></div>
+<p>實跑環境：Ubuntu 24.04.4 LTS、QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45、NASM 2.16.01（只有預備 A 用到）。
+你的版本不同時，位址與 byte 數應該相同，BIOS 的開機訊息（SeaBIOS 的版本字串）可能不同。</p>
+<p>repo 的程式由 AI agent 依 ROADMAP 一步一步寫成。程式裡的許多選擇（用 GAS、kernel 放在 0x7E00）沒有留下當初的理由，
+書裡遇到時會寫明「repo 沒有記錄理由」，再附一張事後對照的取捨表。</p>
 
-<footer><p>myVibeOS — 教學用 x86 作業系統,一步一個 PR。</p></footer>
-</main>
+
+<footer class="colophon">由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/index.body.html</code> 產生。</footer>
+</div>
 </body>
 </html>

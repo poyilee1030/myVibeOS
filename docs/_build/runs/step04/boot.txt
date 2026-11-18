@@ -1,0 +1,14 @@
+i686-elf-as -o build/boot.o boot/boot.S
+i686-elf-ld -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/kernel.o kernel/kernel.c
+i686-elf-ld -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (408 bytes payload, padded to 4096 = 8 sectors)
+cat build/boot.bin build/stage2.bin > build/os.img
+Built build/os.img (4608 bytes total)
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode..[PM] 32-bit protected mode active!
+[C] kernel_main running -- we are in C now!
+qemu-system-x86_64: terminating on signal 15 from pid 3504941 (timeout)

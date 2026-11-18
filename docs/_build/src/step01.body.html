@@ -1,0 +1,257 @@
+<!--LEDE-->
+<p>電腦開機時，CPU 還沒有作業系統可以跑，只有主機板上的 BIOS。BIOS 做完自我測試之後只做一件事：<strong class="k">把開機磁碟的第一個磁區（512 bytes）搬到記憶體 0x7C00，確認最後兩個 byte 是 <code>55 AA</code>，然後跳過去</strong>。
+這一章寫出那 512 bytes：一個用 BIOS 服務印出 <code>Hello, OS!</code> 就停下來的 bootloader，並且逐一驗證每個條件：位址 0x7C00 是怎麼來的、簽名改壞會怎樣、linker script 放錯位址會印出什麼。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>boot.S</code> 組出 47 bytes 的程式碼與字串，<code>.fill</code> 補零到 510 bytes，最後是 <code>55 AA</code>；QEMU 的 SeaBIOS 把它載到 0x7C00 執行，serial 上印出 <code>Hello, OS!</code>。把簽名改成 <code>00 00</code>，BIOS 回報 <code>Boot failed: not a bootable disk</code>；把連結位址改成 0，字串變成從 0x0022 讀，那裡第一個 byte 就是 0，什麼都沒印。程式太長時 GAS 只給警告，擋下來的是 Makefile 的 512 bytes 檢查。</dd>
+<dt>誰和誰互動</dt><dd>CPU 重置後執行 BIOS（QEMU 內建的 SeaBIOS）；BIOS 從虛擬硬碟讀第一個磁區、檢查簽名、跳到 0x7C00。我們的組語設好段暫存器與堆疊後，每個字元呼叫一次 BIOS 的 <code>int 0x10</code>，BIOS 把字寫到 VGA 畫面，SeaBIOS 同時鏡像到 serial，所以 <code>-nographic</code> 也看得到。主機上的 <code>as</code>、<code>ld</code>、<code>objcopy</code>（系統版本）負責產生這 512 bytes。</dd>
+<dt>這一章不講</dt><dd>不讀第二個磁區（Step 2）；不離開 16-bit real mode（Step 3）；不碰 C（Step 4）。磁碟分割表（MBR 的 partition table）不在這個 bootloader 裡：myVibeOS 的映像沒有分割區，整顆磁碟就是我們的程式。</dd>
+<!--FILES-->
+boot/boot.S | 512 bytes 的 bootloader：初始化段暫存器與堆疊、用 <code>int 0x10</code> 印字串、停機、補零與簽名
+boot/boot.ld | linker script：把程式放在 0x7C00
+Makefile | <code>as --32</code> → <code>ld -m elf_i386</code> → <code>objcopy -O binary</code>，並檢查剛好 512 bytes
+<!--BODY-->
+<h2 id="run">讓 QEMU 從這 512 bytes 開機</h2>
+<h3>先跑一次：建置，再開機三秒</h3>
+<p>QEMU 是一台模擬的 PC。<code>-drive format=raw,file=build/boot.bin</code> 把 512 bytes 的檔案當成一顆硬碟插上去，<code>-nographic</code> 不開視窗、把 serial 接到終端機。<code>timeout 3</code> 讓它三秒後結束，輸出存進 <code>build/boot.log</code> 再印出來（直接接 <code>| head</code> 會讓 QEMU 因 SIGPIPE 提早結束，ROADMAP 的「Headless 驗證的正確姿勢」寫了這件事）。</p>
+@@C run=step01/boot@@
+@@O run=step01/boot marks=1,4,5,12,13@@
+<ol class="marks">
+<li><code>make</code> 依序跑組譯、連結、取出純機器碼。<code>as</code> 後面那一大段空白是 Makefile 的小毛病，@@S:make@@ 會解釋。</li>
+<li>Makefile 確認 <code>boot.bin</code> 剛好 512 bytes。</li>
+<li>從這行開始是 QEMU 的輸出：SeaBIOS 是 QEMU 內建的開源 BIOS。開頭的清畫面控制碼已經去掉（見<a href="index.html#howto">怎麼讀</a>）。</li>
+<li>SeaBIOS 找到開機硬碟，也就是我們那 512 bytes。中間的 iPXE 是網路開機的韌體，這裡用不到。</li>
+<li><strong class="ok">Hello, OS</strong> 是我們的程式印的。最後的 <code>!</code> 和換行不見了，緊接著就是 <code>timeout</code> 結束 QEMU 的訊息，原因見下一個小標。</li>
+</ol>
+<h3>serial 上為什麼少了最後的「!」</h3>
+<p>程式明明印了 <code>Hello, OS!\r\n</code>，serial 上卻停在 <code>Hello, OS</code>。把 <code>halt</code> 第一行的 <code>cli</code> 換成 <code>sti</code>（讓 <code>hlt</code> 時中斷仍然開著）再跑一次：</p>
+@@C run=step01/stihalt@@
+@@O run=step01/stihalt marks=2,4@@
+<ol class="marks">
+<li>第 98 行改成 <code>sti</code>，其他都沒動。</li>
+<li>這次 serial 上是完整的 <code>Hello, OS!</code>。</li>
+</ol>
+<p>所以字其實印出去了，卡住的是 SeaBIOS「把螢幕輸出鏡像到 serial」的那一段：最後幾個字元要等到中斷進來時才送出，而 repo 的 <code>halt</code> 先 <code>cli</code> 再 <code>hlt</code>，中斷再也不會來。上面是實測的現象；「SeaBIOS 在中斷裡才把剩下的字元送出」是從這兩次結果推出來的，沒有去讀 SeaBIOS 的原始碼確認。VGA 畫面上是完整的一行，游標停在下一行開頭：</p>
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step01-vga.png@@" alt="QEMU 的 VGA 畫面：SeaBIOS 與 iPXE 的訊息、Booting from Hard Disk...，下一行是完整的 Hello, OS!，游標在再下一行"><figcaption>@@SCR:s-vga@@ — 同一個 <code>boot.bin</code> 開機兩秒後的 VGA 文字畫面（QEMU monitor 的 <code>screendump</code> 截下）。VGA 上的 <code>Hello, OS!</code> 是完整的，少字只發生在 serial。</figcaption></figure>
+<p>之後 <a href="step03.html">Step 3</a> 從 real mode 切到 protected mode 時，同樣的現象會再出現一次。</p>
+<p>要自己看 QEMU 的視窗，<code>make run</code> 用的是 <code>-nographic</code>；拿掉 <code>-nographic</code> 自己下 <code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin</code> 會開一個 VGA 視窗，畫面上是同一行字。離開 <code>-nographic</code> 的 QEMU：先按 <kbd>Ctrl</kbd>-<kbd>A</kbd>，再按 <kbd>X</kbd>。</p>
+
+<h2 id="why">BIOS 交棒：CPU 從哪裡開始、BIOS 做了什麼</h2>
+<h3>先跑一次：看 CPU 剛重置時的暫存器</h3>
+<p><code>-S</code> 讓 QEMU 開機後停在第一條指令之前，<code>-monitor stdio</code> 讓我們對 QEMU 下指令：<code>info registers</code> 印出 CPU 的暫存器。</p>
+@@C run=step01/reset@@
+@@O run=step01/reset marks=1,2,3@@
+<ol class="marks">
+<li>EIP（指令指標）是 <code>0000fff0</code>。<code>A20=1</code> 表示 QEMU 一開機就讓第 21 條位址線通了，這件事 <a href="step03.html">Step 3</a> 會用到。</li>
+<li>CS 這一行有四欄：選擇子 <code>f000</code>、<strong class="k">段基底 <code>ffff0000</code></strong>、長度上限、屬性。CPU 取指令用的是「段基底 + EIP」= 0xFFFFFFF0。</li>
+<li>CR0 的最低位元（PE）是 0：CPU 在 real mode。<a href="step03.html">Step 3</a> 就是把這個位元設成 1。</li>
+</ol>
+<p>QEMU 顯示的是 CPU 剛通電、還沒執行任何指令時的狀態。real mode 的實體位址是「段 × 16 + 偏移」（@@S:pa#segoff@@），照這個算法 <code>F000:FFF0</code> 是 0xFFFF0，也就是 <code>boot.S</code> 開頭註解寫的位址。但 CS 除了看得到的 <code>f000</code>，還有一個 CPU 內部的「段基底」欄位，重置時被設成 <code>ffff0000</code>，所以第一條指令其實是從 <strong class="k">0xFFFFFFF0</strong>（4 GB 的最頂端）抓的，主機板把 BIOS 的 ROM 也對應在那裡。BIOS 執行第一個跨段跳躍之後，CS 的基底才回到「段 × 16」，之後就在 0xF0000–0xFFFFF 那份 ROM 裡繼續跑。</p>
+<div class="note"><span class="label">註解的說法和實際值</span><code>boot.S</code> 第 6 行的註解寫「CPU 從固定位址 0xFFFF0 開始執行 BIOS」。這是 real mode 的算法；從 386 起，重置後的第一次取指令在 0xFFFFFFF0，上面的暫存器值就是證據。兩種說法指的是同一段 BIOS 程式碼，對 bootloader 沒有影響。</div>
+<p>接下來 BIOS 做自我測試（POST），依開機順序找到能開機的磁碟，然後交棒。交棒時 BIOS 保證的東西很少：</p>
+<div class="tablewrap"><table>
+<tr><th>交棒時的狀態</th><th>BIOS 保證嗎</th><th>boot.S 怎麼應對</th></tr>
+<tr><td>第一個磁區的 512 bytes 在 0x7C00–0x7DFF</td><td>保證</td><td>linker script 把程式放在 0x7C00（@@S:linker@@）</td></tr>
+<tr><td>最後兩個 byte 是 <code>55 AA</code> 才會交棒</td><td>保證</td><td><code>.fill</code> 補零到 510，接 <code>.word 0xAA55</code>（@@S:sig@@）</td></tr>
+<tr><td>CPU 在 real mode，從實體位址 0x7C00 開始執行</td><td>保證，但 CS:IP 可能是 <code>0000:7C00</code> 也可能是 <code>07C0:0000</code></td><td>只用相對跳躍，不依賴 CS 的值</td></tr>
+<tr><td>DL 是開機磁碟的編號</td><td>保證</td><td>Step 1 用不到；Step 2 讀磁碟時要用</td></tr>
+<tr><td>DS、ES、SS、SP 的值</td><td><strong class="bad">不保證</strong></td><td>一進來就全部設成已知的值（@@S:code@@）</td></tr>
+</table></div>
+<div class="ask"><p class="q">開機時 BIOS 怎麼找到並執行 bootloader？</p>
+<p><strong>BIOS 把開機磁碟的第一個磁區（512 bytes）讀到實體位址 0x7C00，檢查最後兩個 byte 是 <code>55 AA</code>，是的話把磁碟編號放在 DL、跳到 0x7C00。</strong>bootloader 從那裡開始在 16-bit real mode 執行。</p>
+<p>更前面一段：CPU 重置後從 0xFFFFFFF0 抓第一條指令（CS 的段基底被設成 0xFFFF0000、IP = 0xFFF0），那裡對應到 BIOS ROM；BIOS 做完 POST、依開機順序挑磁碟。我在 QEMU 裡用 <code>-S</code> 停在重置狀態看過這組暫存器值。</p>
+<p>邊界：BIOS 只保證載入位址、簽名與 DL，不保證 DS/ES/SS/SP，甚至 CS:IP 可能是 <code>0000:7C00</code> 或 <code>07C0:0000</code>，所以 bootloader 一開始就要自己設段暫存器與堆疊。UEFI 的機器走的是另一套流程（載入 EFI 執行檔），這裡講的是傳統 BIOS（QEMU 預設的 SeaBIOS）。</p></div>
+
+<h2 id="journey">全景：從按下電源到印出 Hello, OS!</h2>
+<p class="legend"><span class="cpu">CPU 自己做的事</span><span class="bios">BIOS（SeaBIOS）</span><span class="asm">我們寫的組語</span><span class="dev">周邊硬體</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 300" role="img" aria-label="上排：CPU 重置、BIOS 自我測試、讀第一個磁區到 0x7C00、檢查 55 AA、跳進 bootloader。下排：我們的程式關中斷並清段暫存器、設堆疊、逐字呼叫 int 0x10、BIOS 把字寫到 VGA 與 serial、停機">
+<defs><marker id="s1-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<a class="figlink" href="#why"><rect class="s-box r-cpu" x="20" y="40" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="100" y="70" text-anchor="middle">CPU 重置</text>
+<text class="s-mono" x="100" y="92" text-anchor="middle">CS:IP = F000:FFF0</text></a>
+<a class="figlink" href="#why"><rect class="s-box r-bios" x="195" y="40" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="275" y="70" text-anchor="middle">BIOS 自我測試</text>
+<text class="s-sm" x="275" y="92" text-anchor="middle">POST、選開機磁碟</text></a>
+<a class="figlink" href="#code"><rect class="s-box r-bios" x="370" y="40" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="450" y="70" text-anchor="middle">讀第一個磁區</text>
+<text class="s-sm" x="450" y="92" text-anchor="middle">512 bytes → 0x7C00</text></a>
+<a class="figlink" href="#sig"><rect class="s-box r-bios" x="545" y="40" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="625" y="70" text-anchor="middle">檢查開機簽名</text>
+<text class="s-sm" x="625" y="92" text-anchor="middle">最後兩 bytes 是 55 AA</text></a>
+<a class="figlink" href="#linker"><rect class="s-box r-bios" x="720" y="40" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="800" y="70" text-anchor="middle">跳進 bootloader</text>
+<text class="s-sm" x="800" y="92" text-anchor="middle">DL = 磁碟編號</text></a>
+<a class="figlink" href="#code"><rect class="s-box r-asm" x="20" y="180" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="100" y="210" text-anchor="middle">關中斷、清段暫存器</text>
+<text class="s-sm" x="100" y="232" text-anchor="middle">cli；DS = ES = SS = 0</text></a>
+<a class="figlink" href="#code"><rect class="s-box r-asm" x="195" y="180" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="275" y="210" text-anchor="middle">設堆疊</text>
+<text class="s-sm" x="275" y="232" text-anchor="middle">SP = 0x7C00；sti</text></a>
+<a class="figlink" href="#code"><rect class="s-box r-asm" x="370" y="180" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="450" y="210" text-anchor="middle">逐字印出</text>
+<text class="s-sm" x="450" y="232" text-anchor="middle">lodsb → int 0x10</text></a>
+<a class="figlink" href="#run"><rect class="s-box r-bios" x="545" y="180" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="625" y="210" text-anchor="middle">BIOS 印字</text>
+<text class="s-sm" x="625" y="232" text-anchor="middle">寫 VGA 畫面＋serial</text></a>
+<a class="figlink" href="#code"><rect class="s-box r-asm" x="720" y="180" width="160" height="70" rx="6"/>
+<text class="s-lbl" x="800" y="210" text-anchor="middle">停機</text>
+<text class="s-sm" x="800" y="232" text-anchor="middle">cli；hlt</text></a>
+<line x1="180" y1="75" x2="193" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<line x1="355" y1="75" x2="368" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<line x1="530" y1="75" x2="543" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<line x1="705" y1="75" x2="718" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<path d="M800,110 V145 H100 V176" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<text class="s-sm" x="450" y="140" text-anchor="middle">jmp 到 0x7C00：從這裡開始是我們的 512 bytes</text>
+<line x1="180" y1="215" x2="193" y2="215" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<line x1="355" y1="215" x2="368" y2="215" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<line x1="530" y1="208" x2="543" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<line x1="545" y1="222" x2="532" y2="222" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<path d="M450,250 V275 H800 V254" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s1-ar)"/>
+<text class="s-sm" x="625" y="290" text-anchor="middle">讀到字串結尾的 0 → 跳到 halt</text>
+</svg>
+<figcaption>@@FIG:f-journey@@ — 上排是 CPU 與 BIOS 的事，下排是我們的 47 bytes。中間「逐字印出」和「BIOS 印字」之間來回一次就是一個字元。方框可以點，跳到講它的小節。</figcaption>
+</figure>
+
+<h2 id="code">boot.S 從頭讀到尾</h2>
+<h3>先跑一次：看 512 bytes 的頭和尾</h3>
+@@C run=step01/hexdump@@
+@@O run=step01/hexdump marks=1,3,4,6@@
+<ol class="marks">
+<li>第一個 byte <code>fa</code> 是 <code>cli</code>，接著 <code>31 c0</code>（清 AX）、<code>8e d8</code>（設 DS）…，和 <a href="pa.html">預備 A</a> 組譯 <code>first.S</code> 的結果一樣。這一行的 <code>be 22 7c</code> 是 <code>movw $msg, %si</code>，把 0x7C22 放進 SI。</li>
+<li>從 0x22 起是字串 <code>Hello, OS!</code>、<code>0d 0a</code>（<code>\r\n</code>），再一個 0 結尾。程式碼加字串共 0x2F = <strong class="k">47 bytes</strong>。</li>
+<li>之後全是 0，是 <code>.fill</code> 補的。<code>xxd | tail</code> 只印最後兩行，中間省略。</li>
+<li>最後兩個 byte：<code>55 aa</code>。</li>
+</ol>
+<p>整個 bootloader 的長相：開頭 47 bytes 是程式碼與字串，中間是補的 0，最後兩個 byte 是簽名。</p>
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 170" role="img" aria-label="512 bytes 的開機磁區：0x000 到 0x021 是 34 bytes 的程式碼，0x022 到 0x02E 是 13 bytes 的字串，之後 463 bytes 是補的 0，最後 0x1FE、0x1FF 是 55 AA">
+<text class="s-mono" x="40" y="48">0x7C00</text>
+<text class="s-mono" x="100" y="30" text-anchor="middle">0x7C22</text>
+<line class="axis" x1="100" y1="34" x2="100" y2="58"/>
+<text class="s-mono" x="130" y="48">0x7C2F</text>
+<text class="s-mono" x="810" y="48" text-anchor="end">0x7DFE</text>
+<rect class="s-box r-asm" x="40" y="60" width="60" height="36"/>
+<rect class="s-box r-asm" x="100" y="60" width="30" height="36"/>
+<rect class="s-box" x="130" y="60" width="680" height="36"/>
+<text class="s-sm" x="475" y="83" text-anchor="middle">.fill 補的 0：463 bytes</text>
+<rect class="s-box r-bios" x="810" y="60" width="50" height="36"/>
+<text class="s-key" x="835" y="83" text-anchor="middle">55 AA</text>
+<text class="s-lbl" x="40" y="122">程式碼 34 bytes</text>
+<text class="s-sm" x="40" y="140">0x000–0x021</text>
+<text class="s-lbl" x="190" y="122">字串 13 bytes</text>
+<text class="s-sm" x="190" y="140">0x022–0x02E（含結尾的 0）</text>
+<line class="axis" x1="115" y1="96" x2="185" y2="117"/>
+<text class="s-lbl" x="860" y="122" text-anchor="end">簽名，BIOS 檢查的就是這 2 bytes</text>
+<text class="s-sm" x="860" y="140" text-anchor="end">0x1FE–0x1FF</text>
+<text class="s-sm" x="450" y="163" text-anchor="middle">上排是載入後的位址（0x7C00 + 檔案內的位移）；簽名的寬度放大畫，其他依比例</text>
+</svg>
+<figcaption>@@FIG:f-layout@@ — 512 bytes 裡真正有內容的只有開頭 47 bytes 和最後 2 bytes。</figcaption>
+</figure>
+<h3>第一段：關中斷、清段暫存器、設堆疊</h3>
+@@L path=boot/boot.S lines=36-63 hot=52,55,56,57,58,59,63 cap="_start：BIOS 跳進來的第一條指令"@@
+<p>第 56–58 行把 DS、ES、SS 清成 0，之後 <code>msg</code> 這種標籤的位址（0x7C22）就能直接當偏移用：DS:0x7C22 = 0x07C22。第 59 行把 SP 設成 0x7C00，堆疊從 bootloader 的正下方往低位址長（@@S:pa#stack@@），不會蓋到自己。</p>
+<p>為什麼設 SS、SP 之前要 <code>cli</code>：SS 和 SP 是兩條指令分開設的，如果中間來了一個硬體中斷，CPU 會把返回位址推到「新的 SS 配上舊的 SP」那個不知道在哪裡的位置。關掉中斷，等兩個都設好再 <code>sti</code>。（x86 其實在 <code>mov</code> 到 SS 之後會自動擋住下一條指令期間的中斷，正是為了這個情況；repo 用 <code>cli</code> / <code>sti</code> 明確寫出來，不依賴這個細節。）</p>
+<h3>第二段：用 BIOS 的 int 0x10 逐字印出</h3>
+@@L path=boot/boot.S lines=69-92 hot=69,81,84,86,88,89,90 cap="print_loop：lodsb 讀一個字元，int 0x10 印出，遇到 0 結束"@@
+<p><code>int $0x10</code> 是呼叫 BIOS 的螢幕服務，用哪個功能看 AH：<code>0x0E</code> 是「teletype output」，像打字機一樣印出 AL 的字元並把游標往後移，遇到 <code>\r</code>、<code>\n</code> 也會照做。BIOS 服務只在 real mode 能用，<a href="step03.html">Step 3</a> 切到 protected mode 之後就得自己寫 VGA 記憶體。</p>
+<h3>第三段：停機與字串</h3>
+@@L path=boot/boot.S lines=97-109 hot=98,99,109 cap="halt 與要印的字串"@@
+<p><code>cli</code> 之後的 <code>hlt</code> 讓 CPU 停下來等中斷，而中斷已經關了，所以永遠不會醒。第 101 行的 <code>jmp halt</code> 是保險：NMI（不可遮罩中斷）仍然可能把 CPU 叫醒，醒來就再停一次。</p>
+<div class="ask"><p class="q">bootloader 一開始為什麼要先 <code>cli</code>、再設 SS 和 SP？</p>
+<p><strong>因為 SS 和 SP 要用兩條指令分開設，中間不能被中斷打斷。</strong>中斷發生時 CPU 會把 FLAGS、CS、IP 推上 SS:SP 指的堆疊，如果剛好 SS 換了、SP 還沒換，資料會被寫到不知道在哪裡的位址。</p>
+<p>做法是 <code>cli</code> → 設 DS/ES/SS = 0、SP = 0x7C00 → <code>sti</code>。BIOS 不保證交棒時的段暫存器值，所以這幾行是每個 bootloader 的固定開頭。</p>
+<p>補充：x86 在 <code>mov</code> 到 SS 之後會自動擋住下一條指令期間的中斷，所以「<code>mov %ax, %ss</code> 緊接 <code>mov $…, %sp</code>」本身是安全的；明確寫 <code>cli</code> 比依賴這個細節好讀，也不怕中間被插進別的指令。</p></div>
+
+<h2 id="sig">開機簽名 55 AA 與 512 bytes</h2>
+<h3>先跑一次：把簽名改成 00 00 再開機</h3>
+@@C run=step01/nosig@@
+@@O run=step01/nosig lines=1-18 marks=1,10,12,17@@
+<ol class="marks">
+<li><code>dd</code> 把第 510、511 byte 改成 0，<code>xxd</code> 確認最後一行全是 0。</li>
+<li>SeaBIOS 讀了第一個磁區，看到最後兩個 byte 不是 <code>55 AA</code>，判定「不是開機磁碟」。</li>
+<li>接著照開機順序試下一個裝置：軟碟（沒插）、光碟（沒插）…</li>
+<li>最後交給網卡的 iPXE 試網路開機。後面的輸出都是 iPXE 在找 DHCP 伺服器，省略了。</li>
+</ol>
+<p>簽名不對，BIOS 根本不會跳進來，連第一條指令都不會執行。repo 用兩行保證簽名落在第 510、511 byte，不管前面的程式有多長：</p>
+@@L path=boot/boot.S lines=123-124 hot=123,124 cap="補零到第 510 byte，最後兩個 byte 放 0xAA55"@@
+<p><code>.word 0xAA55</code> 在檔案裡存成 <code>55 AA</code>（little-endian，@@S:pa#labels@@），正是 BIOS 要的順序。寫成 <code>.word 0x55AA</code> 反而會存成 <code>AA 55</code>，結果和上面的實驗一樣：not a bootable disk。</p>
+<h3>程式超過 510 bytes 時，誰會擋下來</h3>
+<p>如果程式碼長到超過 510 bytes，<code>510 - (. - _start)</code> 變成負數。故意在字串前塞 500 個 bytes 的 <code>0x90</code>（<code>nop</code>）試試，最後一行把檔案還原：</p>
+@@C run=step01/toolong@@
+@@O run=step01/toolong marks=3,6@@
+<ol class="marks">
+<li><strong class="bad">GAS 只給了一個警告</strong>：負數的 <code>.fill</code> 被忽略，組譯照樣成功，連結也成功。</li>
+<li>擋下來的是 Makefile 的大小檢查：產物是 549 bytes（47 + 500 + 2），簽名落在第 547 byte，不是 510。少了這個檢查，產生的映像在 BIOS 眼裡就是「not a bootable disk」。</li>
+</ol>
+<div class="ask"><p class="q">開機磁區為什麼一定是 512 bytes、結尾是 0x55 0xAA？少了會怎樣？</p>
+<p><strong>BIOS 只讀第一個磁區（硬碟的一個磁區是 512 bytes），並用最後兩個 byte 是否為 <code>55 AA</code> 判斷「這顆磁碟能不能開機」。</strong>不是就換下一個開機裝置。</p>
+<p>我實際把簽名改成 <code>00 00</code> 開機：SeaBIOS 印出 <code>Boot failed: not a bootable disk</code>，接著依序試軟碟、光碟、網路開機。bootloader 的程式碼一個 byte 都沒有執行。</p>
+<p>在組語裡用 <code>.fill 510 - (. - _start), 1, 0</code> 補零、再 <code>.word 0xAA55</code>（little-endian 存成 <code>55 AA</code>），簽名就在正確的位置。邊界：程式超過 510 bytes 時，GAS 只警告「負數的 .fill 被忽略」，所以要在建置時檢查產物剛好 512 bytes。程式只有 510 bytes 可用，這就是 Step 2 要再從磁碟讀第二階段程式的原因。</p></div>
+
+<h2 id="linker">boot.ld：為什麼要告訴 linker「程式在 0x7C00」</h2>
+<h3>先跑一次：看符號的位址</h3>
+@@C run=step01/symbols@@
+@@O run=step01/symbols marks=1,4,5@@
+<ol class="marks">
+<li><code>nm -n</code> 依位址列出符號：<code>_start</code> 在 0x7C00。大寫 <code>T</code> 是有 <code>.global</code> 的符號，小寫 <code>t</code> 只在這個檔案內可見。</li>
+<li><code>msg</code> 在 0x7C22，和 <code>xxd</code> 看到的 <code>be 22 7c</code> 對得上。</li>
+<li>整個 <code>.text</code> section 從 0x7C00 開始，大小 0x200 = 512 bytes：程式、字串、補的 0、簽名全在這一個 section 裡。</li>
+</ol>
+<p><code>boot.ld</code> 的註解說「msg 符號就落在 .text 內的 0x7C22」，上面的輸出證實了。這個位址是 linker 算出來的：<code>.o</code> 檔裡 msg 只是「從 section 開頭算第 0x22 個 byte」，linker script 說 section 從 0x7C00 開始，linker 才把所有用到 msg 的地方填成 0x7C22。</p>
+@@L path=boot/boot.ld lines=28-46 hot=30,39 cap="把 .text 放在 0x7C00；.data、.bss 目前是空的"@@
+<h3>再跑一次：把連結位址改成 0</h3>
+<p>把第 30 行改成 <code>. = 0x0000;</code> 重建，看程式會印出什麼（最後一行把檔案還原）：</p>
+@@C run=step01/wrongorg@@
+@@O run=step01/wrongorg marks=5,13@@
+<ol class="marks">
+<li>msg 的位址變成 0x0022。程式碼的 bytes 只有 <code>movw $msg, %si</code> 這一條變了（<code>be 22 00</code>）。</li>
+<li><code>Booting from Hard Disk...</code> 之後<strong class="bad">什麼都沒印</strong>，連那一行最後的 <code>.</code> 都沒送到 serial（上面「少了最後的 !」的同一個現象：我們的程式一次都沒呼叫 <code>int 0x10</code>，也沒有中斷進來）。</li>
+</ol>
+<p>BIOS 照樣把程式載到 0x7C00、照樣執行，壞掉的只有 <code>movw $msg, %si</code>：<code>lodsb</code> 去讀實體位址 0x22。那裡是什麼？用 QEMU monitor 的 <code>xp</code>（examine physical memory）看開機兩秒後的記憶體：</p>
+@@C run=step01/ivt@@
+@@O run=step01/ivt marks=1@@
+<ol class="marks">
+<li>0x20 起的 8 個 bytes。0x0000–0x03FF 是<strong>中斷向量表</strong>（IVT），每 4 bytes 存一個中斷處理程式的「偏移、段」。0x20 是 8 號中斷（計時器）的向量：偏移 <code>fea5</code>、段 <code>f000</code>，指向 BIOS ROM。0x22 正好是那個段值的低位元組 <code>00</code>。</li>
+</ol>
+<p><code>lodsb</code> 讀到的第一個 byte 就是 0，迴圈以為字串結束，直接跳到 <code>halt</code>。換一台 BIOS，向量表的內容不同，就可能印出一串亂碼。跳躍沒有出錯，是因為 <code>jz</code>、<code>jmp</code> 用的是相對距離，和程式放在哪裡無關。</p>
+<div class="ask"><p class="q">bootloader 的 linker script 為什麼要設 0x7C00？設錯會怎樣？</p>
+<p><strong>因為 BIOS 固定把它載到 0x7C00，程式裡寫死的絕對位址（字串、資料的位址）必須照這個位置算。</strong>組譯器只知道「msg 在 section 的第 0x22 byte」，linker script 告訴 linker section 從 0x7C00 開始，<code>movw $msg, %si</code> 的機器碼才會帶 0x7C22。</p>
+<p>我把位址改成 0 試過：程式照樣被載到 0x7C00 執行，但字串變成從 0x0022 讀，那裡是中斷向量表，第一個 byte 剛好是 0，結果什麼都沒印。相對跳躍不受影響，所以症狀是「沒印或印出亂碼」，不是當機。</p>
+<p>另一種做法是不靠 linker，在程式開頭把 DS 設成 0x07C0、位址從 0 算；NASM 則用 <code>org 0x7C00</code> 指定（GAS 的 <code>.org</code> 意思不同，是「補到這個位移」）。repo 選擇 DS = 0 加 linker script，好處是之後 Stage 2 也用同一套方式（連結在 0x7E00）。</p></div>
+
+<h2 id="make">Makefile：as → ld → objcopy，再檢查大小</h2>
+<h3>先跑一次：建置並看產物大小</h3>
+@@C run=step01/make@@
+@@O run=step01/make marks=1,5,6@@
+<ol class="marks">
+<li>指令裡 <code>as</code> 和 <code>--32</code> 之間有一大段空白：Makefile 第 24 行寫成 <code>AS = as␣␣…␣# GNU Assembler</code>，GNU make 把 <code>#</code> 前面的空白也算進變數的值。不影響執行，但是值得知道的 make 行為。</li>
+<li>最終的 <code>boot.bin</code> 剛好 512 bytes。</li>
+<li>連結出來的 <code>boot.elf</code> 有 3948 bytes：除了那 512 bytes，還有 ELF 檔頭、section 表、符號表。<code>boot.o</code> 也比 512 大。BIOS 只認 512 bytes 的純機器碼，所以要 <code>objcopy -O binary</code>。</li>
+</ol>
+@@L path=Makefile lines=39-59 hot=44,50,56,57,58 cap="三個步驟：組譯、連結、取出純機器碼並檢查大小"@@
+<p>注意 <code>AS</code> 和 <code>LD</code> 是系統的 <code>as</code>、<code>ld</code>（第 24–25 行），不是 <a href="step00.html">Step 0</a> 編的 <code>i686-elf-</code> 版本。Ubuntu 的 binutils 能產生 32-bit 的 i386 目的檔，加 <code>--32</code> 與 <code>-m elf_i386</code> 就行；純組語也不會牽扯到 C 函式庫。Makefile 到 <a href="step04.html">Step 4</a> 才換成 cross 版本。</p>
+<p>第 57–58 行是建置期的檢查：<code>boot.bin</code> 不是剛好 512 bytes 就讓 make 失敗。@@S:sig@@ 的實驗已經證明它有用：程式太長時 GAS 只警告，是這兩行把錯誤擋下來。刪掉 <code>.fill</code> 那行、產物只剩 49 bytes 的錯，也是靠它抓。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>沒初始化 DS 就讀資料</h3><dl><dt>症狀</dt><dd>在 QEMU 上正常，換一個 BIOS 或實體機就印出亂碼</dd><dt>後果</dt><dd><code>lodsb</code> 讀的是 DS:SI，DS 是 BIOS 留下的值</dd><dt>正解</dt><dd>一進來就 <code>xorw %ax, %ax</code>、<code>movw %ax, %ds</code>（ES、SS 一起）</dd></dl></div>
+<div class="pit"><h3>設 SS:SP 的中間被中斷</h3><dl><dt>症狀</dt><dd>偶爾開機就當，難以重現</dd><dt>後果</dt><dd>中斷把返回位址推到半新半舊的堆疊上</dd><dt>正解</dt><dd>設 SS、SP 之前 <code>cli</code>，設好再 <code>sti</code></dd></dl></div>
+<div class="pit"><h3>簽名位置不對或寫反</h3><dl><dt>症狀</dt><dd>SeaBIOS 印出 <code>Boot failed: not a bootable disk</code></dd><dt>後果</dt><dd>bootloader 一行都沒執行</dd><dt>正解</dt><dd><code>.fill 510 - (. - _start), 1, 0</code> 接 <code>.word 0xAA55</code>；用 <code>xxd</code> 確認第 0x1FE 個 byte 起是 <code>55 aa</code></dd></dl></div>
+<div class="pit"><h3>linker script 的位址不是 0x7C00</h3><dl><dt>症狀</dt><dd>開機成功，卻什麼都沒印（換一台 BIOS 可能是亂碼）</dd><dt>後果</dt><dd>字串的絕對位址算錯，讀到中斷向量表</dd><dt>正解</dt><dd><code>. = 0x7C00;</code>，並用 <code>nm build/boot.elf</code> 確認 <code>_start</code> 是 7c00</dd></dl></div>
+<div class="pit"><h3>把 QEMU 的輸出接到 head</h3><dl><dt>症狀</dt><dd>只看到前幾行，或什麼都沒有</dd><dt>後果</dt><dd><code>head</code> 讀完就關掉管線，QEMU 收到 SIGPIPE 提早結束</dd><dt>正解</dt><dd><code>timeout N qemu-system-x86_64 ... &gt; 檔案 2&gt;&amp;1</code>，再 <code>cat</code> 檔案</dd></dl></div>
+<div class="pit"><h3>-nographic 的 QEMU 關不掉</h3><dl><dt>症狀</dt><dd>按 <kbd>Ctrl</kbd>-<kbd>C</kbd> 沒反應</dd><dt>後果</dt><dd><kbd>Ctrl</kbd>-<kbd>C</kbd> 被送進了模擬的 serial</dd><dt>正解</dt><dd>先按 <kbd>Ctrl</kbd>-<kbd>A</kbd>，再按 <kbd>X</kbd></dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>CPU 重置後從 0xFFFFFFF0 執行 BIOS；BIOS 把第一個磁區載到 0x7C00、檢查 <code>55 AA</code>、DL 放磁碟編號，然後交棒（@@S:why@@）。</li>
+<li>BIOS 不保證段暫存器的值：<code>cli</code>、DS = ES = SS = 0、SP = 0x7C00、<code>sti</code> 是固定開頭；印字靠 <code>int 0x10</code> 的 AH = 0x0E（@@S:code@@）。</li>
+<li>簽名改成 <code>00 00</code>，BIOS 不開機；程式超過 510 bytes，GAS 只警告，靠 Makefile 檢查產物剛好 512 bytes 擋下（@@S:sig@@）。</li>
+<li>linker script 把程式放在 0x7C00，字串的絕對位址才會對；改成 0 會讀到中斷向量表，什麼都沒印（@@S:linker@@）。</li>
+<li>Step 1 的 Makefile 用系統的 <code>as --32</code>、<code>ld -m elf_i386</code>、<code>objcopy</code>，並在建置時檢查剛好 512 bytes（@@S:make@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：所有東西都得擠在 510 bytes 裡，扣掉這一章的 47 bytes，剩下的空間連切換到 protected mode 的程式都放不下。<a href="step02.html">Step 2</a> 讓這 512 bytes 只做一件事：用 BIOS 的 <code>int 0x13</code> 把後面幾個磁區讀進 0x7E00，再跳過去。BIOS 的開機流程可以對照 SeaBIOS 原始碼的 <code>src/boot.c</code>，int 0x10 的各個功能見 Ralf Brown's Interrupt List。</p>
+<details class="quiz"><summary>自我測驗 1：BIOS 交棒時，CS:IP 一定是 <code>0000:7C00</code> 嗎？boot.S 有沒有依賴它？</summary><p>不一定，有的 BIOS 用 <code>07C0:0000</code>，兩者都指到實體位址 0x7C00。boot.S 只用相對跳躍，資料則經過自己設成 0 的 DS，所以不依賴 CS 的值。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼 <code>.word 0xAA55</code> 會在檔案裡變成 <code>55 AA</code>？</summary><p>x86 是 little-endian，多 byte 的數字低位元組放在低位址。0xAA55 的低位元組是 0x55，所以先存 55、再存 AA。</p></details>
+<details class="quiz"><summary>自我測驗 3：把 linker script 的位址改成 0，程式為什麼沒當機、卻什麼都沒印？</summary><p>BIOS 照樣把程式載到 0x7C00 執行；迴圈的 <code>jz</code>、<code>jmp</code> 是相對跳躍，不受連結位址影響。只有 <code>movw $msg, %si</code> 裡寫死的絕對位址錯了，變成讀 0x0022：那裡是中斷向量表，第一個 byte 是 0，迴圈立刻結束。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>hlt</code> 前面為什麼要 <code>cli</code>？後面為什麼還要 <code>jmp halt</code>？</summary><p><code>hlt</code> 會在下一個中斷時醒來；先 <code>cli</code> 讓一般中斷進不來。NMI 不受 <code>cli</code> 影響，仍可能把 CPU 叫醒，<code>jmp halt</code> 讓它醒來後再停一次。</p></details>

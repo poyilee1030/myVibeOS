@@ -1,0 +1,245 @@
+<!--LEDE-->
+<p>Step 6 的 IDT 只接得住 CPU 自己發出的例外。這一章接上第一個<strong class="k">硬體中斷</strong>：重新設定兩顆 8259 PIC，把 IRQ 0–15 從和 CPU 例外撞在一起的向量 8–15 搬到 32–47；讓 8254 PIT 每秒發 100 次計時器中斷；IRQ 的 stub 與分派表接到 C；最後 <code>sti</code> 打開中斷總開關。主迴圈每滿 100 個 tick 印一行，數字持續跳動，就表示 remap、IDT、stub、EOI、PIT 分頻整條鏈都通了。
+這一章逐一拿掉 EOI、remap、<code>volatile</code>，並且兌現 Step 6 的預告：把 <code>iret</code> 換成 <code>ret</code>，看中斷怎麼在第一次之後就消失。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>PIC 重新初始化後，主 PIC 的向量基底是 0x20、只開 IRQ0（IMR = 0xFE），從 PIC 基底 0x28、全關；PIT 的除數 11931 讓 IRQ0 每秒約 100.007 次，主迴圈 5 秒內印出 <code>tick=100</code> 到 <code>tick=500</code>。拿掉 EOI，計數器 4 秒後停在 1；不做 remap，第一個 tick 被當成 <code>Double Fault</code>；stub 用 <code>ret</code> 返回，IF 停在 0、計數器也停在 1。拿掉 <code>volatile</code> 卻照常運作，原因在 @@S:pit@@。</dd>
+<dt>誰和誰互動</dt><dd>PIT（周邊）每數完 11931 下就在 IRQ0 線上發出訊號；主 PIC 檢查遮罩、記下「服務中」、把向量 0x20 交給 CPU；CPU（IF = 1）查 IDT 第 32 格進入我們的 <code>irq0</code> stub；<code>irq_common</code> 呼叫 C 的 <code>irq_handler</code>，它查分派表呼叫 <code>pit_irq0</code>（計數器加 1），再對 PIC 送 EOI；<code>iret</code> 之後，在 <code>hlt</code> 睡著的主迴圈醒來讀計數器。</dd>
+<dt>這一章不講</dt><dd>不接鍵盤（IRQ1 是 Step 8）；不處理 spurious IRQ（<code>irq.c</code> 的註解寫了限制）；不用 APIC、不用 PIT 的其他 channel；計時器只用來數 tick，還沒有排程或 sleep 函式。</dd>
+<!--FILES-->
+kernel/pic.h | <code>PIC_IRQ_BASE</code>（C 與組語共用）與四個函式；C 專屬的部分用 <code>__ASSEMBLER__</code> 包起來 | pic
+kernel/pic.c | ICW1–ICW4 的 remap、EOI、開關遮罩
+kernel/irq.h | 分派表的型別與兩個函式 | eoi
+kernel/irq.c | 填 IDT 32–47、註冊 handler、<code>irq_handler</code> 分派並送 EOI
+kernel/pit.h | <code>pit_init</code>、<code>pit_ticks</code> | pit
+kernel/pit.c | 除數、設定 channel 0、IRQ0 handler 與 <code>volatile</code> 計數器
+kernel/isr_stubs.S | 加 16 個 IRQ stub；共同流程改成巨集，產生 <code>isr_common</code> 與 <code>irq_common</code>
+kernel/kernel.c | 初始化順序、<code>sti</code>、用 <code>hlt</code> 等中斷的主迴圈
+Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
+<!--BODY-->
+<h2 id="run">計時器開始跳動</h2>
+<h3>先跑一次：建置並開機 8 秒</h3>
+@@C run=step07/boot@@
+@@O run=step07/boot lines=12-17,31-46 marks=12,17,34,36,39,43,45@@
+<ol class="marks">
+<li>新的三個 C 檔：<code>pic.c</code>、<code>irq.c</code>、<code>pit.c</code>。</li>
+<li>內容 5915 bytes，16 個磁區（8192 bytes）還放得下，boot.S 不用改。</li>
+<li>PIC 重新初始化完：IRQ 0–15 對應到向量 32–47，而且全部遮罩著。</li>
+<li><code>sti</code> 打開中斷總開關。在這之前 IDT 已經有 IRQ 的 gate、PIC 已經搬好、PIT 已經在數，順序反過來就出事（@@S:pic@@ 的實驗）。</li>
+<li>第一秒：IRQ0 的 handler 被呼叫了 100 次。</li>
+<li>五秒、500 次，每秒剛好 100 次，數字一直在動：<strong class="ok">中斷鏈是通的</strong>。</li>
+<li>PASS 之後主迴圈停在 <code>hlt</code>，中斷一直開著，PIT 繼續跳，只是不再印出來。</li>
+</ol>
+
+<h2 id="why">硬體中斷：裝置有事時通知 CPU</h2>
+<p>CPU 要知道「鍵盤被按了」「時間到了」，有兩種做法：</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>輪詢（polling）</th><th>中斷（interrupt）</th></tr>
+<tr><td>怎麼做</td><td>CPU 一直去讀裝置的狀態暫存器（像 Step 5 等 UART 的 THR 空了）</td><td>裝置拉一條線，CPU 執行完目前這條指令就跳去處理</td></tr>
+<tr><td>CPU 閒著時</td><td>還在空轉讀狀態</td><td>可以 <code>hlt</code> 睡覺，有中斷才醒（這一章的主迴圈）</td></tr>
+<tr><td>反應時間</td><td>取決於多久讀一次</td><td>幾乎立刻</td></tr>
+<tr><td>代價</td><td>簡單、沒有並行問題</td><td>要有 IDT、PIC、stub、EOI；主程式和 handler 共用資料要小心（@@S:pit@@ 的 <code>volatile</code>）</td></tr>
+</table></div>
+<p>IBM PC 上，裝置的中斷線不是直接接到 CPU，而是接到 8259 PIC：它把 16 條線（IRQ 0–15）排優先權、轉成一個向量號碼交給 CPU，CPU 再照 IDT 找處理程式。ROADMAP 把 PIC 和 PIT 合成同一步，理由寫得很清楚：PIT 本身很小，而它正是驗證 PIC remap 成功的第一個 IRQ，兩者天生綁在一起。</p>
+
+<h2 id="journey">全景：一次 tick 的旅程</h2>
+<p class="legend"><span class="dev">周邊硬體</span><span class="cpu">CPU 自己做的事</span><span class="asm">我們寫的組語</span><span class="cc">我們寫的 C</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 300" role="img" aria-label="一次 tick：PIT 數完 11931 下在 IRQ0 發訊號；主 PIC 檢查遮罩、設服務中位元、送出向量 0x20；CPU 在 IF 為 1 時查 IDT 第 32 格、推 EFLAGS CS EIP；irq0 stub 推 0 與 32，跳到 irq_common；irq_handler 查分派表呼叫 pit_irq0 讓 ticks 加 1，再送 EOI 給 PIC；iret 回到主迴圈，hlt 醒來讀 pit_ticks">
+<defs><marker id="s7-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<a class="figlink" href="#pit"><rect class="s-box r-dev" x="20" y="30" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="115" y="56" text-anchor="middle">PIT channel 0</text>
+<text class="s-sm" x="115" y="78" text-anchor="middle">數完 11931 下 → IRQ0</text></a>
+<a class="figlink" href="#pic"><rect class="s-box r-dev" x="240" y="30" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="335" y="56" text-anchor="middle">主 PIC</text>
+<text class="s-sm" x="335" y="78" text-anchor="middle">IMR 沒擋 → 送向量 0x20</text></a>
+<a class="figlink" href="#stubs"><rect class="s-box r-cpu" x="460" y="30" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="555" y="56" text-anchor="middle">CPU（IF = 1）</text>
+<text class="s-sm" x="555" y="78" text-anchor="middle">IDT[32] → irq0；清 IF</text></a>
+<a class="figlink" href="#stubs"><rect class="s-box r-asm" x="680" y="30" width="200" height="64" rx="6"/>
+<text class="s-lbl" x="780" y="56" text-anchor="middle">irq0 → irq_common</text>
+<text class="s-sm" x="780" y="78" text-anchor="middle">push 0、push 32、存暫存器</text></a>
+<a class="figlink" href="#eoi"><rect class="s-box r-c" x="600" y="140" width="280" height="64" rx="6"/>
+<text class="s-lbl" x="740" y="166" text-anchor="middle">irq_handler</text>
+<text class="s-sm" x="740" y="188" text-anchor="middle">handlers[0] → pit_irq0：ticks++</text></a>
+<a class="figlink" href="#eoi"><rect class="s-box r-c" x="330" y="140" width="240" height="64" rx="6"/>
+<text class="s-lbl" x="450" y="166" text-anchor="middle">pic_send_eoi(0)</text>
+<text class="s-sm" x="450" y="188" text-anchor="middle">對主 PIC 寫 0x20 到 port 0x20</text></a>
+<a class="figlink" href="#main"><rect class="s-box r-c" x="20" y="140" width="280" height="64" rx="6"/>
+<text class="s-lbl" x="160" y="166" text-anchor="middle">iret → 主迴圈</text>
+<text class="s-sm" x="160" y="188" text-anchor="middle">hlt 醒來、pit_ticks()、滿 100 就印</text></a>
+<line x1="210" y1="62" x2="236" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s7-ar)"/>
+<line x1="430" y1="62" x2="456" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s7-ar)"/>
+<line x1="650" y1="62" x2="676" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s7-ar)"/>
+<line x1="780" y1="94" x2="780" y2="136" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s7-ar)"/>
+<line x1="600" y1="172" x2="574" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s7-ar)"/>
+<line x1="330" y1="172" x2="304" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s7-ar)"/>
+<path d="M450,140 V118 H335 V98" fill="none" stroke="var(--c-dev)" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#s7-ar)"/>
+<text class="s-sm" x="460" y="133">EOI：清掉「服務中」，下一個 IRQ0 才進得來</text>
+<text class="s-sm" x="450" y="240" text-anchor="middle">每秒重複約 100 次；從 PIT 發訊號到回到主迴圈，CPU 只多跑了幾十條指令</text>
+<text class="s-sm" x="450" y="262" text-anchor="middle">handler 只做 ticks++；印字、算秒數這些慢工作留給主迴圈</text>
+</svg>
+<figcaption>@@FIG:f-journey@@ — 一次計時器中斷的完整旅程。虛線是 EOI：沒有它，PIC 以為 IRQ0 還在處理中，不會再送下一個（@@S:eoi@@ 的實驗）。方框可以點。</figcaption>
+</figure>
+
+<h2 id="pic">PIC remap：把 IRQ 搬離 CPU 例外的向量</h2>
+<h3>先跑一次：看兩顆 PIC 現在的設定</h3>
+<p>QEMU monitor 的 <code>info pic</code> 列出兩顆 8259 的狀態（開機三秒後）：</p>
+@@C run=step07/pic@@
+@@O run=step07/pic marks=1,2@@
+<ol class="marks">
+<li>從 PIC（pic1）：<code>irq_base=28</code>，IRQ 8–15 對應向量 0x28–0x2F；<code>imr=ff</code>，8 條線全部遮罩。</li>
+<li>主 PIC（pic0）：<code>irq_base=20</code>，IRQ 0–7 對應向量 0x20–0x27；<code>imr=fe</code>，只有 bit 0（IRQ0，計時器）是開的。<code>isr=00</code>：此刻沒有中斷在服務中，表示每次都有 EOI。</li>
+</ol>
+<figure class="fig" id="f-vectors">
+<svg viewBox="0 0 900 240" role="img" aria-label="向量 0 到 47 的配置。BIOS 的預設：IRQ 0 到 7 在向量 8 到 15，和 CPU 例外的 8 號 double fault、13 號一般保護錯誤等重疊。remap 之後：CPU 例外佔 0 到 31，主 PIC 的 IRQ 0 到 7 在 32 到 39，從 PIC 的 IRQ 8 到 15 在 40 到 47；從 PIC 接在主 PIC 的 IRQ2">
+<text class="s-head" x="20" y="28">BIOS 留下的設定</text>
+<rect class="s-box r-cpu" x="20" y="40" width="480" height="36"/>
+<rect x="140" y="40" width="120" height="36" fill="var(--bad)" fill-opacity="0.35" stroke="var(--bad)" stroke-width="1.5"/>
+<text class="s-sm" x="380" y="62" text-anchor="middle">CPU 例外 0–31（Intel 保留）</text>
+<text class="s-sm" x="200" y="92" text-anchor="middle">IRQ 0–7 → 向量 8–15</text>
+<text class="s-sm" x="200" y="108" text-anchor="middle">IRQ0（計時器）= 8 號 #DF</text>
+<text class="s-sm" x="660" y="62" text-anchor="middle">（32 以上沒有東西）</text>
+<text class="s-head" x="20" y="146">remap 之後（ICW2 = 0x20 / 0x28）</text>
+<rect class="s-box r-cpu" x="20" y="158" width="480" height="36"/>
+<text class="s-sm" x="260" y="180" text-anchor="middle">CPU 例外 0–31</text>
+<a class="figlink" href="#pic"><rect class="s-box r-dev" x="500" y="158" width="160" height="36"/>
+<text class="s-sm" x="580" y="180" text-anchor="middle">主 PIC：IRQ 0–7 → 32–39</text></a>
+<a class="figlink" href="#pic"><rect class="s-box r-dev" x="660" y="158" width="160" height="36"/>
+<text class="s-sm" x="740" y="180" text-anchor="middle">從 PIC：IRQ 8–15 → 40–47</text></a>
+<text class="s-mono" x="20" y="212">0</text>
+<text class="s-mono" x="140" y="212">8</text>
+<text class="s-mono" x="500" y="212">32</text>
+<text class="s-mono" x="660" y="212">40</text>
+<text class="s-mono" x="820" y="212" text-anchor="end">47</text>
+<text class="s-sm" x="740" y="230" text-anchor="middle">從 PIC 接在主 PIC 的 IRQ2（cascade）</text>
+</svg>
+<figcaption>@@FIG:f-vectors@@ — remap 前後的向量配置。不搬的話，計時器每跳一下，CPU 就以為發生了 double fault。</figcaption>
+</figure>
+@@L path=kernel/pic.c lines=31-40 hot=31,32,33,34,36,37,38 cap="兩顆 PIC 的 port，與 ICW1、ICW4、EOI 三個命令值"@@
+@@L path=kernel/pic.c lines=49-66 hot=50,53,54,56,57,59,60,64,65 cap="pic_remap：兩顆各走完 ICW1–ICW4，最後全部遮罩"@@
+<p>8259 沒有「只改向量」的命令，要改就得重新初始化：對 command port 送 ICW1（0x11：開始初始化、後面會有 ICW4）之後，這顆 PIC 會把接下來寫到 data port 的三個 byte 依序當成 ICW2（向量基底）、ICW3（主從怎麼接）、ICW4（8086 模式）。所以順序一步都不能亂。主 PIC 的 ICW3 是位元遮罩（0x04 = bit 2，IRQ2 接了從機），從 PIC 的 ICW3 是號碼（2，「我接在主機的第 2 腳」），兩邊格式不同。每一步之間的 <code>io_wait</code> 對 port 0x80 寫一個 byte，耗掉約 1 µs，讓舊硬體來得及處理；QEMU 不需要，註解說是為了養成習慣。</p>
+<h3>再跑一次：不做 remap</h3>
+<p>把 <code>irq_install</code> 裡的 <code>pic_remap()</code> 註解掉（最後一行把檔案還原）：</p>
+@@C run=step07/noremap@@
+@@O run=step07/noremap marks=2,3@@
+<ol class="marks">
+<li><code>sti</code> 之後立刻出事。PIC 還是 BIOS 的設定，IRQ0 走向量 8，</li>
+<li>於是 CPU 呼叫 <code>isr8</code>，handler 印出 <code>Double Fault (#DF)</code>，<code>pic.c</code> 開頭註解預測的事。而且數字都錯了一格：8 號例外的 stub 以為 CPU 推了 error code（@@S:step06#stubs@@），但 IRQ 不推，所以 <code>err</code> 印出的是 EIP（0x80E1，主迴圈 <code>hlt</code> 的下一條）、<code>eip</code> 印出的是 CS（0x8），和 @@S:step06#frame@@ 標錯 error code 的實驗一模一樣。</li>
+</ol>
+<div class="ask"><p class="q">為什麼 x86 的 kernel 一開始要 remap 8259 PIC？</p>
+<p><strong>因為 BIOS 把 IRQ 0–7 設在向量 8–15，和 CPU 例外重疊。</strong>Intel 保留 0–31 給例外，IBM PC 當年沒有遵守；在 real mode 沒關係，到了 protected mode，計時器的 IRQ0 就會被當成 8 號 double fault。</p>
+<p>做法是重新送一次初始化序列 ICW1–ICW4：ICW2 把主 PIC 的基底設成 0x20、從 PIC 設成 0x28，IRQ 0–15 就落在 32–47。我在 QEMU 裡用 <code>info pic</code> 確認過 <code>irq_base=20</code> 與 <code>28</code>；故意不 remap 的版本，第一個 tick 就讓 handler 印出 Double Fault，而且因為 IRQ 不推 error code，連印出的 eip 都錯位。</p>
+<p>remap 完要先把所有線遮罩起來，誰註冊了 handler 再打開誰。現代機器多半改用 APIC，但開機時 8259 仍然存在，就算不用也要 remap 並遮罩，免得它送出撞到例外的向量。</p></div>
+
+<h2 id="eoi">EOI 與遮罩：PIC 的兩個規矩</h2>
+<h3>先跑一次：不送 EOI</h3>
+<p>把 <code>irq_handler</code> 最後的 <code>pic_send_eoi(irq)</code> 註解掉，開機 4 秒後用 monitor 讀計數器 <code>ticks</code> 的值（<code>nm</code> 找出它的位址；serial 改存到檔案，monitor 才能用 stdio）：</p>
+@@C run=step07/noeoi@@
+@@O run=step07/noeoi marks=3,4@@
+<ol class="marks">
+<li>主迴圈開始等 tick，之後什麼都沒印。</li>
+<li>4 秒後 <code>ticks</code> 是 1：<strong class="bad">計時器只跳了一下</strong>，和 <code>pic.c</code> 註解寫的症狀完全相同。PIC 收不到 EOI，以為 IRQ0 還在服務中，同等級與更低優先權的中斷全部擋住。</li>
+</ol>
+@@L path=kernel/pic.c lines=73-97 hot=74,75,77,85,86,88,93,96 cap="EOI：IRQ 8–15 主從都要送；開關遮罩：開從 PIC 的線要連 cascade 線一起開"@@
+@@L path=kernel/irq.c lines=33-42 hot=36,37,40,41 cap="irq_set_handler：註冊時先填表再開線，解除時先關線再清表"@@
+<p>兩個規矩各有一個細節：</p>
+<div class="tablewrap"><table>
+<tr><th>規矩</th><th>細節</th><th>為什麼</th></tr>
+<tr><td>處理完要送 EOI</td><td>IRQ 8–15 要對從 PIC 和主 PIC 各送一次</td><td>從 PIC 的中斷是經過主 PIC 的 IRQ2 送上來的，主 PIC 看到的是「IRQ2 在服務中」，也要清</td></tr>
+<tr><td>沒人接的線要關著</td><td>開從 PIC 的線時，主 PIC 的 IRQ2 也要開</td><td>不然從機的訊號到不了 CPU（<code>pic_clear_mask</code> 第 86 行）</td></tr>
+<tr><td>註冊的順序</td><td>先填 <code>handlers[irq]</code> 再開遮罩；解除時反過來</td><td>讓「開著的線」永遠有人接，不會有中斷進來卻找不到 handler 的空窗</td></tr>
+</table></div>
+<div class="ask"><p class="q">EOI 是什麼？忘了送會怎樣？</p>
+<p><strong>EOI（End Of Interrupt）是告訴 PIC「這個中斷處理完了」的命令。</strong>PIC 把正在服務的 IRQ 記在 ISR 暫存器裡，沒收到 EOI 就不會再送同等級或更低優先權的中斷。對 8259 來說，就是在 handler 結尾對 command port 寫 0x20；來自從 PIC 的 IRQ 8–15 要主從各送一次。</p>
+<p>我把 EOI 拿掉試過：開機 4 秒後讀計數器，值是 1，計時器只跳了一次就再也不動。myVibeOS 把 EOI 統一放在 <code>irq_handler</code> 最後送，裝置的 handler 不必記得。</p>
+<p>邊界：例外不用送 EOI，只有經過 PIC 的硬體中斷要。另外 IRQ7 / IRQ15 可能是 spurious（雜訊造成的假中斷），對它送 EOI 反而可能誤清別的 IRQ；myVibeOS 目前只開 IRQ0，<code>irq.c</code> 的註解記錄了這個尚未處理的限制。</p></div>
+
+<h2 id="pit">PIT：1193182 Hz 除以 11931</h2>
+<h3>先跑一次：算出除數與實際頻率</h3>
+@@C run=step07/pitdiv@@
+@@O run=step07/pitdiv marks=1,2@@
+<ol class="marks">
+<li>要 100 Hz，除數是 1193182 / 100 = 11931（整數除法），實際頻率 100.0069 Hz，和 <code>pit.c</code> 註解寫的「≈100.007 Hz」相同。</li>
+<li>除數是 16-bit，寫 0 代表 65536，這是最慢的 18.2065 Hz：DOS 時代「每秒 18.2 次」的計時器就是這樣來的。</li>
+</ol>
+@@L path=kernel/pit.c lines=26-64 hot=26,29,34,40,44,52,53,54,56,59,60,61,63 cap="PIT 的 port 與命令、volatile 計數器、IRQ0 handler、pit_init 夾住除數的範圍、先低後高寫進 channel 0"@@
+<p>PIT 裡有一顆 1193182 Hz 的震盪器（IBM PC 拿 NTSC 電視的 14.31818 MHz 晶體除以 12 省成本得來的），channel 0 從除數往下數，數到 0 就對 IRQ0 發一次訊號並重新載入。命令 0x34 選 channel 0、mode 2（rate generator，週期性中斷的標準模式）、「先低 byte 再高 byte」的存取方式，所以第 60–61 行的順序不能反。<code>pit_init</code> 還把除數夾在 1 到 65536 之間：直接截成 16 bits 的話，<code>hz</code> 太小會設出完全錯誤又不報錯的頻率，<code>hz = 0</code> 更會除以零。</p>
+<h3>再跑一次：拿掉 volatile</h3>
+<p>第 31–33 行的註解說：「沒有 volatile 的話 -O2 會把主迴圈裡的讀取快取進暫存器，迴圈就永遠看不到新值。」把第 34 行的 <code>volatile</code> 拿掉試試（最後一行把檔案還原）：</p>
+@@C run=step07/novolatile@@
+@@O run=step07/novolatile marks=2,7,8@@
+<ol class="marks">
+<li>沒有 <code>volatile</code>，tick 照樣每秒 100 次，</li>
+<li>照樣 PASS：<strong>和註解預測的不一樣</strong>。</li>
+<li>原因在這一行：主迴圈每一圈都 <code>call pit_ticks</code>，一個定義在另一個 <code>.c</code> 檔裡的函式。編譯 <code>kernel.c</code> 時 gcc 看不到 <code>pit_ticks</code> 的內容，只能假設它會去讀記憶體、而且呼叫之間記憶體可能被改過，所以每一圈都真的重新讀了一次。</li>
+</ol>
+<p>所以在目前的寫法下，<code>volatile</code> 不是讓這個程式能動的原因，但它仍然是對的：只要 <code>pit_ticks</code> 被 inline（例如改寫成標頭裡的 <code>static inline</code>，或用 <code>-flto</code> 跨檔最佳化），編譯器就看得見「這個值在迴圈裡沒被改」，註解說的事就會發生。這裡的實驗只證明了「在這組條件下拿掉它沒有差別」，不是註解錯了。</p>
+<div class="ask"><p class="q">中斷處理程式和主程式共用的變數，為什麼要宣告成 <code>volatile</code>？</p>
+<p><strong>因為編譯器只看得到自己這條執行流程，不知道中斷會在任何時候改這個變數。</strong>沒有 <code>volatile</code>，它可以把讀到的值留在暫存器裡重複使用，迴圈就永遠看不到 handler 寫進去的新值。<code>volatile</code> 要求每次存取都真的去讀寫記憶體。</p>
+<p>我在 myVibeOS 上試過拿掉它，結果照常運作：主迴圈是透過另一個檔案裡的 <code>pit_ticks()</code> 讀值，跨檔的函式呼叫本身就讓編譯器每次重讀。所以這個 bug 會在函式被 inline 或開了 LTO 之後才出現，屬於「改了不相關的地方才壞」的那一類，正因如此更該一開始就寫對。</p>
+<p>邊界：<code>volatile</code> 不等於原子性或鎖。32-bit 的計數器在 i386 上讀寫是一條指令，沒問題；64-bit 的計數器在 32-bit CPU 上要分兩次讀，中間可能被中斷改掉一半，要另外關中斷或重讀比對。</p></div>
+
+<h2 id="stubs">IRQ stub 與 irq_handler：同一套框架，兩個世界</h2>
+<h3>先跑一次：看 stub 用的向量從哪裡來</h3>
+@@C run=step07/stubs@@
+@@O run=step07/stubs marks=1,4,6@@
+<ol class="marks">
+<li>前處理之後，巨集裡的 <code>PIC_IRQ_BASE</code> 被換成 32：這個常數來自 <code>#include "pic.h"</code>，C 和組語用的是同一份。這正是 <a href="pa.html">預備 A</a> 比較 GAS 與 NASM 時、以及 @@S:step06#make@@ 說的「.S 可以 #include 共用常數」。</li>
+<li>組出來的 <code>irq0</code> 推 0（假的 error code）與 0x20（向量 32），然後跳到 <code>irq_common</code>。</li>
+<li><code>pic.o</code> 裡寫 PIC 的 port 0x20、0x80、0xA0 都編成立即數 <code>out %al,$0x20</code>：小於 256 的常數，<code>io.h</code> 的 <code>"Nd"</code> 約束選了 <code>N</code>（@@S:step05#inline@@ 的預告）。</li>
+</ol>
+@@L path=kernel/isr_stubs.S lines=95-101 hot=98,99,100 cap="IRQ 的 stub：和 ISR_NOERR 一樣補 0，向量是 32 + 線號，跳到 irq_common"@@
+@@L path=kernel/isr_stubs.S lines=155-161 hot=157,160,161 cap="共同流程寫成巨集 INT_COMMON，產生兩份：例外呼叫 isr_handler、IRQ 呼叫 irq_handler"@@
+@@L path=kernel/pic.h lines=13-19 hot=13,19 cap="PIC_IRQ_BASE 給 C 與組語共用；C 專屬的宣告用 __ASSEMBLER__ 擋住"@@
+<p><code>pic.h</code> 被 C 和組語同時 include，但組譯器看不懂 <code>void pic_remap(void);</code> 這種 C 宣告。gcc 處理 <code>.S</code> 檔時會自動定義 <code>__ASSEMBLER__</code>，所以 C 專屬的部分用 <code>#ifndef __ASSEMBLER__</code> 包起來，組語只拿得到上面的 <code>#define</code>。Makefile 也因此讓 <code>.S</code> 檔相依所有標頭：改了 <code>pic.h</code>，<code>isr_stubs.S</code> 要重新組譯。</p>
+@@L path=kernel/irq.c lines=49-64 hot=50,52,53,63 cap="irq_handler：向量減基底得到線號、查表呼叫、統一送 EOI"@@
+<p>例外與 IRQ 共用同一個堆疊框架（<code>struct regs</code>），但處理策略不同，所以 C 端分成兩個檔：<code>isr.c</code> 判斷 trap / fault，<code>irq.c</code> 查分派表、送 EOI、一定返回（被打斷的程式是無辜的）。</p>
+<h3>再跑一次：IRQ 用 ret 返回（Step 6 的預告）</h3>
+<p>@@S:step06#handler@@ 發現把 <code>iret</code> 換成 <code>ret</code> 在 Step 6 沒有出事，並預告開了中斷之後會。把第 157 行換掉，4 秒後讀計數器與 CPU 狀態：</p>
+@@C run=step07/ret@@
+@@O run=step07/ret marks=3,4@@
+<ol class="marks">
+<li><code>ticks</code> 停在 1：只收到第一個中斷。</li>
+<li>CPU 停在 <code>hlt</code>（<code>HLT=1</code>，EIP 是 <code>hlt</code> 的下一條 0x80E1），EFLAGS = 0x93，其中 IF（bit 9，0x200）是 0。interrupt gate 進門時清了 IF，<code>ret</code> 沒有把 EFLAGS 彈回去，IF 就一直是 0；主迴圈的 <code>hlt</code> 從此等不到任何中斷，整台機器睡死。</li>
+</ol>
+
+<h2 id="main">kernel_main：初始化順序與 hlt 主迴圈</h2>
+<!--norun: 實跑結果是 7.1 的輸出-->
+@@L path=kernel/kernel.c lines=45-60 hot=45,46,49,52,59 cap="順序：IDT 與例外 → PIC remap 與 IRQ gate → PIT → 最後才 sti"@@
+@@L path=kernel/kernel.c lines=74-87 hot=76,77,79 cap="主迴圈：hlt 睡到有中斷，醒來讀一次 tick，滿整秒就印"@@
+<div class="tablewrap"><table>
+<tr><th>寫法</th><th>為什麼</th></tr>
+<tr><td><code>sti</code> 放在所有初始化之後</td><td>IDT 要先有 IRQ 的 gate、PIC 要先搬家並遮罩、PIT 要先設好；任何一步沒完成就開中斷，第一個 tick 就會進到錯的地方（@@S:pic@@ 的實驗）</td></tr>
+<tr><td>迴圈裡先 <code>hlt</code></td><td>沒有中斷時 CPU 停下來，不空轉；每個 tick 都會把它叫醒一次</td></tr>
+<tr><td><code>uint32_t t = pit_ticks();</code> 讀一次存下來</td><td>比較和列印用同一個值；直接用兩次 <code>pit_ticks()</code>，中間可能被中斷改掉，印出來的數字和判斷用的不一致</td></tr>
+<tr><td>handler 只做 <code>ticks++</code></td><td>印字很慢，放在中斷裡會拖住所有其他中斷；「中斷收資料、主迴圈慢慢處理」是 Step 12 shell 的事件模型雛形</td></tr>
+</table></div>
+<div class="ask"><p class="q">中斷處理程式裡為什麼要盡量少做事？</p>
+<p><strong>因為處理中斷期間，同一條線（以及 interrupt gate 進門時，所有可遮罩中斷）都被擋住了。</strong>handler 越久，其他裝置的中斷等得越久，甚至遺失；在 handler 裡呼叫不可重入的函式（例如印字的驅動）還可能和被打斷的主程式衝突。</p>
+<p>myVibeOS 的計時器 handler 只做 <code>ticks++</code>，EOI 由共同的 <code>irq_handler</code> 送；主迴圈用 <code>hlt</code> 等中斷，醒來讀計數器、滿 100 個 tick 才印一行。我量到的結果是 5 秒內剛好印出 100、200…500。這種「中斷記下事件、主迴圈處理」的分工，之後鍵盤會用 ring buffer 做同樣的事。</p>
+<p>延伸：Linux 把這叫 top half / bottom half：硬體中斷裡只做最急的事，其餘交給 softirq、tasklet 或 workqueue。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>沒有 remap 就 sti</h3><dl><dt>症狀</dt><dd>一開中斷就印出 Double Fault，或 triple fault 重開機</dd><dt>後果</dt><dd>IRQ0 用的是向量 8</dd><dt>正解</dt><dd>先 <code>pic_remap()</code>、填 IDT 32–47，再 <code>sti</code>（@@S:pic@@）</dd></dl></div>
+<div class="pit"><h3>忘了送 EOI</h3><dl><dt>症狀</dt><dd>計時器只跳一次</dd><dt>後果</dt><dd>PIC 以為 IRQ0 一直在服務中（@@S:eoi@@ 的實驗：ticks 停在 1）</dd><dt>正解</dt><dd>在共同的 <code>irq_handler</code> 最後送，裝置 handler 不必記得</dd></dl></div>
+<div class="pit"><h3>IRQ 8–15 只對從 PIC 送 EOI</h3><dl><dt>症狀</dt><dd>從 PIC 的裝置（例如之後的滑鼠、硬碟）收到一次就停，主 PIC 上更低優先權的中斷也停</dd><dt>後果</dt><dd>主 PIC 的 IRQ2 一直在服務中</dd><dt>正解</dt><dd>主從各送一次（<code>pic_send_eoi</code> 第 74–77 行）</dd></dl></div>
+<div class="pit"><h3>stub 用 ret 返回</h3><dl><dt>症狀</dt><dd>第一個中斷之後再也沒有中斷，機器停在 hlt</dd><dt>後果</dt><dd>EFLAGS 沒還原，IF 停在 0（@@S:stubs@@ 的實驗）</dd><dt>正解</dt><dd><code>iret</code></dd></dl></div>
+<div class="pit"><h3>除數的低高 byte 寫反</h3><dl><dt>症狀</dt><dd>tick 的速度完全不對，例如快了幾百倍</dd><dt>後果</dt><dd>PIT 照「先低後高」解讀；11931 = 0x2E9B 寫反就變成 0x9B2E</dd><dt>正解</dt><dd>命令 0x34 之後先寫 <code>divisor &amp; 0xFF</code>，再寫 <code>divisor &gt;&gt; 8</code></dd></dl></div>
+<div class="pit"><h3>共用變數沒有 volatile</h3><dl><dt>症狀</dt><dd>現在正常，改成 inline 或開 LTO 之後主迴圈卡住</dd><dt>後果</dt><dd>編譯器把讀取移出迴圈（@@S:pit@@ 的實驗說明了為什麼現在看不出來）</dd><dt>正解</dt><dd>handler 改、主程式讀的變數一律 <code>volatile</code></dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>PIC 重新初始化（ICW1–ICW4）後，IRQ 0–15 在向量 32–47，先全部遮罩、註冊了才開；不 remap，計時器被當成 double fault（@@S:pic@@）。</li>
+<li>每個 IRQ 處理完都要送 EOI，IRQ 8–15 主從各一次；拿掉 EOI，計數器停在 1（@@S:eoi@@）。</li>
+<li>PIT 除數 11931 → 100.007 Hz，先低後高寫進 channel 0；拿掉 <code>volatile</code> 目前沒有差別，因為讀取經過跨檔的函式呼叫（@@S:pit@@）。</li>
+<li>IRQ stub 和例外 stub 共用 <code>INT_COMMON</code>，向量基底由 <code>pic.h</code> 與 C 共用；<code>ret</code> 代替 <code>iret</code> 讓 IF 停在 0（@@S:stubs@@）。</li>
+<li>初始化完才 <code>sti</code>；主迴圈 <code>hlt</code> 等中斷，handler 只計數，慢工作留給主迴圈（@@S:main@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：只有計時器一個中斷來源，kernel 還不能接收任何輸入。ROADMAP 的 Step 8 接上 PS/2 鍵盤（IRQ1）：讀 port 0x60 的 scancode、區分按下與放開、轉成 ASCII，並在 handler 裡只把資料放進緩衝區。那一章會隨 Step 8 的 PR 一起加進這本書。8259 的完整命令見 OSDev Wiki 的「8259 PIC」，8254 見「Programmable Interval Timer」。</p>
+<details class="quiz"><summary>自我測驗 1：remap 之後，IRQ1（鍵盤）會走哪個向量？IRQ12（滑鼠）呢？</summary><p>IRQ1 → 32 + 1 = 33（0x21）。IRQ12 在從 PIC 上，40 + (12 − 8) = 44（0x2C），而且要連主 PIC 的 IRQ2 一起打開遮罩。</p></details>
+<details class="quiz"><summary>自我測驗 2：拿掉 EOI 之後，為什麼 ticks 是 1 而不是 0？</summary><p>第一個 IRQ0 照常送進來，handler 讓 ticks 加 1；但沒有 EOI，PIC 的 ISR 暫存器一直標著 IRQ0 在服務中，之後的 IRQ0 都被擋住。</p></details>
+<details class="quiz"><summary>自我測驗 3：要讓 PIT 每秒 1000 次，除數是多少？實際頻率是多少？</summary><p>1193182 / 1000 = 1193（整數除法），實際約 1193182 / 1193 ≈ 1000.15 Hz。</p></details>
+<details class="quiz"><summary>自我測驗 4：拿掉 <code>volatile</code> 為什麼現在不會出錯？什麼樣的修改會讓它出錯？</summary><p>主迴圈透過 <code>pit_ticks()</code> 讀值，那是另一個 <code>.c</code> 檔的函式，編譯器看不到內容，每次呼叫都得重讀。把 <code>pit_ticks</code> 改成標頭裡的 <code>static inline</code>、直接在迴圈裡讀全域變數，或開 LTO，編譯器就可能把讀取移出迴圈，迴圈永遠看不到新值。</p></details>
+<details class="quiz"><summary>自我測驗 5：為什麼 <code>sti</code> 一定要放在 <code>irq_install</code> 與 <code>pit_init</code> 之後？</summary><p><code>sti</code> 之後中斷隨時會來。IDT 沒有 32–47 的 gate、PIC 沒搬家、或 handler 沒註冊，第一個中斷就會進到錯的向量或沒有處理程式的格子，變成例外甚至 triple fault。</p></details>

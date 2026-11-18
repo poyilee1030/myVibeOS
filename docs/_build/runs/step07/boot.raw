@@ -1,0 +1,47 @@
+i686-elf-as -o build/boot.o boot/boot.S
+i686-elf-ld --no-warn-rwx-segments -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/kernel.o kernel/kernel.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/vga.o kernel/vga.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/serial.o kernel/serial.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/idt.o kernel/idt.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/isr.o kernel/isr.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/isr_stubs.o kernel/isr_stubs.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/pic.o kernel/pic.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/irq.o kernel/irq.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/pit.o kernel/pit.c
+i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (5915 bytes payload, padded to 8192 = 16 sectors)
+cat build/boot.bin build/stage2.bin > build/os.img
+Built build/os.img (8704 bytes total)
+c[?7l[2J[0mSeaBIOS (version 1.16.3-debian-1.16.3-2)
+
+
+iPXE (https://ipxe.org) 00:03.0 CA00 PCI2.10 PnP PMM+06FCAF60+06F0AF60 CA00
+Press Ctrl-B to configure iPXE (PCI 00:03.0)...                                                                               
+
+
+Booting from Hard Disk...
+Stage1: reading kernel from disk...
+Stage1: read OK, jumping to stage2.
+Stage2 (real mode): enabling A20, loading GDT, entering protected mode..[PM] 32-bit protected mode active!
+vibeOS -- PIC remap + PIT timer (Step 7)
+=========================================
+idt: 256 gates ready, exceptions 0..31 installed.
+pic: IRQ 0..15 remapped to vectors 32..47 (all masked).
+pit: channel 0 at 100 Hz, IRQ0 handler hooked & unmasked.
+sti: interrupts enabled -- the timer is now live.
+
+[test] counting ticks for 5 seconds (100 Hz => 100 ticks/s):
+  tick=100  uptime=1s
+  tick=200  uptime=2s
+  tick=300  uptime=3s
+  tick=400  uptime=4s
+  tick=500  uptime=5s
+
+[test] PASS: PIC remap + EOI + PIT verified -- interrupt chain is alive!
+Idling (hlt loop, interrupts stay on). Step 8: keyboard on IRQ1.
+qemu-system-x86_64: terminating on signal 15 from pid 3521723 (timeout)
