@@ -1,13 +1,13 @@
 # 交接文件（寫作用，不進教材）
 
-**現在在做什麼**：用 completed-repo-to-html-textbook 改寫 docs/（Step 0–7 + 預備 A）。分支 `docs-textbook-v2`，一章一個 commit，全部寫完開一個 PR。
-**下一步**：見下方進度表第一個「未開始」。
+**現在在做什麼**：Step 0–7 + 預備 A 已寫完（分支 `docs-textbook-v2`，PR 已開）。
+**下一步**：等使用者回覆「程式註解裡的舊文件路徑要不要改」；之後每個新 step 照 incremental-html-textbook 加一章（見下方「新章 checklist」）。
 
 ## 使用者的決定（2026-11-18）
 
 - 讀者：使用者本人，熟 C、x86 組語只聽過；學 OS 底層＋準備面試 → 每章 3–5 個 `.ask` 面試框。
 - 一個 step 一章，`stepNN.html`；預備章 `pa.html`；舊版搬到 `docs-old/`。
-- 舊的 `scripts/check-docs.py` 與 `scripts/test_check_docs.py` 退役（換成 docs/_build/ 的工具），CLAUDE.md「文件」一節與 ROADMAP 的 DoD 要跟著改 —— **還沒改，收尾時做**。
+- 舊的 `scripts/check-docs.py` 與 `scripts/test_check_docs.py` 退役（換成 docs/_build/ 的工具與 `test_check.py`），CLAUDE.md「文件」一節與 ROADMAP 的流程、DoD、產出路徑已改（2026-11-18）。
 - GAS 不換 NASM（使用者授權由我判斷；理由寫在預備 A A.8）。repo 由 AI agent 寫成，選擇沒有記錄理由 → 章裡照實寫「repo 沒有記錄理由」＋事後對照表。
 - repo 的問題（過期註解、ROADMAP 不符）不改 repo，寫進章的「讀 code 不盡信文件」框（`.note.warn`）。
 - **節奏：寫到一半停下來問一次**（使用者原話「寫到一半時停下來問一次就好」）。共 9 章（pa、step00–07）→ 寫完 pa、step00–03（5 章）後停一次。
@@ -27,7 +27,14 @@
 | Step 5 | 完成 | 中文 3316 字；2 張 SVG＋VGA 截圖看過 |
 | Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
-| 收尾 | 未開始 | CLAUDE.md、ROADMAP DoD、退役 check-docs.py、全書驗收、PR |
+| 收尾 | 完成 | CLAUDE.md、ROADMAP、退役 check-docs.py、test_check.py、全書驗收、PR |
+
+## 新章 checklist（Step 8 起）
+
+1. `docs/_build/book.py` 的 CHAPTERS 加一筆（rev 先填 PR 分支的 commit，合併後改成合併 commit 並重跑 run.py）。
+2. `docs/_build/runs/stepNN/*.sh` 寫實跑指令，`run.py stepNN`；原稿 `docs/_build/src/stepNN.body.html`。
+3. `build.py` 的 `nav()` 對最後一章寫死了「Step 8：PS/2 鍵盤（尚未撰寫）」，加了 Step 8 後要改成 Step 9 的名稱；`toc()` 裡「程式還沒寫」的清單也要刪掉 Step 8。
+4. `check.py`、`check_book.py docs`、`test_check.py` 全過；`tools/shot.py --figs` 看圖。
 
 ## 工具用法
 
