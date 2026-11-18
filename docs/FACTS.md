@@ -117,6 +117,18 @@
 - ISR_NOERR 0 → ISR_ERR 0：err=0x7FCB（eip）、eip=0x8（cs）、cs=0x46（eflags）、eflags=0x8C68、esp 差 4。
 - iret → ret：**沒有 triple fault**（timeout 124），兩個測試輸出與正確版相同；kernel_main 有 frame pointer（push ebp / leave），leave 還原 ESP。EFLAGS 沒還原（IF 本來就是 0 所以看不出）→ Step 7 驗證「ret 讓 IF 停在 0、tick 只跳一次」。
 
+## Step 7 查證（a1a3f28，2026-11-18）
+
+- payload 5915 bytes（16 磁區）；timeout 8 → tick=100…500、PASS。
+- info pic：pic0 irq_base=20 imr=fe isr=00；pic1 irq_base=28 imr=ff。
+- 前處理後 `pushl $(32 + \n)`；irq0 = push $0x0、push $0x20、jmp irq_common；pic.o 的 out 用立即數（$0x20、$0x80、$0xa0）。
+- 拿掉 EOI：4 秒後 ticks=1（註解預測成立）。
+- 不 remap：sti 後 `EXC 0x8 Double Fault err=0x80E1 eip=0x8`（IRQ 不推 error code，isr8 是 ISR_ERR → 錯一格）。
+- 拿掉 volatile：照常運作（主迴圈 call pit_ticks @0x80e1，跨檔函式呼叫迫使重讀）→ 註解的預測在這組條件下不成立，但 inline/LTO 時會。
+- stub 用 ret：ticks=1、EIP=0x80e1 HLT=1、EFL=0x93（IF=0）→ Step 6 預告成立。
+- 除數 11931 → 100.0069 Hz；除數 0 = 65536 → 18.2065 Hz。
+- Step 3 原本寫「Step 6 會再看到 triple fault（建 IDT 前開中斷）」→ Step 6 沒有這個實驗，已改成指向 Step 6 的目的與 Step 7 的 noremap 實驗。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。

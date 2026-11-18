@@ -498,7 +498,7 @@ Updated 1 path from the index</pre></div>
 <li><b>③</b>處理 #GP 時又出錯，變成 8 號例外（#DF，double fault）。這時 IDTR 還是 real mode 的中斷向量表（位址 0、上限 0x3FF），CPU 把它當成 protected mode 的 IDT 讀，讀到的都不是合法的門。</li>
 <li><b>④</b>處理 double fault 也失敗，就是 <strong>triple fault</strong>：CPU 放棄，整台機器重置。這就是上面重開 23 次的原因。</li>
 </ol>
-<p>例外的編號與順序是實測的；「<code>ret</code> 彈出了錯的位址」與「IDTR 還指著中斷向量表」是從程式與這串例外推出來的，沒有逐條追蹤指令。triple fault 會在 <a href="step06.html">Step 6</a> 再出現：建好 IDT 之前開中斷，結果一樣是重開機。</p>
+<p>例外的編號與順序是實測的；「<code>ret</code> 彈出了錯的位址」與「IDTR 還指著中斷向量表」是從程式與這串例外推出來的，沒有逐條追蹤指令。在 <a href="step06.html">Step 6</a> 建好 IDT 之前，任何一個例外都會這樣一路錯到 triple fault；Step 6 的 IDT 就是為了接住它們，<a href="step07.html">Step 7</a> 則會看到 PIC 沒搬家時，計時器中斷被誤認成 8 號 double fault。</p>
 <div class="ask"><p class="q">設定 CR0.PE 之後為什麼一定要 far jump？</p>
 <p><strong>因為 CS 要重新載入，CPU 才會用 GDT 的 32-bit 程式碼段。</strong>設 PE 只改變 CPU 的模式，CS 內部快取的基底與屬性還是 real mode 的；段暫存器只有在被載入時才查 GDT，而 CS 只能用跨段跳躍（或 <code>iret</code> 之類）載入。far jump 同時讓 CPU 丟掉用舊模式預先解碼的指令。</p>
 <p>我把 far jump 拿掉試過：CPU 繼續執行後面的 16-bit 程式碼，跳到錯的位址觸發 #GP；IDT 還沒建，處理例外又出錯變成 #DF，最後 triple fault，QEMU 5 秒內重開了 23 次。</p>
