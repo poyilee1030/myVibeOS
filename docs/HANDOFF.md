@@ -1,0 +1,69 @@
+# 交接文件（寫作用，不進教材）
+
+**現在在做什麼**：用 completed-repo-to-html-textbook 改寫 docs/（Step 0–7 + 預備 A）。分支 `docs-textbook-v2`，一章一個 commit，全部寫完開一個 PR。
+**下一步**：見下方進度表第一個「未開始」。
+
+## 使用者的決定（2026-11-18）
+
+- 讀者：使用者本人，熟 C、x86 組語只聽過；學 OS 底層＋準備面試 → 每章 3–5 個 `.ask` 面試框。
+- 一個 step 一章，`stepNN.html`；預備章 `pa.html`；舊版搬到 `docs-old/`。
+- 舊的 `scripts/check-docs.py` 與 `scripts/test_check_docs.py` 退役（換成 docs/_build/ 的工具），CLAUDE.md「文件」一節與 ROADMAP 的 DoD 要跟著改 —— **還沒改，收尾時做**。
+- GAS 不換 NASM（使用者授權由我判斷；理由寫在預備 A A.8）。repo 由 AI agent 寫成，選擇沒有記錄理由 → 章裡照實寫「repo 沒有記錄理由」＋事後對照表。
+- repo 的問題（過期註解、ROADMAP 不符）不改 repo，寫進章的「讀 code 不盡信文件」框（`.note.warn`）。
+- **節奏：寫到一半停下來問一次**（使用者原話「寫到一半時停下來問一次就好」）。共 9 章（pa、step00–07）→ 寫完 pa、step00–03（5 章）後停一次。
+
+## 進度
+
+| 章 | 狀態 | 備註 |
+|---|---|---|
+| 基礎建設 | 完成 | template / build / run / check / check_book / tools/shot.py |
+| 預備 A | 完成（未經使用者確認） | 中文 4749 字；3 張 SVG 截圖看過 |
+| Step 0 | 未開始 | |
+| Step 1 | 未開始 | |
+| Step 2 | 未開始 | |
+| Step 3 | 未開始 | ← 寫完這章停下來問使用者 |
+| Step 4 | 未開始 | |
+| Step 5 | 未開始 | |
+| Step 6 | 未開始 | |
+| Step 7 | 未開始 | |
+| 收尾 | 未開始 | CLAUDE.md、ROADMAP DoD、退役 check-docs.py、全書驗收、PR |
+
+## 工具用法
+
+```bash
+python3 docs/_build/run.py step01            # 實跑這一章 runs/step01/*.sh，存 .txt/.raw/.json
+python3 docs/_build/run.py step01/boot       # 只跑一支
+python3 docs/_build/build.py                 # 產生 docs/*.html
+python3 docs/_build/check.py step01          # 逐章查驗（節錄 vs git show、輸出 vs 存檔、結構、字數）
+python3 docs/_build/check_book.py docs       # 全書：死鏈、導覽鏈、SVG 契約（還沒寫的章會報死鏈）
+python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖切片，看 SVG
+```
+
+- run.py 每次在 `$TMPDIR/myvibeos-book/` 開新 worktree、跑完移除；`# rev: WT` 的在 repo 根目錄跑（只給 docs/examples/）。
+- QEMU 一律 `timeout N qemu-system-x86_64 ... -nographic > 檔案 2>&1; cat 檔案` 的形式（ROADMAP 的「Headless 驗證」），stdin 是 /dev/null。
+- 跑 QEMU 的實驗**不會留下背景程序**（timeout 結束）。若改用 `-daemonize` 或 monitor socket，記得 kill。
+
+## 前面各章對後面各章的承諾
+
+| 出處 | 承諾 | 兌現 |
+|---|---|---|
+| 預備 A A.1 | Step 3 切到 32-bit 後 stage2.S 改 `.code32` | |
+| 預備 A A.4 ④ | Step 3 處理 A20 | |
+| 預備 A A.4 說明框 | Step 3 講 selector / GDT | |
+| 預備 A A.3 | Step 3 講把 [PM] 寫進 VGA 的那段迴圈 | |
+| 預備 A A.5 ④ | Step 1 講 0xAA55 簽名 | |
+| 預備 A A.5 旗標表 | Step 2：int 0x13 失敗 CF=1；Step 4：清 .bss 前 cld；Step 6：stub 呼叫 C 前 cld | |
+| 預備 A A.6 | Step 4 講 `.section .text.boot`；Step 6 講 .macro/.irp 產生 stub | |
+| 預備 A A.7 | Step 4 cdecl 參數在堆疊；Step 6 中斷時 CPU 推 EFLAGS/CS/EIP | |
+| 預備 A A.8 表 | Step 5 的 io.h inline asm；Step 7 isr_stubs.S `#include "pic.h"` | |
+| 預備 A 小結 | Step 0 用 readelf 比較 cross gcc 與系統 gcc 的產物 | |
+
+## 「本書沒有驗證的事」（收進總結章）
+
+（尚無）
+
+## 踩過的坑
+
+- GAS `-al` 清單會截斷過長的行，截在 UTF-8 中間 → 範例第一行註解的中文被切成亂碼。輸出塊用 `lines=` 避開那一行。
+- `objdump -d` 反組譯 .code16 程式要 `-m i8086`。
+- Chrome headless 截長頁要給夠高的 `--window-size`（pa 約 18000px），shot.py 會提醒。

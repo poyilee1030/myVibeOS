@@ -1,0 +1,325 @@
+<!--LEDE-->
+<p>myVibeOS 的前三個 step 全部是組語，之後的中斷框架也有一個 178 行的組語檔。這一章不是組語教科書，只教<strong class="k">讀懂這個 repo 用到的那些寫法</strong>：
+AT&amp;T 語法的幾條規則、x86 的暫存器、real mode 的「段:偏移」位址，以及 GNU assembler（GAS）的假指令與數字標籤。
+每一節都先組譯一小段程式、用 <code>objdump</code> 看它變成哪些 bytes，再解釋為什麼。</p>
+<div class="note"><span class="label">指令要用到 Step 0 的工具</span>這一章的 <code>i686-elf-as</code>、<code>i686-elf-objdump</code> 是 <a href="step00.html">Step 0</a> 編出來的 cross toolchain。
+還沒裝的話可以先讀，裝好之後回來跑。範例都在 <code>docs/examples/pa/</code>，指令在 repo 根目錄執行，產物只寫到 <code>/tmp/pa/</code>。</div>
+<!--BRIEF-->
+<dt>一句話</dt><dd>同一段 16 bytes 的機器碼（<code>fa 31 c0 8e d8 bc 00 7c …</code>），用 GAS 的 AT&amp;T 寫法和 NASM 的 Intel 寫法組出來逐 byte 相同。語法只是寫給人看的，讀懂 repo 的組語要的是四條語法規則、十幾個暫存器、一條「段 × 16 + 偏移」的公式和一張假指令表。</dd>
+<dt>誰和誰互動</dt><dd>主機上的組譯器（<code>i686-elf-as</code>、<code>nasm</code>）把文字變成 bytes，反組譯器（<code>objdump</code>）把 bytes 變回文字。CPU 只認 bytes，而且同一串 bytes 在 16-bit 與 32-bit 模式下意思不同。這一章沒有東西在 QEMU 裡跑。</dd>
+<dt>這一章不講</dt><dd>不寫能開機的程式（Step 1 起）；protected mode 的段選擇子（Step 3）、cdecl 呼叫慣例（Step 4）、C 的 inline asm（Step 5）、中斷發生時 CPU 推上堆疊的東西（Step 6）都留給那幾章。repo 沒用到的指令與定址方式（乘除法、<code>base,index,scale</code> 定址、浮點）不講。</dd>
+<!--FILES-->
+docs/examples/pa/first.S | boot.S 開頭那幾行，對照 AT&amp;T 寫法與機器碼 | first
+docs/examples/pa/sizes.S | 同一個 <code>mov</code> 的三種尾碼，在 16-bit 與 32-bit 模式下的編碼 | regs
+docs/examples/pa/memops.S | 立即數、符號、<code>(暫存器)</code> 三種運算元 | att
+docs/examples/pa/segoff.py | 段:偏移換算成實體位址 | segoff
+docs/examples/pa/labels.S | 數字標籤 <code>1:</code> / <code>1b</code> / <code>2f</code>，與 <code>.asciz</code>、<code>.fill</code>、<code>.word</code> 產生的 bytes | labels
+docs/examples/pa/first.asm | first.S 的 NASM 寫法
+docs/examples/pa/mismatch.S | 尾碼和暫存器大小對不上的錯誤示範 | pitfalls
+boot/boot.S | repo 的 Stage 1 bootloader（Step 1、Step 2 的版本），各節取幾行對照
+boot/stage2.S | repo 的 Stage 2（Step 3 的版本），取一段 32-bit 的記憶體寫入
+<!--BODY-->
+<h2 id="first">把 boot.S 開頭幾行變成機器碼</h2>
+<h3>先跑一次：組譯，再用兩種語法反組譯</h3>
+<p><code>first.S</code> 取自 repo 的 <code>boot.S</code> 開頭（段暫存器只留 DS），外加印一個字元 <code>A</code> 的三行與 <code>hlt</code>。先組譯成目的檔，再請 <code>objdump</code> 用兩種語法各反組譯一次：</p>
+@@C run=pa/first@@
+@@O run=pa/first lines=7-16,23-32 marks=8,11,15,27@@
+<ol class="marks">
+<li><b>①</b>最左邊一欄是位址（從 0 起算的 byte 位移），中間是這條指令的機器碼，右邊是反組譯出來的文字。<code>cli</code> 只有一個 byte：<code>fa</code>。</li>
+<li><code>mov $0x7c00,%sp</code> 是三個 bytes：<code>bc</code> 表示「把一個 16-bit 立即數放進 SP」，後面的 <code>00 7c</code> 就是 0x7C00，<strong class="k">低位元組在前</strong>。x86 是 little-endian，多 byte 的數字在記憶體裡都是這樣倒著放。</li>
+<li><code>int $0x10</code> 是 <code>cd 10</code>：呼叫 BIOS 的 0x10 號服務（螢幕輸出）。這個 repo 前兩個 step 印字全靠它。</li>
+<li>第二次反組譯加了 <code>-M intel</code>，左邊兩欄的位址與 bytes 和上面完全一樣，只有右邊的寫法變了：<code>mov sp,0x7c00</code>，目的在前、來源在後，沒有 <code>%</code> 和 <code>$</code>。</li>
+</ol>
+<p>這一段要記住的只有一件事：<strong class="k">CPU 執行的是中間那一欄 bytes</strong>。AT&amp;T 和 Intel 是同一套指令的兩種寫法，組譯器把文字翻成 bytes，反組譯器把 bytes 翻回文字，翻回來用哪種寫法是 <code>objdump</code> 的選項。</p>
+<p>下面是 repo 裡真正的那幾行。註解是 repo 原本就有的，第 55 行的註解順便說明了為什麼清零要寫成 <code>xorw %ax, %ax</code>：機器碼 <code>31 c0</code> 兩個 bytes，比 <code>movw $0, %ax</code>（<code>b8 00 00</code>）少一個 byte，在只有 512 bytes 的開機磁區裡斤斤計較是有道理的。</p>
+@@L path=boot/boot.S rev=a12b06b lines=52-63 hot=55,56,59 cap="Step 1 的 _start：關中斷、把段暫存器清零、設堆疊"@@
+
+<h3>objdump 要先知道這是 16-bit 的程式</h3>
+<p>上面的指令多了一個 <code>-m i8086</code>。把它拿掉，<code>objdump</code> 會照目的檔的格式（elf32-i386）把 bytes 當成 32-bit 的指令解：</p>
+@@C run=pa/wrongmode@@
+@@O run=pa/wrongmode lines=7-15 marks=11,12@@
+<ol class="marks">
+<li><b>①</b>同一個 <code>bc</code>，在 32-bit 模式下意思變成「把一個 <strong>32-bit</strong> 立即數放進 ESP」，於是它多吃了兩個 bytes：<code>00 7c fb b4</code> 被讀成 0xb4fb7c00。被吃掉的 <code>fb</code> 本來是 <code>sti</code>，<code>b4</code> 本來是 <code>mov $0xe,%ah</code> 的開頭。</li>
+<li>剩下的 <code>0e</code> 自己變成一條 <code>push %cs</code>。從這裡開始反組譯就整個錯位了，後面能對上，只是運氣。</li>
+</ol>
+<p>同一串 bytes 是什麼指令，取決於 CPU 當下在哪個模式。CPU 一開機在 16-bit 的 real mode，所以 <code>boot.S</code> 開頭寫了 <code>.code16</code> 告訴組譯器「這裡產生 16-bit 的機器碼」。<a href="step03.html">Step 3</a> 切到 32-bit 的 protected mode 之後，<code>stage2.S</code> 後半段改成 <code>.code32</code>。<strong class="bad">寫錯一邊，CPU 執行到的就是上面這種錯位的指令</strong>，而組譯器不會報錯，因為它照你說的模式編，每一條都合法。</p>
+
+<h2 id="regs">x86 的暫存器：通用的、有固定用途的</h2>
+<h3>先跑一次：同一個 mov，三種尾碼、兩種模式</h3>
+<p><code>sizes.S</code> 把「放 1 進暫存器」寫成 8、16、32-bit 三種，<code>.code16</code> 底下一次、<code>.code32</code> 底下一次。<code>-al</code> 讓 <code>as</code> 印出組譯清單：每一行原始碼旁邊是它的位址與機器碼。</p>
+@@C run=pa/sizes@@
+@@O run=pa/sizes lines=5-14 marks=6,8,12,13@@
+<ol class="marks">
+<li><b>①</b>清單的欄位依序是：原始檔行號、位址、機器碼、原始碼。<code>movb $1, %al</code> 是 <code>B0 01</code>，兩個 bytes。</li>
+<li>16-bit 模式下的 <code>movl $1, %eax</code> 多了一個 <code>66</code>，機器碼長到下一行（清單把放不下的 bytes 接在下一行）。<code>66</code> 叫 <strong>operand-size prefix</strong>：「這一條的運算元大小和目前模式的預設相反」。所以 real mode 裡也能用 32-bit 的暫存器，每條多付一個 byte。</li>
+<li>到了 32-bit 模式，預設反過來：<code>movw</code> 要加 <code>66</code>，</li>
+<li><code>movl</code> 不用。同一個 <code>B8</code> 開頭，在兩種模式下一個代表 16-bit、一個代表 32-bit，這就是上一節 <code>objdump</code> 解錯的原因。</li>
+</ol>
+<h3>暫存器怎麼套疊</h3>
+<p>x86 的通用暫存器是一層包一層的：32-bit 的 EAX，低 16 bits 叫 AX，AX 再分成高 8 bits 的 AH 與低 8 bits 的 AL。寫 AL 會改到 AX 與 EAX 的最低 byte，三個名字指的是同一塊硬體。</p>
+<figure class="fig" id="f-regs">
+<svg viewBox="0 0 900 240" role="img" aria-label="EAX 是 32 bits；低 16 bits 叫 AX；AX 的高 8 bits 是 AH、低 8 bits 是 AL；EAX 的高 16 bits 沒有單獨的名字">
+<text class="s-mono" x="64" y="50">31</text>
+<text class="s-mono" x="444" y="50" text-anchor="end">16</text>
+<text class="s-mono" x="456" y="50">15</text>
+<text class="s-mono" x="639" y="50" text-anchor="end">8</text>
+<text class="s-mono" x="651" y="50">7</text>
+<text class="s-mono" x="836" y="50" text-anchor="end">0</text>
+<rect class="s-box r-cpu" x="60" y="58" width="390" height="48" rx="3"/>
+<text class="s-lbl" x="255" y="87" text-anchor="middle">高 16 bits（沒有單獨的名字）</text>
+<rect class="s-box r-cpu" x="450" y="58" width="195" height="48" rx="3"/>
+<text class="s-lbl" x="547" y="87" text-anchor="middle">AH</text>
+<rect class="s-box r-cpu" x="645" y="58" width="195" height="48" rx="3"/>
+<text class="s-lbl" x="742" y="87" text-anchor="middle">AL</text>
+<path d="M452,118 v8 h386 v-8" fill="none" stroke="var(--c-cpu)" stroke-width="1.5"/>
+<text class="s-lbl" x="645" y="146" text-anchor="middle">AX = 低 16 bits（movw，.code16 的預設）</text>
+<path d="M62,160 v8 h776 v-8" fill="none" stroke="var(--c-cpu)" stroke-width="1.5"/>
+<text class="s-lbl" x="450" y="188" text-anchor="middle">EAX = 全部 32 bits（movl，.code32 的預設）</text>
+<text class="s-sm" x="450" y="220" text-anchor="middle">EBX / BX / BH / BL、ECX / CX / CH / CL、EDX / DX / DH / DL 同樣這樣分；ESI、EDI、EBP、ESP 只有 32 與 16 兩層（SI、DI、BP、SP）</text>
+</svg>
+<figcaption>@@FIG:f-regs@@ — 一個暫存器、三個名字。寫 <code>%al</code> 只改最低的 8 bits，寫 <code>%eax</code> 改全部；尾碼 b / w / l 必須和暫存器的大小一致。</figcaption>
+</figure>
+<h3>repo 裡每個暫存器拿來做什麼</h3>
+<p>「通用」暫存器其實常有固定用途：某些指令只認某個暫存器，BIOS 服務也規定參數放在哪裡。這張表只列 repo 用到的：</p>
+<div class="tablewrap"><table>
+<tr><th>暫存器</th><th>在 repo 裡的用途</th><th>第一次出現</th></tr>
+<tr><td><code>AX</code> / <code>AH</code> / <code>AL</code></td><td>BIOS 服務的功能號放 AH（<code>0x0E</code> 印字、<code>0x02</code> 讀磁區），要印的字元放 AL；<code>lodsb</code> 讀進來的 byte 也進 AL；<code>outb</code> / <code>inb</code> 的資料只能經過 AL</td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>BX</code></td><td><code>int 0x10</code> 的頁碼與顏色（BH、BL）；<code>int 0x13</code> 讀磁區時的目的位址（ES:BX）</td><td class="nowrap">Step 1、2</td></tr>
+<tr><td><code>CX</code> / <code>CH</code> / <code>CL</code></td><td><code>int 0x13</code> 的磁柱與磁區號；32-bit 時 <code>rep stosb</code> 的次數放 ECX</td><td class="nowrap">Step 2、4</td></tr>
+<tr><td><code>DX</code> / <code>DL</code></td><td>BIOS 開機時把開機磁碟號碼放在 DL；<code>outb %al, %dx</code> 的 I/O port 號碼放 DX</td><td class="nowrap">Step 2、3</td></tr>
+<tr><td><code>SI</code> / <code>ESI</code>、<code>DI</code> / <code>EDI</code></td><td>字串指令的來源（<code>lodsb</code> 讀 DS:SI）與目的（<code>stosb</code> 寫 ES:EDI）；Step 3 用 EDI 指著 VGA 記憶體</td><td class="nowrap">Step 1、3</td></tr>
+<tr><td><code>SP</code> / <code>ESP</code></td><td>堆疊頂端（見 @@S:stack@@）</td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>CS</code> <code>DS</code> <code>ES</code> <code>SS</code> <code>FS</code> <code>GS</code></td><td>段暫存器（見 @@S:segoff@@）；不能直接放立即數，所以 repo 一律先放進 AX 再 <code>movw %ax, %ds</code></td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>EFLAGS</code></td><td>旗標：比較與運算的結果、中斷開關、字串方向（見 @@S:labels@@）</td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>CR0</code>、<code>GDTR</code>、<code>IDTR</code></td><td>控制模式切換與兩張系統表格的位置，只能用專門的指令存取</td><td class="nowrap">Step 3、6</td></tr>
+</table></div>
+<div class="ask"><p class="q">16-bit 的 real mode 裡能用 32-bit 的暫存器嗎？</p>
+<p><strong>能。</strong>在指令前面加一個 operand-size prefix <code>0x66</code>，就是告訴 CPU「這一條的運算元大小和目前模式的預設相反」。組譯器看到 <code>.code16</code> 底下的 <code>movl</code> 會自動加。</p>
+<p>理由是 x86 用模式決定預設大小，而不是在每條指令裡寫死：同一個 <code>B8</code>，16-bit 模式是 <code>mov imm16, %ax</code>，32-bit 模式是 <code>mov imm32, %eax</code>。我實際組譯過：<code>.code16</code> 的 <code>movl $1, %eax</code> 是 6 bytes（<code>66 B8 01 00 00 00</code>），<code>.code32</code> 的同一行是 5 bytes。</p>
+<p>代價是每條多一個 byte。開機磁區只有 512 bytes，所以 real mode 的程式能用 16-bit 就用 16-bit。另外反組譯時必須告訴工具是哪個模式，否則從第一條長度判斷錯的指令開始，後面全部錯位。</p></div>
+
+<h2 id="att">AT&amp;T 語法的規則</h2>
+<h3>先跑一次：三種運算元，用 Intel 語法對照</h3>
+<p><code>memops.S</code> 是 32-bit 的程式，連結到 0x7E00（之後 Stage 2 的位址），讓符號有真正的位址可以看：</p>
+@@C run=pa/memops@@
+@@O run=pa/memops lines=7-17 marks=8,9,12,15@@
+<ol class="marks">
+<li><b>①</b><code>movl $msg, %esi</code>：<code>$msg</code> 是 msg 的<strong>位址本身</strong>，0x7e12。機器碼 <code>be 12 7e 00 00</code> 裡直接帶著這個數。</li>
+<li><code>movl msg, %eax</code>（沒有 <code>$</code>）：<strong class="bad">到 0x7e12 那個位址去讀 4 bytes</strong>。Intel 語法寫成 <code>ds:0x7e12</code>，一看就知道是記憶體。兩行在原始碼裡只差一個 <code>$</code>。</li>
+<li><code>movb $0x0F, 1(%edi)</code>：括號是「到暫存器指的位址」，括號前的數字是位移，所以是 EDI + 1 那個 byte。Intel 寫成 <code>BYTE PTR [edi+0x1]</code>。</li>
+<li>msg 的內容是字串 <code>"Hi"</code>，<code>objdump -d</code> 卻把 <code>48</code>（'H'）解成 <code>dec eax</code>。反組譯器不知道哪裡是資料、哪裡是程式，看到 bytes 就解。最後一行的 <code>...</code> 是 <code>objdump</code> 自己印的，表示後面是 0（字串結尾的那個 byte）。</li>
+</ol>
+<h3>規則對照表</h3>
+<div class="tablewrap"><table>
+<tr><th>規則</th><th>AT&amp;T（GAS，本書）</th><th>Intel（手冊、NASM）</th></tr>
+<tr><td>運算元順序</td><td><strong class="k">來源在前、目的在後</strong>：<code>movw %ax, %ds</code></td><td>目的在前：<code>mov ds, ax</code></td></tr>
+<tr><td>暫存器與立即數</td><td>暫存器加 <code>%</code>，立即數加 <code>$</code>：<code>movw $0x7C00, %sp</code></td><td>不加：<code>mov sp, 0x7C00</code></td></tr>
+<tr><td>運算元大小</td><td>寫在指令的尾碼：<code>b</code> 8、<code>w</code> 16、<code>l</code> 32、<code>q</code> 64（<code>.quad</code> 才用到）</td><td>由暫存器推得；推不出來時寫 <code>BYTE PTR</code> 之類</td></tr>
+<tr><td>記憶體運算元</td><td><code>位移(暫存器)</code>：<code>1(%edi)</code></td><td><code>[edi+1]</code></td></tr>
+<tr><td>符號</td><td><code>$msg</code> 是位址，<code>msg</code> 是那裡的內容</td><td><code>msg</code> 是位址（NASM），<code>[msg]</code> 是內容</td></tr>
+<tr><td>跨段跳躍</td><td><code>ljmp $0x08, $protected_mode_entry</code></td><td><code>jmp 0x08:protected_mode_entry</code></td></tr>
+</table></div>
+<p>repo 裡的 32-bit 程式就是這樣寫的。下面是 Step 3 把一個字串寫到 VGA 畫面的迴圈，三種運算元都在裡面：第 114 行的 <code>$msg_pm</code> 是位址，第 117 行讀 ESI 指的 byte，第 121 行寫 EDI + 1：</p>
+@@L path=boot/stage2.S rev=b07b008 lines=114-122 hot=114,117,121 cap="Step 3：把 [PM] 訊息逐字寫進 VGA 文字緩衝區"@@
+<p>這段在做什麼，<a href="step03.html">Step 3</a> 會講；這裡只要看得懂每一行搬了什麼。</p>
+<div class="ask"><p class="q">AT&amp;T 和 Intel 語法差在哪裡？為什麼要兩種都會讀？</p>
+<p><strong>是同一套指令的兩種寫法，組出來的機器碼一樣。</strong>差別有四點：AT&amp;T 來源在前、目的在後；暫存器加 <code>%</code>、立即數加 <code>$</code>；大小寫在尾碼（<code>movb</code> / <code>movw</code> / <code>movl</code>）；記憶體寫成 <code>disp(%reg)</code> 而不是 <code>[reg+disp]</code>。</p>
+<p>兩種都要會，是因為資料來源不同：Intel 的手冊、OSDev 的多數教學、NASM 用 Intel 語法；GCC 的輸出、Linux kernel、GAS 預設用 AT&amp;T。最容易錯的是符號前的 <code>$</code>：AT&amp;T 的 <code>movl msg, %eax</code> 是讀記憶體，<code>movl $msg, %eax</code> 才是取位址，原始碼只差一個字元。</p>
+<p>實務上不必死背：<code>objdump -M intel</code> 可以把同一份 bytes 印成 Intel 語法，對照著讀。</p></div>
+
+<h2 id="segoff">段:偏移：real mode 用 16-bit 暫存器指到 1 MB</h2>
+<h3>先跑一次：幾組段:偏移換算成實體位址</h3>
+@@C run=pa/segoff@@
+@@O run=pa/segoff marks=1,3,5,6@@
+<ol class="marks">
+<li><b>①</b><code>0000:7C00</code> 是 <code>boot.S</code> 的寫法：段 = 0、偏移 = 0x7C00，實體位址 0x07C00。BIOS 就是把開機磁區載到這裡。</li>
+<li>前三組寫法都指到同一個位址。實體位址是「段 × 16 + 偏移」，所以同一個位址有很多種寫法。</li>
+<li><code>B800:0000</code> 是 VGA 文字畫面的起點 0xB8000。之後到了 32-bit 模式，直接寫 0xB8000 就行（<a href="step03.html">Step 3</a>、<a href="step05.html">Step 5</a>）。</li>
+<li>段與偏移都是 16-bit，最大的組合 <code>FFFF:FFFF</code> 算出來是 0x10FFEF，比 1 MB（0xFFFFF）多出一截。這一截在 8086 上會繞回 0 附近，叫 <strong>A20 問題</strong>，<a href="step03.html">Step 3</a> 開 protected mode 之前要先處理。</li>
+</ol>
+<h3>為什麼是乘 16</h3>
+<p>8086 有 20 條位址線，能定址 2<sup>20</sup> = 1 MB，但暫存器只有 16 bits，只能數到 64 KB。Intel 的解法是用兩個 16-bit 的數拼出 20-bit 的位址：段左移 4 bits（乘 16），加上偏移。</p>
+<figure class="fig" id="f-segoff">
+<svg viewBox="0 0 900 250" role="img" aria-label="三個例子：07C0:0000 和 0000:7C00 都算出 07C00；FFFF:FFFF 算出 10FFEF，多出第 21 個 bit">
+<text class="s-head" x="150" y="32" text-anchor="middle">07C0:0000</text>
+<text class="s-head" x="450" y="32" text-anchor="middle">0000:7C00</text>
+<text class="s-head" x="750" y="32" text-anchor="middle">FFFF:FFFF</text>
+<text class="s-sm" x="60" y="72">段 × 16</text>
+<text class="s-hex" x="240" y="72" text-anchor="end">07C00</text>
+<text class="s-sm" x="60" y="108">＋ 偏移</text>
+<text class="s-hex" x="240" y="108" text-anchor="end">0000</text>
+<line class="axis" x1="60" y1="122" x2="245" y2="122"/>
+<text class="s-sm" x="60" y="150">實體位址</text>
+<text class="s-hex hl" x="240" y="150" text-anchor="end">07C00</text>
+<text class="s-sm" x="360" y="72">段 × 16</text>
+<text class="s-hex" x="540" y="72" text-anchor="end">00000</text>
+<text class="s-sm" x="360" y="108">＋ 偏移</text>
+<text class="s-hex" x="540" y="108" text-anchor="end">7C00</text>
+<line class="axis" x1="360" y1="122" x2="545" y2="122"/>
+<text class="s-sm" x="360" y="150">實體位址</text>
+<text class="s-hex hl" x="540" y="150" text-anchor="end">07C00</text>
+<text class="s-sm" x="650" y="72">段 × 16</text>
+<text class="s-hex" x="850" y="72" text-anchor="end">FFFF0</text>
+<text class="s-sm" x="650" y="108">＋ 偏移</text>
+<text class="s-hex" x="850" y="108" text-anchor="end">FFFF</text>
+<line class="axis" x1="650" y1="122" x2="855" y2="122"/>
+<text class="s-sm" x="650" y="150">實體位址</text>
+<text class="s-hex hl" x="850" y="150" text-anchor="end">10FFEF</text>
+<text class="s-sm" x="750" y="178" text-anchor="middle">第 21 個 bit：8086 只有 20 條位址線</text>
+<text class="s-sm" x="450" y="222" text-anchor="middle">段左移一個十六進位數字（4 bits）再加偏移；同一個實體位址有很多種段:偏移的寫法</text>
+</svg>
+<figcaption>@@FIG:f-segoff@@ — 段:偏移的換算。左邊兩組是同一個位址的兩種寫法；右邊是 real mode 寫得出來的最大位址，超過 1 MB 的那一截就是 A20 的來源。</figcaption>
+</figure>
+<h3>哪個段暫存器配哪個偏移</h3>
+<p>指令裡通常只寫偏移，段是 CPU 依用途自動挑的：取指令用 CS:IP，堆疊用 SS:SP，一般資料用 DS，<code>lodsb</code> 讀 DS:SI，<code>stosb</code> 寫 ES:DI。所以 BIOS 跳進開機磁區時，如果 DS 不是 0，<code>movw $msg, %si</code> 之後讀到的就不是 msg。這是 <code>boot.S</code> 一進來先把 DS、ES、SS 清零的原因（@@S:first@@ 的節錄第 55–58 行）。</p>
+<div class="note"><span class="label">到了 protected mode 意思會變</span>Step 3 之後，段暫存器裡放的不再是「乘 16 的數」，而是 GDT 這張表的索引（選擇子，selector）。「段 × 16 + 偏移」只在 real mode 成立。</div>
+<div class="ask"><p class="q">real mode 的位址怎麼算？為什麼最多 1 MB？</p>
+<p><strong>實體位址 = 段 × 16 + 偏移</strong>，段和偏移都是 16-bit。例如 BIOS 把開機磁區載到 0x7C00，可以寫成 <code>0000:7C00</code>，也可以寫成 <code>07C0:0000</code>。</p>
+<p>理由是 8086 有 20 條位址線（1 MB），暫存器卻只有 16 bits，所以用兩個暫存器拼：段左移 4 bits 再加偏移。指令通常只寫偏移，段由用途決定（CS 取指令、SS 堆疊、DS 資料）。</p>
+<p>邊界：<code>FFFF:FFFF</code> 算出 0x10FFEF，超過 1 MB。8086 會繞回 0 附近，後來的 CPU 為了相容保留這個行為，要用 A20 開關關掉，這是進 protected mode 前的固定步驟。另外同一位址有多種寫法，所以 bootloader 一開始要把段暫存器設成已知的值，不能假設 BIOS 給了什麼。</p></div>
+
+<h2 id="labels">標籤、跳躍與旗標</h2>
+<h3>先跑一次：數字標籤與跳躍距離</h3>
+<p><code>labels.S</code> 是 repo 裡 <code>print_string</code> 迴圈的縮小版，後面接三種資料：</p>
+@@C run=pa/labels@@
+@@O run=pa/labels lines=5-16 marks=9,11,14,16@@
+<ol class="marks">
+<li><b>①</b><code>jz 2f</code> 是 <code>74 04</code>：<code>74</code> 是「ZF = 1 就跳」，<code>04</code> 是距離。跳躍距離從<strong>下一條指令</strong>算起：下一條在 0x0005，加 4 是 0x0009，正是 <code>2:</code> 那一行。</li>
+<li><code>jmp 1b</code> 是 <code>EB F7</code>：<code>F7</code> 是 −9（二補數），從下一條的 0x0009 往回 9 是 0x0000，正是 <code>1:</code>。短跳躍只有一個 byte 的距離，範圍是 −128 到 +127。</li>
+<li><code>.asciz "OK"</code> 產生 <code>4F 4B 00</code>：'O'、'K' 加一個結尾的 0。迴圈裡的 <code>testb %al, %al</code> / <code>jz</code> 就是在找這個 0。</li>
+<li><code>.word 0xAA55</code> 存成 <code>55 AA</code>：little-endian，低位元組在前。開機磁區最後兩個 byte 要是 <code>55 AA</code>，所以 repo 寫的是 <code>.word 0xAA55</code>（<a href="step01.html">Step 1</a>）。</li>
+</ol>
+<h3>數字標籤：1: 可以重複，1b 往回找、2f 往前找</h3>
+<p>一般的標籤（<code>print_string:</code>）在整個檔案裡只能出現一次。純數字的標籤可以重複使用，跳的時候加方向：<code>1b</code> 是往回（backward）找最近的 <code>1:</code>，<code>2f</code> 是往前（forward）找最近的 <code>2:</code>。小迴圈不用另外取名字，也不怕和別的迴圈撞名。repo 從 Step 2 起這樣寫，註解裡就有說明：</p>
+@@L path=boot/boot.S rev=cc48004 lines=116-126 hot=118,120,124,125 cap="Step 2 的 print_string：用 int 0x10 印出 DS:SI 指的字串"@@
+<p>第 117 行的 <code>pusha</code> 一次把 8 個 16-bit 通用暫存器推上堆疊，第 125 行的 <code>popa</code> 一次彈回來，呼叫的人就不必擔心暫存器被這個函式改掉（@@S:stack@@）。</p>
+<h3>旗標：條件跳躍看的是誰</h3>
+<p><code>testb %al, %al</code> 自己不跳，它把 AL 和自己做 AND，只留下結果的「特徵」在 EFLAGS 裡；<code>jz</code> 再看其中的 ZF 決定跳不跳。repo 用到的旗標只有四個：</p>
+<div class="tablewrap"><table>
+<tr><th>旗標</th><th>意思</th><th>誰設定</th><th>誰讀</th><th>repo 的例子</th></tr>
+<tr><td>ZF（zero）</td><td>上一個運算的結果是 0</td><td><code>test</code>、<code>dec</code>、<code>xor</code> 等運算</td><td><code>jz</code> / <code>jnz</code></td><td>字串結尾、重試次數用完、A20 是否已開</td></tr>
+<tr><td>CF（carry）</td><td>進位；BIOS 拿來回報「失敗」</td><td>運算、BIOS 服務</td><td><code>jnc</code>（CF = 0 才跳）</td><td><code>int 0x13</code> 讀磁區失敗時 CF = 1（Step 2）</td></tr>
+<tr><td>IF（interrupt）</td><td>要不要接受硬體中斷</td><td><code>cli</code> 清 0、<code>sti</code> 設 1</td><td>CPU 自己</td><td>設堆疊、切模式期間先 <code>cli</code>（Step 1、3）</td></tr>
+<tr><td>DF（direction）</td><td>字串指令往高位址還是低位址走</td><td><code>cld</code> 清 0</td><td><code>lodsb</code>、<code>stosb</code>、<code>rep</code></td><td>清 <code>.bss</code> 前先 <code>cld</code>（Step 4）、中斷 stub 呼叫 C 前（Step 6）</td></tr>
+</table></div>
+
+<h2 id="directives">GAS 假指令：不會變成指令的那幾行</h2>
+<!--norun: 這一節的實跑輸出就是上一節 labels 的組譯清單-->
+<p>以點開頭的行（<code>.code16</code>、<code>.word</code>）是給組譯器的命令，叫假指令（directive）。有些會產生 bytes（上一節輸出的 ③④），有些只改變組譯器的狀態。這張表只列 repo 用到的：</p>
+<div class="tablewrap"><table>
+<tr><th>假指令</th><th>做什麼</th><th>repo 哪裡用</th></tr>
+<tr><td><code>.code16</code> / <code>.code32</code></td><td>之後產生 16-bit／32-bit 的機器碼（@@S:first@@）</td><td><code>boot.S</code> 開頭；<code>stage2.S</code> 切模式前後各一個</td></tr>
+<tr><td><code>.byte</code> <code>.word</code> <code>.long</code> <code>.quad</code></td><td>放 1、2、4、8 bytes 的數字，little-endian</td><td>開機簽名、GDT 的描述符（Step 3）、stub 位址表（Step 6）</td></tr>
+<tr><td><code>.asciz</code></td><td>放字串並自動補一個結尾的 0</td><td>所有訊息字串</td></tr>
+<tr><td><code>.fill 次數, 大小, 值</code></td><td>重複放同一個值</td><td>把開機磁區補到 510 bytes（Step 1）</td></tr>
+<tr><td><code>.set 名字, 值</code></td><td>定義常數，像 C 的 <code>#define</code></td><td>磁區數、載入位址、選擇子（Step 2、3）</td></tr>
+<tr><td><code>.global 名字</code></td><td>讓 linker 看得到這個符號（不加就只在這個檔案裡有效）</td><td><code>_start</code>、<code>_stage2</code>、中斷 stub</td></tr>
+<tr><td><code>.org</code>、<code>.align</code></td><td>移動或對齊目前的位置</td><td><code>boot.S</code> 開頭、GDT 前的 <code>.align 8</code></td></tr>
+<tr><td><code>.section 名字</code></td><td>之後的內容放進指定的 section，交給 linker script 安排位置</td><td><code>.text.boot</code>（Step 4）</td></tr>
+<tr><td><code>.macro</code> / <code>.endm</code>、<code>.irp</code> / <code>.endr</code></td><td>巨集與重複展開</td><td>產生 32 個例外 stub 與位址表（Step 6）</td></tr>
+</table></div>
+<p>還有一個不是假指令、但常和它們一起出現的符號：<strong>點 <code>.</code></strong> 代表「目前組譯到的位置」。Step 1 的開機磁區靠它算出要補多少個 0：</p>
+@@L path=boot/boot.S rev=a12b06b lines=123-124 hot=123 cap="Step 1：補零到第 510 byte，最後兩個 byte 放開機簽名"@@
+<p><code>. - _start</code> 是從 <code>_start</code> 到現在用掉的 byte 數，<code>510 - (. - _start)</code> 就是還差幾個 byte。不管前面的程式多長，簽名都會落在第 510、511 byte。</p>
+
+<h2 id="stack">堆疊：push、pop、call、ret</h2>
+<p>堆疊是一塊記憶體加一個指標（SP，32-bit 時是 ESP），<strong class="k">往低位址長</strong>：<code>push</code> 先把 SP 減掉運算元的大小、再把值寫到 SP 指的地方；<code>pop</code> 反過來，先讀、再加回去。<code>call</code> 是「push 返回位址、再跳」，<code>ret</code> 是「pop 一個位址、跳回去」。</p>
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 330" role="img" aria-label="16-bit 堆疊從 0x7C00 往下長：push %ax 後 SP 是 0x7BFE；call 後再推返回位址，SP 是 0x7BFC；pusha 再推 8 個暫存器，SP 是 0x7BEC">
+<defs><marker id="pa-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--c-cpu)"/></marker></defs>
+<text class="s-head" x="190" y="30" text-anchor="middle">開始</text>
+<text class="s-head" x="380" y="30" text-anchor="middle">push %ax 之後</text>
+<text class="s-head" x="570" y="30" text-anchor="middle">call 之後</text>
+<text class="s-head" x="760" y="30" text-anchor="middle">pusha 之後</text>
+<text class="s-mono" x="96" y="46" text-anchor="end">0x7C00</text>
+<text class="s-mono" x="96" y="67" text-anchor="end">0x7BFE</text>
+<text class="s-mono" x="96" y="89" text-anchor="end">0x7BFC</text>
+<text class="s-mono" x="96" y="265" text-anchor="end">0x7BEC</text>
+<line class="axis" x1="120" y1="50" x2="850" y2="50"/>
+<rect class="s-box r-cpu" x="310" y="52" width="140" height="22" rx="2"/>
+<text class="s-mono" x="380" y="67" text-anchor="middle">AX 的值</text>
+<rect class="s-box r-cpu" x="500" y="52" width="140" height="22" rx="2"/>
+<text class="s-mono" x="570" y="67" text-anchor="middle">AX 的值</text>
+<rect class="s-box r-cpu" x="500" y="74" width="140" height="22" rx="2"/>
+<text class="s-mono" x="570" y="89" text-anchor="middle">返回位址</text>
+<rect class="s-box r-cpu" x="690" y="52" width="140" height="22" rx="2"/>
+<text class="s-mono" x="760" y="67" text-anchor="middle">AX 的值</text>
+<rect class="s-box r-cpu" x="690" y="74" width="140" height="22" rx="2"/>
+<text class="s-mono" x="760" y="89" text-anchor="middle">返回位址</text>
+<rect class="s-box r-cpu" x="690" y="96" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="111" text-anchor="middle">AX</text>
+<rect class="s-box r-cpu" x="690" y="118" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="133" text-anchor="middle">CX</text>
+<rect class="s-box r-cpu" x="690" y="140" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="155" text-anchor="middle">DX</text>
+<rect class="s-box r-cpu" x="690" y="162" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="177" text-anchor="middle">BX</text>
+<rect class="s-box r-cpu" x="690" y="184" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="199" text-anchor="middle">pusha 之前的 SP</text>
+<rect class="s-box r-cpu" x="690" y="206" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="221" text-anchor="middle">BP</text>
+<rect class="s-box r-cpu" x="690" y="228" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="243" text-anchor="middle">SI</text>
+<rect class="s-box r-cpu" x="690" y="250" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="265" text-anchor="middle">DI</text>
+<line x1="266" y1="50" x2="232" y2="50" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="249" y="44" text-anchor="middle">SP</text>
+<line x1="486" y1="63" x2="454" y2="63" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="470" y="57" text-anchor="middle">SP</text>
+<line x1="676" y1="85" x2="644" y2="85" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="660" y="79" text-anchor="middle">SP</text>
+<line x1="866" y1="261" x2="834" y2="261" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="850" y="255" text-anchor="middle">SP</text>
+<text class="s-sm" x="450" y="310" text-anchor="middle">每一格 2 bytes（16-bit），左邊的位址是那一格的起點；SP 永遠指著最後放進去的那一格，越推位址越低</text>
+</svg>
+<figcaption>@@FIG:f-stack@@ — 16-bit 堆疊從 0x7C00 往下長。Step 1 把 SP 設成 0x7C00，正好在開機磁區的正下方，往下長不會蓋到自己的程式碼。</figcaption>
+</figure>
+<p>這張圖是後面好幾章的地基：<a href="step04.html">Step 4</a> 呼叫 C 函式時參數也放在堆疊上；<a href="step06.html">Step 6</a> 發生中斷時，CPU 自己會把 EFLAGS、CS、EIP 推上堆疊，我們的 stub 再推一串暫存器，C 函式拿到的就是那一整塊。</p>
+
+<h2 id="gas">為什麼是 GAS，不是 NASM</h2>
+<h3>先跑一次：同一段程式，兩個組譯器</h3>
+<p><code>first.asm</code> 是 <code>first.S</code> 的 NASM 寫法。NASM 用 Intel 語法，<code>-f bin</code> 直接輸出純機器碼；GAS 的目的檔要用 <code>objcopy</code> 取出 <code>.text</code> 的 bytes。兩邊各做一次，再逐 byte 比：</p>
+@@C run=pa/nasm@@
+@@O run=pa/nasm marks=1,3@@
+<ol class="marks">
+<li><b>①</b><code>xxd</code> 把檔案印成十六進位，每兩個數字一個 byte。第一行是 NASM 的產物，第二行是 GAS 的，16 bytes 一模一樣。</li>
+<li><code>cmp</code> 沒有找到任何不同。</li>
+</ol>
+@@L path=docs/examples/pa/first.asm rev=WT lines=1-11 hot=2,4,6 cap="first.S 的 NASM 寫法：目的在前、沒有 % 和 $、bits 16 取代 .code16"@@
+<h3>repo 沒有記錄選 GAS 的理由</h3>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>ROADMAP 的 PR #0 寫「安裝 <code>nasm</code>」，但 repo 裡沒有任何一個檔案用 NASM：三個組語檔都是 GAS 語法，Makefile 用的是 <code>i686-elf-as</code> 與 <code>i686-elf-gcc</code>。repo 的程式由 AI agent 依 ROADMAP 寫成，選 GAS 的時候沒有留下理由。</div>
+<p>下面這張表是<strong>事後對照</strong>：用這個 repo 現在的樣子回頭檢查 GAS 合不合適，不是當初的決策依據。</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>GAS</th><th>NASM</th><th>這個 repo 的情況</th></tr>
+<tr><td>要不要另外裝</td><td>cross binutils 本來就帶 <code>i686-elf-as</code></td><td>另外裝</td><td>Step 0 本來就要編 binutils，GAS 不用多裝</td></tr>
+<tr><td>和 C 共用常數</td><td><code>.S</code> 檔先過 C 前處理器，可以 <code>#include</code> C 的標頭</td><td>要另外寫一份 <code>.inc</code></td><td>Step 7 的 <code>isr_stubs.S</code> 直接 <code>#include "pic.h"</code> 拿向量基底，C 與組語不會各寫一份</td></tr>
+<tr><td>和 C 的 inline asm、<code>objdump</code> 一致</td><td>都是 AT&amp;T 語法</td><td>Intel 語法</td><td>Step 5 的 <code>io.h</code> 用 inline asm 寫 <code>inb</code> / <code>outb</code>；用了 NASM，這部分還是 AT&amp;T</td></tr>
+<tr><td>和手冊、多數 OSDev 教學一致</td><td>不一致，要在腦中換順序</td><td>一致</td><td>讀 Intel 手冊時要自己轉；可以用 <code>objdump -M intel</code> 對照</td></tr>
+<tr><td>輸出純二進位</td><td>要 linker script 或 <code>objcopy</code></td><td><code>-f bin</code> 一步到位</td><td>repo 本來就需要 linker script 把組語和 C 連在一起（Step 4），NASM 的這個優點用不上</td></tr>
+</table></div>
+<p>結論：在一個要和 C 連結、要共用標頭的 kernel 裡，GAS 少一套工具、少一份重複的常數。代價是語法和手冊相反，讀者要多學一套寫法，這也是這一章存在的原因。</p>
+<div class="ask"><p class="q">你的 bootloader 為什麼用 GAS 而不用 NASM？</p>
+<p><strong>當初沒有做過比較，</strong>repo 是依 ROADMAP 寫的，選 GAS 的理由沒有記錄。這點要照實講，不要編一個當時沒做過的評估。</p>
+<p>用下來合適的理由有兩個：cross toolchain 本來就帶 GAS，不用多一套工具；<code>.S</code> 檔可以經過 C 前處理器，中斷 stub 直接 <code>#include</code> C 的標頭共用 IRQ 的向量基底，常數只有一份。GCC 的 inline asm 和 <code>objdump</code> 也是 AT&amp;T 語法，全專案只需要讀一種寫法。</p>
+<p>代價是 AT&amp;T 語法和 Intel 手冊相反（運算元順序、<code>%</code> / <code>$</code>、尾碼），讀手冊時要自己轉換。如果是純組語、不和 C 連結的小 bootloader，NASM 的 <code>-f bin</code> 會更直接。兩者產生的機器碼可以完全相同，我用同一段 16 bytes 的程式比過。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<p>尾碼和暫存器對不上時，GAS 會直接拒絕組譯，這種錯最好抓：</p>
+@@C run=pa/mismatch@@
+@@O run=pa/mismatch@@
+<p>真正麻煩的是組譯得過、意思卻不對的那幾種：</p>
+<div class="pitfalls">
+<div class="pit"><h3>照 Intel 的習慣寫運算元順序</h3><dl><dt>症狀</dt><dd><code>movw %ds, %ax</code> 想把 AX 放進 DS，結果 DS 沒變</dd><dt>後果</dt><dd>組譯得過（方向反了也是合法指令），之後的資料讀寫用錯段</dd><dt>正解</dt><dd>AT&amp;T 是來源在前、目的在後；不確定時用 <code>objdump -M intel</code> 看反過來的寫法</dd></dl></div>
+<div class="pit"><h3>符號前忘了 $</h3><dl><dt>症狀</dt><dd><code>movl msg, %esi</code> 之後印出亂碼</dd><dt>後果</dt><dd>ESI 拿到的是 msg 那裡的 4 個 bytes（字串內容），不是位址</dd><dt>正解</dt><dd>取位址要 <code>$msg</code>；反組譯時看到 <code>ds:0x…</code> 就是讀記憶體（@@S:att@@ 的 ②）</dd></dl></div>
+<div class="pit"><h3>反組譯 16-bit 程式沒加 -m i8086</h3><dl><dt>症狀</dt><dd><code>objdump</code> 印出 <code>mov $0xb4fb7c00,%esp</code> 這種奇怪的數字</dd><dt>後果</dt><dd>以為程式或組譯器壞了</dd><dt>正解</dt><dd>16-bit 的程式加 <code>-m i8086</code>；混著兩種模式的檔案要分段看（@@S:first@@）</dd></dl></div>
+<div class="pit"><h3>以為 .word 照寫的順序存</h3><dl><dt>症狀</dt><dd>用 <code>xxd</code> 看開機磁區，找不到 <code>AA 55</code></dd><dt>後果</dt><dd>以為簽名沒寫進去</dd><dt>正解</dt><dd>x86 是 little-endian，<code>.word 0xAA55</code> 存成 <code>55 AA</code>，這正是 BIOS 要的（@@S:labels@@ 的 ④）</dd></dl></div>
+<div class="pit"><h3>把資料當程式讀</h3><dl><dt>症狀</dt><dd><code>objdump -d</code> 在字串的位置印出 <code>dec eax</code> 之類的指令</dd><dt>後果</dt><dd>以為程式裡多了奇怪的指令</dd><dt>正解</dt><dd>反組譯器不分資料與程式；對照原始碼的標籤，字串、GDT、位址表都是資料</dd></dl></div>
+<div class="pit"><h3>直接把立即數放進段暫存器</h3><dl><dt>症狀</dt><dd>寫 <code>movw $0, %ds</code>，組譯失敗</dd><dt>後果</dt><dd>x86 沒有這種指令</dd><dt>正解</dt><dd>先放進通用暫存器再搬：<code>xorw %ax, %ax</code>、<code>movw %ax, %ds</code>，repo 一律這樣寫</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>CPU 只執行 bytes。AT&amp;T 與 Intel 是同一套指令的兩種寫法，GAS 與 NASM 組出來的 16 bytes 逐 byte 相同（@@S:first@@、@@S:gas@@）。</li>
+<li>同一串 bytes 在 16-bit 與 32-bit 模式下是不同的指令；<code>.code16</code> / <code>.code32</code> 告訴組譯器、<code>-m i8086</code> 告訴反組譯器（@@S:first@@、@@S:regs@@）。</li>
+<li>AT&amp;T 的規則：來源在前、<code>%</code> 暫存器、<code>$</code> 立即數、尾碼表示大小、<code>disp(%reg)</code> 是記憶體。<code>$msg</code> 是位址，<code>msg</code> 是內容（@@S:att@@）。</li>
+<li>real mode 的實體位址是「段 × 16 + 偏移」，最多到 0x10FFEF，超過 1 MB 的部分就是 A20 的問題（@@S:segoff@@）。</li>
+<li>數字標籤 <code>1b</code> / <code>2f</code>、四個旗標、十來個假指令，加上往低位址長的堆疊，就是讀 repo 組語需要的全部（@@S:labels@@、@@S:directives@@、@@S:stack@@）。</li>
+</ul>
+<p><strong>下一章</strong>：這一章用到的 <code>i686-elf-as</code>、<code>i686-elf-objdump</code> 不是 Ubuntu 內建的工具。<a href="step00.html">Step 0</a> 從原始碼編出整套 i686-elf cross toolchain，並用 <code>readelf</code> 比較它和系統 <code>gcc</code> 的產物，說明為什麼寫 kernel 不能用系統的編譯器。Intel 的指令細節以 <em>Intel 64 and IA-32 Architectures Software Developer's Manual</em> 第 2 卷為準；GAS 的假指令見 binutils 的 <em>Using as</em>。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>movl $msg, %eax</code> 和 <code>movl msg, %eax</code> 各做什麼？</summary><p>前者把 msg 的位址放進 EAX；後者到 msg 那個位址讀 4 bytes 放進 EAX。用 <code>objdump -M intel</code> 看，後者會寫成 <code>mov eax,ds:0x…</code>。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>0x1000:0x0200</code> 是哪個實體位址？再寫出另一組指到同一個位址的段:偏移。</summary><p>0x1000 × 16 + 0x0200 = 0x10200。另一組例如 <code>0x1020:0x0000</code>，或 <code>0x0F20:0x1000</code>（0xF200 + 0x1000）。</p></details>
+<details class="quiz"><summary>自我測驗 3：組譯清單裡 <code>jmp 1b</code> 的機器碼是 <code>EB F7</code>，它跳到哪裡？為什麼距離是從下一條指令算？</summary><p>F7 是 −9，下一條指令在 0x0009，所以跳到 0x0000。CPU 執行一條指令時 IP 已經指向下一條，相對跳躍就是把距離加到這個 IP 上。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>.code16</code> 底下的 <code>movl $1, %eax</code> 為什麼比 <code>.code32</code> 底下的同一行多一個 byte？</summary><p>16-bit 模式的預設運算元大小是 16 bits，要做 32-bit 的運算必須加 operand-size prefix <code>0x66</code>。32-bit 模式的預設就是 32 bits，不用加。</p></details>

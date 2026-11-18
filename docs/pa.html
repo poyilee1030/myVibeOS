@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS 預備 A：讀懂 x86 組語</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <span class="off">← 沒有前章</span>
+  <a href="step00.html">後章 → Step 0：i686-elf cross-compiler</a>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">預備 A</span><span class="phase">預備知識</span></div>
+  <h1>讀懂 x86 組語：AT&amp;T 語法、暫存器與段:偏移定址</h1>
+  <div class="lede"><p>myVibeOS 的前三個 step 全部是組語，之後的中斷框架也有一個 178 行的組語檔。這一章不是組語教科書，只教<strong class="k">讀懂這個 repo 用到的那些寫法</strong>：
+AT&amp;T 語法的幾條規則、x86 的暫存器、real mode 的「段:偏移」位址，以及 GNU assembler（GAS）的假指令與數字標籤。
+每一節都先組譯一小段程式、用 <code>objdump</code> 看它變成哪些 bytes，再解釋為什麼。</p>
+<div class="note"><span class="label">指令要用到 Step 0 的工具</span>這一章的 <code>i686-elf-as</code>、<code>i686-elf-objdump</code> 是 <a href="step00.html">Step 0</a> 編出來的 cross toolchain。
+還沒裝的話可以先讀，裝好之後回來跑。範例都在 <code>docs/examples/pa/</code>，指令在 repo 根目錄執行，產物只寫到 <code>/tmp/pa/</code>。</div></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#first">A.1</a></td><td><code class="new">docs/examples/pa/first.S</code></td><td>boot.S 開頭那幾行，對照 AT&amp;T 寫法與機器碼</td></tr>
+<tr><td class="num"><a href="#first">A.1</a></td><td><code>boot/boot.S</code></td><td>repo 的 Stage 1 bootloader（Step 1、Step 2 的版本），各節取幾行對照</td></tr>
+<tr><td class="num"><a href="#regs">A.2</a></td><td><code class="new">docs/examples/pa/sizes.S</code></td><td>同一個 <code>mov</code> 的三種尾碼，在 16-bit 與 32-bit 模式下的編碼</td></tr>
+<tr><td class="num"><a href="#att">A.3</a></td><td><code class="new">docs/examples/pa/memops.S</code></td><td>立即數、符號、<code>(暫存器)</code> 三種運算元</td></tr>
+<tr><td class="num"><a href="#att">A.3</a></td><td><code>boot/stage2.S</code></td><td>repo 的 Stage 2（Step 3 的版本），取一段 32-bit 的記憶體寫入</td></tr>
+<tr><td class="num"><a href="#segoff">A.4</a></td><td><code class="new">docs/examples/pa/segoff.py</code></td><td>段:偏移換算成實體位址</td></tr>
+<tr><td class="num"><a href="#labels">A.5</a></td><td><code class="new">docs/examples/pa/labels.S</code></td><td>數字標籤 <code>1:</code> / <code>1b</code> / <code>2f</code>，與 <code>.asciz</code>、<code>.fill</code>、<code>.word</code> 產生的 bytes</td></tr>
+<tr><td class="num"><a href="#gas">A.8</a></td><td><code class="new">docs/examples/pa/first.asm</code></td><td>first.S 的 NASM 寫法</td></tr>
+<tr><td class="num"><a href="#pitfalls">A.9</a></td><td><code class="new">docs/examples/pa/mismatch.S</code></td><td>尾碼和暫存器大小對不上的錯誤示範</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>同一段 16 bytes 的機器碼（<code>fa 31 c0 8e d8 bc 00 7c …</code>），用 GAS 的 AT&amp;T 寫法和 NASM 的 Intel 寫法組出來逐 byte 相同。語法只是寫給人看的，讀懂 repo 的組語要的是四條語法規則、十幾個暫存器、一條「段 × 16 + 偏移」的公式和一張假指令表。</dd>
+<dt>誰和誰互動</dt><dd>主機上的組譯器（<code>i686-elf-as</code>、<code>nasm</code>）把文字變成 bytes，反組譯器（<code>objdump</code>）把 bytes 變回文字。CPU 只認 bytes，而且同一串 bytes 在 16-bit 與 32-bit 模式下意思不同。這一章沒有東西在 QEMU 裡跑。</dd>
+<dt>這一章不講</dt><dd>不寫能開機的程式（Step 1 起）；protected mode 的段選擇子（Step 3）、cdecl 呼叫慣例（Step 4）、C 的 inline asm（Step 5）、中斷發生時 CPU 推上堆疊的東西（Step 6）都留給那幾章。repo 沒用到的指令與定址方式（乘除法、<code>base,index,scale</code> 定址、浮點）不講。</dd>
+  </dl>
+
+</header>
+
+<h2 id="first"><span class="no">A.1</span>把 boot.S 開頭幾行變成機器碼</h2>
+<h3>先跑一次：組譯，再用兩種語法反組譯</h3>
+<p><code>first.S</code> 取自 repo 的 <code>boot.S</code> 開頭（段暫存器只留 DS），外加印一個字元 <code>A</code> 的三行與 <code>hlt</code>。先組譯成目的檔，再請 <code>objdump</code> 用兩種語法各反組譯一次：</p>
+<div class="cmdblock" data-run="pa/first"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/pa
+i686-elf-as -o /tmp/pa/first.o docs/examples/pa/first.S
+i686-elf-objdump -d -m i8086 /tmp/pa/first.o
+i686-elf-objdump -d -m i8086 -M intel /tmp/pa/first.o</pre></div>
+<div class="outblock" data-run="pa/first" data-lines="7-16,23-32"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00000000 &lt;.text&gt;:
+   0:	fa                   	cli  <span class="mk">①</span>
+   1:	31 c0                	xor    %ax,%ax
+   3:	8e d8                	mov    %ax,%ds
+   5:	bc 00 7c             	mov    $0x7c00,%sp  <span class="mk">②</span>
+   8:	fb                   	sti
+   9:	b4 0e                	mov    $0xe,%ah
+   b:	b0 41                	mov    $0x41,%al
+   d:	cd 10                	int    $0x10  <span class="mk">③</span>
+   f:	f4                   	hlt
+<span class="gap">...</span>
+00000000 &lt;.text&gt;:
+   0:	fa                   	cli
+   1:	31 c0                	xor    ax,ax
+   3:	8e d8                	mov    ds,ax
+   5:	bc 00 7c             	mov    sp,0x7c00  <span class="mk">④</span>
+   8:	fb                   	sti
+   9:	b4 0e                	mov    ah,0xe
+   b:	b0 41                	mov    al,0x41
+   d:	cd 10                	int    0x10
+   f:	f4                   	hlt</pre></div><p class="outnote">節錄：只列出第 7–16,23–32 行，完整輸出共 32 行（存檔 docs/_build/runs/pa/first.txt）。</p>
+<ol class="marks">
+<li><b>①</b>最左邊一欄是位址（從 0 起算的 byte 位移），中間是這條指令的機器碼，右邊是反組譯出來的文字。<code>cli</code> 只有一個 byte：<code>fa</code>。</li>
+<li><b>②</b><code>mov $0x7c00,%sp</code> 是三個 bytes：<code>bc</code> 表示「把一個 16-bit 立即數放進 SP」，後面的 <code>00 7c</code> 就是 0x7C00，<strong class="k">低位元組在前</strong>。x86 是 little-endian，多 byte 的數字在記憶體裡都是這樣倒著放。</li>
+<li><b>③</b><code>int $0x10</code> 是 <code>cd 10</code>：呼叫 BIOS 的 0x10 號服務（螢幕輸出）。這個 repo 前兩個 step 印字全靠它。</li>
+<li><b>④</b>第二次反組譯加了 <code>-M intel</code>，左邊兩欄的位址與 bytes 和上面完全一樣，只有右邊的寫法變了：<code>mov sp,0x7c00</code>，目的在前、來源在後，沒有 <code>%</code> 和 <code>$</code>。</li>
+</ol>
+<p>這一段要記住的只有一件事：<strong class="k">CPU 執行的是中間那一欄 bytes</strong>。AT&amp;T 和 Intel 是同一套指令的兩種寫法，組譯器把文字翻成 bytes，反組譯器把 bytes 翻回文字，翻回來用哪種寫法是 <code>objdump</code> 的選項。</p>
+<p>下面是 repo 裡真正的那幾行。註解是 repo 原本就有的，第 55 行的註解順便說明了為什麼清零要寫成 <code>xorw %ax, %ax</code>：機器碼 <code>31 c0</code> 兩個 bytes，比 <code>movw $0, %ax</code>（<code>b8 00 00</code>）少一個 byte，在只有 512 bytes 的開機磁區裡斤斤計較是有道理的。</p>
+<figure class="listing" data-src="boot/boot.S" data-rev="a12b06b" data-lines="52-63"><figcaption>boot/boot.S@a12b06b:52–63 — Step 1 的 _start：關中斷、把段暫存器清零、設堆疊</figcaption><pre><span class="ln" data-n="52">    cli                     <span class="t-cmt">/* 關閉硬體中斷（CLI = CLear Interrupt flag）</span></span><span class="ln" data-n="53"><span class="t-cmt">                               避免初始化到一半被中斷打斷，導致用到未就緒的堆疊 */</span></span><span class="ln" data-n="54"></span><span class="ln hot" data-n="55">    xorw    <span class="t-reg">%ax</span>, <span class="t-reg">%ax</span>        <span class="t-cmt">/* ax = 0（xor 自己 = 清零，比 mov $0, %ax 少一個 byte）*/</span></span><span class="ln hot" data-n="56">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ds</span>        <span class="t-cmt">/* DS = 0 */</span></span><span class="ln" data-n="57">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%es</span>        <span class="t-cmt">/* ES = 0 */</span></span><span class="ln" data-n="58">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ss</span>        <span class="t-cmt">/* SS = 0（先設 SS，馬上設 SP，中間不能被中斷，所以先 cli）*/</span></span><span class="ln hot" data-n="59">    movw    <span class="t-num">$0x7C00</span>, <span class="t-reg">%sp</span>    <span class="t-cmt">/* SP = 0x7C00：堆疊從 bootloader 載入位址往下長</span></span><span class="ln" data-n="60"><span class="t-cmt">                               push 一次 SP 就減 2，pop 一次 SP 就加 2</span></span><span class="ln" data-n="61"><span class="t-cmt">                               堆疊空間向下延伸到 0x500 左右（BIOS 資料區以上皆可用）*/</span></span><span class="ln" data-n="62"></span><span class="ln" data-n="63">    sti                     <span class="t-cmt">/* 重新開啟硬體中斷（STI = Set Interrupt flag）*/</span></span></pre></figure>
+
+<h3>objdump 要先知道這是 16-bit 的程式</h3>
+<p>上面的指令多了一個 <code>-m i8086</code>。把它拿掉，<code>objdump</code> 會照目的檔的格式（elf32-i386）把 bytes 當成 32-bit 的指令解：</p>
+<div class="cmdblock" data-run="pa/wrongmode"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">i686-elf-objdump -d /tmp/pa/first.o</pre></div>
+<div class="outblock" data-run="pa/wrongmode" data-lines="7-15"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00000000 &lt;.text&gt;:
+   0:	fa                   	cli
+   1:	31 c0                	xor    %eax,%eax
+   3:	8e d8                	mov    %eax,%ds
+   5:	bc 00 7c fb b4       	mov    $0xb4fb7c00,%esp  <span class="mk">①</span>
+   a:	0e                   	push   %cs  <span class="mk">②</span>
+   b:	b0 41                	mov    $0x41,%al
+   d:	cd 10                	int    $0x10
+   f:	f4                   	hlt</pre></div><p class="outnote">節錄：只列出第 7–15 行，完整輸出共 15 行（存檔 docs/_build/runs/pa/wrongmode.txt）。</p>
+<ol class="marks">
+<li><b>①</b>同一個 <code>bc</code>，在 32-bit 模式下意思變成「把一個 <strong>32-bit</strong> 立即數放進 ESP」，於是它多吃了兩個 bytes：<code>00 7c fb b4</code> 被讀成 0xb4fb7c00。被吃掉的 <code>fb</code> 本來是 <code>sti</code>，<code>b4</code> 本來是 <code>mov $0xe,%ah</code> 的開頭。</li>
+<li><b>②</b>剩下的 <code>0e</code> 自己變成一條 <code>push %cs</code>。從這裡開始反組譯就整個錯位了，後面能對上，只是運氣。</li>
+</ol>
+<p>同一串 bytes 是什麼指令，取決於 CPU 當下在哪個模式。CPU 一開機在 16-bit 的 real mode，所以 <code>boot.S</code> 開頭寫了 <code>.code16</code> 告訴組譯器「這裡產生 16-bit 的機器碼」。<a href="step03.html">Step 3</a> 切到 32-bit 的 protected mode 之後，<code>stage2.S</code> 後半段改成 <code>.code32</code>。<strong class="bad">寫錯一邊，CPU 執行到的就是上面這種錯位的指令</strong>，而組譯器不會報錯，因為它照你說的模式編，每一條都合法。</p>
+
+<h2 id="regs"><span class="no">A.2</span>x86 的暫存器：通用的、有固定用途的</h2>
+<h3>先跑一次：同一個 mov，三種尾碼、兩種模式</h3>
+<p><code>sizes.S</code> 把「放 1 進暫存器」寫成 8、16、32-bit 三種，<code>.code16</code> 底下一次、<code>.code32</code> 底下一次。<code>-al</code> 讓 <code>as</code> 印出組譯清單：每一行原始碼旁邊是它的位址與機器碼。</p>
+<div class="cmdblock" data-run="pa/sizes"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/pa
+i686-elf-as -al -o /tmp/pa/sizes.o docs/examples/pa/sizes.S</pre></div>
+<div class="outblock" data-run="pa/sizes" data-lines="5-14"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">   2              	.code16
+   3 0000 B001     	    movb    $1, %al  <span class="mk">①</span>
+   4 0002 B80100   	    movw    $1, %ax
+   5 0005 66B80100 	    movl    $1, %eax  <span class="mk">②</span>
+   5      0000
+   6              	.code32
+   7 000b B001     	    movb    $1, %al
+   8 000d 66B80100 	    movw    $1, %ax  <span class="mk">③</span>
+   9 0011 B8010000 	    movl    $1, %eax  <span class="mk">④</span>
+   9      00</pre></div><p class="outnote">節錄：只列出第 5–14 行，完整輸出共 14 行（存檔 docs/_build/runs/pa/sizes.txt）。</p>
+<ol class="marks">
+<li><b>①</b>清單的欄位依序是：原始檔行號、位址、機器碼、原始碼。<code>movb $1, %al</code> 是 <code>B0 01</code>，兩個 bytes。</li>
+<li><b>②</b>16-bit 模式下的 <code>movl $1, %eax</code> 多了一個 <code>66</code>，機器碼長到下一行（清單把放不下的 bytes 接在下一行）。<code>66</code> 叫 <strong>operand-size prefix</strong>：「這一條的運算元大小和目前模式的預設相反」。所以 real mode 裡也能用 32-bit 的暫存器，每條多付一個 byte。</li>
+<li><b>③</b>到了 32-bit 模式，預設反過來：<code>movw</code> 要加 <code>66</code>，</li>
+<li><b>④</b><code>movl</code> 不用。同一個 <code>B8</code> 開頭，在兩種模式下一個代表 16-bit、一個代表 32-bit，這就是上一節 <code>objdump</code> 解錯的原因。</li>
+</ol>
+<h3>暫存器怎麼套疊</h3>
+<p>x86 的通用暫存器是一層包一層的：32-bit 的 EAX，低 16 bits 叫 AX，AX 再分成高 8 bits 的 AH 與低 8 bits 的 AL。寫 AL 會改到 AX 與 EAX 的最低 byte，三個名字指的是同一塊硬體。</p>
+<figure class="fig" id="f-regs">
+<svg viewBox="0 0 900 240" role="img" aria-label="EAX 是 32 bits；低 16 bits 叫 AX；AX 的高 8 bits 是 AH、低 8 bits 是 AL；EAX 的高 16 bits 沒有單獨的名字">
+<text class="s-mono" x="64" y="50">31</text>
+<text class="s-mono" x="444" y="50" text-anchor="end">16</text>
+<text class="s-mono" x="456" y="50">15</text>
+<text class="s-mono" x="639" y="50" text-anchor="end">8</text>
+<text class="s-mono" x="651" y="50">7</text>
+<text class="s-mono" x="836" y="50" text-anchor="end">0</text>
+<rect class="s-box r-cpu" x="60" y="58" width="390" height="48" rx="3"/>
+<text class="s-lbl" x="255" y="87" text-anchor="middle">高 16 bits（沒有單獨的名字）</text>
+<rect class="s-box r-cpu" x="450" y="58" width="195" height="48" rx="3"/>
+<text class="s-lbl" x="547" y="87" text-anchor="middle">AH</text>
+<rect class="s-box r-cpu" x="645" y="58" width="195" height="48" rx="3"/>
+<text class="s-lbl" x="742" y="87" text-anchor="middle">AL</text>
+<path d="M452,118 v8 h386 v-8" fill="none" stroke="var(--c-cpu)" stroke-width="1.5"/>
+<text class="s-lbl" x="645" y="146" text-anchor="middle">AX = 低 16 bits（movw，.code16 的預設）</text>
+<path d="M62,160 v8 h776 v-8" fill="none" stroke="var(--c-cpu)" stroke-width="1.5"/>
+<text class="s-lbl" x="450" y="188" text-anchor="middle">EAX = 全部 32 bits（movl，.code32 的預設）</text>
+<text class="s-sm" x="450" y="220" text-anchor="middle">EBX / BX / BH / BL、ECX / CX / CH / CL、EDX / DX / DH / DL 同樣這樣分；ESI、EDI、EBP、ESP 只有 32 與 16 兩層（SI、DI、BP、SP）</text>
+</svg>
+<figcaption>圖 A.1 — 一個暫存器、三個名字。寫 <code>%al</code> 只改最低的 8 bits，寫 <code>%eax</code> 改全部；尾碼 b / w / l 必須和暫存器的大小一致。</figcaption>
+</figure>
+<h3>repo 裡每個暫存器拿來做什麼</h3>
+<p>「通用」暫存器其實常有固定用途：某些指令只認某個暫存器，BIOS 服務也規定參數放在哪裡。這張表只列 repo 用到的：</p>
+<div class="tablewrap"><table>
+<tr><th>暫存器</th><th>在 repo 裡的用途</th><th>第一次出現</th></tr>
+<tr><td><code>AX</code> / <code>AH</code> / <code>AL</code></td><td>BIOS 服務的功能號放 AH（<code>0x0E</code> 印字、<code>0x02</code> 讀磁區），要印的字元放 AL；<code>lodsb</code> 讀進來的 byte 也進 AL；<code>outb</code> / <code>inb</code> 的資料只能經過 AL</td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>BX</code></td><td><code>int 0x10</code> 的頁碼與顏色（BH、BL）；<code>int 0x13</code> 讀磁區時的目的位址（ES:BX）</td><td class="nowrap">Step 1、2</td></tr>
+<tr><td><code>CX</code> / <code>CH</code> / <code>CL</code></td><td><code>int 0x13</code> 的磁柱與磁區號；32-bit 時 <code>rep stosb</code> 的次數放 ECX</td><td class="nowrap">Step 2、4</td></tr>
+<tr><td><code>DX</code> / <code>DL</code></td><td>BIOS 開機時把開機磁碟號碼放在 DL；<code>outb %al, %dx</code> 的 I/O port 號碼放 DX</td><td class="nowrap">Step 2、3</td></tr>
+<tr><td><code>SI</code> / <code>ESI</code>、<code>DI</code> / <code>EDI</code></td><td>字串指令的來源（<code>lodsb</code> 讀 DS:SI）與目的（<code>stosb</code> 寫 ES:EDI）；Step 3 用 EDI 指著 VGA 記憶體</td><td class="nowrap">Step 1、3</td></tr>
+<tr><td><code>SP</code> / <code>ESP</code></td><td>堆疊頂端（見 <a href="#stack">A.7</a>）</td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>CS</code> <code>DS</code> <code>ES</code> <code>SS</code> <code>FS</code> <code>GS</code></td><td>段暫存器（見 <a href="#segoff">A.4</a>）；不能直接放立即數，所以 repo 一律先放進 AX 再 <code>movw %ax, %ds</code></td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>EFLAGS</code></td><td>旗標：比較與運算的結果、中斷開關、字串方向（見 <a href="#labels">A.5</a>）</td><td class="nowrap">Step 1</td></tr>
+<tr><td><code>CR0</code>、<code>GDTR</code>、<code>IDTR</code></td><td>控制模式切換與兩張系統表格的位置，只能用專門的指令存取</td><td class="nowrap">Step 3、6</td></tr>
+</table></div>
+<div class="ask"><p class="q">16-bit 的 real mode 裡能用 32-bit 的暫存器嗎？</p>
+<p><strong>能。</strong>在指令前面加一個 operand-size prefix <code>0x66</code>，就是告訴 CPU「這一條的運算元大小和目前模式的預設相反」。組譯器看到 <code>.code16</code> 底下的 <code>movl</code> 會自動加。</p>
+<p>理由是 x86 用模式決定預設大小，而不是在每條指令裡寫死：同一個 <code>B8</code>，16-bit 模式是 <code>mov imm16, %ax</code>，32-bit 模式是 <code>mov imm32, %eax</code>。我實際組譯過：<code>.code16</code> 的 <code>movl $1, %eax</code> 是 6 bytes（<code>66 B8 01 00 00 00</code>），<code>.code32</code> 的同一行是 5 bytes。</p>
+<p>代價是每條多一個 byte。開機磁區只有 512 bytes，所以 real mode 的程式能用 16-bit 就用 16-bit。另外反組譯時必須告訴工具是哪個模式，否則從第一條長度判斷錯的指令開始，後面全部錯位。</p></div>
+
+<h2 id="att"><span class="no">A.3</span>AT&amp;T 語法的規則</h2>
+<h3>先跑一次：三種運算元，用 Intel 語法對照</h3>
+<p><code>memops.S</code> 是 32-bit 的程式，連結到 0x7E00（之後 Stage 2 的位址），讓符號有真正的位址可以看：</p>
+<div class="cmdblock" data-run="pa/memops"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/pa
+i686-elf-as -o /tmp/pa/memops.o docs/examples/pa/memops.S
+i686-elf-ld -Ttext=0x7E00 -o /tmp/pa/memops.elf /tmp/pa/memops.o
+i686-elf-objdump -d -M intel /tmp/pa/memops.elf</pre></div>
+<div class="outblock" data-run="pa/memops" data-lines="7-17"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00007e00 &lt;_start&gt;:
+    7e00:	be 12 7e 00 00       	mov    esi,0x7e12  <span class="mk">①</span>
+    7e05:	a1 12 7e 00 00       	mov    eax,ds:0x7e12  <span class="mk">②</span>
+    7e0a:	8a 06                	mov    al,BYTE PTR [esi]
+    7e0c:	88 07                	mov    BYTE PTR [edi],al
+    7e0e:	c6 47 01 0f          	mov    BYTE PTR [edi+0x1],0xf  <span class="mk">③</span>
+
+00007e12 &lt;msg&gt;:
+    7e12:	48                   	dec    eax  <span class="mk">④</span>
+    7e13:	69                   	.byte 0x69
+	...</pre></div><p class="outnote">節錄：只列出第 7–17 行，完整輸出共 17 行（存檔 docs/_build/runs/pa/memops.txt）。</p>
+<ol class="marks">
+<li><b>①</b><code>movl $msg, %esi</code>：<code>$msg</code> 是 msg 的<strong>位址本身</strong>，0x7e12。機器碼 <code>be 12 7e 00 00</code> 裡直接帶著這個數。</li>
+<li><b>②</b><code>movl msg, %eax</code>（沒有 <code>$</code>）：<strong class="bad">到 0x7e12 那個位址去讀 4 bytes</strong>。Intel 語法寫成 <code>ds:0x7e12</code>，一看就知道是記憶體。兩行在原始碼裡只差一個 <code>$</code>。</li>
+<li><b>③</b><code>movb $0x0F, 1(%edi)</code>：括號是「到暫存器指的位址」，括號前的數字是位移，所以是 EDI + 1 那個 byte。Intel 寫成 <code>BYTE PTR [edi+0x1]</code>。</li>
+<li><b>④</b>msg 的內容是字串 <code>"Hi"</code>，<code>objdump -d</code> 卻把 <code>48</code>（'H'）解成 <code>dec eax</code>。反組譯器不知道哪裡是資料、哪裡是程式，看到 bytes 就解。最後一行的 <code>...</code> 是 <code>objdump</code> 自己印的，表示後面是 0（字串結尾的那個 byte）。</li>
+</ol>
+<h3>規則對照表</h3>
+<div class="tablewrap"><table>
+<tr><th>規則</th><th>AT&amp;T（GAS，本書）</th><th>Intel（手冊、NASM）</th></tr>
+<tr><td>運算元順序</td><td><strong class="k">來源在前、目的在後</strong>：<code>movw %ax, %ds</code></td><td>目的在前：<code>mov ds, ax</code></td></tr>
+<tr><td>暫存器與立即數</td><td>暫存器加 <code>%</code>，立即數加 <code>$</code>：<code>movw $0x7C00, %sp</code></td><td>不加：<code>mov sp, 0x7C00</code></td></tr>
+<tr><td>運算元大小</td><td>寫在指令的尾碼：<code>b</code> 8、<code>w</code> 16、<code>l</code> 32、<code>q</code> 64（<code>.quad</code> 才用到）</td><td>由暫存器推得；推不出來時寫 <code>BYTE PTR</code> 之類</td></tr>
+<tr><td>記憶體運算元</td><td><code>位移(暫存器)</code>：<code>1(%edi)</code></td><td><code>[edi+1]</code></td></tr>
+<tr><td>符號</td><td><code>$msg</code> 是位址，<code>msg</code> 是那裡的內容</td><td><code>msg</code> 是位址（NASM），<code>[msg]</code> 是內容</td></tr>
+<tr><td>跨段跳躍</td><td><code>ljmp $0x08, $protected_mode_entry</code></td><td><code>jmp 0x08:protected_mode_entry</code></td></tr>
+</table></div>
+<p>repo 裡的 32-bit 程式就是這樣寫的。下面是 Step 3 把一個字串寫到 VGA 畫面的迴圈，三種運算元都在裡面：第 114 行的 <code>$msg_pm</code> 是位址，第 117 行讀 ESI 指的 byte，第 121 行寫 EDI + 1：</p>
+<figure class="listing" data-src="boot/stage2.S" data-rev="b07b008" data-lines="114-122"><figcaption>boot/stage2.S@b07b008:114–122 — Step 3：把 [PM] 訊息逐字寫進 VGA 文字緩衝區</figcaption><pre><span class="ln hot" data-n="114">    movl    <span class="t-num">$msg_pm</span>, <span class="t-reg">%esi</span></span><span class="ln" data-n="115">    movl    <span class="t-num">$0xB8000</span>, <span class="t-reg">%edi</span>      <span class="t-cmt">/* VGA 文字模式緩衝區起點（flat 模式下可直接用線性位址）*/</span></span><span class="ln" data-n="116"><span class="t-num">1</span>:</span><span class="ln hot" data-n="117">    movb    (<span class="t-reg">%esi</span>), <span class="t-reg">%al</span></span><span class="ln" data-n="118">    testb   <span class="t-reg">%al</span>, <span class="t-reg">%al</span></span><span class="ln" data-n="119">    jz      <span class="t-num">2</span>f</span><span class="ln" data-n="120">    movb    <span class="t-reg">%al</span>, (<span class="t-reg">%edi</span>)         <span class="t-cmt">/* VGA：每格 2 bytes，偶數 byte = 字元 */</span></span><span class="ln hot" data-n="121">    movb    <span class="t-num">$0x0F</span>, <span class="t-num">1</span>(<span class="t-reg">%edi</span>)      <span class="t-cmt">/* VGA：奇數 byte = 屬性（0x0F = 亮白字、黑底）*/</span></span><span class="ln" data-n="122">    addl    <span class="t-num">$2</span>, <span class="t-reg">%edi</span></span></pre></figure>
+<p>這段在做什麼，<a href="step03.html">Step 3</a> 會講；這裡只要看得懂每一行搬了什麼。</p>
+<div class="ask"><p class="q">AT&amp;T 和 Intel 語法差在哪裡？為什麼要兩種都會讀？</p>
+<p><strong>是同一套指令的兩種寫法，組出來的機器碼一樣。</strong>差別有四點：AT&amp;T 來源在前、目的在後；暫存器加 <code>%</code>、立即數加 <code>$</code>；大小寫在尾碼（<code>movb</code> / <code>movw</code> / <code>movl</code>）；記憶體寫成 <code>disp(%reg)</code> 而不是 <code>[reg+disp]</code>。</p>
+<p>兩種都要會，是因為資料來源不同：Intel 的手冊、OSDev 的多數教學、NASM 用 Intel 語法；GCC 的輸出、Linux kernel、GAS 預設用 AT&amp;T。最容易錯的是符號前的 <code>$</code>：AT&amp;T 的 <code>movl msg, %eax</code> 是讀記憶體，<code>movl $msg, %eax</code> 才是取位址，原始碼只差一個字元。</p>
+<p>實務上不必死背：<code>objdump -M intel</code> 可以把同一份 bytes 印成 Intel 語法，對照著讀。</p></div>
+
+<h2 id="segoff"><span class="no">A.4</span>段:偏移：real mode 用 16-bit 暫存器指到 1 MB</h2>
+<h3>先跑一次：幾組段:偏移換算成實體位址</h3>
+<div class="cmdblock" data-run="pa/segoff"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">python3 docs/examples/pa/segoff.py</pre></div>
+<div class="outblock" data-run="pa/segoff" data-lines="1-7"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">0000:7C00 -&gt; 0x07C00  <span class="mk">①</span>
+07C0:0000 -&gt; 0x07C00
+0700:0C00 -&gt; 0x07C00  <span class="mk">②</span>
+0000:7E00 -&gt; 0x07E00
+B800:0000 -&gt; 0xB8000  <span class="mk">③</span>
+FFFF:0010 -&gt; 0x100000  (超過 1 MB；A20 關著時會繞回 0x00000)  <span class="mk">④</span>
+FFFF:FFFF -&gt; 0x10FFEF  (超過 1 MB；A20 關著時會繞回 0x0FFEF)</pre></div>
+<ol class="marks">
+<li><b>①</b><code>0000:7C00</code> 是 <code>boot.S</code> 的寫法：段 = 0、偏移 = 0x7C00，實體位址 0x07C00。BIOS 就是把開機磁區載到這裡。</li>
+<li><b>②</b>前三組寫法都指到同一個位址。實體位址是「段 × 16 + 偏移」，所以同一個位址有很多種寫法。</li>
+<li><b>③</b><code>B800:0000</code> 是 VGA 文字畫面的起點 0xB8000。之後到了 32-bit 模式，直接寫 0xB8000 就行（<a href="step03.html">Step 3</a>、<a href="step05.html">Step 5</a>）。</li>
+<li><b>④</b>段與偏移都是 16-bit，最大的組合 <code>FFFF:FFFF</code> 算出來是 0x10FFEF，比 1 MB（0xFFFFF）多出一截。這一截在 8086 上會繞回 0 附近，叫 <strong>A20 問題</strong>，<a href="step03.html">Step 3</a> 開 protected mode 之前要先處理。</li>
+</ol>
+<h3>為什麼是乘 16</h3>
+<p>8086 有 20 條位址線，能定址 2<sup>20</sup> = 1 MB，但暫存器只有 16 bits，只能數到 64 KB。Intel 的解法是用兩個 16-bit 的數拼出 20-bit 的位址：段左移 4 bits（乘 16），加上偏移。</p>
+<figure class="fig" id="f-segoff">
+<svg viewBox="0 0 900 250" role="img" aria-label="三個例子：07C0:0000 和 0000:7C00 都算出 07C00；FFFF:FFFF 算出 10FFEF，多出第 21 個 bit">
+<text class="s-head" x="150" y="32" text-anchor="middle">07C0:0000</text>
+<text class="s-head" x="450" y="32" text-anchor="middle">0000:7C00</text>
+<text class="s-head" x="750" y="32" text-anchor="middle">FFFF:FFFF</text>
+<text class="s-sm" x="60" y="72">段 × 16</text>
+<text class="s-hex" x="240" y="72" text-anchor="end">07C00</text>
+<text class="s-sm" x="60" y="108">＋ 偏移</text>
+<text class="s-hex" x="240" y="108" text-anchor="end">0000</text>
+<line class="axis" x1="60" y1="122" x2="245" y2="122"/>
+<text class="s-sm" x="60" y="150">實體位址</text>
+<text class="s-hex hl" x="240" y="150" text-anchor="end">07C00</text>
+<text class="s-sm" x="360" y="72">段 × 16</text>
+<text class="s-hex" x="540" y="72" text-anchor="end">00000</text>
+<text class="s-sm" x="360" y="108">＋ 偏移</text>
+<text class="s-hex" x="540" y="108" text-anchor="end">7C00</text>
+<line class="axis" x1="360" y1="122" x2="545" y2="122"/>
+<text class="s-sm" x="360" y="150">實體位址</text>
+<text class="s-hex hl" x="540" y="150" text-anchor="end">07C00</text>
+<text class="s-sm" x="650" y="72">段 × 16</text>
+<text class="s-hex" x="850" y="72" text-anchor="end">FFFF0</text>
+<text class="s-sm" x="650" y="108">＋ 偏移</text>
+<text class="s-hex" x="850" y="108" text-anchor="end">FFFF</text>
+<line class="axis" x1="650" y1="122" x2="855" y2="122"/>
+<text class="s-sm" x="650" y="150">實體位址</text>
+<text class="s-hex hl" x="850" y="150" text-anchor="end">10FFEF</text>
+<text class="s-sm" x="750" y="178" text-anchor="middle">第 21 個 bit：8086 只有 20 條位址線</text>
+<text class="s-sm" x="450" y="222" text-anchor="middle">段左移一個十六進位數字（4 bits）再加偏移；同一個實體位址有很多種段:偏移的寫法</text>
+</svg>
+<figcaption>圖 A.2 — 段:偏移的換算。左邊兩組是同一個位址的兩種寫法；右邊是 real mode 寫得出來的最大位址，超過 1 MB 的那一截就是 A20 的來源。</figcaption>
+</figure>
+<h3>哪個段暫存器配哪個偏移</h3>
+<p>指令裡通常只寫偏移，段是 CPU 依用途自動挑的：取指令用 CS:IP，堆疊用 SS:SP，一般資料用 DS，<code>lodsb</code> 讀 DS:SI，<code>stosb</code> 寫 ES:DI。所以 BIOS 跳進開機磁區時，如果 DS 不是 0，<code>movw $msg, %si</code> 之後讀到的就不是 msg。這是 <code>boot.S</code> 一進來先把 DS、ES、SS 清零的原因（<a href="#first">A.1</a> 的節錄第 55–58 行）。</p>
+<div class="note"><span class="label">到了 protected mode 意思會變</span>Step 3 之後，段暫存器裡放的不再是「乘 16 的數」，而是 GDT 這張表的索引（選擇子，selector）。「段 × 16 + 偏移」只在 real mode 成立。</div>
+<div class="ask"><p class="q">real mode 的位址怎麼算？為什麼最多 1 MB？</p>
+<p><strong>實體位址 = 段 × 16 + 偏移</strong>，段和偏移都是 16-bit。例如 BIOS 把開機磁區載到 0x7C00，可以寫成 <code>0000:7C00</code>，也可以寫成 <code>07C0:0000</code>。</p>
+<p>理由是 8086 有 20 條位址線（1 MB），暫存器卻只有 16 bits，所以用兩個暫存器拼：段左移 4 bits 再加偏移。指令通常只寫偏移，段由用途決定（CS 取指令、SS 堆疊、DS 資料）。</p>
+<p>邊界：<code>FFFF:FFFF</code> 算出 0x10FFEF，超過 1 MB。8086 會繞回 0 附近，後來的 CPU 為了相容保留這個行為，要用 A20 開關關掉，這是進 protected mode 前的固定步驟。另外同一位址有多種寫法，所以 bootloader 一開始要把段暫存器設成已知的值，不能假設 BIOS 給了什麼。</p></div>
+
+<h2 id="labels"><span class="no">A.5</span>標籤、跳躍與旗標</h2>
+<h3>先跑一次：數字標籤與跳躍距離</h3>
+<p><code>labels.S</code> 是 repo 裡 <code>print_string</code> 迴圈的縮小版，後面接三種資料：</p>
+<div class="cmdblock" data-run="pa/labels"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/pa
+i686-elf-as -al -o /tmp/pa/labels.o docs/examples/pa/labels.S</pre></div>
+<div class="outblock" data-run="pa/labels" data-lines="5-16"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">   2              	.code16
+   3              	print:
+   4 0000 AC       	1:  lodsb
+   5 0001 84C0     	    testb   %al, %al
+   6 0003 7404     	    jz      2f  <span class="mk">①</span>
+   7 0005 CD10     	    int     $0x10
+   8 0007 EBF7     	    jmp     1b  <span class="mk">②</span>
+   9 0009 C3       	2:  ret
+  10              	msg:
+  11 000a 4F4B00   	    .asciz  "OK"  <span class="mk">③</span>
+  12 000d EEEEEEEE 	    .fill   4, 1, 0xEE
+  13 0011 55AA     	    .word   0xAA55  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 5–16 行，完整輸出共 16 行（存檔 docs/_build/runs/pa/labels.txt）。</p>
+<ol class="marks">
+<li><b>①</b><code>jz 2f</code> 是 <code>74 04</code>：<code>74</code> 是「ZF = 1 就跳」，<code>04</code> 是距離。跳躍距離從<strong>下一條指令</strong>算起：下一條在 0x0005，加 4 是 0x0009，正是 <code>2:</code> 那一行。</li>
+<li><b>②</b><code>jmp 1b</code> 是 <code>EB F7</code>：<code>F7</code> 是 −9（二補數），從下一條的 0x0009 往回 9 是 0x0000，正是 <code>1:</code>。短跳躍只有一個 byte 的距離，範圍是 −128 到 +127。</li>
+<li><b>③</b><code>.asciz "OK"</code> 產生 <code>4F 4B 00</code>：'O'、'K' 加一個結尾的 0。迴圈裡的 <code>testb %al, %al</code> / <code>jz</code> 就是在找這個 0。</li>
+<li><b>④</b><code>.word 0xAA55</code> 存成 <code>55 AA</code>：little-endian，低位元組在前。開機磁區最後兩個 byte 要是 <code>55 AA</code>，所以 repo 寫的是 <code>.word 0xAA55</code>（<a href="step01.html">Step 1</a>）。</li>
+</ol>
+<h3>數字標籤：1: 可以重複，1b 往回找、2f 往前找</h3>
+<p>一般的標籤（<code>print_string:</code>）在整個檔案裡只能出現一次。純數字的標籤可以重複使用，跳的時候加方向：<code>1b</code> 是往回（backward）找最近的 <code>1:</code>，<code>2f</code> 是往前（forward）找最近的 <code>2:</code>。小迴圈不用另外取名字，也不怕和別的迴圈撞名。repo 從 Step 2 起這樣寫，註解裡就有說明：</p>
+<figure class="listing" data-src="boot/boot.S" data-rev="cc48004" data-lines="116-126"><figcaption>boot/boot.S@cc48004:116–126 — Step 2 的 print_string：用 int 0x10 印出 DS:SI 指的字串</figcaption><pre><span class="ln" data-n="116">print_string:</span><span class="ln" data-n="117">    pusha</span><span class="ln hot" data-n="118"><span class="t-num">1</span>:  lodsb                       <span class="t-cmt">/* (標籤 1) AL = [DS:SI]，SI++ */</span></span><span class="ln" data-n="119">    testb   <span class="t-reg">%al</span>, <span class="t-reg">%al</span></span><span class="ln hot" data-n="120">    jz      <span class="t-num">2</span>f                  <span class="t-cmt">/* 遇到 0 → 往前跳到標籤 2，字串結束 */</span></span><span class="ln" data-n="121">    movb    <span class="t-num">$0x0E</span>, <span class="t-reg">%ah</span>          <span class="t-cmt">/* Teletype Output */</span></span><span class="ln" data-n="122">    movw    <span class="t-num">$0x0007</span>, <span class="t-reg">%bx</span>        <span class="t-cmt">/* BH=0 頁碼，BL=0x07 白字黑底 */</span></span><span class="ln" data-n="123">    int     <span class="t-num">$0x10</span></span><span class="ln hot" data-n="124">    jmp     <span class="t-num">1</span>b                  <span class="t-cmt">/* 往後跳回標籤 1，處理下一個字元 */</span></span><span class="ln hot" data-n="125"><span class="t-num">2</span>:  popa                        <span class="t-cmt">/* (標籤 2) jz 2f 在字串結束時跳來這裡 */</span></span><span class="ln" data-n="126">    ret</span></pre></figure>
+<p>第 117 行的 <code>pusha</code> 一次把 8 個 16-bit 通用暫存器推上堆疊，第 125 行的 <code>popa</code> 一次彈回來，呼叫的人就不必擔心暫存器被這個函式改掉（<a href="#stack">A.7</a>）。</p>
+<h3>旗標：條件跳躍看的是誰</h3>
+<p><code>testb %al, %al</code> 自己不跳，它把 AL 和自己做 AND，只留下結果的「特徵」在 EFLAGS 裡；<code>jz</code> 再看其中的 ZF 決定跳不跳。repo 用到的旗標只有四個：</p>
+<div class="tablewrap"><table>
+<tr><th>旗標</th><th>意思</th><th>誰設定</th><th>誰讀</th><th>repo 的例子</th></tr>
+<tr><td>ZF（zero）</td><td>上一個運算的結果是 0</td><td><code>test</code>、<code>dec</code>、<code>xor</code> 等運算</td><td><code>jz</code> / <code>jnz</code></td><td>字串結尾、重試次數用完、A20 是否已開</td></tr>
+<tr><td>CF（carry）</td><td>進位；BIOS 拿來回報「失敗」</td><td>運算、BIOS 服務</td><td><code>jnc</code>（CF = 0 才跳）</td><td><code>int 0x13</code> 讀磁區失敗時 CF = 1（Step 2）</td></tr>
+<tr><td>IF（interrupt）</td><td>要不要接受硬體中斷</td><td><code>cli</code> 清 0、<code>sti</code> 設 1</td><td>CPU 自己</td><td>設堆疊、切模式期間先 <code>cli</code>（Step 1、3）</td></tr>
+<tr><td>DF（direction）</td><td>字串指令往高位址還是低位址走</td><td><code>cld</code> 清 0</td><td><code>lodsb</code>、<code>stosb</code>、<code>rep</code></td><td>清 <code>.bss</code> 前先 <code>cld</code>（Step 4）、中斷 stub 呼叫 C 前（Step 6）</td></tr>
+</table></div>
+
+<h2 id="directives"><span class="no">A.6</span>GAS 假指令：不會變成指令的那幾行</h2>
+<!--norun: 這一節的實跑輸出就是上一節 labels 的組譯清單-->
+<p>以點開頭的行（<code>.code16</code>、<code>.word</code>）是給組譯器的命令，叫假指令（directive）。有些會產生 bytes（上一節輸出的 ③④），有些只改變組譯器的狀態。這張表只列 repo 用到的：</p>
+<div class="tablewrap"><table>
+<tr><th>假指令</th><th>做什麼</th><th>repo 哪裡用</th></tr>
+<tr><td><code>.code16</code> / <code>.code32</code></td><td>之後產生 16-bit／32-bit 的機器碼（<a href="#first">A.1</a>）</td><td><code>boot.S</code> 開頭；<code>stage2.S</code> 切模式前後各一個</td></tr>
+<tr><td><code>.byte</code> <code>.word</code> <code>.long</code> <code>.quad</code></td><td>放 1、2、4、8 bytes 的數字，little-endian</td><td>開機簽名、GDT 的描述符（Step 3）、stub 位址表（Step 6）</td></tr>
+<tr><td><code>.asciz</code></td><td>放字串並自動補一個結尾的 0</td><td>所有訊息字串</td></tr>
+<tr><td><code>.fill 次數, 大小, 值</code></td><td>重複放同一個值</td><td>把開機磁區補到 510 bytes（Step 1）</td></tr>
+<tr><td><code>.set 名字, 值</code></td><td>定義常數，像 C 的 <code>#define</code></td><td>磁區數、載入位址、選擇子（Step 2、3）</td></tr>
+<tr><td><code>.global 名字</code></td><td>讓 linker 看得到這個符號（不加就只在這個檔案裡有效）</td><td><code>_start</code>、<code>_stage2</code>、中斷 stub</td></tr>
+<tr><td><code>.org</code>、<code>.align</code></td><td>移動或對齊目前的位置</td><td><code>boot.S</code> 開頭、GDT 前的 <code>.align 8</code></td></tr>
+<tr><td><code>.section 名字</code></td><td>之後的內容放進指定的 section，交給 linker script 安排位置</td><td><code>.text.boot</code>（Step 4）</td></tr>
+<tr><td><code>.macro</code> / <code>.endm</code>、<code>.irp</code> / <code>.endr</code></td><td>巨集與重複展開</td><td>產生 32 個例外 stub 與位址表（Step 6）</td></tr>
+</table></div>
+<p>還有一個不是假指令、但常和它們一起出現的符號：<strong>點 <code>.</code></strong> 代表「目前組譯到的位置」。Step 1 的開機磁區靠它算出要補多少個 0：</p>
+<figure class="listing" data-src="boot/boot.S" data-rev="a12b06b" data-lines="123-124"><figcaption>boot/boot.S@a12b06b:123–124 — Step 1：補零到第 510 byte，最後兩個 byte 放開機簽名</figcaption><pre><span class="ln hot" data-n="123"><span class="t-kw">.fill</span> <span class="t-num">510</span> - (. - _start), <span class="t-num">1</span>, <span class="t-num">0</span>     <span class="t-cmt">/* 用 0x00 填滿剩餘空間到第 510 byte */</span></span><span class="ln" data-n="124"><span class="t-kw">.word</span> <span class="t-num">0xAA55</span>                        <span class="t-cmt">/* offset 510~511：MBR 開機簽名（小端序）*/</span></span></pre></figure>
+<p><code>. - _start</code> 是從 <code>_start</code> 到現在用掉的 byte 數，<code>510 - (. - _start)</code> 就是還差幾個 byte。不管前面的程式多長，簽名都會落在第 510、511 byte。</p>
+
+<h2 id="stack"><span class="no">A.7</span>堆疊：push、pop、call、ret</h2>
+<p>堆疊是一塊記憶體加一個指標（SP，32-bit 時是 ESP），<strong class="k">往低位址長</strong>：<code>push</code> 先把 SP 減掉運算元的大小、再把值寫到 SP 指的地方；<code>pop</code> 反過來，先讀、再加回去。<code>call</code> 是「push 返回位址、再跳」，<code>ret</code> 是「pop 一個位址、跳回去」。</p>
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 330" role="img" aria-label="16-bit 堆疊從 0x7C00 往下長：push %ax 後 SP 是 0x7BFE；call 後再推返回位址，SP 是 0x7BFC；pusha 再推 8 個暫存器，SP 是 0x7BEC">
+<defs><marker id="pa-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--c-cpu)"/></marker></defs>
+<text class="s-head" x="190" y="30" text-anchor="middle">開始</text>
+<text class="s-head" x="380" y="30" text-anchor="middle">push %ax 之後</text>
+<text class="s-head" x="570" y="30" text-anchor="middle">call 之後</text>
+<text class="s-head" x="760" y="30" text-anchor="middle">pusha 之後</text>
+<text class="s-mono" x="96" y="46" text-anchor="end">0x7C00</text>
+<text class="s-mono" x="96" y="67" text-anchor="end">0x7BFE</text>
+<text class="s-mono" x="96" y="89" text-anchor="end">0x7BFC</text>
+<text class="s-mono" x="96" y="265" text-anchor="end">0x7BEC</text>
+<line class="axis" x1="120" y1="50" x2="850" y2="50"/>
+<rect class="s-box r-cpu" x="310" y="52" width="140" height="22" rx="2"/>
+<text class="s-mono" x="380" y="67" text-anchor="middle">AX 的值</text>
+<rect class="s-box r-cpu" x="500" y="52" width="140" height="22" rx="2"/>
+<text class="s-mono" x="570" y="67" text-anchor="middle">AX 的值</text>
+<rect class="s-box r-cpu" x="500" y="74" width="140" height="22" rx="2"/>
+<text class="s-mono" x="570" y="89" text-anchor="middle">返回位址</text>
+<rect class="s-box r-cpu" x="690" y="52" width="140" height="22" rx="2"/>
+<text class="s-mono" x="760" y="67" text-anchor="middle">AX 的值</text>
+<rect class="s-box r-cpu" x="690" y="74" width="140" height="22" rx="2"/>
+<text class="s-mono" x="760" y="89" text-anchor="middle">返回位址</text>
+<rect class="s-box r-cpu" x="690" y="96" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="111" text-anchor="middle">AX</text>
+<rect class="s-box r-cpu" x="690" y="118" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="133" text-anchor="middle">CX</text>
+<rect class="s-box r-cpu" x="690" y="140" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="155" text-anchor="middle">DX</text>
+<rect class="s-box r-cpu" x="690" y="162" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="177" text-anchor="middle">BX</text>
+<rect class="s-box r-cpu" x="690" y="184" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="199" text-anchor="middle">pusha 之前的 SP</text>
+<rect class="s-box r-cpu" x="690" y="206" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="221" text-anchor="middle">BP</text>
+<rect class="s-box r-cpu" x="690" y="228" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="243" text-anchor="middle">SI</text>
+<rect class="s-box r-cpu" x="690" y="250" width="140" height="22" rx="2"/><text class="s-mono" x="760" y="265" text-anchor="middle">DI</text>
+<line x1="266" y1="50" x2="232" y2="50" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="249" y="44" text-anchor="middle">SP</text>
+<line x1="486" y1="63" x2="454" y2="63" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="470" y="57" text-anchor="middle">SP</text>
+<line x1="676" y1="85" x2="644" y2="85" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="660" y="79" text-anchor="middle">SP</text>
+<line x1="866" y1="261" x2="834" y2="261" stroke="var(--c-cpu)" stroke-width="1.5" marker-end="url(#pa-ar)"/>
+<text class="s-key" x="850" y="255" text-anchor="middle">SP</text>
+<text class="s-sm" x="450" y="310" text-anchor="middle">每一格 2 bytes（16-bit），左邊的位址是那一格的起點；SP 永遠指著最後放進去的那一格，越推位址越低</text>
+</svg>
+<figcaption>圖 A.3 — 16-bit 堆疊從 0x7C00 往下長。Step 1 把 SP 設成 0x7C00，正好在開機磁區的正下方，往下長不會蓋到自己的程式碼。</figcaption>
+</figure>
+<p>這張圖是後面好幾章的地基：<a href="step04.html">Step 4</a> 呼叫 C 函式時參數也放在堆疊上；<a href="step06.html">Step 6</a> 發生中斷時，CPU 自己會把 EFLAGS、CS、EIP 推上堆疊，我們的 stub 再推一串暫存器，C 函式拿到的就是那一整塊。</p>
+
+<h2 id="gas"><span class="no">A.8</span>為什麼是 GAS，不是 NASM</h2>
+<h3>先跑一次：同一段程式，兩個組譯器</h3>
+<p><code>first.asm</code> 是 <code>first.S</code> 的 NASM 寫法。NASM 用 Intel 語法，<code>-f bin</code> 直接輸出純機器碼；GAS 的目的檔要用 <code>objcopy</code> 取出 <code>.text</code> 的 bytes。兩邊各做一次，再逐 byte 比：</p>
+<div class="cmdblock" data-run="pa/nasm"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/pa
+nasm -f bin -o /tmp/pa/first-nasm.bin docs/examples/pa/first.asm
+i686-elf-as -o /tmp/pa/first.o docs/examples/pa/first.S
+i686-elf-objcopy -O binary /tmp/pa/first.o /tmp/pa/first-gas.bin
+xxd /tmp/pa/first-nasm.bin
+xxd /tmp/pa/first-gas.bin
+cmp /tmp/pa/first-nasm.bin /tmp/pa/first-gas.bin &amp;&amp; echo "兩個檔案逐 byte 相同"</pre></div>
+<div class="outblock" data-run="pa/nasm" data-lines="1-3"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00000000: fa31 c08e d8bc 007c fbb4 0eb0 41cd 10f4  .1.....|....A...  <span class="mk">①</span>
+00000000: fa31 c08e d8bc 007c fbb4 0eb0 41cd 10f4  .1.....|....A...
+兩個檔案逐 byte 相同  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b><code>xxd</code> 把檔案印成十六進位，每兩個數字一個 byte。第一行是 NASM 的產物，第二行是 GAS 的，16 bytes 一模一樣。</li>
+<li><b>②</b><code>cmp</code> 沒有找到任何不同。</li>
+</ol>
+<figure class="listing" data-src="docs/examples/pa/first.asm" data-rev="WT" data-lines="1-11"><figcaption>docs/examples/pa/first.asm@工作目錄:1–11 — first.S 的 NASM 寫法：目的在前、沒有 % 和 $、bits 16 取代 .code16</figcaption><pre><span class="ln" data-n="1"><span class="t-cmt">; first.asm：first.S 的 NASM 寫法（Intel 語法），比對兩個組譯器產生的 bytes</span></span><span class="ln hot" data-n="2">bits <span class="t-num">16</span></span><span class="ln" data-n="3">    cli</span><span class="ln hot" data-n="4">    xor     ax, ax</span><span class="ln" data-n="5">    mov     ds, ax</span><span class="ln hot" data-n="6">    mov     sp, <span class="t-num">0x7C00</span></span><span class="ln" data-n="7">    sti</span><span class="ln" data-n="8">    mov     ah, <span class="t-num">0x0E</span></span><span class="ln" data-n="9">    mov     al, <span class="t-num">0x41</span>            <span class="t-cmt">; 0x41 = 'A'</span></span><span class="ln" data-n="10">    int     <span class="t-num">0x10</span></span><span class="ln" data-n="11">    hlt</span></pre></figure>
+<h3>repo 沒有記錄選 GAS 的理由</h3>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>ROADMAP 的 PR #0 寫「安裝 <code>nasm</code>」，但 repo 裡沒有任何一個檔案用 NASM：三個組語檔都是 GAS 語法，Makefile 用的是 <code>i686-elf-as</code> 與 <code>i686-elf-gcc</code>。repo 的程式由 AI agent 依 ROADMAP 寫成，選 GAS 的時候沒有留下理由。</div>
+<p>下面這張表是<strong>事後對照</strong>：用這個 repo 現在的樣子回頭檢查 GAS 合不合適，不是當初的決策依據。</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>GAS</th><th>NASM</th><th>這個 repo 的情況</th></tr>
+<tr><td>要不要另外裝</td><td>cross binutils 本來就帶 <code>i686-elf-as</code></td><td>另外裝</td><td>Step 0 本來就要編 binutils，GAS 不用多裝</td></tr>
+<tr><td>和 C 共用常數</td><td><code>.S</code> 檔先過 C 前處理器，可以 <code>#include</code> C 的標頭</td><td>要另外寫一份 <code>.inc</code></td><td>Step 7 的 <code>isr_stubs.S</code> 直接 <code>#include "pic.h"</code> 拿向量基底，C 與組語不會各寫一份</td></tr>
+<tr><td>和 C 的 inline asm、<code>objdump</code> 一致</td><td>都是 AT&amp;T 語法</td><td>Intel 語法</td><td>Step 5 的 <code>io.h</code> 用 inline asm 寫 <code>inb</code> / <code>outb</code>；用了 NASM，這部分還是 AT&amp;T</td></tr>
+<tr><td>和手冊、多數 OSDev 教學一致</td><td>不一致，要在腦中換順序</td><td>一致</td><td>讀 Intel 手冊時要自己轉；可以用 <code>objdump -M intel</code> 對照</td></tr>
+<tr><td>輸出純二進位</td><td>要 linker script 或 <code>objcopy</code></td><td><code>-f bin</code> 一步到位</td><td>repo 本來就需要 linker script 把組語和 C 連在一起（Step 4），NASM 的這個優點用不上</td></tr>
+</table></div>
+<p>結論：在一個要和 C 連結、要共用標頭的 kernel 裡，GAS 少一套工具、少一份重複的常數。代價是語法和手冊相反，讀者要多學一套寫法，這也是這一章存在的原因。</p>
+<div class="ask"><p class="q">你的 bootloader 為什麼用 GAS 而不用 NASM？</p>
+<p><strong>當初沒有做過比較，</strong>repo 是依 ROADMAP 寫的，選 GAS 的理由沒有記錄。這點要照實講，不要編一個當時沒做過的評估。</p>
+<p>用下來合適的理由有兩個：cross toolchain 本來就帶 GAS，不用多一套工具；<code>.S</code> 檔可以經過 C 前處理器，中斷 stub 直接 <code>#include</code> C 的標頭共用 IRQ 的向量基底，常數只有一份。GCC 的 inline asm 和 <code>objdump</code> 也是 AT&amp;T 語法，全專案只需要讀一種寫法。</p>
+<p>代價是 AT&amp;T 語法和 Intel 手冊相反（運算元順序、<code>%</code> / <code>$</code>、尾碼），讀手冊時要自己轉換。如果是純組語、不和 C 連結的小 bootloader，NASM 的 <code>-f bin</code> 會更直接。兩者產生的機器碼可以完全相同，我用同一段 16 bytes 的程式比過。</p></div>
+
+<h2 id="pitfalls"><span class="no">A.9</span>常見錯誤</h2>
+<p>尾碼和暫存器對不上時，GAS 會直接拒絕組譯，這種錯最好抓：</p>
+<div class="cmdblock" data-run="pa/mismatch"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/pa
+i686-elf-as -o /tmp/pa/mismatch.o docs/examples/pa/mismatch.S</pre></div>
+<div class="outblock" data-run="pa/mismatch" data-lines="1-2"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">docs/examples/pa/mismatch.S: Assembler messages:
+docs/examples/pa/mismatch.S:3: Error: `%al' not allowed with `movw'</pre></div>
+<p>真正麻煩的是組譯得過、意思卻不對的那幾種：</p>
+<div class="pitfalls">
+<div class="pit"><h3>照 Intel 的習慣寫運算元順序</h3><dl><dt>症狀</dt><dd><code>movw %ds, %ax</code> 想把 AX 放進 DS，結果 DS 沒變</dd><dt>後果</dt><dd>組譯得過（方向反了也是合法指令），之後的資料讀寫用錯段</dd><dt>正解</dt><dd>AT&amp;T 是來源在前、目的在後；不確定時用 <code>objdump -M intel</code> 看反過來的寫法</dd></dl></div>
+<div class="pit"><h3>符號前忘了 $</h3><dl><dt>症狀</dt><dd><code>movl msg, %esi</code> 之後印出亂碼</dd><dt>後果</dt><dd>ESI 拿到的是 msg 那裡的 4 個 bytes（字串內容），不是位址</dd><dt>正解</dt><dd>取位址要 <code>$msg</code>；反組譯時看到 <code>ds:0x…</code> 就是讀記憶體（<a href="#att">A.3</a> 的 ②）</dd></dl></div>
+<div class="pit"><h3>反組譯 16-bit 程式沒加 -m i8086</h3><dl><dt>症狀</dt><dd><code>objdump</code> 印出 <code>mov $0xb4fb7c00,%esp</code> 這種奇怪的數字</dd><dt>後果</dt><dd>以為程式或組譯器壞了</dd><dt>正解</dt><dd>16-bit 的程式加 <code>-m i8086</code>；混著兩種模式的檔案要分段看（<a href="#first">A.1</a>）</dd></dl></div>
+<div class="pit"><h3>以為 .word 照寫的順序存</h3><dl><dt>症狀</dt><dd>用 <code>xxd</code> 看開機磁區，找不到 <code>AA 55</code></dd><dt>後果</dt><dd>以為簽名沒寫進去</dd><dt>正解</dt><dd>x86 是 little-endian，<code>.word 0xAA55</code> 存成 <code>55 AA</code>，這正是 BIOS 要的（<a href="#labels">A.5</a> 的 ④）</dd></dl></div>
+<div class="pit"><h3>把資料當程式讀</h3><dl><dt>症狀</dt><dd><code>objdump -d</code> 在字串的位置印出 <code>dec eax</code> 之類的指令</dd><dt>後果</dt><dd>以為程式裡多了奇怪的指令</dd><dt>正解</dt><dd>反組譯器不分資料與程式；對照原始碼的標籤，字串、GDT、位址表都是資料</dd></dl></div>
+<div class="pit"><h3>直接把立即數放進段暫存器</h3><dl><dt>症狀</dt><dd>寫 <code>movw $0, %ds</code>，組譯失敗</dd><dt>後果</dt><dd>x86 沒有這種指令</dd><dt>正解</dt><dd>先放進通用暫存器再搬：<code>xorw %ax, %ax</code>、<code>movw %ax, %ds</code>，repo 一律這樣寫</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">A.10</span>小結與下一步</h2>
+<ul>
+<li>CPU 只執行 bytes。AT&amp;T 與 Intel 是同一套指令的兩種寫法，GAS 與 NASM 組出來的 16 bytes 逐 byte 相同（<a href="#first">A.1</a>、<a href="#gas">A.8</a>）。</li>
+<li>同一串 bytes 在 16-bit 與 32-bit 模式下是不同的指令；<code>.code16</code> / <code>.code32</code> 告訴組譯器、<code>-m i8086</code> 告訴反組譯器（<a href="#first">A.1</a>、<a href="#regs">A.2</a>）。</li>
+<li>AT&amp;T 的規則：來源在前、<code>%</code> 暫存器、<code>$</code> 立即數、尾碼表示大小、<code>disp(%reg)</code> 是記憶體。<code>$msg</code> 是位址，<code>msg</code> 是內容（<a href="#att">A.3</a>）。</li>
+<li>real mode 的實體位址是「段 × 16 + 偏移」，最多到 0x10FFEF，超過 1 MB 的部分就是 A20 的問題（<a href="#segoff">A.4</a>）。</li>
+<li>數字標籤 <code>1b</code> / <code>2f</code>、四個旗標、十來個假指令，加上往低位址長的堆疊，就是讀 repo 組語需要的全部（<a href="#labels">A.5</a>、<a href="#directives">A.6</a>、<a href="#stack">A.7</a>）。</li>
+</ul>
+<p><strong>下一章</strong>：這一章用到的 <code>i686-elf-as</code>、<code>i686-elf-objdump</code> 不是 Ubuntu 內建的工具。<a href="step00.html">Step 0</a> 從原始碼編出整套 i686-elf cross toolchain，並用 <code>readelf</code> 比較它和系統 <code>gcc</code> 的產物，說明為什麼寫 kernel 不能用系統的編譯器。Intel 的指令細節以 <em>Intel 64 and IA-32 Architectures Software Developer's Manual</em> 第 2 卷為準；GAS 的假指令見 binutils 的 <em>Using as</em>。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>movl $msg, %eax</code> 和 <code>movl msg, %eax</code> 各做什麼？</summary><p>前者把 msg 的位址放進 EAX；後者到 msg 那個位址讀 4 bytes 放進 EAX。用 <code>objdump -M intel</code> 看，後者會寫成 <code>mov eax,ds:0x…</code>。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>0x1000:0x0200</code> 是哪個實體位址？再寫出另一組指到同一個位址的段:偏移。</summary><p>0x1000 × 16 + 0x0200 = 0x10200。另一組例如 <code>0x1020:0x0000</code>，或 <code>0x0F20:0x1000</code>（0xF200 + 0x1000）。</p></details>
+<details class="quiz"><summary>自我測驗 3：組譯清單裡 <code>jmp 1b</code> 的機器碼是 <code>EB F7</code>，它跳到哪裡？為什麼距離是從下一條指令算？</summary><p>F7 是 −9，下一條指令在 0x0009，所以跳到 0x0000。CPU 執行一條指令時 IP 已經指向下一條，相對跳躍就是把距離加到這個 IP 上。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>.code16</code> 底下的 <code>movl $1, %eax</code> 為什麼比 <code>.code32</code> 底下的同一行多一個 byte？</summary><p>16-bit 模式的預設運算元大小是 16 bits，要做 32-bit 的運算必須加 operand-size prefix <code>0x66</code>。32-bit 模式的預設就是 32 bits，不用加。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <span class="off">← 沒有前章</span>
+  <a href="step00.html">後章 → Step 0：i686-elf cross-compiler</a>
+</nav>
+<footer class="colophon">本章節錄取自 各節錄標示的 commit 或教材範例（<code>docs/examples/</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/pa/</code>，實跑日期 2026-11-18，QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45）。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/pa.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<nav class="chapnav"><a href="index.html">↑ 目錄</a><span class="off"></span><span class="off"></span></nav>
+<header class="hero">
+  <div class="badge"><span class="step">大綱</span><span class="phase">2026-11-18 與使用者核可</span></div>
+  <h1>myVibeOS 教材大綱</h1>
+  <div class="lede"><p>動筆前定下的章節規劃。寫作中發現大綱和 repo 不符時以 repo 為準，差異記在各章與 <code>docs/FACTS.md</code>。</p></div>
+</header>
+
+<h2 id="reader">讀者與定位</h2>
+<ul>
+<li><strong>讀者</strong>：熟 C；x86 組語、real / protected mode 只聽過。目的：學 OS 底層，同時準備面試（每章 3–5 個「面試怎麼答」框）。</li>
+<li><strong>範圍</strong>：Step 0–7（repo 目前的進度），一個 step 一章，檔名 <code>stepNN.html</code>；讀者缺的組語背景另寫預備 A（<code>pa.html</code>）。
+Step 8 以後隨 PR 一步加一章，沿用同一套樣板與產生器；總結章（題庫、速查、面試題總表）等 Step 12 完成再寫。</li>
+<li><strong>節錄釘版本</strong>：每章釘在該 step 的 commit，用 <code>git show</code> 取行；讀者在那個 commit 的 worktree 裡能重現章裡的輸出。</li>
+</ul>
+
+<h2 id="chapters">章節表</h2>
+<div class="tablewrap"><table>
+<tr><th>章</th><th>主題</th><th>對應原始碼 @ commit</th><th>先跑一次與實驗重點</th></tr>
+<tr><td>預備 A</td><td>讀懂 x86 組語：AT&amp;T 語法、暫存器、段:偏移、GAS 假指令與數字標籤</td><td><code>docs/examples/pa/</code>＋<code>boot.S</code> 短節錄</td><td>組譯小程式，<code>objdump</code> 並排 AT&amp;T／Intel、看機器碼；GAS 與 NASM 產生的 bytes 比對</td></tr>
+<tr><td>Step 0</td><td>i686-elf cross-compiler</td><td><code>scripts/build-gcc.sh</code> @ 2ccc31d</td><td><code>i686-elf-gcc</code> 與 host <code>gcc</code> 的產物用 <code>readelf</code> 比</td></tr>
+<tr><td>Step 1</td><td>Real Mode MBR：0x7C00、<code>int 0x10</code>、0xAA55</td><td><code>boot.S</code> <code>boot.ld</code> <code>Makefile</code> @ a12b06b</td><td><code>xxd</code> 看 0x1FE；改壞簽名看 BIOS 的反應</td></tr>
+<tr><td>Step 2</td><td><code>int 0x13</code> 載入 Stage 2：CHS、DL、重試</td><td><code>boot.S</code> <code>stage2.S</code> <code>stage2.ld</code> @ cc48004</td><td>低位記憶體地圖；故意讓讀取失敗走錯誤路徑</td></tr>
+<tr><td>Step 3</td><td>A20、GDT、CR0.PE、far jump</td><td><code>stage2.S</code> @ b07b008</td><td>GDT 位元佈局圖；A20 wrap-around 實驗</td></tr>
+<tr><td>Step 4</td><td>freestanding C、<code>.bss</code> 清零、cdecl</td><td><code>stage2.S</code> <code>stage2.ld</code> <code>kernel.c</code> <code>Makefile</code> @ 8400964</td><td><code>nm</code>／<code>objdump</code> 看 <code>kernel_main</code> 與 <code>.bss</code> 位址</td></tr>
+<tr><td>Step 5</td><td>VGA 文字模式、硬體游標、COM1 鏡像、inline asm</td><td><code>vga.c</code> <code>io.h</code> <code>serial.c</code> <code>types.h</code> @ c49dd25</td><td>serial 輸出＋QEMU <code>screendump</code> 截 VGA 畫面</td></tr>
+<tr><td>Step 6</td><td>IDT、32 個例外 stub、<code>struct regs</code>、trap vs fault</td><td><code>idt.c</code> <code>isr.c</code> <code>isr_stubs.S</code> <code>isr.h</code> @ 338e072</td><td><code>int $3</code> 返回、除以零 panic dump；堆疊框架圖</td></tr>
+<tr><td>Step 7</td><td>PIC remap、EOI、PIT 分頻、<code>volatile</code></td><td><code>pic.c</code> <code>irq.c</code> <code>pit.c</code> <code>kernel.c</code> @ a1a3f28</td><td>檢驗註解：拿掉 EOI、不 remap、拿掉 <code>volatile</code> 各跑一次</td></tr>
+</table></div>
+
+<h2 id="mismatch">動筆前發現的「文件與程式不一致」</h2>
+<ol>
+<li><code>boot.S</code> 的註解寫「讀 2 個磁區 → 0x7E00~0x8200」，Step 4 起讀 8 個、Step 6 起讀 16 個，註解沒跟著改。</li>
+<li>ROADMAP 寫 kernel 放 <code>0x100000</code>、提到 Multiboot header；實際 kernel 緊接在 stage2 後面，連結在 <code>0x7E00</code>。</li>
+<li>ROADMAP 的 PR #0 要裝 <code>nasm</code>，repo 全部用 GAS（<code>i686-elf-as</code>）。</li>
+</ol>
+<p>決定：repo 不改，寫進對應章的「讀 code 不盡信文件」說明框。GAS 不換成 NASM，取捨寫在預備 A。</p>
+
+<h2 id="tools">工具</h2>
+<ul>
+<li><code>docs/_build/</code>：樣板 <code>template.html</code>、原稿 <code>src/*.body.html</code>、產生器 <code>build.py</code>、實跑 <code>run.py</code>（存檔在 <code>runs/</code>）、
+逐章查驗 <code>check.py</code>、全書驗收 <code>check_book.py</code>。</li>
+<li>舊版教材移到 <code>docs-old/</code>；舊的 <code>scripts/check-docs.py</code> 退役。</li>
+</ul>
+<nav class="chapnav bottom"><a href="index.html">↑ 目錄</a><span class="off"></span><span class="off"></span></nav>

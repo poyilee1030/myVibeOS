@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""實跑教材裡的指令，把輸出存檔（章裡的輸出塊只從這些存檔取）。
+
+用法：
+  python3 docs/_build/run.py step01/boot      # 跑一支
+  python3 docs/_build/run.py step01           # 跑這一章的全部
+
+指令檔 runs/<章>/<名字>.sh 的格式：
+
+  # rev: a12b06b              （可省；預設是這一章釘的 commit）
+  # setup: make -s            （可省、可多行；正式指令之前先跑，輸出不存）
+  # timeout: 120              （可省；秒）
+  # ---
+  make                        ← 這一行之後就是讀者要貼的指令，原樣出現在章裡的指令塊
+  timeout 8 qemu-system-x86_64 ...
+
+讀者的起點狀態：剛 checkout 那個 commit 的乾淨 repo（沒有 build/），在 repo 根目錄，
+PATH 裡有 Step 0 裝好的 $HOME/opt/cross/bin。這支腳本照這個狀態重建：
+每次都開一個新的 git worktree，跑完就移除，不碰你的工作目錄。
+
+存檔：
+  runs/<章>/<名字>.raw   原始輸出（stdout + stderr）
+  runs/<章>/<名字>.txt   正規化之後的輸出：去掉終端控制碼（ESC 開頭的序列），
+                         照終端機的行為處理單獨的 CR（後面的字從行首蓋掉前面的字），
+                         去掉行尾空白。這就是 `cat` 到終端機上看到的樣子。
+  runs/<章>/<名字>.json  日期、commit、結束碼、耗時
+"""
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from book import BY_KEY, REPO, RUNS  # noqa: E402
+
+WORK = Path(os.environ.get("BOOK_WORK", Path(tempfile.gettempdir()) / "myvibeos-book"))
+ESC = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*\x07|[()][0-9A-Za-z]|[@-Z\\-_])")
+
+
+def parse(path):
+    head, body, seen = {}, [], False
+    setup = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not seen:
+            if line.strip() == "# ---":
+                seen = True
+                continue
+            m = re.match(r"#\s*(\w+):\s*(.*)$", line)
+            if m:
+                if m.group(1) == "setup":
+                    setup.append(m.group(2))
+                else:
+                    head[m.group(1)] = m.group(2).strip()
+            continue
+        body.append(line)
+    if not seen:
+        sys.exit(f"{path}: 缺少 '# ---' 分隔行")
+    while body and not body[-1].strip():
+        body.pop()
+    return head, setup, body
+
+
+def normalize(raw):
+    text = raw.decode("utf-8", errors="replace")
+    text = ESC.sub("", text)
+    out = []
+    for line in text.split("\n"):
+        line = line.rstrip("\r")
+        if "\r" in line:                       # 單獨的 CR：後面的段落從行首蓋掉前面的
+            buf = []
+            for seg in line.split("\r"):
+                seg_chars = list(seg)
+                buf[: len(seg_chars)] = seg_chars
+            line = "".join(buf)
+        line = "".join(ch for ch in line if ch == "\t" or ch >= " ")
+        out.append(line.rstrip())
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+def run_one(key, name):
+    chap = BY_KEY[key]
+    script = RUNS / key / f"{name}.sh"
+    head, setup, body = parse(script)
+    rev = head.get("rev", chap["rev"])
+    timeout = int(head.get("timeout", "300"))
+
+    WORK.mkdir(parents=True, exist_ok=True)
+    if rev == "WT":
+        # 教材範例（docs/examples/）：在 repo 根目錄直接跑；指令只准寫到 /tmp
+        wt = REPO
+    else:
+        wt = WORK / f"wt-{key}-{name}"
+        if wt.exists():
+            subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(wt)],
+                           capture_output=True)
+        subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", "--force", str(wt), rev],
+                       check=True, capture_output=True)
+    env = dict(os.environ)
+    env["PATH"] = f"{Path.home()}/opt/cross/bin:" + env.get("PATH", "")
+    env["LC_ALL"] = "C.UTF-8"
+    env.pop("MAKEFLAGS", None)
+    try:
+        for cmd in setup:
+            subprocess.run(["bash", "-c", cmd], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=timeout)
+        body_file = WORK / f"body-{key}-{name}.sh"
+        body_file.write_text("\n".join(body) + "\n", encoding="utf-8")
+        t0 = time.time()
+        p = subprocess.run(["bash", str(body_file)], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        dt = time.time() - t0
+    finally:
+        if wt != REPO:
+            subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(wt)],
+                           capture_output=True)
+    raw = p.stdout
+    txt = normalize(raw)
+    if (wt != REPO and str(wt) in txt) or str(WORK) in txt or str(Path.home()) in txt:
+        print(f"⚠ {key}/{name}: 輸出裡出現暫存 worktree 或家目錄的路徑，請改寫指令（章裡不能放這種路徑）")
+    (RUNS / key / f"{name}.raw").write_bytes(raw)
+    (RUNS / key / f"{name}.txt").write_text(txt, encoding="utf-8")
+    meta = dict(date=datetime.date.today().isoformat(), rev=rev, exit=p.returncode,
+                seconds=round(dt, 1))
+    (RUNS / key / f"{name}.json").write_text(json.dumps(meta, ensure_ascii=False) + "\n",
+                                             encoding="utf-8")
+    print(f"{key}/{name}: exit={p.returncode} {dt:.1f}s {len(txt.splitlines())} 行")
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    for arg in sys.argv[1:]:
+        if "/" in arg:
+            key, name = arg.split("/", 1)
+            run_one(key, name)
+        else:
+            for sh in sorted((RUNS / arg).glob("*.sh")):
+                run_one(arg, sh.stem)
+
+
+if __name__ == "__main__":
+    main()
