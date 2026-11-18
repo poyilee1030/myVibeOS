@@ -18,8 +18,8 @@
 |---|---|---|
 | 基礎建設 | 完成 | template / build / run / check / check_book / tools/shot.py |
 | 預備 A | 完成（未經使用者確認） | 中文 4749 字；3 張 SVG 截圖看過 |
-| Step 0 | 未開始 | |
-| Step 1 | 未開始 | |
+| Step 0 | 完成 | 中文 3485 字；1 張 SVG 看過；從零重建工具鏈驗證過指令 |
+| Step 1 | 完成 | 中文 3832 字；2 張 SVG 看過；實驗推翻兩個原本的預期（見 FACTS） |
 | Step 2 | 未開始 | |
 | Step 3 | 未開始 | ← 寫完這章停下來問使用者 |
 | Step 4 | 未開始 | |
@@ -56,6 +56,13 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
 | 預備 A A.6 | Step 4 講 `.section .text.boot`；Step 6 講 .macro/.irp 產生 stub | |
 | 預備 A A.7 | Step 4 cdecl 參數在堆疊；Step 6 中斷時 CPU 推 EFLAGS/CS/EIP | |
 | 預備 A A.8 表 | Step 5 的 io.h inline asm；Step 7 isr_stubs.S `#include "pic.h"` | |
+| Step 0 0.2 說明框 | Step 4 Makefile 換成 i686-elf-* | |
+| Step 0 0.2 | Step 5 的 types.h 開頭註解寫了不用 stdint.h 的理由 | |
+| Step 0 libgcc warn 框 | （之後的 step 用到 64-bit 除法時要補 -lgcc；本書範圍內不會兌現，收進總結章） | |
+| Step 1 1.1 | Step 3 切 PM 時 serial 少字的現象再出現一次 | |
+| Step 1 reset 輸出 ① | Step 3 用到「QEMU 一開機 A20=1」 | |
+| Step 1 reset 輸出 ③ | Step 3 把 CR0.PE 設成 1 | |
+| Step 1 why 表 | Step 2 用 DL 讀磁碟 | |
 | 預備 A 小結 | Step 0 用 readelf 比較 cross gcc 與系統 gcc 的產物 | |
 
 ## 「本書沒有驗證的事」（收進總結章）
@@ -63,6 +70,9 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
 （尚無）
 
 ## 踩過的坑
+
+- QEMU monitor（-monitor stdio）的輸出有一大串行編輯控制碼；位址行是 16 位數（`0000000000000020:`），grep 用 `': 0x'`。
+- ESC c（重置）是兩字元的 ESC 序列，正規化的 regex 要涵蓋 `ESC [@-~]`；改了規則用 `run.py --renorm`。
 
 - GAS `-al` 清單會截斷過長的行，截在 UTF-8 中間 → 範例第一行註解的中文被切成亂碼。輸出塊用 `lines=` 避開那一行。
 - `objdump -d` 反組譯 .code16 程式要 `-m i8086`。

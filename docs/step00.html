@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 0：i686-elf cross-compiler</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="pa.html">← 前章 預備 A：讀懂 x86 組語</a>
+  <a href="step01.html">後章 → Step 1：Real Mode MBR</a>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 00</span><span class="phase">階段一 · 從開機到進入 C 的世界</span></div>
+  <h1>自己編一套 i686-elf cross-compiler</h1>
+  <div class="lede"><p>寫 kernel 的第一件事不是寫程式，而是準備一套<strong class="k">產生「沒有作業系統可以依靠」的程式</strong>的工具。Ubuntu 內建的 <code>gcc</code> 預設產生跑在 64-bit Linux 上、要靠 glibc 的程式；myVibeOS 要的是 32-bit x86、什麼函式庫都不連的機器碼。
+這一章從原始碼編出 <code>i686-elf-</code> 開頭的一整套工具：先編 binutils（組譯器、連結器、<code>objcopy</code>），再用 repo 的 <code>scripts/build-gcc.sh</code> 編 gcc 本體與 libgcc，最後用幾個小實驗看清楚它和系統 <code>gcc</code> 差在哪。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#why">0.1</a></td><td><code class="new">docs/examples/step00/hello.c</code></td><td>一般的 hosted C 程式，用兩種 gcc 各編一次</td></tr>
+<tr><td class="num"><a href="#pipeline">0.2</a></td><td><code class="new">docs/examples/step00/freestanding.c</code></td><td>只用 gcc 自附標頭的程式，看編譯流程與目的檔格式</td></tr>
+<tr><td class="num"><a href="#gcc">0.5</a></td><td><code>scripts/build-gcc.sh</code></td><td>編 gcc 本體與 libgcc：configure、只建兩個 target、安裝</td></tr>
+<tr><td class="num"><a href="#libgcc">0.6</a></td><td><code class="new">docs/examples/step00/div64.c</code></td><td>64-bit 除法，觀察編譯器呼叫 libgcc 的 <code>__udivdi3</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>同一個 <code>hello.c</code>，系統 <code>gcc</code> 編出 ELF64、x86-64、執行時要 <code>/lib64/ld-linux-x86-64.so.2</code> 與 <code>libc.so.6</code> 的程式；<code>i686-elf-gcc</code> 連 <code>stdio.h</code> 都找不到，它只產生 ELF32、Intel 80386、不依賴任何函式庫的目的檔。從原始碼編 binutils 2.45 與 gcc 15.2.0，在 12 核心的機器上合計 約 7 分鐘（binutils 47 秒、gcc 6 分 20 秒，都含下載）。</dd>
+<dt>誰和誰互動</dt><dd>全部在主機上：先裝好的 binutils（<code>i686-elf-as</code>、<code>i686-elf-ld</code>…）在編 gcc 的過程中被呼叫；裝好之後，<code>i686-elf-gcc</code> 這個 driver 依序呼叫 <code>cpp</code>、<code>cc1</code>、<code>as</code>，<code>ld</code> 再把目的檔和 libgcc 合併。這一章沒有任何東西在 QEMU 裡跑。</dd>
+<dt>這一章不講</dt><dd>不寫 kernel 的程式（Step 1 起）；不編 libc 與 gdb（這個專案用不到）；linker script 與 Makefile 怎麼使用這套工具留到 Step 1、Step 4。gcc 的 C++ 前端有編（<code>--enable-languages=c,c++</code>），但 repo 沒有任何 C++ 程式。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>2ccc31d</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step00 2ccc31d
+cd ../myvibeos-step00</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step00</code> 收掉。</p>
+</header>
+
+<h2 id="why"><span class="no">0.1</span>為什麼寫 kernel 不能用系統的 gcc</h2>
+<h3>先跑一次：同一個 hello.c，兩種 gcc</h3>
+<div class="note">最後一行的 <code>i686-elf-gcc</code> 要等 <a href="#gcc">0.5</a> 裝好才有。還沒裝的話先看輸出，裝好之後回來跑一次。</div>
+<div class="cmdblock" data-run="step00/compare"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/s0
+gcc -o /tmp/s0/hello-host docs/examples/step00/hello.c
+readelf -h /tmp/s0/hello-host | grep -E 'Class|Machine'
+readelf -l /tmp/s0/hello-host | grep interpreter
+readelf -d /tmp/s0/hello-host | grep NEEDED
+i686-elf-gcc -o /tmp/s0/hello-cross docs/examples/step00/hello.c</pre></div>
+<div class="outblock" data-run="step00/compare" data-lines="1-8"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">  Class:                             ELF64  <span class="mk">①</span>
+  Machine:                           Advanced Micro Devices X86-64
+      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]  <span class="mk">②</span>
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]  <span class="mk">③</span>
+docs/examples/step00/hello.c:2:10: fatal error: stdio.h: No such file or directory  <span class="mk">④</span>
+    2 | #include &lt;stdio.h&gt;
+      |          ^~~~~~~~~
+compilation terminated.</pre></div>
+<ol class="marks">
+<li><b>①</b>系統 <code>gcc</code> 產生的是 64-bit（ELF64）、x86-64 的程式。myVibeOS 要跑在 32-bit 的 x86 上，這個格式從第一個 byte 就不對。</li>
+<li><b>②</b>程式頭裡寫著「執行時先載入 <code>/lib64/ld-linux-x86-64.so.2</code>」：這是 Linux 的動態載入器。<strong class="bad">開機時沒有 Linux，也沒有這個檔案。</strong></li>
+<li><b>③</b>它還依賴 <code>libc.so.6</code>（glibc）。<code>puts</code> 最後會呼叫 Linux 的 <code>write</code> 系統呼叫，而我們的 kernel 就是那個應該提供系統呼叫的東西。</li>
+<li><b>④</b><code>i686-elf-gcc</code> 直接說找不到 <code>stdio.h</code>：它從一開始就沒有 C 標準函式庫。這不是壞掉，而是 <a href="#gcc">0.5</a> 的 <code>--without-headers</code> 刻意設定的。</li>
+</ol>
+<p>系統 <code>gcc</code> 不是「不能產生 32-bit 程式」，加 <code>-m32 -ffreestanding -nostdlib</code> 之類的旗標也能逼它接近目標。問題是它的<strong>預設值</strong>處處假設「底下有 Linux」：預設的啟動檔（crt0）、預設連結 glibc、預設的 linker script、為 Linux ABI 編譯的 libgcc。每一個預設都要記得關掉，漏一個就會在某個奇怪的地方出錯。cross-compiler 的做法是換一套從頭就不知道 Linux 存在的工具：</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>系統 gcc（<code>x86_64-linux-gnu</code>）</th><th>i686-elf-gcc（這一章編的）</th></tr>
+<tr><td>預設產生什麼</td><td>ELF64、x86-64 的 Linux 程式</td><td>ELF32、i386 的目的檔，沒有指定作業系統</td></tr>
+<tr><td>標準函式庫</td><td>glibc，<code>stdio.h</code> 等標頭都在</td><td>沒有；只有 gcc 自己附的十幾個標頭（<a href="#pipeline">0.2</a>）</td></tr>
+<tr><td>連結時自動加入</td><td><code>crt1.o</code>、<code>libc.so.6</code>、動態載入器</td><td>什麼都不加，除非你要求 <code>-lgcc</code></td></tr>
+<tr><td>出錯的樣子</td><td>能編過，開機後才當機，或連結到 host 的符號</td><td>編譯或連結時當場報錯（找不到標頭、未定義的符號）</td></tr>
+<tr><td>代價</td><td>不用編</td><td>要從原始碼編，約 約 7 分鐘；每換一台機器重來一次</td></tr>
+</table></div>
+<div class="ask"><p class="q">為什麼寫 kernel 需要 cross-compiler？用系統的 gcc 加旗標不行嗎？</p>
+<p><strong>系統 gcc 的預設值都假設底下有 Linux，cross-compiler 則從頭就沒有這些假設。</strong>我實際比過：同一個 <code>hello.c</code>，系統 gcc 編出 ELF64、x86-64、需要 <code>ld-linux-x86-64.so.2</code> 與 <code>libc.so.6</code> 的程式；<code>i686-elf-gcc</code> 連 <code>stdio.h</code> 都找不到。</p>
+<p>理由是系統 gcc 的啟動檔、預設函式庫、linker script、libgcc 都是為 Linux 準備的。加 <code>-m32 -ffreestanding -nostdlib</code> 可以一個一個關掉，但漏掉一個時往往還是編得過，問題到開機後才出現。cross-compiler 缺什麼會在編譯期直接報錯，錯誤提早出現。</p>
+<p>代價是要從原始碼編 binutils 和 gcc（我的機器上約 約 7 分鐘），而且這套工具只為這個目標服務。</p></div>
+
+<h2 id="pipeline"><span class="no">0.2</span>一個 .c 檔怎麼變成開機磁碟上的 bytes</h2>
+<h3>先跑一次：讓 gcc 留下每一步的中間檔</h3>
+<p><code>-save-temps=obj</code> 叫 gcc 把每一步的產物留在目的檔旁邊：</p>
+<div class="cmdblock" data-run="step00/pipeline"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/s0
+i686-elf-gcc -ffreestanding -O2 -save-temps=obj -c -o /tmp/s0/fs.o docs/examples/step00/freestanding.c
+ls /tmp/s0/fs.*
+grep -A5 '^next:' /tmp/s0/fs.s</pre></div>
+<div class="outblock" data-run="step00/pipeline" data-lines="1-9"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">/tmp/s0/fs.i  <span class="mk">①</span>
+/tmp/s0/fs.o
+/tmp/s0/fs.s  <span class="mk">②</span>
+next:
+	movl	counter, %eax  <span class="mk">③</span>
+	addl	$1, %eax
+	movl	%eax, counter
+	ret
+	.size	next, .-next</pre></div>
+<ol class="marks">
+<li><b>①</b><code>fs.i</code>：前處理（<code>cpp</code>）之後的 C，<code>#include</code> 已經展開。</li>
+<li><b>②</b><code>fs.s</code>：編譯器本體 <code>cc1</code> 產生的組語。gcc 產生的是 AT&amp;T 語法，跟 <a href="pa.html">預備 A</a> 讀的一樣。</li>
+<li><b>③</b><code>counter++</code> 變成「從記憶體讀進 EAX、加 1、寫回去」。注意 <code>counter</code> 前面沒有 <code>$</code>：讀寫的是那個位址的內容（<a href="pa.html#att">預備 A 的 A.3</a>）。</li>
+</ol>
+<p>gcc 這個指令其實是個 <strong>driver</strong>：它自己不翻譯 C，而是依序呼叫幾支程式。這些程式分屬兩個套件，這一章要編的就是這兩個：</p>
+<figure class="fig" id="f-pipeline">
+<svg viewBox="0 0 900 260" role="img" aria-label="freestanding.c 經 cpp 變成 .i，經 cc1 變成 .s，經 as 變成 .o，經 ld 合併 libgcc 變成 .elf，經 objcopy 變成 .bin。cpp、cc1、libgcc 來自 gcc；as、ld、objcopy 來自 binutils">
+<defs><marker id="s0-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="230" y="26" text-anchor="middle">gcc 套件（<a href="#gcc">0.5</a>）</text>
+<path d="M156,34 v6 h268 v-6" fill="none" stroke="var(--c-host)" stroke-width="1.2"/>
+<text class="s-head" x="674" y="26" text-anchor="middle">binutils 套件（<a href="#binutils">0.4</a>）</text>
+<path d="M452,34 v6 h416 v-6" fill="none" stroke="var(--c-host)" stroke-width="1.2"/>
+<rect class="s-box r-c" x="8" y="60" width="120" height="60" rx="5"/>
+<text class="s-mono" x="68" y="86" text-anchor="middle">freestanding.c</text>
+<text class="s-sm" x="68" y="105" text-anchor="middle">我們寫的 C</text>
+<a class="figlink" href="#gcc"><rect class="s-box r-host" x="156" y="60" width="120" height="60" rx="5"/>
+<text class="s-lbl" x="216" y="86" text-anchor="middle">cpp</text>
+<text class="s-sm" x="216" y="105" text-anchor="middle">展開 #include</text></a>
+<a class="figlink" href="#gcc"><rect class="s-box r-host" x="304" y="60" width="120" height="60" rx="5"/>
+<text class="s-lbl" x="364" y="86" text-anchor="middle">cc1</text>
+<text class="s-sm" x="364" y="105" text-anchor="middle">C → AT&amp;T 組語</text></a>
+<a class="figlink" href="#binutils"><rect class="s-box r-host" x="452" y="60" width="120" height="60" rx="5"/>
+<text class="s-lbl" x="512" y="86" text-anchor="middle">as</text>
+<text class="s-sm" x="512" y="105" text-anchor="middle">組語 → 機器碼</text></a>
+<a class="figlink" href="#binutils"><rect class="s-box r-host" x="600" y="60" width="120" height="60" rx="5"/>
+<text class="s-lbl" x="660" y="86" text-anchor="middle">ld</text>
+<text class="s-sm" x="660" y="105" text-anchor="middle">合併、決定位址</text></a>
+<a class="figlink" href="#binutils"><rect class="s-box r-host" x="748" y="60" width="120" height="60" rx="5"/>
+<text class="s-lbl" x="808" y="86" text-anchor="middle">objcopy</text>
+<text class="s-sm" x="808" y="105" text-anchor="middle">取出純 bytes</text></a>
+<line x1="128" y1="90" x2="152" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s0-ar)"/>
+<line x1="276" y1="90" x2="300" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s0-ar)"/>
+<text class="s-mono" x="290" y="140" text-anchor="middle">.i</text>
+<line x1="424" y1="90" x2="448" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s0-ar)"/>
+<text class="s-mono" x="438" y="140" text-anchor="middle">.s</text>
+<line x1="572" y1="90" x2="596" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s0-ar)"/>
+<text class="s-mono" x="586" y="140" text-anchor="middle">.o</text>
+<line x1="720" y1="90" x2="744" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s0-ar)"/>
+<text class="s-mono" x="734" y="140" text-anchor="middle">.elf</text>
+<text class="s-mono" x="808" y="140" text-anchor="middle">→ .bin</text>
+<a class="figlink" href="#libgcc"><rect class="s-box r-host" x="600" y="168" width="120" height="44" rx="5"/>
+<text class="s-lbl" x="660" y="195" text-anchor="middle">libgcc.a</text></a>
+<line x1="660" y1="168" x2="660" y2="124" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s0-ar)"/>
+<text class="s-sm" x="728" y="186">gcc 套件附的支援函式</text>
+<text class="s-sm" x="728" y="202">（要的時候才連）</text>
+<text class="s-sm" x="290" y="190" text-anchor="middle">i686-elf-gcc 這個指令依序呼叫 cpp → cc1 → as；加 -c 停在 .o</text>
+<text class="s-sm" x="290" y="210" text-anchor="middle">repo 的 Makefile 自己呼叫 as、ld 與 objcopy（Step 1 起）</text>
+</svg>
+<figcaption>圖 0.1 — 原始碼到純機器碼的五個步驟，全部在主機上跑。方框可以點，跳到編出那個工具的小節。</figcaption>
+</figure>
+<p>最後一步的 <code>objcopy</code> 是寫 OS 才特別需要的：BIOS 不懂 ELF 格式，它只會把磁碟上的 512 bytes 原封不動搬進記憶體。所以 repo 的 Makefile 從 <a href="step01.html">Step 1</a> 起，每個產物都是 ELF 再 <code>objcopy -O binary</code> 取出純 bytes。</p>
+<div class="note"><span class="label">這套工具從 Step 4 才真正用上</span>Step 1 到 Step 3 只有組語，repo 的 Makefile 用的是<strong>系統的</strong> <code>as --32</code>、<code>ld -m elf_i386</code>、<code>objcopy</code>：Ubuntu 的 binutils 本來就能產生 32-bit 的 i386 目的檔，純組語不牽涉 C 函式庫，用系統版本不會出事。<a href="step04.html">Step 4</a> 開始編 C，Makefile 才把 <code>AS</code>、<code>CC</code>、<code>LD</code>、<code>OBJCOPY</code> 全部換成 <code>i686-elf-</code> 版本。</div>
+<h3>freestanding 環境還剩哪些標頭</h3>
+<p>沒有 libc 不代表一個標頭都沒有。C 標準把環境分成 hosted（有完整的標準函式庫）和 <strong>freestanding</strong>（只保證一小組標頭），gcc 自己就附了 freestanding 需要的那些，不用 libc：</p>
+<div class="cmdblock" data-run="step00/objfmt"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/s0
+gcc -ffreestanding -c -o /tmp/s0/fs-host.o docs/examples/step00/freestanding.c
+i686-elf-gcc -ffreestanding -c -o /tmp/s0/fs-cross.o docs/examples/step00/freestanding.c
+readelf -h /tmp/s0/fs-host.o | grep -E 'Class|Machine'
+readelf -h /tmp/s0/fs-cross.o | grep -E 'Class|Machine'
+ls "$(i686-elf-gcc -print-file-name=include)" | grep -v intrin
+echo '#include &lt;string.h&gt;' | i686-elf-gcc -ffreestanding -x c -c -o /dev/null -</pre></div>
+<div class="outblock" data-run="step00/objfmt" data-lines="1-4,14-23,28-29"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">  Class:                             ELF64
+  Machine:                           Advanced Micro Devices X86-64
+  Class:                             ELF32  <span class="mk">①</span>
+  Machine:                           Intel 80386
+<span class="gap">...</span>
+stdalign.h
+stdarg.h
+stdatomic.h
+stdbool.h
+stdckdint.h
+stddef.h
+stdfix.h
+stdint-gcc.h
+stdint.h  <span class="mk">②</span>
+stdnoreturn.h
+<span class="gap">...</span>
+&lt;stdin&gt;:1:10: fatal error: string.h: No such file or directory  <span class="mk">③</span>
+compilation terminated.</pre></div><p class="outnote">節錄：只列出第 1–4,14–23,28–29 行，完整輸出共 29 行（存檔 docs/_build/runs/step00/objfmt.txt）。</p>
+<ol class="marks">
+<li><b>①</b>同一個 <code>freestanding.c</code>：系統 <code>gcc</code> 產生 ELF64／x86-64 的目的檔，<code>i686-elf-gcc</code> 產生 ELF32／Intel 80386。<code>-ffreestanding</code> 只是告訴編譯器「不要假設有標準函式庫」，不會改變目標機器。</li>
+<li><b>②</b>gcc 附的標頭清單（節錄）：<code>stdint.h</code>、<code>stddef.h</code>、<code>stdbool.h</code>、<code>stdarg.h</code>、<code>limits.h</code> 都在。它們只定義型別與巨集，不需要任何函式實作。</li>
+<li><b>③</b><code>string.h</code> 不在：<code>memcpy</code>、<code>strlen</code> 這些是 libc 的函式。之後 kernel 要用，就得自己寫。</li>
+</ol>
+<p>repo 的 kernel 從 <a href="step05.html">Step 5</a> 起有自己的 <code>types.h</code>，定義 <code>uint8_t</code> 到 <code>uint64_t</code>，沒有用 gcc 附的 <code>stdint.h</code>；那個檔案的開頭註解寫了理由，到時候再看。</p>
+<div class="ask"><p class="q"><code>-ffreestanding</code> 做什麼？freestanding 環境能用哪些標頭？</p>
+<p><strong>它告訴編譯器「這裡沒有標準函式庫」：</strong>不要把 <code>main</code> 當特殊函式，不要假設 <code>memcpy</code>、<code>printf</code> 這些函式存在、照標準的語意行為。</p>
+<p>freestanding 環境只保證只定義型別與巨集的標頭：<code>stdint.h</code>、<code>stddef.h</code>、<code>stdbool.h</code>、<code>stdarg.h</code>、<code>limits.h</code>、<code>float.h</code> 等。這些由編譯器自己提供，不需要 libc。我在 <code>i686-elf-gcc</code> 上試過：<code>stdint.h</code> 編得過，<code>string.h</code> 直接報找不到。</p>
+<p>邊界：<code>-ffreestanding</code> 不會改變目標機器，用系統 gcc 加這個旗標，產物還是 64-bit 的。另外 gcc 在最佳化時仍可能自己產生 <code>memcpy</code> / <code>memset</code> 的呼叫（例如複製大結構），freestanding 的 kernel 要準備好這幾個函式。</p></div>
+
+<h2 id="triplet"><span class="no">0.3</span>i686-elf：target triplet 每一段的意思</h2>
+<h3>先跑一次：問兩個 gcc 各自為誰產生程式</h3>
+<div class="cmdblock" data-run="step00/triplet"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">gcc -dumpmachine
+i686-elf-gcc -dumpmachine
+i686-elf-gcc --version | head -1</pre></div>
+<div class="outblock" data-run="step00/triplet" data-lines="1-3"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">x86_64-linux-gnu  <span class="mk">①</span>
+i686-elf  <span class="mk">②</span>
+i686-elf-gcc (GCC) 15.2.0</pre></div>
+<ol class="marks">
+<li><b>①</b>系統 gcc 的目標是 <code>x86_64-linux-gnu</code>：64-bit x86、Linux、GNU 的 C 函式庫與 ABI。</li>
+<li><b>②</b>cross gcc 的目標是 <code>i686-elf</code>：沒有作業系統那一段。</li>
+</ol>
+<p>這串名字叫 <strong>target triplet</strong>（目標三元組），格式是「CPU 架構-廠商-作業系統（-ABI）」，中間可以省略。工具名稱的前綴（<code>i686-elf-gcc</code>、<code>i686-elf-ld</code>）就是 configure 時的 <code>--target</code>：</p>
+<div class="tablewrap"><table>
+<tr><th>段</th><th>x86_64-linux-gnu</th><th>i686-elf</th></tr>
+<tr><td>CPU 架構</td><td><code>x86_64</code>：64-bit x86</td><td><code>i686</code>：32-bit x86，Pentium Pro 以後的指令集。QEMU 模擬的 CPU 都支援</td></tr>
+<tr><td>作業系統</td><td><code>linux</code></td><td>沒有。<code>elf</code> 只說明目的檔格式是 ELF，「bare metal」的慣用寫法</td></tr>
+<tr><td>C 函式庫／ABI</td><td><code>gnu</code>：glibc</td><td>沒有</td></tr>
+</table></div>
+<p>為什麼是 32-bit 而不是 64-bit：ROADMAP 開頭選定「x86 32-bit Protected Mode」，理由寫的是「最經典、文件最齊全的教學路線」。64-bit 的 long mode 一定要先開 paging，開機流程多好幾步；32-bit 的 protected mode 可以先不開 paging（repo 排在 Step 10）。</p>
+
+<h2 id="binutils"><span class="no">0.4</span>先編 binutils：組譯器、連結器與 objcopy</h2>
+<h3>先跑一次：下載、configure、make、install</h3>
+<div class="note"><span class="label">這次實跑把 HOME 換成暫存目錄</span>為了不覆蓋已經裝好的工具鏈，這段與 <a href="#gcc">0.5</a> 的實跑把 <code>HOME</code> 設成 <code>/tmp/s0home</code>，PATH 裡也沒有任何 cross 工具（模擬第一次做 Step 0 的狀態）。你照著貼的時候不用設，工具會裝到自己家目錄的 <code>~/opt/cross</code>，輸出裡的路徑也會是你的家目錄。</div>
+<div class="cmdblock" data-run="step00/binutils"><div class="tag">在本章 worktree 的根目錄貼上執行（還沒有 cross toolchain，需要網路下載原始碼）</div><pre class="cmd">export PREFIX="$HOME/opt/cross"
+export TARGET=i686-elf
+export PATH="$PREFIX/bin:$PATH"
+mkdir -p "$HOME/src" "$PREFIX"
+cd "$HOME/src"
+curl -sSO https://ftp.gnu.org/gnu/binutils/binutils-2.45.tar.xz
+tar xf binutils-2.45.tar.xz
+rm -rf build-binutils &amp;&amp; mkdir build-binutils &amp;&amp; cd build-binutils
+../binutils-2.45/configure --target="$TARGET" --prefix="$PREFIX" \
+    --with-sysroot --disable-nls --disable-werror &gt; configure.log 2&gt;&amp;1
+make -j"$(nproc)" &gt; make.log 2&gt;&amp;1
+make install &gt; install.log 2&gt;&amp;1
+i686-elf-as --version | head -1
+i686-elf-ld --version | head -1
+ls "$PREFIX/bin"</pre></div>
+<div class="outblock" data-run="step00/binutils" data-lines="1-18"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">GNU assembler (GNU Binutils) 2.45  <span class="mk">①</span>
+GNU ld (GNU Binutils) 2.45  <span class="mk">②</span>
+i686-elf-addr2line
+i686-elf-ar
+i686-elf-as
+i686-elf-c++filt
+i686-elf-elfedit
+i686-elf-gprof
+i686-elf-ld
+i686-elf-ld.bfd
+i686-elf-nm
+i686-elf-objcopy
+i686-elf-objdump
+i686-elf-ranlib
+i686-elf-readelf
+i686-elf-size
+i686-elf-strings
+i686-elf-strip</pre></div>
+<ol class="marks">
+<li><b>①</b>configure、make、make install 的大量輸出都導到 <code>*.log</code>，畫面上只剩最後的驗證。<code>i686-elf-as</code> 回報 binutils 2.45，</li>
+<li><b>②</b><code>i686-elf-ld</code> 也是 2.45。下面列出裝好的所有工具，全部帶 <code>i686-elf-</code> 前綴，不會和系統的 <code>as</code>、<code>ld</code> 撞名。</li>
+</ol>
+<p>這段指令不在 repo 的任何檔案裡：<code>build-gcc.sh</code> 的開頭註解說 binutils 要「先依文件手動編好」。configure 的旗標：</p>
+<div class="tablewrap"><table>
+<tr><th>旗標</th><th>作用</th></tr>
+<tr><td><code>--target=i686-elf</code></td><td>這套工具處理 i686-elf 的目的檔；也決定工具名稱的前綴</td></tr>
+<tr><td><code>--prefix=$HOME/opt/cross</code></td><td>裝到家目錄，不需要 sudo，也不碰系統的 <code>/usr</code></td></tr>
+<tr><td><code>--with-sysroot</code></td><td>讓 <code>ld</code> 支援 sysroot（之後若要為這個目標準備自己的函式庫目錄）。現在用不到，OSDev 的標準做法都加</td></tr>
+<tr><td><code>--disable-nls</code></td><td>不要多國語言的訊息：錯誤訊息固定是英文，少一個相依套件</td></tr>
+<tr><td><code>--disable-werror</code></td><td>新版的系統 gcc 編舊程式常出警告；不加這個，警告會被當成錯誤而中斷</td></tr>
+</table></div>
+<p>為什麼要「out-of-tree build」（另開 <code>build-binutils</code> 目錄）：configure 與 make 產生的上萬個檔案放在獨立目錄，原始碼目錄保持乾淨；編壞了整個 <code>rm -rf build-binutils</code> 重來就好。GNU 的工具鏈也建議這樣做。</p>
+
+<h2 id="gcc"><span class="no">0.5</span>再編 gcc：scripts/build-gcc.sh</h2>
+<h3>先跑一次：在本章的 worktree 裡執行腳本</h3>
+<div class="cmdblock" data-run="step00/gcc"><div class="tag">在本章 worktree 的根目錄貼上執行（上一段的 binutils 已經裝好）</div><pre class="cmd">export PATH="$HOME/opt/cross/bin:$PATH"
+time bash scripts/build-gcc.sh</pre></div>
+<div class="outblock" data-run="step00/gcc" data-lines="1-21"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">[0/5] 下載 gcc-15.2.0 原始碼...
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+100 96.3M  100 96.3M    0     0  2124k      0  0:00:46  0:00:46 --:--:-- 2612k  <span class="mk">①</span>
+[1/5] configure gcc...
+      ✓ configure 完成
+[2/5] make all-gcc -j12 ... (最久的一步)  <span class="mk">②</span>
+      ✓ 編譯器本體完成
+[3/5] make all-target-libgcc -j12 ...
+      ✓ libgcc 完成
+[4/5] make install-gcc...
+      ✓ 安裝編譯器到 /tmp/s0home/opt/cross  <span class="mk">③</span>
+[5/5] make install-target-libgcc...
+      ✓ 安裝 libgcc
+
+=== 全部完成 ===
+i686-elf-gcc (GCC) 15.2.0  <span class="mk">④</span>
+
+real	6m19.697s  <span class="mk">⑤</span>
+user	50m8.490s
+sys	2m58.390s</pre></div>
+<ol class="marks">
+<li><b>①</b><code>build-gcc.sh</code> 第 50 行用 <code>curl -O</code> 下載 96.3 MB 的原始碼，這次花了 46 秒。已經下載過就跳過（第 48 行的 <code>if</code>）。</li>
+<li><b>②</b>五個步驟的大量輸出都導進 <code>$SRC/build-gcc.log</code>，畫面只留進度。<code>make all-gcc</code> 是最久的一步。</li>
+<li><b>③</b>這次實跑的 <code>HOME</code> 是 <code>/tmp/s0home</code>，所以裝到 <code>/tmp/s0home/opt/cross</code>；你跑的時候會是自己家目錄底下的 <code>opt/cross</code>。</li>
+<li><b>④</b>腳本最後印出新編譯器的版本：gcc 15.2.0。</li>
+<li><b>⑤</b><code>time</code> 量到的整支腳本：<strong class="k">實際經過 6 分 20 秒</strong>（含下載），CPU 時間合計 50 分鐘，12 個核心平均同時忙 8 個。腳本開頭的註解寫「在 12 核心上約 8–15 分鐘」，這台機器比註解說的快；只量了一次，換一台機器數字會不同。</li>
+</ol>
+<h3>腳本的設定：PREFIX、TARGET、PATH</h3>
+<p>腳本開頭先決定裝到哪裡、目標是什麼，並把安裝目錄放到 PATH 最前面：</p>
+<figure class="listing" data-src="scripts/build-gcc.sh" data-rev="2ccc31d" data-lines="25-41"><figcaption>scripts/build-gcc.sh@2ccc31d:25–41 — 安裝位置、目標、PATH，以及「binutils 必須先裝好」的防呆</figcaption><pre><span class="ln" data-n="25"><span class="t-cmt"># --- 路徑與目標設定 ----------------------------------------------------------</span></span><span class="ln" data-n="26"><span class="t-kw">export</span> PREFIX=<span class="t-str">"$HOME/opt/cross"</span>   <span class="t-cmt"># cross-compiler 的安裝位置（裝在家目錄 → 免 sudo）</span></span><span class="ln" data-n="27"><span class="t-kw">export</span> TARGET=i686-elf            <span class="t-cmt"># 目標平台三元組：i686=32-bit x86、elf=ELF 格式且「無作業系統」</span></span><span class="ln hot" data-n="28"><span class="t-kw">export</span> PATH=<span class="t-str">"$PREFIX/bin:$PATH"</span>   <span class="t-cmt"># ★關鍵：讓 gcc 編譯時找得到剛裝好的 i686-elf-as / i686-elf-ld</span></span><span class="ln" data-n="29"></span><span class="ln" data-n="30">GCC_VER=<span class="t-num">15</span>.<span class="t-num">2</span>.<span class="t-num">0</span>                    <span class="t-cmt"># 要編譯的 gcc 版本</span></span><span class="ln" data-n="31">SRC=<span class="t-str">"$HOME/src"</span>                   <span class="t-cmt"># 原始碼下載與 build 的工作目錄</span></span><span class="ln" data-n="32">LOG=<span class="t-str">"$SRC/build-gcc.log"</span>          <span class="t-cmt"># 完整編譯輸出都導到這個 log，螢幕只留乾淨的進度訊息</span></span><span class="ln" data-n="33">JOBS=<span class="t-str">"$(nproc)"</span>                   <span class="t-cmt"># 用所有 CPU 核心平行編譯（make -j）</span></span><span class="ln" data-n="34"></span><span class="ln" data-n="35"><span class="t-cmt"># --- 防呆：確認 binutils 已經在 PATH 裡 --------------------------------------</span></span><span class="ln" data-n="36"><span class="t-cmt"># gcc 的編譯過程會呼叫 i686-elf-as / i686-elf-ld。若找不到，代表 binutils 還沒編、</span></span><span class="ln" data-n="37"><span class="t-cmt"># 或 PATH 沒設好。先在這裡擋下並給出明確訊息，比讓 gcc 編到一半噴難懂的錯好得多。</span></span><span class="ln hot" data-n="38"><span class="t-kw">if</span> ! command -v i686-elf-as &gt;/dev/null <span class="t-num">2</span>&gt;&amp;<span class="t-num">1</span>; <span class="t-kw">then</span></span><span class="ln" data-n="39">  echo <span class="t-str">"FATAL: 找不到 i686-elf-as —— 請先編好 binutils，並確認 PATH 含 $PREFIX/bin"</span> &gt;&amp;<span class="t-num">2</span></span><span class="ln" data-n="40">  <span class="t-kw">exit</span> <span class="t-num">1</span></span><span class="ln" data-n="41"><span class="t-kw">fi</span></span></pre></figure>
+<p>第 28 行是整支腳本最關鍵的一行：gcc 的建置過程中，新編出來的編譯器會立刻被拿來編 libgcc，而編 libgcc 要呼叫 <code>i686-elf-as</code> 與 <code>i686-elf-ld</code>。PATH 裡找不到它們，建置會在半小時後的某一步莫名失敗。第 38–41 行把這個錯提早到第一秒：找不到 <code>i686-elf-as</code> 就直接停下。</p>
+<h3>configure 的旗標</h3>
+<figure class="listing" data-src="scripts/build-gcc.sh" data-rev="2ccc31d" data-lines="59-72"><figcaption>scripts/build-gcc.sh@2ccc31d:59–72 — out-of-tree configure：只要 C/C++、沒有標頭</figcaption><pre><span class="ln" data-n="59">echo <span class="t-str">"[1/5] configure gcc..."</span></span><span class="ln" data-n="60"><span class="t-cmt"># configure 旗標逐一說明：</span></span><span class="ln" data-n="61"><span class="t-cmt">#   --target=i686-elf      產生「輸出 i686-elf 格式」的編譯器</span></span><span class="ln" data-n="62"><span class="t-cmt">#   --prefix=$PREFIX       裝到家目錄（免 sudo）</span></span><span class="ln" data-n="63"><span class="t-cmt">#   --disable-nls          關掉多國語言訊息，減少依賴、加快編譯</span></span><span class="ln" data-n="64"><span class="t-cmt">#   --enable-languages     只建 C/C++ 前端（其他語言用不到，省時間）</span></span><span class="ln hot" data-n="65"><span class="t-cmt">#   --without-headers      告訴 gcc「目標沒有 C 標準函式庫、沒有系統標頭」← 裸機必備</span></span><span class="ln" data-n="66">../gcc-$GCC_VER/configure \</span><span class="ln" data-n="67">  --target=<span class="t-str">"$TARGET"</span> \</span><span class="ln" data-n="68">  --prefix=<span class="t-str">"$PREFIX"</span> \</span><span class="ln" data-n="69">  --disable-nls \</span><span class="ln" data-n="70">  --enable-languages=c,c++ \</span><span class="ln hot" data-n="71">  --without-headers &gt; <span class="t-str">"$LOG"</span> <span class="t-num">2</span>&gt;&amp;<span class="t-num">1</span></span><span class="ln" data-n="72">echo <span class="t-str">"      ✓ configure 完成"</span></span></pre></figure>
+<p>和 binutils 不同的兩個旗標：<code>--enable-languages=c,c++</code> 只建 C 與 C++ 的前端（gcc 還有 Fortran、Ada、Go…，用不到）；<code>--without-headers</code> 告訴 gcc「目標沒有 C 函式庫的標頭」，這就是 <a href="#why">0.1</a> 裡 <code>stdio.h</code> 找不到的原因。</p>
+<div class="ask"><p class="q">編 cross-compiler 時，為什麼 binutils 一定要先於 gcc？</p>
+<p><strong>因為 gcc 的建置過程會用到目標平台的組譯器和連結器。</strong>gcc 本身只把 C 翻成組語；編完編譯器之後，建置還要用這個新編譯器編 libgcc，產生的組語要交給 <code>i686-elf-as</code>、再由 <code>i686-elf-ld</code> 處理。</p>
+<p>所以順序是：binutils 編好並安裝 → 把安裝目錄放進 PATH → 再 configure gcc。repo 的 <code>build-gcc.sh</code> 一開始就檢查 <code>i686-elf-as</code> 在不在 PATH，不在就停。</p>
+<p>代價或邊界：PATH 沒設好時，系統的 <code>as</code> 可能被誤用（它組的是 x86-64），錯誤會出現在很後面、訊息也難懂，所以這個檢查值得寫。</p></div>
+
+<h2 id="libgcc"><span class="no">0.6</span>為什麼只編 all-gcc 和 all-target-libgcc</h2>
+<h3>先跑一次：在 32-bit 目標上做 64-bit 除法</h3>
+<div class="cmdblock" data-run="step00/libgcc"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">mkdir -p /tmp/s0
+i686-elf-gcc -ffreestanding -O2 -c -o /tmp/s0/div64.o docs/examples/step00/div64.c
+i686-elf-nm /tmp/s0/div64.o
+i686-elf-ld -o /tmp/s0/div64.elf /tmp/s0/div64.o
+i686-elf-gcc -ffreestanding -nostdlib -o /tmp/s0/div64.elf /tmp/s0/div64.o -lgcc
+i686-elf-nm /tmp/s0/div64.elf | grep udivdi3</pre></div>
+<div class="outblock" data-run="step00/libgcc" data-lines="1-6"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">         U __udivdi3  <span class="mk">①</span>
+00000020 T _start
+00000000 T div64
+i686-elf-ld: /tmp/s0/div64.o: in function `div64':
+div64.c:(.text+0x13): undefined reference to `__udivdi3'  <span class="mk">②</span>
+08048090 T __udivdi3  <span class="mk">③</span></pre></div>
+<ol class="marks">
+<li><b>①</b><code>div64.o</code> 裡有一個 <code>U</code>（undefined）的符號 <code>__udivdi3</code>。原始碼只寫了 <code>a / b</code>，是編譯器自己加的呼叫：i386 沒有「64-bit 除以 64-bit」的指令，gcc 就改呼叫 libgcc 裡的函式。</li>
+<li><b>②</b>直接用 <code>i686-elf-ld</code> 連結，找不到 <code>__udivdi3</code>，連結失敗。</li>
+<li><b>③</b>改用 <code>i686-elf-gcc ... -lgcc</code> 連結就成功了，<code>__udivdi3</code> 被放進執行檔（大寫 <code>T</code> 表示在程式碼區段裡有定義）。</li>
+</ol>
+<p>這就是 <code>build-gcc.sh</code> 註解裡說的「少了它，當下能編成功，但日後 kernel 一用到 64-bit 運算就會 undefined reference 連結失敗」。上面的實驗證實了這句註解，而且失敗的訊息和註解寫的一樣。</p>
+<figure class="listing" data-src="scripts/build-gcc.sh" data-rev="2ccc31d" data-lines="74-94"><figcaption>scripts/build-gcc.sh@2ccc31d:74–94 — 只建兩個 target、只裝兩個 target</figcaption><pre><span class="ln" data-n="74"><span class="t-cmt"># 【為什麼只 build all-gcc + all-target-libgcc，而不是整包 `make`？】← 本步最重要的觀念</span></span><span class="ln" data-n="75"><span class="t-cmt">#  裸機目標沒有 libc，整包 make 會去編一堆不存在的依賴而失敗。我們只需要這兩個目標：</span></span><span class="ln" data-n="76"><span class="t-cmt">#    all-gcc            → 編譯器本體 i686-elf-gcc（cc1）</span></span><span class="ln" data-n="77"><span class="t-cmt">#    all-target-libgcc  → libgcc：gcc 會「自動」呼叫的低階支援函式（如 64-bit 除法</span></span><span class="ln" data-n="78"><span class="t-cmt">#                          __udivdi3、位移等）。少了它，當下能編成功，但日後 kernel</span></span><span class="ln" data-n="79"><span class="t-cmt">#                          一用到 64-bit 運算就會 undefined reference 連結失敗。</span></span><span class="ln" data-n="80">echo <span class="t-str">"[2/5] make all-gcc -j$JOBS ... (最久的一步)"</span></span><span class="ln hot" data-n="81">make -j<span class="t-str">"$JOBS"</span> all-gcc &gt;&gt; <span class="t-str">"$LOG"</span> <span class="t-num">2</span>&gt;&amp;<span class="t-num">1</span></span><span class="ln" data-n="82">echo <span class="t-str">"      ✓ 編譯器本體完成"</span></span><span class="ln" data-n="83"></span><span class="ln" data-n="84">echo <span class="t-str">"[3/5] make all-target-libgcc -j$JOBS ..."</span></span><span class="ln hot" data-n="85">make -j<span class="t-str">"$JOBS"</span> all-target-libgcc &gt;&gt; <span class="t-str">"$LOG"</span> <span class="t-num">2</span>&gt;&amp;<span class="t-num">1</span></span><span class="ln" data-n="86">echo <span class="t-str">"      ✓ libgcc 完成"</span></span><span class="ln" data-n="87"></span><span class="ln" data-n="88">echo <span class="t-str">"[4/5] make install-gcc..."</span></span><span class="ln hot" data-n="89">make install-gcc &gt;&gt; <span class="t-str">"$LOG"</span> <span class="t-num">2</span>&gt;&amp;<span class="t-num">1</span></span><span class="ln" data-n="90">echo <span class="t-str">"      ✓ 安裝編譯器到 $PREFIX"</span></span><span class="ln" data-n="91"></span><span class="ln" data-n="92">echo <span class="t-str">"[5/5] make install-target-libgcc..."</span></span><span class="ln hot" data-n="93">make install-target-libgcc &gt;&gt; <span class="t-str">"$LOG"</span> <span class="t-num">2</span>&gt;&amp;<span class="t-num">1</span></span><span class="ln" data-n="94">echo <span class="t-str">"      ✓ 安裝 libgcc"</span></span></pre></figure>
+<p>不能直接 <code>make</code> 的原因：gcc 的完整建置還包括 libstdc++、libgomp 這些<strong>目標平台上的執行期函式庫</strong>，它們需要目標平台的 libc，而 <code>i686-elf</code> 沒有。只建 <code>all-gcc</code>（編譯器本體）和 <code>all-target-libgcc</code>（只需要編譯器就能編的支援函式），安裝時也只裝這兩個。</p>
+<div class="note warn"><span class="label">讀 code 不盡信文件</span>libgcc 裝好了，repo 卻從來沒有連結它：Makefile 從 Step 1 到 Step 7 都是直接呼叫 <code>$(LD)</code>（<code>i686-elf-ld</code>），沒有 <code>-lgcc</code>。目前 kernel 的除法都是 32-bit 的（例如 Step 7 的 <code>print_dec</code> 用 <code>uint32_t</code> 做 <code>% 10</code>、<code>/ 10</code>），所以沒出事。第一次在 kernel 裡寫出 64-bit 的除法或取餘數時，就會看到上面的 undefined reference，到時要在 Makefile 的連結步驟補上 libgcc。</div>
+<div class="ask"><p class="q">libgcc 是什麼？裸機程式為什麼也需要它？</p>
+<p><strong>libgcc 是 gcc 在產生程式碼時會自己呼叫的低階支援函式，</strong>跟 libc 無關。例如 32-bit 的 x86 沒有 64-bit 除法的指令，gcc 遇到 <code>uint64_t</code> 的 <code>/</code> 就改成呼叫 <code>__udivdi3</code>。</p>
+<p>我實際試過：一個只有 <code>a / b</code> 的函式，目的檔裡就多了一個未定義的 <code>__udivdi3</code>；直接用 <code>ld</code> 連結會失敗，加 <code>-lgcc</code> 才成功。所以編 cross-compiler 時要額外建 <code>all-target-libgcc</code>，它只需要編譯器本身，不需要 libc。</p>
+<p>邊界：只有用到才需要。myVibeOS 目前的 Makefile 沒連 libgcc，因為 kernel 還沒有 64-bit 的除法；一旦有了，連結就會失敗，要補上 libgcc。</p></div>
+
+<h2 id="pitfalls"><span class="no">0.7</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>用系統 gcc 編 kernel</h3><dl><dt>症狀</dt><dd>編得過、連得過，開機後當機或一片黑</dd><dt>後果</dt><dd>產物是 64-bit、或偷偷帶了 Linux 的啟動碼與函式庫呼叫，在裸機上沒有意義</dd><dt>正解</dt><dd>編 C 一律用 <code>i686-elf-</code> 前綴的工具；repo 的 Makefile 從 Step 4 起把 <code>CC</code>、<code>AS</code>、<code>LD</code>、<code>OBJCOPY</code> 都寫死成 cross 版本</dd></dl></div>
+<div class="pit"><h3>編 gcc 時 PATH 沒有 binutils</h3><dl><dt>症狀</dt><dd>configure 或 make 跑到一半失敗，訊息提到找不到 <code>i686-elf-as</code>，或是一串看不懂的組譯錯誤</dd><dt>後果</dt><dd>浪費幾分鐘到十幾分鐘的建置時間</dd><dt>正解</dt><dd>先裝 binutils，<code>export PATH="$HOME/opt/cross/bin:$PATH"</code>；<code>build-gcc.sh</code> 第 38 行會先檢查</dd></dl></div>
+<div class="pit"><h3>漏掉 all-target-libgcc</h3><dl><dt>症狀</dt><dd>很久以後，某次加了 64-bit 運算，連結出現 <code>undefined reference to `__udivdi3'</code></dd><dt>後果</dt><dd>以為是自己的程式寫錯</dd><dt>正解</dt><dd>建置時一起編 libgcc；連結時讓 gcc driver 帶 <code>-lgcc</code>（<a href="#libgcc">0.6</a>）</dd></dl></div>
+<div class="pit"><h3>直接跑 make 編整個 gcc</h3><dl><dt>症狀</dt><dd>編到 libstdc++ 之類的目標函式庫時失敗，抱怨缺少標頭</dd><dt>後果</dt><dd>以為 configure 錯了，反覆重來</dd><dt>正解</dt><dd>bare-metal 目標只建 <code>all-gcc</code> 與 <code>all-target-libgcc</code></dd></dl></div>
+<div class="pit"><h3>新的終端機找不到 i686-elf-gcc</h3><dl><dt>症狀</dt><dd><code>make</code> 回報 <code>i686-elf-as: command not found</code></dd><dt>後果</dt><dd>以為工具沒裝好</dd><dt>正解</dt><dd>PATH 只在當下的 shell 有效；把 <code>export PATH="$HOME/opt/cross/bin:$PATH"</code> 加進 <code>~/.bashrc</code></dd></dl></div>
+<div class="pit"><h3>沒加 --disable-werror</h3><dl><dt>症狀</dt><dd>binutils 的 make 因為一個警告就停下</dd><dt>後果</dt><dd>新版系統 gcc 的警告比舊版多，舊的原始碼常中招</dd><dt>正解</dt><dd>configure binutils 時加 <code>--disable-werror</code></dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">0.8</span>小結與下一步</h2>
+<ul>
+<li>系統 gcc 的目標是 <code>x86_64-linux-gnu</code>，預設產生需要 Linux 動態載入器與 glibc 的 64-bit 程式；寫 kernel 要換成目標是 <code>i686-elf</code> 的 cross toolchain（<a href="#why">0.1</a>、<a href="#triplet">0.3</a>）。</li>
+<li>gcc 是 driver，依序呼叫 <code>cpp</code>、<code>cc1</code>、<code>as</code>，再由 <code>ld</code> 連結、<code>objcopy</code> 取出純 bytes；前兩個來自 gcc，後三個來自 binutils（<a href="#pipeline">0.2</a>）。</li>
+<li>先編 binutils、放進 PATH，再編 gcc；gcc 只建 <code>all-gcc</code> 與 <code>all-target-libgcc</code>，因為沒有 libc（<a href="#binutils">0.4</a>、<a href="#gcc">0.5</a>、<a href="#libgcc">0.6</a>）。</li>
+<li>freestanding 環境有 <code>stdint.h</code> 這類只定義型別的標頭，沒有 <code>string.h</code>；64-bit 除法要靠 libgcc 的 <code>__udivdi3</code>，而 repo 目前沒有連結 libgcc。</li>
+</ul>
+<p><strong>下一章</strong>：工具齊了，<a href="step01.html">Step 1</a> 用 <code>i686-elf-as</code>、<code>i686-elf-ld</code>、<code>objcopy</code> 做出第一個能開機的東西：一個剛好 512 bytes、結尾是 <code>55 AA</code> 的開機磁區，讓 QEMU 的 BIOS 載入它並印出一行字。建置流程的官方說明見 OSDev Wiki 的「GCC Cross-Compiler」一頁，configure 旗標的完整清單見 gcc 原始碼的 <code>INSTALL/configure.html</code>。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>i686-elf-gcc -c hello.c</code> 為什麼失敗？是哪個 configure 旗標造成的？</summary><p><code>hello.c</code> 引用了 <code>stdio.h</code>，而 cross gcc 用 <code>--without-headers</code> 設定，目標平台沒有 C 函式庫的標頭。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>-ffreestanding</code> 能把系統 gcc 變成 cross-compiler 嗎？</summary><p>不能。它只告訴編譯器不要假設有標準函式庫，目標機器不變：系統 gcc 加了它，產物仍是 ELF64、x86-64。</p></details>
+<details class="quiz"><summary>自我測驗 3：目的檔裡的 <code>U __udivdi3</code> 是誰放的？要怎麼解決連結失敗？</summary><p>是編譯器：32-bit x86 沒有 64-bit 除法指令，gcc 把 <code>/</code> 換成呼叫 libgcc 的 <code>__udivdi3</code>。連結時加入 libgcc（例如用 gcc driver 加 <code>-lgcc</code>）。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 Makefile 產生的 kernel 要經過 <code>objcopy -O binary</code>？</summary><p>BIOS 只會把磁碟上的 bytes 原樣搬進記憶體並跳過去，不會解析 ELF 的檔頭與 section。<code>objcopy -O binary</code> 取出載入後該有的純機器碼。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="pa.html">← 前章 預備 A：讀懂 x86 組語</a>
+  <a href="step01.html">後章 → Step 1：Real Mode MBR</a>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>2ccc31d</code>（<code>git show 2ccc31d:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step00/</code>，實跑日期 2026-11-18，QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45）。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step00.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

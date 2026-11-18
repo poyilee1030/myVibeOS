@@ -47,12 +47,37 @@
 - GAS 錯誤訊息：`` Error: `%al' not allowed with `movw' ``。
 - repo 組語的指令與假指令出現次數（a1a3f28，boot.S + stage2.S + isr_stubs.S，粗略 grep，註解剝除不完全，**不要寫進頁面當精確數字**）：movw 26、movb 14、jmp 10、movl 8、call 7 …；.byte 10、.set 7、.global 7、.word 6、.asciz 5 …。沒有乘除法、沒有 base,index,scale 定址。
 
+## Step 0 查證（2026-11-18）
+
+- binutils 2.45 從零建置（含下載）47.3 秒；build-gcc.sh（gcc 15.2.0 + libgcc，含 46 秒下載 96.3 MB）real 6m19.7s、user 50m8s、sys 2m58s，12 核心。腳本註解寫「約 8–15 分鐘」→ 這台更快，章裡照實寫。
+- binutils 裝出 16 個工具（i686-elf-addr2line … strip）。
+- 系統 gcc：`x86_64-linux-gnu`；hello.c → ELF64 / X86-64 / interpreter /lib64/ld-linux-x86-64.so.2 / NEEDED libc.so.6。
+- i686-elf-gcc：`i686-elf`；`stdio.h`、`string.h` 找不到；gcc 附的標頭（不含 *intrin*）23 個，含 stdint.h、stddef.h、stdbool.h、stdarg.h、limits.h、float.h。
+- div64.c：目的檔 `U __udivdi3`；`i686-elf-ld` 連結失敗 `undefined reference to `__udivdi3'`；gcc driver `-nostdlib ... -lgcc` 成功，`__udivdi3` 在 0x08048090（預設 text 位址 0x08048000）。
+- **repo 從來沒有連結 libgcc**（Makefile 直接 `$(LD)`，無 -lgcc）；目前 kernel 沒有 64-bit 除法。
+- **Step 1–3 的 Makefile 用系統的 `as --32`、`ld -m elf_i386`、`objcopy`**；Step 4（8400964）起才換成 i686-elf-*。
+- gcc `--enable-languages=c,c++`，repo 沒有 C++。
+
+## Step 1 查證（a12b06b，2026-11-18）
+
+- boot.bin：程式碼 0x00–0x21（34 bytes）、msg 0x22–0x2E（13 bytes）、共 47 bytes；0x2F–0x1FD 補 0（463 bytes）；0x1FE `55 aa`。
+- nm：_start 7c00、print_loop 7c10、halt 7c1e、msg 7c22；.text 0x7c00 大小 0x200。boot.elf 3948 bytes、boot.o 1064 bytes。
+- QEMU 重置（-S）：EIP=0000fff0、CS=f000 base ffff0000、CR0=60000010、**A20=1（QEMU 一開機 A20 就是開的）**。
+- **serial 上 `Hello, OS` 少了最後的 `!` 與 CRLF**；把 halt 的 cli 換成 sti → 完整。推論：SeaBIOS 的 serial 鏡像在中斷時才把剩下的字送出（沒讀 SeaBIOS 原始碼確認）。Step 7 的 `mode..[PM]` 是同一個現象。
+- 簽名改 00 00：`Boot failed: not a bootable disk` → Floppy → DVD/CD → iPXE。
+- 連結位址改 0：msg=0x22，**什麼都沒印**；0x20 起 IVT bytes `a5 fe 00 f0 87 e9 00 f0`（int 8 = F000:FEA5），0x22 是 0x00。
+- 程式超過 510：GAS **只警告** `.space, .nops or .fill with negative value, ignored`；Makefile 檢查擋下 `ERROR: boot.bin is 549 bytes, expected 512`。
+- Makefile `AS = as   # 註解`：GNU make 把 # 前的空白算進值，指令顯示成 `as                     --32`。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。
 2. ROADMAP Step 4 寫 kernel 放 0x100000、Multiboot header；實際 kernel 連結在 0x7E00 之後（stage2.ld）。→ Step 4。
 3. ROADMAP PR #0 寫裝 nasm；repo 全部 GAS。→ 預備 A A.8（已寫）。
 4. kernel.c 印的名字是 `vibeOS` 不是 `myVibeOS`（瑣碎，可不寫）。
+5. boot.S（a12b06b）第 6 行「CPU 從固定位址 0xFFFF0 開始執行 BIOS」：real mode 算法；實際第一次取指令在 0xFFFFFFF0（CS base=ffff0000）。→ Step 1 說明框（已寫，非 warn）。
+6. build-gcc.sh「12 核心約 8–15 分鐘」→ 實測 6m20s（含下載）。→ Step 0（已寫）。
+7. **我這次改寫引入的**：HEAD 的 stage2.S:52、stage2.S:128、build-gcc.sh:8 註解指向 docs/step3-detail.html、docs/step0-detail.html，ROADMAP 也寫 stepN-detail.html；舊版搬到 docs-old/ 之後這些路徑失效。→ 收尾時問使用者要不要改成 docs/stepNN.html。
 
 ## 實測現象（還沒寫進章）
 
