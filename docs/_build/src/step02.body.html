@@ -1,0 +1,218 @@
+<!--LEDE-->
+<p>Step 1 的 bootloader 把 512 bytes 用掉了 49 bytes，剩下的空間連切換到 protected mode 的程式都放不下，更別說 kernel。解法是把 bootloader 拆成兩段：BIOS 載入的第一個磁區（Stage 1）只負責<strong class="k">用 BIOS 的磁碟服務 <code>int 0x13</code> 把後面的磁區讀進記憶體 0x7E00，再跳過去</strong>；真正的工作交給大小不受限制的 Stage 2。
+這一章做出兩段式的開機流程，並用幾個實驗驗證：Stage 2 的 bytes 真的出現在 0x7E00、只讀一個磁區時第二個磁區是全 0、讀不到時會走錯誤路徑、從軟碟開機也能動。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>Stage 1 用 <code>int 0x13</code>（AH = 02h）從第 2 個磁區起讀 2 個磁區到 0x7E00，<code>ljmp</code> 過去；Stage 2 印出兩行，第二行的字串故意放在它的第二個磁區（0x8000）。把讀取數改成 1，0x8000 起是全 0、第二行不見；映像只剩 512 bytes 時印出 <code>DISK READ ERROR</code>；改從軟碟開機（DL = 0）照樣成功，把 DL 寫死成 0x80 就失敗。</dd>
+<dt>誰和誰互動</dt><dd>BIOS 照舊把 Stage 1 載到 0x7C00；Stage 1 呼叫 BIOS 的 <code>int 0x13</code>，BIOS 再去操作 QEMU 的虛擬磁碟控制器，把磁區搬進記憶體。Stage 2 和 Stage 1 一樣用 <code>int 0x10</code> 印字。主機上的 Makefile 把兩段的純機器碼串成一顆 1536 bytes 的磁碟映像。</dd>
+<dt>這一章不講</dt><dd>還不離開 real mode（Step 3）；不讀超過第一條磁軌的磁區，所以不處理 CHS 的換算與磁碟幾何；不用 LBA 版本的 <code>int 0x13</code>（AH = 42h）；沒有檔案系統，Stage 2 就放在固定的磁區。</dd>
+<!--FILES-->
+boot/boot.S | Stage 1：保存 DL、用 <code>int 0x13</code> 讀磁區、失敗重試、<code>ljmp</code> 到 0x7E00
+boot/stage2.S | 新的 Stage 2：印兩行字，第二行的字串放在第二個磁區
+boot/stage2.ld | 把 Stage 2 連結在 0x7E00
+Makefile | 多建一個 <code>stage2.bin</code>，和 <code>boot.bin</code> 串成 <code>os.img</code>
+<!--BODY-->
+<h2 id="run">Stage 1 讀進 Stage 2</h2>
+<h3>先跑一次：建置磁碟映像並開機</h3>
+@@C run=step02/boot@@
+@@O run=step02/boot marks=8,10,19,21,22@@
+<ol class="marks">
+<li>Makefile 現在多建一個 <code>stage2.bin</code>：剛好 1024 bytes，兩個磁區。</li>
+<li>兩段串起來是 <code>os.img</code>：512 + 1024 = 1536 bytes。QEMU 把它當成一顆三個磁區的硬碟。</li>
+<li>Stage 1（0x7C00）印出開始讀，接著呼叫 <code>int 0x13</code>，成功後印出 <code>read OK</code> 並跳到 0x7E00。</li>
+<li>這一行是 Stage 2 印的：從磁碟讀進來的程式真的在執行。</li>
+<li>第二行的字串放在 Stage 2 的第二個磁區（@@S:stage2@@），印得出來就表示兩個磁區都讀到了。行尾的 <code>!</code> 和換行沒有出現在 serial 上，原因和 @@S:step01#run@@ 的「少了最後的 !」一樣：Stage 2 印完就 <code>cli</code>、<code>hlt</code>，SeaBIOS 沒有機會把最後幾個字元送到 serial。</li>
+</ol>
+<p>Stage 1 的訊息寫的是「reading kernel from disk」，其實讀進來的是 Stage 2；常數也叫 <code>KERNEL_SECTORS</code>。到了 <a href="step04.html">Step 4</a>，Stage 2 和 C kernel 連成一塊，這兩個名字才名副其實。</p>
+
+<h2 id="why">為什麼要分兩段</h2>
+<p>BIOS 只會讀一個磁區，這件事改不了；能改的是讓這個磁區去讀其他磁區。兩段的分工：</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>Stage 1（boot.S）</th><th>Stage 2（stage2.S）</th></tr>
+<tr><td>誰載入它</td><td>BIOS</td><td>Stage 1，用 <code>int 0x13</code></td></tr>
+<tr><td>大小限制</td><td>510 bytes（加簽名剛好 512）</td><td>只受讀幾個磁區、記憶體放得下多少限制。這一步 2 個磁區，Step 6 變成 16 個</td></tr>
+<tr><td>位置</td><td>磁碟第 1 個磁區 → 記憶體 0x7C00</td><td>磁碟第 2 個磁區起 → 記憶體 0x7E00</td></tr>
+<tr><td>要做的事</td><td>設段暫存器與堆疊、讀磁碟、失敗時報錯、跳過去</td><td>這一步只印字證明自己被載入；之後開 A20、切 protected mode、呼叫 C</td></tr>
+</table></div>
+<p>0x7E00 是 0x7C00 + 512，緊接在 Stage 1 後面。Stage 1 跳過去之後就用不到了，但它沒被覆蓋，<code>print_string</code> 這些程式碼還留在那裡。</p>
+<div class="ask"><p class="q">bootloader 為什麼常分成兩段（two-stage）？</p>
+<p><strong>因為 BIOS 只載入一個 512 bytes 的磁區，</strong>扣掉簽名只剩 510 bytes，放不下切換模式、載入 kernel 的程式。第一段只做「從磁碟讀第二段、跳過去」，第二段就沒有大小限制。</p>
+<p>myVibeOS 的做法：Stage 1 用 BIOS 的 <code>int 0x13</code> 把第 2 個磁區起的 N 個磁區讀到 0x7E00（緊接在 0x7C00 的 Stage 1 之後），再 <code>ljmp 0:0x7E00</code>。我驗證過記憶體 0x7E00 的 bytes 和磁碟上 <code>stage2.bin</code> 的開頭一樣。</p>
+<p>代價：Stage 1 要知道 Stage 2 在哪裡、有多大。myVibeOS 把它寫死在常數裡（<code>KERNEL_SECTORS</code>），Stage 2 變大時要記得一起改；GRUB 這類 bootloader 則讓第二段懂檔案系統，自己去找 kernel。</p></div>
+
+<h2 id="map">全景：磁碟上的磁區、記憶體裡的位址</h2>
+<h3>先跑一次：記憶體 0x7E00 是不是磁碟上的那些 bytes</h3>
+<p>先印出 <code>stage2.bin</code> 的前 16 bytes，再開 QEMU、兩秒後用 monitor 的 <code>xp</code> 看實體記憶體 0x7E00 與 0x8000：</p>
+@@C run=step02/mem@@
+@@O run=step02/mem marks=1,2,4@@
+<ol class="marks">
+<li>磁碟上 <code>stage2.bin</code> 的開頭：<code>be 21 7e</code> 是 <code>movw $msg_hello, %si</code>（msg_hello 在 0x7E21），<code>e8 0a 00</code> 是 <code>call s2_print</code>。</li>
+<li>記憶體 0x7E00 起的 bytes 一模一樣：<code>int 0x13</code> 把磁區原封不動搬進來了。</li>
+<li>0x8000（Stage 2 的第二個磁區）是 <code>53 74 61 67 65 32</code>，也就是字串 <code>Stage2</code>。</li>
+</ol>
+<p class="legend"><span class="bios">BIOS 的區域</span><span class="asm">我們的程式</span><span class="dev">硬體對應的位址</span></p>
+<figure class="fig" id="f-map">
+<svg viewBox="0 0 900 330" role="img" aria-label="上方是磁碟映像的三個磁區：磁區 1 是 boot.bin，磁區 2、3 是 stage2.bin。BIOS 把磁區 1 搬到記憶體 0x7C00，Stage 1 用 int 0x13 把磁區 2、3 搬到 0x7E00 與 0x8000。下方是 real mode 的 1 MB 記憶體：IVT、BDA、可用區（堆疊從 0x7C00 往下長）、Stage 1、Stage 2、可用區、VGA、BIOS ROM">
+<defs><marker id="s2-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">磁碟（os.img，1536 bytes）</text>
+<rect class="s-box r-asm" x="300" y="40" width="120" height="40" rx="3"/>
+<text class="s-lbl" x="360" y="58" text-anchor="middle">磁區 1</text>
+<text class="s-sm" x="360" y="73" text-anchor="middle">boot.bin</text>
+<rect class="s-box r-asm" x="420" y="40" width="120" height="40" rx="3"/>
+<text class="s-lbl" x="480" y="58" text-anchor="middle">磁區 2</text>
+<text class="s-sm" x="480" y="73" text-anchor="middle">stage2.bin 前半</text>
+<rect class="s-box r-asm" x="540" y="40" width="120" height="40" rx="3"/>
+<text class="s-lbl" x="600" y="58" text-anchor="middle">磁區 3</text>
+<text class="s-sm" x="600" y="73" text-anchor="middle">stage2.bin 後半</text>
+<text class="s-sm" x="290" y="64" text-anchor="end">CHS 0/0/1、0/0/2、0/0/3（磁區號從 1 起算）</text>
+<path d="M360,80 C360,140 270,150 270,198" fill="none" stroke="var(--c-bios)" stroke-width="1.5" marker-end="url(#s2-ar)"/>
+<text class="s-sm" x="250" y="132" text-anchor="end">BIOS 載入</text>
+<path d="M540,80 C540,140 390,150 390,198" fill="none" stroke="var(--c-asm)" stroke-width="1.5" marker-end="url(#s2-ar)"/>
+<text class="s-sm" x="560" y="132">Stage 1 呼叫 int 0x13</text>
+<text class="s-head" x="20" y="190">記憶體（real mode 的 1 MB，不依比例）</text>
+<rect class="s-box r-bios" x="20" y="200" width="70" height="44"/>
+<text class="s-sm" x="55" y="226" text-anchor="middle">IVT</text>
+<rect class="s-box r-bios" x="90" y="200" width="60" height="44"/>
+<text class="s-sm" x="120" y="226" text-anchor="middle">BDA</text>
+<rect class="s-box" x="150" y="200" width="90" height="44"/>
+<text class="s-sm" x="195" y="226" text-anchor="middle">← 堆疊</text>
+<rect class="s-box r-asm" x="240" y="200" width="60" height="44"/>
+<text class="s-sm" x="270" y="226" text-anchor="middle">Stage 1</text>
+<rect class="s-box r-asm" x="300" y="200" width="180" height="44"/>
+<text class="s-sm" x="390" y="226" text-anchor="middle">Stage 2（2 個磁區）</text>
+<rect class="s-box" x="480" y="200" width="170" height="44"/>
+<text class="s-sm" x="565" y="226" text-anchor="middle">可用</text>
+<rect class="s-box r-dev" x="650" y="200" width="110" height="44"/>
+<text class="s-sm" x="705" y="226" text-anchor="middle">VGA 記憶體</text>
+<rect class="s-box r-bios" x="760" y="200" width="120" height="44"/>
+<text class="s-sm" x="820" y="226" text-anchor="middle">BIOS ROM</text>
+<text class="s-mono" x="20" y="262">0x0000</text>
+<text class="s-mono" x="90" y="280">0x0400</text>
+<text class="s-mono" x="150" y="262">0x0500</text>
+<text class="s-mono" x="240" y="280">0x7C00</text>
+<text class="s-mono" x="300" y="262">0x7E00</text>
+<text class="s-mono" x="390" y="280" text-anchor="middle">0x8000</text>
+<text class="s-mono" x="480" y="262">0x8200</text>
+<text class="s-mono" x="650" y="280">0xA0000</text>
+<text class="s-mono" x="760" y="262">0xF0000</text>
+<text class="s-mono" x="880" y="280" text-anchor="end">0xFFFFF</text>
+<line class="axis" x1="390" y1="244" x2="390" y2="268"/>
+<text class="s-sm" x="450" y="316" text-anchor="middle">IVT = 中斷向量表、BDA = BIOS 資料區；0x7E00–0x81FF 都在第一個 64 KB 裡，int 0x13 的緩衝區不會跨過 64 KB 的邊界</text>
+</svg>
+<figcaption>@@FIG:f-map@@ — 兩次搬運：BIOS 把磁區 1 搬到 0x7C00，Stage 1 再把磁區 2、3 搬到 0x7E00。</figcaption>
+</figure>
+<p>這張地圖裡的位置都不是隨便挑的：0x0000–0x04FF 是 BIOS 的中斷向量表與資料區，蓋掉它們，<code>int 0x10</code>、<code>int 0x13</code> 就不能用了；0xA0000 以上是顯示卡與 BIOS ROM。Stage 2 放在 0x7E00，往上一路到 0x9FFFF 左右都可以長（之後的 Step 用到 16 個磁區，也才到 0x9DFF）。</p>
+
+<h2 id="int13">int 0x13：用暫存器告訴 BIOS 讀哪裡、放哪裡</h2>
+<h3>先跑一次：磁碟上沒有第 2 個磁區時</h3>
+<p>直接拿 512 bytes 的 <code>boot.bin</code> 當硬碟開機，Stage 1 要讀的第 2、3 個磁區根本不存在：</p>
+@@C run=step02/readfail@@
+@@O run=step02/readfail marks=2@@
+<ol class="marks">
+<li><code>int 0x13</code> 回報失敗，Stage 1 重置磁碟再試，三次都失敗之後印出 <code>DISK READ ERROR</code> 並停機（行尾的 <code>!</code> 同樣沒送到 serial）。</li>
+</ol>
+<p>BIOS 的磁碟服務用暫存器傳參數，像呼叫一個函式：</p>
+@@L path=boot/boot.S lines=61-98 hot=64,65,66,71,72,73,74,75,76,77,78,81,82,83,85,98 cap="設好 ES:BX、填參數、int 0x13、檢查 CF、失敗重試，成功就 ljmp"@@
+<div class="tablewrap"><table>
+<tr><th>暫存器</th><th>AH = 02h（讀磁區）的意思</th><th>這裡填什麼</th></tr>
+<tr><td>AH</td><td>功能號</td><td><code>0x02</code> 讀磁區（<code>0x00</code> 是重置）</td></tr>
+<tr><td>AL</td><td>要讀幾個磁區</td><td><code>KERNEL_SECTORS</code> = 2</td></tr>
+<tr><td>CH</td><td>磁柱（cylinder）號碼的低 8 bits</td><td>0</td></tr>
+<tr><td>CL</td><td>bit 0–5：磁區號（<strong class="k">從 1 起算</strong>）；bit 6–7：磁柱號碼的高 2 bits</td><td><code>START_SECTOR</code> = 2</td></tr>
+<tr><td>DH</td><td>磁頭（head）</td><td>0</td></tr>
+<tr><td>DL</td><td>磁碟編號</td><td>BIOS 開機時給的值（@@S:dl@@）</td></tr>
+<tr><td>ES:BX</td><td>讀進來的資料放哪裡</td><td><code>0000:7E00</code></td></tr>
+<tr><td>回傳：CF</td><td>0 = 成功、1 = 失敗（AH 是錯誤碼）</td><td><code>jnc read_ok</code></td></tr>
+</table></div>
+<p><strong>CHS</strong> 是「磁柱 / 磁頭 / 磁區」三個座標，來自真正的旋轉磁碟：磁頭選一面、磁柱選一圈、磁區選圈上的一段。磁區號從 1 起算，所以磁碟的第一個磁區是 CHS 0/0/1，Stage 2 從 0/0/2 開始。只要不超過第一條磁軌（硬碟一圈通常 63 個磁區、1.44 MB 軟碟 18 個），C 和 H 都是 0，不用知道這顆磁碟的幾何就能讀，這是 repo 選這種簡單寫法的前提。磁碟大了以後一般改用 LBA（從 0 起算的磁區編號）與 <code>int 0x13</code> 的 AH = 42h。</p>
+<p>失敗重試的流程：第 81 行把剩餘次數減 1，到 0 就放棄；否則用 AH = 00h 重置磁碟控制器（真的軟碟機常需要這一步讓馬達轉起來），第 86 行把 BX 恢復成 0x7E00，再跳回 <code>read_retry</code> 重新填一次所有參數。<code>retry_count</code> 從 3 開始，所以最多讀 3 次。第 98 行的 <code>ljmp $0, $0x7E00</code> 同時設定 CS 與 IP（預備 A 的 @@S:pa#att@@ 規則表最後一列）。</p>
+<h3>為什麼用 CHS 的 AH = 02h，不用 LBA 的 AH = 42h</h3>
+<p>repo 沒有記錄這個選擇的理由。下面是事後對照：用 Step 2 到 Step 7 實際的需求，回頭檢查 AH = 02h 合不合適。</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>AH = 02h（CHS）</th><th>AH = 42h（LBA，擴充讀取）</th><th>這裡的情況</th></tr>
+<tr><td>參數怎麼給</td><td>全部放暫存器</td><td>在記憶體裡準備一個 16 bytes 的「磁碟位址封包」，DS:SI 指向它</td><td>510 bytes 的空間裡，少一個資料結構就少幾個 byte</td></tr>
+<tr><td>能讀到多遠</td><td>受磁碟幾何限制，傳統上約 8 GB 以內</td><td>64-bit 的磁區編號</td><td>只讀開頭的 2 到 16 個磁區，都在第一條磁軌內</td></tr>
+<tr><td>支援度</td><td>所有 BIOS、軟碟也能用</td><td>要先用 AH = 41h 確認支援；軟碟通常不支援</td><td>@@S:dl@@ 的軟碟開機實驗用到了這一點</td></tr>
+<tr><td>要不要知道幾何</td><td>超過第一條磁軌就要換算磁柱與磁頭</td><td>不用</td><td>不超過第一條磁軌，C = H = 0，不用換算</td></tr>
+</table></div>
+<p>結論：在「只讀第一條磁軌、要能從軟碟開機、空間只有 510 bytes」這組條件下，AH = 02h 是最省事的。kernel 長到超過一條磁軌時，就得加上 CHS 換算或改用 AH = 42h。</p>
+<p>另外注意 <code>retry_count</code> 與 <code>boot_drive</code> 都放在記憶體，不放在暫存器：<code>int 0x13</code> 會用 AX 回傳狀態，BIOS 服務也不保證保留其他暫存器，所以會跨過 BIOS 呼叫的值要存在記憶體裡。</p>
+<div class="ask"><p class="q">用 BIOS 的 <code>int 0x13</code> 讀磁區要注意什麼？怎麼知道讀取失敗？</p>
+<p><strong>AH = 02h，參數全放暫存器：</strong>AL 磁區數、CH/CL/DH 是 CHS 座標（磁區號從 1 起算）、DL 是磁碟編號、ES:BX 是目的位址。BIOS 用 CF 回報結果，CF = 1 表示失敗、AH 是錯誤碼。</p>
+<p>實務上要做三件事：DL 用 BIOS 開機時給的值；失敗時用 AH = 00h 重置再重試幾次；緩衝區不要跨過 64 KB 的實體邊界（舊式 DMA 的限制）。我拿只有 512 bytes 的映像開機測過，讀不到第 2 個磁區時 Stage 1 重試三次後印出錯誤訊息。</p>
+<p>邊界：CHS 只適合小磁碟、或像這裡只讀第一條磁軌；更大的磁碟用 LBA 版本的 AH = 42h（磁碟位址封包）。而且這些都只能在 real mode 呼叫，進了 protected mode 就要自己寫磁碟驅動。</p></div>
+
+<h2 id="dl">開機磁碟編號：DL 不要寫死</h2>
+<h3>先跑一次：改從軟碟開機</h3>
+<p>把同一個 <code>os.img</code> 當成軟碟插上去，並指定從軟碟開機（<code>-boot a</code>）：</p>
+@@C run=step02/floppy@@
+@@O run=step02/floppy marks=1,5@@
+<ol class="marks">
+<li>這次是從軟碟開機。軟碟的編號是 0x00，硬碟是 0x80，BIOS 交棒時把用到的那個放在 DL。</li>
+<li>兩行都印出來了：Stage 1 拿 DL 去讀，讀的就是這顆軟碟。</li>
+</ol>
+<p>Stage 1 一進來就把 DL 存進記憶體，因為之後呼叫的 BIOS 服務可能改掉 DL：</p>
+@@L path=boot/boot.S lines=52-56 hot=56 cap="趁 DL 還是 BIOS 給的值，先存起來"@@
+<h3>再跑一次：把 DL 寫死成 0x80</h3>
+<p>把第 76 行的 <code>movb boot_drive, %dl</code> 換成 <code>movb $0x80, %dl</code>，一樣從軟碟開機：</p>
+@@C run=step02/hard80@@
+@@O run=step02/hard80 marks=4@@
+<ol class="marks">
+<li>Stage 1 自己是從軟碟載入的，卻去讀 0x80（第一顆硬碟）；這台模擬機沒有硬碟，讀取失敗。在有硬碟的機器上更糟：會讀到別顆磁碟的內容並跳過去執行。</li>
+</ol>
+<div class="ask"><p class="q">bootloader 讀磁碟時，磁碟編號為什麼不能寫死成 0x80？</p>
+<p><strong>因為 BIOS 會把「這次是從哪顆磁碟開機」放在 DL，那才是 bootloader 所在的磁碟。</strong>0x80 是第一顆硬碟，從軟碟（0x00）、USB 或第二顆硬碟開機時都不對。</p>
+<p>我用同一個映像從軟碟開機測過：用 DL 的版本照常載入 Stage 2；把 DL 寫死成 0x80 的版本印出讀取錯誤。repo 的做法是一進來就 <code>movb %dl, boot_drive</code> 存進記憶體，因為之後的 BIOS 呼叫可能改掉 DL，每次呼叫 <code>int 0x13</code> 前再載回來。</p>
+<p>邊界：在 USB 開機時，BIOS 可能把隨身碟模擬成硬碟（0x80）或軟碟（0x00），bootloader 不用管是哪一種，照 DL 讀就對。</p></div>
+
+<h2 id="stage2">stage2.S：用第二個磁區的字串證明多磁區讀取</h2>
+<h3>先跑一次：只讀一個磁區會怎樣</h3>
+<p>把 <code>KERNEL_SECTORS</code> 改成 1，開機，再看記憶體 0x8000（最後一行把檔案還原）：</p>
+@@C run=step02/onesector@@
+@@O run=step02/onesector marks=4,5@@
+<ol class="marks">
+<li>第一行照常印出，第二行不見了：它的字串在沒有被讀進來的第二個磁區。</li>
+<li>0x8000 起全是 0。stage2.S 的註解預測「若 Stage 1 只讀 1 個磁區，這塊就是全 0，印不出任何字」，在 QEMU 上成立；實體機器開機時的記憶體內容不保證是 0，可能印出亂碼。</li>
+</ol>
+<p>Stage 2 的程式本身很短，關鍵在 <code>.org 512</code>：</p>
+@@L path=boot/stage2.S lines=29-38 hot=30,32 cap="_stage2：印兩行字就停"@@
+@@L path=boot/stage2.S lines=57-72 hot=66,68,72 cap="第一個字串在磁區內，.org 512 把第二個字串推到第二個磁區，.org 1024 補滿兩個磁區"@@
+<p>GAS 的 <code>.org N</code> 是「從目前位置補 0，補到這個 section 的第 N 個 byte」（不是 NASM 的 <code>org</code>，見 @@S:step01#linker@@ 的面試框）。第 66 行讓 <code>msg_sector2</code> 落在 Stage 2 的第 512 個 byte，也就是記憶體 0x7E00 + 0x200 = 0x8000；第 72 行補到 1024 bytes，讓 <code>stage2.bin</code> 剛好是兩個磁區。</p>
+@@L path=boot/stage2.ld lines=18-26 hot=19 cap="Stage 2 連結在 0x7E00；所有 section 都收進 .text"@@
+<p>和 Step 1 的 <code>boot.ld</code> 同一個道理：Stage 1 把 Stage 2 放到 0x7E00，連結位址就要寫 0x7E00，<code>movw $msg_hello, %si</code> 才會帶 0x7E21（@@S:map@@ 的 ①）。</p>
+
+<h2 id="image">Makefile：把兩段串成一顆磁碟</h2>
+<h3>先跑一次：看磁碟映像的磁區邊界</h3>
+@@C run=step02/image@@
+@@O run=step02/image marks=2,4,5,6@@
+<ol class="marks">
+<li>三個產物：512 + 1024 = 1536 bytes。</li>
+<li>第 510、511 byte 是簽名：Stage 1 在磁碟的第 1 個磁區。</li>
+<li>第 512 byte（磁區 2）起就是 <code>stage2.bin</code> 的開頭，和 @@S:map@@ 看到的記憶體 0x7E00 相同。</li>
+<li>第 1024 byte（磁區 3）起是第二個字串。</li>
+</ol>
+@@L path=Makefile lines=60-82 hot=73,74,81 cap="stage2.bin 必須是 512 的倍數；兩段依磁區順序串接"@@
+<p>磁碟映像就是一個普通檔案，「第 N 個磁區」只是第 (N − 1) × 512 個 byte 起的 512 bytes，所以第 81 行用 <code>cat</code> 串接就做出了一顆磁碟。第 73–74 行檢查 <code>stage2.bin</code> 是 512 的非零倍數，但<strong>不檢查它和 boot.S 的 <code>KERNEL_SECTORS</code> 一致</strong>：stage2.bin 長到三個磁區、Stage 1 還是只讀兩個，建置照樣成功，開機才出錯。<a href="step04.html">Step 4</a> 改成「補零到固定的磁區數」，並在 Makefile 與 boot.S 各寫一次這個數字、要求兩邊一起改。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>把 DL 寫死成 0x80</h3><dl><dt>症狀</dt><dd>硬碟開機正常，從軟碟或 USB 開機就讀取失敗</dd><dt>後果</dt><dd>讀錯磁碟，或讀到別顆磁碟的內容</dd><dt>正解</dt><dd>開機時把 DL 存起來，每次 <code>int 0x13</code> 前載回（@@S:dl@@）</dd></dl></div>
+<div class="pit"><h3>不檢查 CF、不重試</h3><dl><dt>症狀</dt><dd>偶爾開機就當，畫面停在 Stage 1 的訊息</dd><dt>後果</dt><dd>讀取失敗卻照樣跳到 0x7E00，執行一堆 0 或殘留的資料</dd><dt>正解</dt><dd><code>jnc</code> 判斷成功；失敗就 AH = 00h 重置、重試幾次，最後印出錯誤（@@S:int13@@）</dd></dl></div>
+<div class="pit"><h3>磁區號從 0 算</h3><dl><dt>症狀</dt><dd>Stage 2 一跑就重新執行 Stage 1，或 BIOS 回報錯誤</dd><dt>後果</dt><dd>CL = 1 讀到的是開機磁區本身，CL = 0 是無效值</dd><dt>正解</dt><dd>CHS 的磁區號從 1 起算，Stage 2 從 CL = 2 開始</dd></dl></div>
+<div class="pit"><h3>Stage 2 變大，忘了改 KERNEL_SECTORS</h3><dl><dt>症狀</dt><dd>建置成功，開機後後半段的程式或字串不見</dd><dt>後果</dt><dd>沒讀進來的部分是 0（QEMU）或亂碼（實體機）</dd><dt>正解</dt><dd>兩邊一起改；<code>.org</code> 補滿固定大小讓問題提早出現（@@S:stage2@@ 的實驗）</dd></dl></div>
+<div class="pit"><h3>載入位址蓋到 BIOS 的區域</h3><dl><dt>症狀</dt><dd>載入後呼叫 <code>int 0x10</code> 就當機</dd><dt>後果</dt><dd>0x0000–0x04FF 的中斷向量表與 BIOS 資料區被蓋掉</dd><dt>正解</dt><dd>載到 0x7E00 這類可用區域（@@S:map@@ 的地圖）</dd></dl></div>
+<div class="pit"><h3>緩衝區跨過 64 KB 邊界</h3><dl><dt>症狀</dt><dd>讀的磁區一多就失敗，錯誤碼是 DMA boundary</dd><dt>後果</dt><dd>舊式 DMA 不能跨過 64 KB 的實體邊界</dd><dt>正解</dt><dd>讓緩衝區落在同一個 64 KB 裡；要讀更多就分批讀</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>BIOS 只載入一個磁區，所以 bootloader 分兩段：Stage 1 讀磁碟、跳過去，Stage 2 沒有大小限制（@@S:why@@）。</li>
+<li><code>int 0x13</code> AH = 02h 用暫存器指定 CHS 座標、磁區數、磁碟編號與 ES:BX，CF 回報成敗；Stage 1 失敗會重試三次（@@S:int13@@）。</li>
+<li>磁碟編號用 BIOS 放在 DL 的值：同一個映像從軟碟開機也能動，寫死 0x80 就失敗（@@S:dl@@）。</li>
+<li>記憶體 0x7E00 的 bytes 和磁碟上的 <code>stage2.bin</code> 相同；只讀一個磁區時 0x8000 是全 0（@@S:map@@、@@S:stage2@@）。</li>
+<li>磁碟映像是 <code>cat boot.bin stage2.bin</code>，磁區 N 就是第 (N − 1) × 512 個 byte（@@S:image@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：Stage 2 還在 16-bit real mode，只能定址 1 MB，也沒有任何記憶體保護。<a href="step03.html">Step 3</a> 在 Stage 2 裡開啟 A20、建一張 GDT、設定 CR0 的 PE 位元並 far jump，進入 32-bit protected mode；進去之後 BIOS 的 <code>int 0x10</code> 就不能用了，要自己寫 VGA 記憶體與 serial port。<code>int 0x13</code> 各功能與錯誤碼見 Ralf Brown's Interrupt List 的 INT 13 一節。</p>
+<details class="quiz"><summary>自我測驗 1：Stage 2 的 <code>msg_sector2</code> 在記憶體哪個位址？為什麼？</summary><p>0x8000。Stage 2 被載到 0x7E00，<code>.org 512</code> 讓這個字串落在 Stage 2 的第 512 個 byte，0x7E00 + 0x200 = 0x8000。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>int 0x13</code> 的 CL 為什麼填 2，而不是 1？</summary><p>CHS 的磁區號從 1 起算，磁區 1 是 Stage 1 自己（開機磁區），Stage 2 從磁區 2 開始。</p></details>
+<details class="quiz"><summary>自我測驗 3：同一個 <code>os.img</code> 從軟碟開機為什麼也能動？</summary><p>BIOS 把開機磁碟的編號放在 DL（軟碟 0x00），Stage 1 存下 DL 並在讀磁碟時使用，所以讀的就是它自己所在的那顆軟碟。</p></details>
+<details class="quiz"><summary>自我測驗 4：把 <code>stage2.S</code> 的 <code>.org 1024</code> 改成 <code>.org 1536</code>、其他都不改，建置會失敗嗎？開機會怎樣？</summary><p>建置不會失敗：1536 仍是 512 的倍數，Makefile 的檢查過得了。開機時 Stage 1 仍只讀 2 個磁區，目前的兩個字串都在前 1024 bytes 內，所以畫面一樣；但放在第三個磁區的任何東西都不會被讀進來。</p></details>

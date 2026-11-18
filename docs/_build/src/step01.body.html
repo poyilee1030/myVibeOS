@@ -30,7 +30,9 @@ Makefile | <code>as --32</code> → <code>ld -m elf_i386</code> → <code>objcop
 <li>第 98 行改成 <code>sti</code>，其他都沒動。</li>
 <li>這次 serial 上是完整的 <code>Hello, OS!</code>。</li>
 </ol>
-<p>所以字其實印出去了，卡住的是 SeaBIOS「把螢幕輸出鏡像到 serial」的那一段：最後幾個字元要等到中斷進來時才送出，而 repo 的 <code>halt</code> 先 <code>cli</code> 再 <code>hlt</code>，中斷再也不會來。上面是實測的現象；「SeaBIOS 在中斷裡才把剩下的字元送出」是從這兩次結果推出來的，沒有去讀 SeaBIOS 的原始碼確認。VGA 畫面（不加 <code>-nographic</code> 開視窗）上是完整的一行。之後 <a href="step03.html">Step 3</a> 從 real mode 切到 protected mode 時，同樣的現象會再出現一次。</p>
+<p>所以字其實印出去了，卡住的是 SeaBIOS「把螢幕輸出鏡像到 serial」的那一段：最後幾個字元要等到中斷進來時才送出，而 repo 的 <code>halt</code> 先 <code>cli</code> 再 <code>hlt</code>，中斷再也不會來。上面是實測的現象；「SeaBIOS 在中斷裡才把剩下的字元送出」是從這兩次結果推出來的，沒有去讀 SeaBIOS 的原始碼確認。VGA 畫面上是完整的一行，游標停在下一行開頭：</p>
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step01-vga.png@@" alt="QEMU 的 VGA 畫面：SeaBIOS 與 iPXE 的訊息、Booting from Hard Disk...，下一行是完整的 Hello, OS!，游標在再下一行"><figcaption>@@SCR:s-vga@@ — 同一個 <code>boot.bin</code> 開機兩秒後的 VGA 文字畫面（QEMU monitor 的 <code>screendump</code> 截下）。VGA 上的 <code>Hello, OS!</code> 是完整的，少字只發生在 serial。</figcaption></figure>
+<p>之後 <a href="step03.html">Step 3</a> 從 real mode 切到 protected mode 時，同樣的現象會再出現一次。</p>
 <p>要自己看 QEMU 的視窗，<code>make run</code> 用的是 <code>-nographic</code>；拿掉 <code>-nographic</code> 自己下 <code>qemu-system-x86_64 -drive format=raw,file=build/boot.bin</code> 會開一個 VGA 視窗，畫面上是同一行字。離開 <code>-nographic</code> 的 QEMU：先按 <kbd>Ctrl</kbd>-<kbd>A</kbd>，再按 <kbd>X</kbd>。</p>
 
 <h2 id="why">BIOS 交棒：CPU 從哪裡開始、BIOS 做了什麼</h2>
@@ -127,13 +129,13 @@ Makefile | <code>as --32</code> → <code>ld -m elf_i386</code> → <code>objcop
 <text class="s-mono" x="100" y="30" text-anchor="middle">0x7C22</text>
 <line class="axis" x1="100" y1="34" x2="100" y2="58"/>
 <text class="s-mono" x="130" y="48">0x7C2F</text>
-<text class="s-mono" x="820" y="48" text-anchor="end">0x7DFE</text>
+<text class="s-mono" x="810" y="48" text-anchor="end">0x7DFE</text>
 <rect class="s-box r-asm" x="40" y="60" width="60" height="36"/>
 <rect class="s-box r-asm" x="100" y="60" width="30" height="36"/>
-<rect class="s-box" x="130" y="60" width="690" height="36"/>
+<rect class="s-box" x="130" y="60" width="680" height="36"/>
 <text class="s-sm" x="475" y="83" text-anchor="middle">.fill 補的 0：463 bytes</text>
-<rect class="s-box r-bios" x="820" y="60" width="40" height="36"/>
-<text class="s-key" x="840" y="83" text-anchor="middle">55 AA</text>
+<rect class="s-box r-bios" x="810" y="60" width="50" height="36"/>
+<text class="s-key" x="835" y="83" text-anchor="middle">55 AA</text>
 <text class="s-lbl" x="40" y="122">程式碼 34 bytes</text>
 <text class="s-sm" x="40" y="140">0x000–0x021</text>
 <text class="s-lbl" x="190" y="122">字串 13 bytes</text>

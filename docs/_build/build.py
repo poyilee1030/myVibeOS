@@ -29,6 +29,7 @@
   @@S:id@@ / @@S:step03#gdt@@   連到小節，文字是節號（別章會加上章名）
   @@FIG:id@@                    寫在 <figcaption> 裡，定義圖號（id 要和 <figure id> 相同）
   @@SCR:id@@                    同上，給 QEMU 截下的畫面（<figure class="screen">），編號「畫面 N.M」
+  @@DATA:figs/x.png@@           圖檔內嵌成 data URI（QEMU 截圖由 tools/vgashot.py 產生）
   @@F:id@@ / @@F:step03#id@@    連到圖或畫面，文字是「圖 N.M」／「畫面 N.M」
 """
 import html
@@ -404,6 +405,18 @@ def resolve_refs(text, key, secs, figs):
     return text
 
 
+def inline_data(text):
+    """@@DATA:figs/x.png@@ → data URI（頁面單檔自足，圖片也內嵌）。"""
+    import base64
+
+    def sub(m):
+        f = BUILD / m.group(1)
+        if not f.exists():
+            raise BuildError(f"找不到圖檔 {m.group(1)}")
+        return "data:image/png;base64," + base64.b64encode(f.read_bytes()).decode()
+    return re.sub(r"@@DATA:([\w./-]+)@@", sub, text)
+
+
 def render_body(body, chap, ctx, secs):
     sec_no = {i: no for i, no, _ in secs}
 
@@ -516,6 +529,7 @@ def build_chapter(chap, srcs, secs, figs):
     ctx = {"listings": [], "runs": [], "dates": [], "cur_sec": None}
     body = resolve_refs(parts["BODY"], key, secs, figs)
     body = render_body(body, chap, ctx, secs[key])
+    body = inline_data(body)
     lede = resolve_refs(parts["LEDE"].strip(), key, secs, figs)
     brief = resolve_refs(parts["BRIEF"].strip(), key, secs, figs)
     fm = filemap(chap, ctx, parts["FILES"], secs[key])
