@@ -49,7 +49,7 @@ _stage2:
     ljmp    $CODE_SEL, $protected_mode_entry   /* far jump：清 pipeline、換 32-bit CS */
 
 /* -----------------------------------------------------------------------------
- * enable_a20：用 Fast A20 Gate (port 0x92) 打開 A20 線（細節見 docs/step3-detail.html）
+ * enable_a20：用 Fast A20 Gate (port 0x92) 打開 A20 線（細節見 docs/step03.html#a20）
  * --------------------------------------------------------------------------- */
 enable_a20:
     inb     $0x92, %al
@@ -125,7 +125,7 @@ protected_mode_entry:
     jmp     3b
 
 /* -----------------------------------------------------------------------------
- * GDT：三個 flat 描述符（null / code / data）。descriptor bit 佈局見 docs/step3-detail.html。
+ * GDT：三個 flat 描述符（null / code / data）。descriptor bit 佈局見 docs/step03.html#gdt。
  * --------------------------------------------------------------------------- */
 .align 8
 gdt_start:

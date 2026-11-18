@@ -137,7 +137,7 @@
 4. kernel.c 印的名字是 `vibeOS` 不是 `myVibeOS`（瑣碎，可不寫）。
 5. boot.S（a12b06b）第 6 行「CPU 從固定位址 0xFFFF0 開始執行 BIOS」：real mode 算法；實際第一次取指令在 0xFFFFFFF0（CS base=ffff0000）。→ Step 1 說明框（已寫，非 warn）。
 6. build-gcc.sh「12 核心約 8–15 分鐘」→ 實測 6m20s（含下載）。→ Step 0（已寫）。
-7. **我這次改寫引入的**：HEAD 的 stage2.S:52、stage2.S:128、build-gcc.sh:8 註解指向 docs/step3-detail.html、docs/step0-detail.html，ROADMAP 也寫 stepN-detail.html；舊版搬到 docs-old/ 之後這些路徑失效。→ 收尾時問使用者要不要改成 docs/stepNN.html。
+7. **我這次改寫引入的**：HEAD 的 stage2.S:52、stage2.S:128、build-gcc.sh:8 註解指向 docs/step3-detail.html、docs/step0-detail.html，ROADMAP 也寫 stepN-detail.html；舊版搬到 docs-old/ 之後這些路徑失效。→ 2026-11-18 使用者同意，已改成 docs/step03.html#a20、#gdt 與 docs/step00.html#binutils（只改註解，一行換一行）。
 
 ## 實測現象（還沒寫進章）
 

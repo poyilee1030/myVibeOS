@@ -5,7 +5,7 @@
 #
 # 【這支腳本在 Step 0 的位置】
 #  Step 0 的工具鏈分兩半：
-#    1. binutils（as / ld / objcopy …）—— 請先依 docs/step0-detail.html 第 3 節手動編好。
+#    1. binutils（as / ld / objcopy …）—— 請先依 docs/step00.html#binutils 手動編好。
 #    2. gcc 本體 + libgcc            —— 就是這支腳本負責的部分。
 #  順序不能反：gcc 編譯時會去呼叫 binutils 裡的 i686-elf-as / ld，所以 binutils 要先就位。
 #
