@@ -1,0 +1,600 @@
+<!--LEDE-->
+<p>到 Step 8 為止，kernel 用的每一個位址都是寫死的：自己在 0x7E00、堆疊在 0x90000、VGA 在 0xB8000。它不知道機器有多少 RAM，也不知道哪些位址背後真的有記憶體。這一章做兩件事：在 Stage 2 還在 real mode 的時候，用 BIOS 的 <strong class="k">int 0x15, E820</strong> 把<strong class="k">記憶體地圖</strong>抄到固定位址；進了 C 之後，<code>pmm_init</code> 讀那張地圖，用一個 <strong class="k">bitmap</strong> 記錄每個 4 KB 頁框是空的還是用掉了，提供「給我一頁」「還你一頁」兩個操作。這是 Step 10 分頁與 Step 11 heap 的地基：它們要的每一頁實體記憶體，都從這裡拿。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>QEMU 預設 128 MiB，SeaBIOS 回了 7 筆地圖，可以用的是 0–0x9FBFF 與 0x100000–0x07FDFFFF 兩塊；第一個 1 MB 裡放著 kernel、堆疊與 bitmap 自己，整塊保留，剩下 32480 個頁框（126 MB）交給配置器。第一次配到的頁是 0x00100000，還回去再配會拿回同一頁，同一頁還兩次會被拒絕。</dd>
+<dt>誰和誰互動</dt><dd>Stage 2（16-bit 組語）在切 protected mode 之前反覆呼叫 BIOS（<code>int 0x15</code>，EAX=0xE820），每次拿一筆、存到 0x508 起，筆數寫到 0x500；切到 32-bit 之後，BIOS 再也叫不到。C 的 <code>pmm_init</code> 讀 0x500 的地圖，在 kernel 結尾（<code>__kernel_end</code>，連結器給的符號）之後放 bitmap；之後 kernel 呼叫 <code>pmm_alloc_frame</code> / <code>pmm_free_frame</code> 拿頁、還頁。</dd>
+<dt>這一章不講</dt><dd>不開分頁（Step 10），配出去的頁目前沒有人用；不管 4 GB 以上的 RAM（32-bit 位址到不了）；不一次配連續多頁、不分區（DMA zone）；不讀 ACPI 表；E820 以外的舊式記憶體偵測（E801、int 0x12）不做。</dd>
+<!--FILES-->
+tests/boot.expect | 這一步開機後必須依序出現的 13 行：E820 的筆數、usable 那一筆、空頁框數、配置器自我測試 | run
+boot/stage2.S | 新增 <code>detect_memory</code>：real mode 下反覆呼叫 E820，存到 0x500 / 0x508
+kernel/e820.h | 地圖存放位址、型別代碼、一筆 24 bytes 的結構
+kernel/pmm.h | <code>PAGE_SIZE</code> 與五個函式
+kernel/pmm.c | 印地圖、建 bitmap（先全滿、再挖 usable、再保留 1 MB）、配頁、還頁
+kernel/print.c | <code>print_dec</code>、<code>print_hex8/32/64</code>：從 kernel.c 搬出來共用 | bitmap
+kernel/print.h | 上面四個函式的宣告 | bitmap
+kernel/kernel.c | 呼叫 <code>pmm_init</code>、自我測試、回顯模式
+boot/stage2.ld | 新增 <code>__kernel_end</code> 符號：kernel 結束的位址
+boot/boot.S | <code>KERNEL_SECTORS</code> 16 → 32
+Makefile | 加兩個目的檔、<code>STAGE2_SECTORS</code> 16 → 32、<code>--param=min-pagesize=0</code>
+tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
+<!--BODY-->
+<h2 id="run">kernel 第一次知道自己有多少記憶體</h2>
+<h3>先跑一次：建置、開機、看地圖與配置器的自我測試</h3>
+@@C run=step09/boot@@
+@@O run=step09/boot lines=20,23-40 marks=20,23,24,28,31,32,33,34,35,36,37,40@@
+<ol class="marks">
+<li>payload 10167 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（@@S:build@@）。</li>
+<li>13 行期望全部依序出現。</li>
+<li>BIOS 回了 7 筆。這 7 筆是 Stage 2 在 real mode 時存在 0x500 的，C 現在才來讀。</li>
+<li>真正的大塊 RAM：1 MB 到 0x07FDFFFF。128 MiB 是 0x08000000，最後 128 KB 被 BIOS 保留。</li>
+<li>第 7 筆在 4 GB 以上，32-bit 的配置器不管它。</li>
+<li>bitmap 4092 bytes，放在 0xB000：kernel 結束在 0xAEF0，往上對齊到下一個 4 KB 邊界。</li>
+<li>空頁框 32480 個（126 MB），bitmap 總共管 32736 個（0 到 0x07FE0000）。差的 256 個是第一個 1 MB。</li>
+<li>第一次配到 0x00100000：1 MB 之後的第一頁，接著連號。</li>
+<li>還掉 0x101000 再配一次，拿回同一頁。</li>
+<li>同一頁還兩次，第二次被拒絕。</li>
+<li>全部還回去，空頁框數回到 32480：沒有漏算。</li>
+<li>回顯模式還在，鍵盤沒有被這一步弄壞。</li>
+</ol>
+<p>期望檔裡的數字是先照規格算好才寫實作的。有一處<strong>猜錯</strong>：常見的資料說 QEMU 128 MiB 會回 6 筆，第一次跑就紅了，實際是 7 筆，多的是 4 GB 以上的保留區；期望檔改成 7 並在註解寫明原因。</p>
+@@L path=tests/boot.expect lines=7-23 hot=8,11,13,16,17,18,19,20,21 cap="期望：筆數、usable 那一筆、4 GB 以上被忽略、空頁框數、自我測試"@@
+
+<h2 id="why">為什麼要一張記憶體地圖</h2>
+<p>「有多少 RAM」看起來是一個數字，其實是一張有洞的地圖。PC 的實體位址空間裡，有些範圍背後是 RAM，有些是顯示卡、BIOS ROM、PCI 裝置，有些什麼都沒有。kernel 把資料寫到沒有 RAM 的位址，輕則寫了讀不回來，重則改到裝置的暫存器。</p>
+<div class="tablewrap"><table>
+<tr><th>問題</th><th>這一章的回答</th></tr>
+<tr><td>誰知道哪裡有 RAM？</td><td>BIOS（開機時偵測過記憶體控制器）。它用 <code>int 0x15, EAX=0xE820</code> 回答，一次一筆</td></tr>
+<tr><td>為什麼不在 C 裡問？</td><td>BIOS 的服務是 16-bit real mode 程式，透過 IVT 呼叫；切到 protected mode 之後 <code>int 0x15</code> 查的是我們的 IDT（@@S:realmode@@ 的實驗）</td></tr>
+<tr><td>問到之後放哪？</td><td>實體位址 0x500：BIOS Data Area 之後第一塊沒人用的記憶體，real mode 與 C 都寫得到、讀得到</td></tr>
+<tr><td>怎麼記錄哪一頁空著？</td><td>bitmap：一頁 1 bit，128 MiB 只要 4 KB（@@S:bitmap@@）</td></tr>
+<tr><td>為什麼以 4 KB 為單位？</td><td>Step 10 的分頁就是 4 KB 一頁；配置器給的每一頁都要能直接填進頁表</td></tr>
+<tr><td>哪些不能給出去？</td><td>地圖上不是 usable 的、不滿一頁的頭尾、以及整個第一個 1 MB（kernel 自己、堆疊、bitmap 都在裡面）</td></tr>
+</table></div>
+<p>ROADMAP 在 Step 3 就留了伏筆：E820 只能在 real mode 用，所以這一步要回頭改 Stage 2。整個 PR 同時動到 16-bit 組語和 C 兩邊，中間靠一個固定位址交接。</p>
+
+<h2 id="journey">全景：一張地圖從 BIOS 到配置器</h2>
+<p class="legend"><span class="bios">BIOS / 韌體</span><span class="cpu">CPU 自己做的事</span><span class="asm">我們寫的組語</span><span class="cc">我們寫的 C</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 300" role="img" aria-label="時間由左到右：real mode 階段，stage2 的 detect_memory 反覆呼叫 int 0x15，BIOS 每次回一筆，寫到 0x508 起，最後把筆數寫到 0x500；接著開 A20、載入 GDT、設 CR0.PE，進入 protected mode，從此 BIOS 叫不到；C 的 pmm_init 讀 0x500 的地圖、在 __kernel_end 之後建 bitmap；kernel 呼叫 pmm_alloc_frame 與 pmm_free_frame">
+<defs><marker id="s9-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="20" y="30" width="420" height="190" rx="8" fill="var(--c-asm)" fill-opacity="0.06" stroke="var(--c-asm)" stroke-dasharray="5 4"/>
+<text class="s-head" x="32" y="50">real mode（16-bit）：BIOS 還叫得到</text>
+<rect x="460" y="30" width="420" height="190" rx="8" fill="var(--c-c)" fill-opacity="0.06" stroke="var(--c-c)" stroke-dasharray="5 4"/>
+<text class="s-head" x="472" y="50">protected mode（32-bit）：BIOS 叫不到</text>
+<a class="figlink" href="#e820"><rect class="s-box r-asm" x="40" y="70" width="190" height="60" rx="6"/>
+<text class="s-lbl" x="135" y="95" text-anchor="middle">detect_memory</text>
+<text class="s-sm" x="135" y="116" text-anchor="middle">EAX=0xE820、EBX=接續值</text></a>
+<rect class="s-box r-bios" x="250" y="70" width="170" height="60" rx="6"/>
+<text class="s-lbl" x="335" y="95" text-anchor="middle">BIOS int 0x15</text>
+<text class="s-sm" x="335" y="116" text-anchor="middle">一次回一筆 24 bytes</text>
+<line x1="230" y1="90" x2="246" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9-ar)"/>
+<line x1="250" y1="112" x2="234" y2="112" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9-ar)"/>
+<a class="figlink" href="#layout"><rect class="s-box r-asm" x="40" y="150" width="380" height="50" rx="6"/>
+<text class="s-lbl" x="230" y="172" text-anchor="middle">0x500：筆數　0x508 起：第 0、1、2…筆</text>
+<text class="s-sm" x="230" y="191" text-anchor="middle">兩個世界之間唯一的交接點</text></a>
+<line x1="135" y1="130" x2="135" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9-ar)"/>
+<rect class="s-box r-cpu" x="480" y="70" width="170" height="60" rx="6"/>
+<text class="s-lbl" x="565" y="95" text-anchor="middle">A20、GDT、CR0.PE</text>
+<text class="s-sm" x="565" y="116" text-anchor="middle">Step 3 的切換</text>
+<a class="figlink" href="#init"><rect class="s-box r-c" x="680" y="70" width="190" height="60" rx="6"/>
+<text class="s-lbl" x="775" y="95" text-anchor="middle">pmm_init</text>
+<text class="s-sm" x="775" y="116" text-anchor="middle">讀 0x500、建 bitmap</text></a>
+<a class="figlink" href="#alloc"><rect class="s-box r-c" x="680" y="150" width="190" height="50" rx="6"/>
+<text class="s-lbl" x="775" y="172" text-anchor="middle">alloc / free</text>
+<text class="s-sm" x="775" y="191" text-anchor="middle">一次一個 4 KB 頁框</text></a>
+<line x1="420" y1="100" x2="476" y2="100" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9-ar)"/>
+<line x1="650" y1="100" x2="676" y2="100" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9-ar)"/>
+<line x1="775" y1="130" x2="775" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9-ar)"/>
+<path d="M420,175 H600 V124 H676" fill="none" stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#s9-ar)"/>
+<text class="s-sm" x="450" y="250" text-anchor="middle">同一塊記憶體 0x500：real mode 用 DS=0、DI=0x508 寫；C 用 (struct e820_entry *)0x508 讀</text>
+<text class="s-sm" x="450" y="272" text-anchor="middle">E820 一定要在左半邊呼叫；進了右半邊之後，int 0x15 會跑到我們自己的 IDT</text>
+</svg>
+<figcaption>@@FIG:f-journey@@ — 地圖在 real mode 問好、存在固定位址，C 再來讀。虛線是兩個世界唯一的交接：一塊雙方約定好的記憶體。方框可以點。</figcaption>
+</figure>
+
+<h2 id="e820">E820：一次問一筆的 BIOS 呼叫</h2>
+<h3>先跑一次：E820 的結果就是 9.1 的地圖</h3>
+<p>@@S:run@@ 印出的 7 筆，就是下面這段組語在開機時一筆一筆問來的。這一節先看呼叫的規矩，下一節再用 QEMU monitor 直接看記憶體裡的 bytes。</p>
+<figure class="fig" id="f-e820loop">
+<svg viewBox="0 0 900 300" role="img" aria-label="E820 的呼叫迴圈：每次呼叫前設 EAX=0xE820、EDX='SMAP'、ECX=24、ES:DI 指向緩衝區、EBX 是接續值；呼叫後檢查 CF 與 EAX 是否為 'SMAP'，長度不是 0 就存起來、DI 加 24、筆數加 1；EBX 回 0 或已滿 32 筆就結束，否則用新的 EBX 再問">
+<defs><marker id="s9e-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">呼叫前（輸入）</text>
+<rect class="s-box r-asm" x="20" y="36" width="250" height="150" rx="6"/>
+<text class="s-key" x="36" y="62">EAX = 0xE820</text><text class="s-sm" x="160" y="62">要做哪件事</text>
+<text class="s-key" x="36" y="88">EDX = 'SMAP'</text><text class="s-sm" x="160" y="88">新版格式的暗號</text>
+<text class="s-key" x="36" y="114">ECX = 24</text><text class="s-sm" x="160" y="114">緩衝區多大</text>
+<text class="s-key" x="36" y="140">ES:DI</text><text class="s-sm" x="160" y="140">寫到哪裡</text>
+<text class="s-key" x="36" y="166">EBX</text><text class="s-sm" x="160" y="166">接續值，第一次 0</text>
+<rect class="s-box r-bios" x="320" y="80" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="395" y="106" text-anchor="middle">int 0x15</text>
+<text class="s-sm" x="395" y="126" text-anchor="middle">BIOS 寫一筆</text>
+<line x1="270" y1="110" x2="316" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9e-ar)"/>
+<text class="s-head" x="520" y="24">呼叫後（輸出）</text>
+<rect class="s-box r-bios" x="520" y="36" width="360" height="150" rx="6"/>
+<text class="s-key" x="536" y="62">CF = 1</text><text class="s-sm" x="660" y="62">失敗，或已經沒有下一筆 → 結束</text>
+<text class="s-key" x="536" y="88">EAX = 'SMAP'</text><text class="s-sm" x="660" y="88">不是的話，BIOS 不懂 → 結束</text>
+<text class="s-key" x="536" y="114">ECX = 20 / 24</text><text class="s-sm" x="660" y="114">實際寫了幾 bytes</text>
+<text class="s-key" x="536" y="140">[ES:DI]</text><text class="s-sm" x="660" y="140">那一筆：位址、長度、型別</text>
+<text class="s-key" x="536" y="166">EBX</text><text class="s-sm" x="660" y="166">下一次的接續值；0 = 最後一筆</text>
+<line x1="470" y1="110" x2="516" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9e-ar)"/>
+<path d="M700,186 V236 H145 V190" fill="none" stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#s9e-ar)"/>
+<text class="s-sm" x="420" y="256" text-anchor="middle">EBX 不是 0、而且還沒存滿 32 筆：DI += 24、用新的 EBX 再問一次</text>
+<text class="s-sm" x="420" y="280" text-anchor="middle">長度 0 的一筆不存（DI 不前進，下一筆直接蓋過去）</text>
+</svg>
+<figcaption>@@FIG:f-e820loop@@ — E820 的規矩：EBX 是 BIOS 自己定義的「接續值」，呼叫者只負責原樣傳回去，不能自己加一。</figcaption>
+</figure>
+@@L path=boot/stage2.S lines=27-34 hot=30,31,32,33,34 cap="地圖的存放位置與 'SMAP' 暗號；e820.h 有同一份，兩邊必須一致"@@
+@@L path=boot/stage2.S lines=45-51 hot=49 cap="_stage2：在開 A20、切 protected mode 之前先抓地圖"@@
+@@L path=boot/stage2.S lines=62-99 hot=72,73,74,79,80,81,82,83,86,87,88,90,91,92,93,95,96 cap="detect_memory：一次一筆，直到 CF=1、EBX=0 或存滿 32 筆"@@
+<p>第 79 行是 ACPI 3.0 加的細節：新版 BIOS 會回 24 bytes，最後 4 bytes 的 bit 0 是「這一筆有效」；舊 BIOS 只回 20 bytes、不碰那 4 bytes。先填 1，舊 BIOS 回來的每一筆就預設有效，C 那邊可以用同一條規則判斷（<code>entry_usable</code>）。<code>pushal</code> / <code>popal</code> 把 32-bit 暫存器整組存起來：16-bit 程式碼一樣可以用 32-bit 暫存器，只是指令前面多一個 0x66 前綴。</p>
+<div class="ask"><p class="q">作業系統怎麼知道機器有多少記憶體？為什麼要在 real mode 做？</p>
+<p><strong>向韌體要一張記憶體地圖：PC BIOS 用 int 0x15、EAX=0xE820，一次回一筆「起始位址、長度、型別」。</strong>只有型別 1（usable）是可以自由使用的 RAM，其他是保留、ACPI 或壞掉的記憶體；地圖上沒寫到的範圍也不能用。</p>
+<p>BIOS 服務是 16-bit real mode 的程式，切到 protected mode 之後 <code>int 0x15</code> 查的是自己的 IDT。所以 myVibeOS 在 Stage 2 切換之前呼叫 E820，存到實體位址 0x500，32-bit 的 kernel 再來讀。QEMU 128 MiB 回了 7 筆，可用的是 0–0x9FBFF 與 1 MB–0x07FDFFFF。</p>
+<p>延伸：UEFI 開機時改用 <code>GetMemoryMap()</code>；Linux 開機時把 E820 地圖印在 dmesg 的 <code>BIOS-e820:</code> 開頭那幾行，GRUB 這類 bootloader 會先替 kernel 問好再交給它。</p></div>
+
+<h2 id="layout">0x500 的地圖：一筆 24 bytes</h2>
+<h3>先跑一次：用 QEMU monitor 直接讀 0x500 的記憶體</h3>
+<p><code>xp</code> 讀實體記憶體：<code>/1dw</code> 是 1 個十進位的 32-bit word，<code>/6xw</code> 是 6 個十六進位的 word。0x508 是第 0 筆，0x568 = 0x508 + 4 × 24 是第 4 筆：</p>
+@@C run=step09/raw@@
+@@O run=step09/raw marks=1,2,3,4,5@@
+<ol class="marks">
+<li>筆數 7：Stage 2 的 <code>movl %eax, E820_COUNT_ADDR</code> 寫的。</li>
+<li>第 0 筆：base 的低、高 32 bits 都是 0，length 的低 32 bits 是 0x9FC00（639 KB）、高 32 bits 是 0。</li>
+<li>type = 1（usable），acpi = 1（有效）。</li>
+<li>第 4 筆：base 0x07FE0000、length 0x20000（128 KB），</li>
+<li>type = 2（reserved）。</li>
+</ol>
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 210" role="img" aria-label="0x500 起的記憶體佈局：0x500 是 4 bytes 的筆數，0x504 到 0x507 沒用；0x508 起每筆 24 bytes：offset 0 到 7 是 64-bit 的 base，8 到 15 是 64-bit 的 length，16 到 19 是 type，20 到 23 是 acpi。64-bit 欄位在記憶體裡先放低 32 bits 再放高 32 bits，所以 xp 一次印 32 bits 時，低半部在前">
+<text class="s-head" x="20" y="24">0x500 起（little-endian：64-bit 的欄位先放低 32 bits）</text>
+<rect class="s-box r-asm" x="20" y="40" width="80" height="44"/>
+<text class="s-key" x="60" y="60" text-anchor="middle">7</text>
+<text class="s-sm" x="60" y="77" text-anchor="middle">筆數</text>
+<rect class="s-box" x="100" y="40" width="60" height="44" stroke-dasharray="4 3"/>
+<text class="s-sm" x="130" y="66" text-anchor="middle">空</text>
+<rect class="s-box r-c" x="160" y="40" width="160" height="44"/>
+<text class="s-lbl" x="240" y="60" text-anchor="middle">base</text>
+<text class="s-sm" x="240" y="77" text-anchor="middle">0 + 0（低、高）</text>
+<rect class="s-box r-c" x="320" y="40" width="160" height="44"/>
+<text class="s-lbl" x="400" y="60" text-anchor="middle">length</text>
+<text class="s-sm" x="400" y="77" text-anchor="middle">0x9fc00 + 0</text>
+<rect class="s-box r-c" x="480" y="40" width="80" height="44"/>
+<text class="s-lbl" x="520" y="60" text-anchor="middle">type</text>
+<text class="s-sm" x="520" y="77" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="560" y="40" width="80" height="44"/>
+<text class="s-lbl" x="600" y="60" text-anchor="middle">acpi</text>
+<text class="s-sm" x="600" y="77" text-anchor="middle">1</text>
+<rect class="s-box" x="640" y="40" width="240" height="44" stroke-dasharray="4 3"/>
+<text class="s-sm" x="760" y="66" text-anchor="middle">第 1 筆、第 2 筆……每筆 24 bytes</text>
+<text class="s-mono" x="20" y="102">0x500</text>
+<text class="s-mono" x="100" y="102">0x504</text>
+<text class="s-mono" x="160" y="102">0x508</text>
+<text class="s-mono" x="320" y="102">+8</text>
+<text class="s-mono" x="480" y="102">+16</text>
+<text class="s-mono" x="560" y="102">+20</text>
+<text class="s-mono" x="640" y="102">0x520</text>
+<path d="M160,118 h480" stroke="var(--amber)" stroke-width="1.5"/>
+<text class="s-sm" x="400" y="136" text-anchor="middle">struct e820_entry：24 bytes（packed）</text>
+<text class="s-sm" x="20" y="170">C 讀它：(const struct e820_entry *)0x508，第 i 筆在 0x508 + 24 × i</text>
+<text class="s-sm" x="20" y="192">組語寫它：DI 從 0x508 開始，每存一筆加 24</text>
+</svg>
+<figcaption>@@FIG:f-layout@@ — 交接區的 byte 排列，和上面 <code>xp</code> 印出來的數字一一對得上。筆數之後空 4 bytes，是為了讓每一筆從 8 的倍數開始。</figcaption>
+</figure>
+@@L path=kernel/e820.h lines=17-35 hot=17,18,19,22,31,32,33,34,35 cap="C 那邊的同一份約定：位址、型別、24 bytes 的結構"@@
+<p>位址與長度都是 64-bit：即使 CPU 是 32-bit，BIOS 也要能描述 4 GB 以上的 RAM（@@S:physmap@@ 的 5 GB 實驗）。<code>__attribute__((packed))</code> 要求編譯器照欄位順序緊緊排、不插填充；這個結構剛好本來就沒有填充，寫上去是為了表明「這是外部定好的格式，不是我們自己的」。</p>
+
+<h2 id="realmode">為什麼一定要在 real mode：在 C 裡呼叫 int 0x15</h2>
+<h3>先跑一次：把 pmm_init 換成 int $0x15</h3>
+<p>把 kernel.c 第 104 行的 <code>pmm_init();</code> 換成一行內嵌組語 <code>int $0x15</code>，看看 protected mode 下「呼叫 BIOS」會發生什麼（最後一行把檔案還原）：</p>
+@@C run=step09/int15@@
+@@O run=step09/int15 marks=1@@
+<ol class="marks">
+<li>沒有進 BIOS，而是進了我們自己 IDT 的第 0x15 格（21 號）。Step 6 替這一格取的名字是 <code>Control Protection (#CP)</code>，所以 handler 印出一個從來沒發生過的「CET 例外」。<code>eip=0x8059</code> 是 kernel_main 裡 <code>int</code> 那條指令的下一條（反組譯確認過：<code>int $0x15</code> 在 0x8057，佔 2 bytes）。</li>
+</ol>
+<figure class="fig" id="f-pmint">
+<svg viewBox="0 0 900 220" role="img" aria-label="同一條 int 0x15 指令。real mode：CPU 查 0 號位址起的 IVT，第 0x15 格是 BIOS 的段:偏移，跳進 BIOS 的 E820 程式。protected mode：CPU 查 IDTR 指的 IDT，第 0x15 格是我們的 isr21 stub，C 的 handler 印出 Control Protection 並停機">
+<defs><marker id="s9p-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">real mode（Stage 2 的 detect_memory）</text>
+<rect class="s-box r-asm" x="20" y="40" width="160" height="50" rx="6"/><text class="s-key" x="100" y="70" text-anchor="middle">int $0x15</text>
+<rect class="s-box r-cpu" x="230" y="40" width="250" height="50" rx="6"/><text class="s-lbl" x="355" y="62" text-anchor="middle">IVT（實體位址 0）第 0x15 格</text><text class="s-sm" x="355" y="80" text-anchor="middle">4 bytes：BIOS 程式的段:偏移</text>
+<rect class="s-box r-bios" x="530" y="40" width="350" height="50" rx="6"/><text class="s-lbl" x="705" y="62" text-anchor="middle">BIOS 的 E820 處理程式</text><text class="s-sm" x="705" y="80" text-anchor="middle">寫一筆地圖、iret 回來</text>
+<line x1="180" y1="65" x2="226" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9p-ar)"/>
+<line x1="480" y1="65" x2="526" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9p-ar)"/>
+<text class="s-head" x="20" y="130">protected mode（kernel_main 裡的實驗）</text>
+<rect class="s-box r-c" x="20" y="144" width="160" height="50" rx="6"/><text class="s-key" x="100" y="174" text-anchor="middle">int $0x15</text>
+<rect class="s-box r-cpu" x="230" y="144" width="250" height="50" rx="6"/><text class="s-lbl" x="355" y="166" text-anchor="middle">IDT（IDTR 指的）第 0x15 格</text><text class="s-sm" x="355" y="184" text-anchor="middle">8 bytes 的 gate：我們的 isr21</text>
+<rect class="s-box r-c" x="530" y="144" width="350" height="50" rx="6"/><text class="s-lbl" x="705" y="166" text-anchor="middle">isr_handler：「Control Protection」</text><text class="s-sm" x="705" y="184" text-anchor="middle">印暫存器、停機；BIOS 根本沒被碰到</text>
+<line x1="180" y1="169" x2="226" y2="169" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s9p-ar)"/>
+<line x1="480" y1="169" x2="526" y2="169" stroke="var(--bad)" stroke-width="1.5" marker-end="url(#s9p-ar)"/>
+</svg>
+<figcaption>@@FIG:f-pmint@@ — 同一條 <code>int</code> 指令，查的表不一樣。BIOS 的程式還在記憶體裡，但它是 16-bit 程式，就算硬跳過去也不能在 32-bit 模式下執行。</figcaption>
+</figure>
+
+<h2 id="physmap">實體位址地圖：哪裡有 RAM</h2>
+<h3>先跑一次：給 QEMU 512 MB 與 5 GB</h3>
+<p><code>-m</code> 指定 QEMU 的記憶體大小。同一個映像開兩次，只看地圖與配置器的那幾行：</p>
+@@C run=step09/mem512@@
+@@O run=step09/mem512 marks=1,3,8,11,13,14@@
+<ol class="marks">
+<li>512 MB：大塊的 usable 變成到 0x1FFDFFFF，同樣是最後 128 KB 保留。</li>
+<li>bitmap 跟著變大（16380 bytes），空頁框 130784 個。</li>
+<li>5 GB：低於 4 GB 的 usable 只到 0xBFFDFFFF（3 GB），3 GB 到 4 GB 之間留給 PCI 裝置的位址，</li>
+<li>剩下的 2 GB 被 BIOS 放到 4 GB 以上。32-bit 的位址到不了，配置器只能忽略。</li>
+<li>bitmap 98300 bytes（3 GB / 4 KB / 8），還是放在 0xB000，沒有撞到 0x80000 的堆疊（<code>pmm_init</code> 會檢查）。</li>
+<li>給了 5 GB，能用的是 3070 MB。這是 32-bit kernel 的天花板；要用到 4 GB 以上，得靠 PAE 或 64-bit 模式。</li>
+</ol>
+<figure class="fig" id="f-physmap">
+<svg viewBox="0 0 900 420" role="img" aria-label="QEMU 128 MiB 的實體位址地圖（不照比例）。左邊是 E820 的七筆加上地圖沒寫到的洞：0 到 0x9fbff usable、0x9fc00 起 EBDA、0xa0000 到 0xeffff 沒寫、0xf0000 起 BIOS、1 MB 到 0x07fdffff usable、0x07fe0000 起保留、0x08000000 以上沒有 RAM、最高 256 KB 是 BIOS ROM。右邊放大第一個 1 MB：IVT 與 BDA、0x500 的 E820 地圖、0x7C00 的 MBR、0x7E00 起的 kernel、0xB000 的 bitmap、0x90000 的堆疊、EBDA、VGA、BIOS ROM；整個 1 MB 都不交給配置器">
+<text class="s-head" x="20" y="20">E820 的七筆（加上沒寫到的洞，不照比例）</text>
+<rect class="s-box r-bios" x="120" y="30" width="300" height="30"/>
+<text class="s-sm" x="270" y="49" text-anchor="middle">[5] reserved：BIOS ROM 的映射</text>
+<text class="s-mono" x="112" y="57" text-anchor="end">0xfffc0000</text>
+<rect class="s-box" x="120" y="60" width="300" height="46" stroke-dasharray="4 3"/>
+<text class="s-sm" x="270" y="87" text-anchor="middle">（沒寫）沒有 RAM：給裝置用的位址</text>
+<text class="s-mono" x="112" y="103" text-anchor="end">0x08000000</text>
+<rect class="s-box r-bios" x="120" y="106" width="300" height="30"/>
+<text class="s-sm" x="270" y="125" text-anchor="middle">[4] reserved：SeaBIOS 留給 ACPI 等</text>
+<text class="s-mono" x="112" y="133" text-anchor="end">0x07fe0000</text>
+<rect class="s-box r-c" x="120" y="136" width="300" height="96"/>
+<text class="s-sm" x="270" y="188" text-anchor="middle">[3] usable：配置器的 32480 格</text>
+<text class="s-mono" x="112" y="229" text-anchor="end">0x00100000</text>
+<rect class="s-box r-bios" x="120" y="232" width="300" height="26"/>
+<text class="s-sm" x="270" y="249" text-anchor="middle">[2] reserved：BIOS</text>
+<text class="s-mono" x="112" y="255" text-anchor="end">0x000f0000</text>
+<rect class="s-box" x="120" y="258" width="300" height="26" stroke-dasharray="4 3"/>
+<text class="s-sm" x="270" y="275" text-anchor="middle">（沒寫）VGA 記憶體、選用 ROM</text>
+<text class="s-mono" x="112" y="281" text-anchor="end">0x000a0000</text>
+<rect class="s-box r-bios" x="120" y="284" width="300" height="22"/>
+<text class="s-sm" x="270" y="299" text-anchor="middle">[1] reserved：EBDA</text>
+<text class="s-mono" x="112" y="303" text-anchor="end">0x0009fc00</text>
+<rect class="s-box r-c" x="120" y="306" width="300" height="50"/>
+<text class="s-sm" x="270" y="335" text-anchor="middle">[0] usable：約 639 KB</text>
+<text class="s-mono" x="112" y="353" text-anchor="end">0x00000000</text>
+<text class="s-mono" x="112" y="40" text-anchor="end">0xffffffff</text>
+<path d="M426,232 h10 V356 h-10" fill="none" stroke="var(--amber)" stroke-width="1.5"/>
+<text class="s-key" x="442" y="290">第一個 1 MB</text>
+<text class="s-sm" x="442" y="308">整塊保留</text>
+<text class="s-head" x="560" y="20">放大：第一個 1 MB 裡有什麼</text>
+<rect class="s-box r-bios" x="640" y="30" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="50" text-anchor="middle">BIOS ROM</text>
+<text class="s-mono" x="632" y="58" text-anchor="end">0xF0000</text>
+<rect class="s-box r-bios" x="640" y="66" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="86" text-anchor="middle">VGA 文字畫面</text>
+<text class="s-mono" x="632" y="94" text-anchor="end">0xB8000</text>
+<rect class="s-box r-bios" x="640" y="102" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="122" text-anchor="middle">VGA 記憶體開始</text>
+<text class="s-mono" x="632" y="130" text-anchor="end">0xA0000</text>
+<rect class="s-box r-bios" x="640" y="138" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="158" text-anchor="middle">EBDA（BIOS 擴充資料）</text>
+<text class="s-mono" x="632" y="166" text-anchor="end">0x9FC00</text>
+<rect class="s-box r-c" x="640" y="174" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="194" text-anchor="middle">堆疊頂（往下長）</text>
+<text class="s-mono" x="632" y="202" text-anchor="end">0x90000</text>
+<rect class="s-box r-c" x="640" y="210" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="230" text-anchor="middle">PMM 的 bitmap（4092 bytes）</text>
+<text class="s-mono" x="632" y="238" text-anchor="end">0x0B000</text>
+<rect class="s-box r-c" x="640" y="246" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="266" text-anchor="middle">stage2 + C kernel（到 0xAEF0）</text>
+<text class="s-mono" x="632" y="274" text-anchor="end">0x07E00</text>
+<rect class="s-box r-asm" x="640" y="282" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="302" text-anchor="middle">Stage 1（MBR）</text>
+<text class="s-mono" x="632" y="310" text-anchor="end">0x07C00</text>
+<rect class="s-box r-asm" x="640" y="318" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="338" text-anchor="middle">E820 地圖（我們放的）</text>
+<text class="s-mono" x="632" y="346" text-anchor="end">0x00500</text>
+<rect class="s-box r-bios" x="640" y="354" width="240" height="32" rx="3"/>
+<text class="s-sm" x="760" y="374" text-anchor="middle">IVT 與 BIOS Data Area</text>
+<text class="s-mono" x="632" y="382" text-anchor="end">0x00000</text>
+<line x1="436" y1="232" x2="636" y2="30" stroke="var(--hair)" stroke-dasharray="3 3"/>
+<line x1="436" y1="356" x2="636" y2="386" stroke="var(--hair)" stroke-dasharray="3 3"/>
+<text class="s-sm" x="20" y="378">E820 把 0–0x9fbff 報成 usable，</text>
+<text class="s-sm" x="20" y="396">但 kernel、堆疊、bitmap 都在那裡面</text>
+</svg>
+<figcaption>@@FIG:f-physmap@@ — QEMU 128 MiB 的實體位址（不照比例）。左邊是 E820 回答的七筆與它沒提到的洞；右邊放大第一個 1 MB：E820 說 0–0x9FBFF 可以用，但我們自己的東西全都在那裡面。</figcaption>
+</figure>
+<p>地圖上有兩個洞沒有寫：0xA0000–0xEFFFF（VGA 記憶體與選用的 ROM，Step 5 的 0xB8000 就在這裡）以及 128 MiB 到接近 4 GB 的一大片。「沒寫」和「reserved」一樣不能用；配置器的做法是先假設全部不能用，再只挖出 usable 的部分（@@S:init@@），洞自然不會被配出去。</p>
+
+<h2 id="bitmap">bitmap：一個 bit 一頁</h2>
+<!--norun: 實跑結果是 9.1 的輸出（bitmap 的大小、位置與空頁框數）-->
+<figure class="fig" id="f-bitmap">
+<svg viewBox="0 0 900 250" role="img" aria-label="bitmap 的第 8 個 32-bit word 對應頁框 256 到 287，也就是實體位址 0x100000 到 0x11ffff。word 裡的 bit 0 在最右邊，代表頁框 256（0x100000）；bit 1 代表頁框 257（0x101000）。配三頁之後 bit 0、1、2 是 1；還掉 0x101000 之後 bit 1 變回 0，next_word 停在 8，下一次配置從第 8 個 word 找起，找到 bit 1">
+<text class="s-head" x="20" y="24">第 f 個頁框 = bitmap[f / 32] 的第 f % 32 個 bit（bit 0 在最右邊）</text>
+<text class="s-sm" x="20" y="56">bitmap[8]</text>
+<text class="s-sm" x="20" y="72">頁框 256–287</text>
+<rect class="s-box" x="120" y="44" width="560" height="34"/>
+<text class="s-mono" x="300" y="66" text-anchor="middle">bit 31 … 3（0 = 空著）</text>
+<rect class="s-box r-bios" x="680" y="44" width="60" height="34"/><text class="s-hex" x="710" y="67" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="740" y="44" width="60" height="34" fill-opacity="0.35"/><text class="s-hex hl" x="770" y="67" text-anchor="middle">0</text>
+<rect class="s-box r-bios" x="800" y="44" width="60" height="34"/><text class="s-hex" x="830" y="67" text-anchor="middle">1</text>
+<text class="s-mono" x="710" y="96" text-anchor="middle">bit 2</text>
+<text class="s-mono" x="770" y="96" text-anchor="middle">bit 1</text>
+<text class="s-mono" x="830" y="96" text-anchor="middle">bit 0</text>
+<text class="s-mono" x="710" y="114" text-anchor="middle">0x102000</text>
+<text class="s-mono" x="770" y="114" text-anchor="middle">0x101000</text>
+<text class="s-mono" x="830" y="114" text-anchor="middle">0x100000</text>
+<text class="s-sm" x="770" y="136" text-anchor="middle">剛還回來</text>
+<text class="s-head" x="20" y="170">三個操作</text>
+<text class="s-key" x="20" y="196">配：</text><text class="s-sm" x="70" y="196">從 next_word 起找第一個不是 0xFFFFFFFF 的 word，再找它裡面第一個 0，設成 1</text>
+<text class="s-key" x="20" y="218">還：</text><text class="s-sm" x="70" y="218">那個 bit 要是 1 才清成 0（是 0 就是重複釋放）；在 next_word 前面就把 next_word 拉回來</text>
+<text class="s-key" x="20" y="240">查：</text><text class="s-sm" x="70" y="240">(bitmap[f / 32] &gt;&gt; (f % 32)) &amp; 1</text>
+</svg>
+<figcaption>@@FIG:f-bitmap@@ — 9.1 自我測試第二步的那一刻：配了 0x100000–0x102000 三頁、還掉中間那頁。下一次配置從 next_word = 8 找起，第一個 0 就是 bit 1，所以拿回 0x101000。</figcaption>
+</figure>
+@@L path=kernel/pmm.c lines=26-40 hot=26,27,30,32,35,38,39,40 cap="bitmap 的位置、計數器、找空格的起點，以及「第 f 格在哪個 word 的哪個 bit」"@@
+@@L path=kernel/print.c lines=26-31 hot=28,29 cap="print_hex32：一次取 4 bits，從最高位印起（PMM 印位址用）"@@
+<p>bit 的編號照 <a href="step08.html">Step 8</a> 看 scancode 的方式：從最右邊、最低位的 bit 0 數起。一個 <code>uint32_t</code> 管 32 頁，所以 128 MiB 的 32736 頁要 1023 個 word = 4092 bytes。<code>print_dec</code> 這幾個函式原本是 kernel.c 的 <code>static</code> 函式，這一步 PMM 也要印位址，所以搬到 <code>print.c</code> 共用。</p>
+<div class="tablewrap"><table>
+<tr><th>考量</th><th>bitmap（這一步）</th><th>空閒頁的堆疊／鏈結串列</th></tr>
+<tr><td>額外空間</td><td>固定：每頁 1 bit（128 MiB → 4 KB）</td><td>把「下一個空頁」的位址存在空頁自己裡面，幾乎不用額外空間；但要能寫那一頁（開分頁後要先映射）</td></tr>
+<tr><td>配一頁</td><td>要掃描；有 <code>next_word</code> 與「整個 word 滿了就跳過」兩個捷徑</td><td>彈出第一個，O(1)</td></tr>
+<tr><td>還一頁</td><td>O(1)，而且能檢查重複釋放（那個 bit 已經是 0）</td><td>O(1)，但看不出重複釋放，同一頁進串列兩次就會被配給兩個人</td></tr>
+<tr><td>配連續多頁</td><td>找一串連續的 0 就好（之後 DMA 會需要）</td><td>串列的順序是亂的，很難</td></tr>
+<tr><td>為什麼這裡選它</td><td colspan="2">簡單、看得見（可以直接印出來對照），而且重複釋放能當場抓到；配置的速度在教學 kernel 裡不是瓶頸</td></tr>
+</table></div>
+<div class="ask"><p class="q">實體記憶體配置器常見的做法有哪些？各自的取捨？</p>
+<p><strong>最常見的兩種是 bitmap 與空閒串列（free list / stack）。</strong>bitmap 每頁 1 bit，空間固定、能檢查重複釋放、容易找連續頁，但配置要掃描；空閒串列把下一個空頁的位址存在空頁本身，配與還都是 O(1)，但重複釋放會讓同一頁被配兩次，而且找不到連續頁。</p>
+<p>myVibeOS 用 bitmap：128 MiB 的 bitmap 是 4092 bytes；配置從上次停下的 word 往後找，整個 word 是 0xFFFFFFFF 就一次跳過 32 頁；還頁時那個 bit 必須是 1，否則回傳錯誤。我實測同一頁還兩次，第二次被拒絕。</p>
+<p>延伸：Linux 用 buddy allocator，依 2 的次方把連續頁分組，配大塊、合併都很快；開機早期則先用 memblock 這種簡單的範圍表，再交給 buddy。</p></div>
+
+<h2 id="init">pmm_init：先全滿，再挖出可用的，再把 1 MB 標回去</h2>
+<h3>先跑一次：照常（9.1 的輸出）與不保留第一個 1 MB</h3>
+<p>照常的結果在 @@S:run@@：32480 個空頁框。現在把 <code>pmm_init</code> 第 ⑤ 步（第 141 行）的迴圈改成一次都不跑（最後一行把檔案還原）：</p>
+@@C run=step09/nolow@@
+@@O run=step09/nolow marks=1,2,3,6@@
+<ol class="marks">
+<li>空頁框多了 159 個：0–0x9EFFF 這 159 頁現在也算「可以配」。</li>
+<li>第一次配到的是 <strong class="bad">0x00000000</strong>：這是實體位址 0，IVT 所在的那一頁，而且 0 正好是 <code>pmm_alloc_frame</code> 用來表示「沒有空頁」的值，呼叫的人分不出來。再配下去，第 7 頁（0x7000）起就是 kernel 自己的程式碼，第 0x80–0x8F 頁是堆疊。</li>
+<li>還頁的那一邊還在檢查「1 MB 以下不收」（第 190 行），所以 0x1000 還不回去，再配就拿到 0x3000：兩條規則不一致，帳就亂了。</li>
+<li>自我測試抓到了：FAIL。</li>
+</ol>
+<figure class="fig" id="f-init">
+<svg viewBox="0 0 900 270" role="img" aria-label="bitmap 初始化三步的示意（一格代表 8 個頁框）：第三步全部填 1；第四步把 E820 的 usable 範圍清成 0，低位址 0 到 0x9f000 與 1 MB 以上變成 0，中間的 VGA 與 BIOS 洞仍是 1；第五步把第一個 1 MB 再標回 1，只剩 1 MB 以上是 0">
+<text class="s-lbl" x="20" y="58">③ 全部填 1</text>
+<rect class="s-box r-bios" x="150" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="164" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="178" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="192" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="206" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="220" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="234" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="248" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="262" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="276" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="290" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="304" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="318" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="332" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="346" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="360" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="374" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="388" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="402" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="416" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="430" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="444" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="458" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="472" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="486" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="500" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="514" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="528" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="542" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="556" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="570" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="584" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="598" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="612" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="626" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="640" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="654" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="668" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="682" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="696" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="710" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="724" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="738" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="752" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="766" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="780" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="794" y="40" width="12" height="26"/>
+<rect class="s-box r-bios" x="808" y="40" width="12" height="26"/>
+<text class="s-mono" x="830" y="58">0 格空</text>
+<text class="s-lbl" x="20" y="118">④ usable 清成 0</text>
+<rect class="s-box r-c" x="150" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="164" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="178" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="192" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="206" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="220" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="234" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="248" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="262" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="276" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="290" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="304" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="318" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="332" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="346" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="360" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="374" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="388" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="402" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="416" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="430" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="444" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="458" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="472" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="486" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="500" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="514" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="528" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="542" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="556" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="570" y="100" width="12" height="26"/>
+<rect class="s-box r-bios" x="584" y="100" width="12" height="26"/>
+<rect class="s-box r-c" x="598" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="612" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="626" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="640" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="654" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="668" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="682" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="696" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="710" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="724" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="738" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="752" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="766" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="780" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="794" y="100" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="808" y="100" width="12" height="26" fill-opacity="0.35"/>
+<text class="s-mono" x="830" y="118">36 格空</text>
+<text class="s-lbl" x="20" y="178">⑤ 1 MB 標回 1</text>
+<rect class="s-box r-bios" x="150" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="164" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="178" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="192" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="206" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="220" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="234" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="248" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="262" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="276" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="290" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="304" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="318" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="332" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="346" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="360" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="374" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="388" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="402" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="416" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="430" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="444" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="458" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="472" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="486" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="500" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="514" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="528" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="542" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="556" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="570" y="160" width="12" height="26"/>
+<rect class="s-box r-bios" x="584" y="160" width="12" height="26"/>
+<rect class="s-box r-c" x="598" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="612" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="626" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="640" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="654" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="668" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="682" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="696" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="710" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="724" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="738" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="752" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="766" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="780" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="794" y="160" width="12" height="26" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="808" y="160" width="12" height="26" fill-opacity="0.35"/>
+<text class="s-mono" x="830" y="178">16 格空</text>
+<line class="axis" x1="150" y1="212" x2="150" y2="222"/>
+<text class="s-mono" x="150" y="236" text-anchor="middle">0</text>
+<line class="axis" x1="430" y1="212" x2="430" y2="222"/>
+<text class="s-mono" x="430" y="236" text-anchor="middle">0x9f000</text>
+<line class="axis" x1="598" y1="212" x2="598" y2="222"/>
+<text class="s-mono" x="598" y="236" text-anchor="middle">1 MB</text>
+<text class="s-mono" x="822" y="236" text-anchor="end">（往上到 0x07fe0000）</text>
+<rect class="s-box r-bios" x="150" y="248" width="13" height="13"/>
+<text class="s-sm" x="170" y="259">1 = 用掉或不能用</text>
+<rect class="s-box r-c" x="320" y="248" width="13" height="13" fill-opacity="0.35"/>
+<text class="s-sm" x="340" y="259">0 = 空著，可以配</text>
+<text class="s-sm" x="480" y="259">示意：一格代表 8 個頁框，只畫到 1 MB 之後一小段</text>
+</svg>
+<figcaption>@@FIG:f-init@@ — <code>pmm_init</code> 對 bitmap 做的三步（示意）。先全部當成不能用，地圖沒寫到的洞自然維持 1；最後一步把 E820 誤報成可用的低位址收回來。</figcaption>
+</figure>
+@@L path=kernel/pmm.c lines=86-114 hot=87,88,92,96,98,101,102,103,105,108,109,110,111 cap="pmm_init ①②：讀地圖、找最高的可用位址、決定 bitmap 的大小與位置"@@
+@@L path=kernel/pmm.c lines=116-147 hot=118,130,131,132,133,134,135,141,142,143,144 cap="pmm_init ③④⑤：全部填 1、usable 裡完整的頁清成 0、第一個 1 MB 標回 1"@@
+<h3>不滿一頁的頭尾不要</h3>
+<p>第 130–131 行把起點往上、終點往下對齊到 4 KB。第 0 筆 usable 是 0–0x9FBFF，最後一頁 0x9F000–0x9FFFF 只有前 3 KB 是 usable，後 1 KB 是第 1 筆的 EBDA：</p>
+<figure class="fig" id="f-align">
+<svg viewBox="0 0 900 170" role="img" aria-label="0x9e000 到 0xa0000 的放大圖：0x9e000 到 0x9efff 整頁都在 usable 裡；0x9f000 到 0x9fbff 是 usable，0x9fc00 到 0x9ffff 是 EBDA reserved，這一頁跨兩種，所以不算進空頁框；終點 0x9fc00 往下對齊到 0x9f000">
+<rect class="s-box r-c" x="60" y="40" width="300" height="50"/>
+<text class="s-lbl" x="210" y="62" text-anchor="middle">第 0x9E 頁：整頁 usable</text>
+<text class="s-sm" x="210" y="80" text-anchor="middle">算進空頁框</text>
+<rect class="s-box r-c" x="360" y="40" width="225" height="50"/>
+<text class="s-sm" x="472" y="70" text-anchor="middle">usable（3 KB）</text>
+<rect class="s-box r-bios" x="585" y="40" width="75" height="50"/>
+<text class="s-sm" x="622" y="70" text-anchor="middle">EBDA</text>
+<rect x="360" y="34" width="300" height="62" fill="none" stroke="var(--bad)" stroke-width="2" stroke-dasharray="6 4"/>
+<text class="s-sm" x="510" y="114" text-anchor="middle">第 0x9F 頁跨兩種：不要（給出去會讓別人寫到 EBDA）</text>
+<text class="s-mono" x="60" y="132" text-anchor="middle">0x9e000</text>
+<text class="s-mono" x="360" y="132" text-anchor="middle">0x9f000</text>
+<text class="s-mono" x="585" y="132" text-anchor="middle">0x9fc00</text>
+<text class="s-mono" x="660" y="132" text-anchor="middle">0xa0000</text>
+<text class="s-key" x="700" y="62">last = 0x9fc00 &gt;&gt; 12</text>
+<text class="s-sm" x="700" y="84">= 0x9F（不含）：只到 0x9E</text>
+<text class="s-sm" x="450" y="160" text-anchor="middle">這正是「不保留 1 MB」實驗裡多出來的 159 頁（0 到 0x9E）的由來</text>
+</svg>
+<figcaption>@@FIG:f-align@@ — 頭往上對齊、尾往下對齊。<code>&gt;&gt; 12</code> 等於除以 4096 再捨去，對 64-bit 的值也不用呼叫除法函式。</figcaption>
+</figure>
+<p>第 94–95 行的註解交代了另一個限制：地圖的值是 64-bit，這裡只用加法、比較和位移。64-bit 的除法在 32-bit CPU 上要呼叫 libgcc 的 <code>__udivdi3</code>，而 Makefile 沒有連 libgcc，寫了 <code>/ 4096</code> 就會連結失敗（<a href="step00.html">Step 0</a> 留下的伏筆）。這一句是推論：這一章沒有實際寫一個 64-bit 除法去看連結錯誤。</p>
+<div class="ask"><p class="q">為什麼你的 PMM 把第一個 1 MB 整塊保留，即使 E820 說 0–0x9FBFF 可以用？</p>
+<p><strong>因為「BIOS 沒有在用」不等於「我沒有在用」。</strong>E820 描述的是開機那一刻的硬體與韌體；kernel 自己的程式（0x7E00 起）、堆疊（0x90000 往下）、bitmap（0xB000）、E820 地圖本身（0x500）全都在那塊 usable 裡，配出去就會被覆寫。</p>
+<p>我試過拿掉這個保留：第一次就配到實體位址 0，也就是 IVT 那一頁，而且 0 剛好是我用來表示「沒有空頁」的值；再配下去會配到 kernel 自己。保留 1 MB 之後，第一頁是 0x100000，可用的從 32639 頁變成 32480 頁，損失不到 1 MB。</p>
+<p>邊界：更精細的做法是只保留 kernel 的 <code>__kernel_end</code> 以下、堆疊、bitmap 這幾段；低記憶體在真硬體上還有 DMA 的用途（ISA DMA 只能定址 16 MB 以下），Linux 會另外分出 DMA zone。</p></div>
+
+<h2 id="alloc">配頁、還頁與自我測試</h2>
+<!--norun: 實跑結果是 9.1 的輸出（自我測試的五行）-->
+@@L path=kernel/pmm.c lines=163-199 hot=165,166,167,170,174,175,176,177,178,182,186,190,191,195,196 cap="pmm_alloc_frame 與 pmm_free_frame"@@
+@@L path=kernel/kernel.c lines=33-73 hot=38,48,50,51,57,59,60,64,71 cap="pmm_selftest：照期望檔的順序做五件事，每件都要成立"@@
+<div class="tablewrap"><table>
+<tr><th>寫法</th><th>為什麼</th></tr>
+<tr><td>回傳 0 表示沒有空頁</td><td>第 0 頁永遠在保留的 1 MB 裡，不會是合法答案；呼叫的人用 <code>if (!addr)</code> 判斷（@@S:init@@ 的實驗說明了這個前提為什麼重要）</td></tr>
+<tr><td>還頁時檢查對齊、範圍、目前是 1</td><td>配置器只給出 4 KB 對齊的位址；本來就是 0 的那一頁再還一次是重複釋放，在 bitmap 上一看就知道</td></tr>
+<tr><td><code>next_word</code> 只在配頁時往前、還頁時往回</td><td>它前面的 word 都是滿的，可以跳過；還回來的頁在它前面，就要把它拉回來，否則那一頁永遠找不到</td></tr>
+<tr><td>自我測試最後比對空頁框數</td><td>配了幾頁、還了幾頁，最後要回到原點；多一頁少一頁都代表某一步計數錯了</td></tr>
+</table></div>
+<div class="ask"><p class="q">你怎麼測試一個記憶體配置器？</p>
+<p><strong>先寫出規格能推出的預期，再讓配置器在開機時自己跑一遍。</strong>myVibeOS 在寫實作之前就把期望寫進測試檔：128 MiB 的 QEMU 上，第一頁一定是 1 MB 之後的 0x100000、接著連號；還掉中間一頁再配，要拿回同一頁；同一頁還兩次要被拒絕；全部還完，空頁框數要回到 32480。</p>
+<p>這些數字都是從 E820 地圖算得出來的：(0x07FE0000 − 0x100000) / 4096 = 32480。測試第一次就抓到我對 E820 筆數的猜測是錯的（QEMU 回 7 筆不是 6 筆），也在「不保留 1 MB」的實驗裡印出 FAIL。</p>
+<p>延伸：不同的記憶體大小也要測（我用 <code>-m 512</code> 與 <code>-m 5G</code> 跑過），因為洞的位置、4 GB 以上的 RAM 都會跟著變。</p></div>
+
+<h2 id="build">建置的兩個變化：磁區數與 min-pagesize</h2>
+<h3>先跑一次：拿掉 --param=min-pagesize=0、改回 16 個磁區</h3>
+@@C run=step09/build@@
+@@O run=step09/build marks=1,4@@
+<ol class="marks">
+<li>沒有那個參數，gcc 對 <code>*(uint32_t *)0x500</code> 報 <code>-Warray-bounds</code>：它預設 4 KB 以下的位址是「NULL 指標加上一點位移」，不可能有物件。這在一般程式是好心的提醒，在裸機上 0x500 是真的記憶體，所以 Makefile 把這個假設關掉（第 33–35 行的註解）。這是開發時真的遇到的警告，不是為了這一章做出來的。</li>
+<li>改回 16 個磁區，<code>stage2.bin</code> 的 10167 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
+</ol>
+@@L path=Makefile lines=30-35 hot=33,34,35 cap="CFLAGS：--param=min-pagesize=0 的理由寫在上面兩行"@@
+@@L path=boot/boot.S lines=30-37 hot=34,35,37 cap="KERNEL_SECTORS 改成 32：仍在第一條磁軌、仍不跨 64 KB 邊界"@@
+@@L path=boot/stage2.ld lines=33-40 hot=40 cap="__kernel_end：kernel 連 .bss 在內到這裡為止"@@
+<p><code>__kernel_end</code> 不是變數，是連結器在連結時算出來的一個位址（這次是 0xAEF0）。C 裡宣告成 <code>extern char __kernel_end[];</code>，用它的位址、不讀它的內容。bitmap 從這之後的第一個 4 KB 邊界開始放；kernel 以後再變大，bitmap 會自動往後挪。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>進了 protected mode 才呼叫 E820</h3><dl><dt>症狀</dt><dd>印出一個莫名其妙的例外（這裡是 #CP）或直接重開機</dd><dt>後果</dt><dd><code>int 0x15</code> 查的是自己的 IDT，不是 BIOS（@@S:realmode@@）</dd><dt>正解</dt><dd>在 Stage 2 切換之前呼叫，存到固定位址</dd></dl></div>
+<div class="pit"><h3>把第一個 1 MB 當成可用</h3><dl><dt>症狀</dt><dd>配到實體位址 0；之後 kernel 莫名其妙壞掉</dd><dt>後果</dt><dd>kernel、堆疊、bitmap 都在那裡（@@S:init@@ 的實驗）</dd><dt>正解</dt><dd>整塊保留，或至少保留 <code>__kernel_end</code> 以下與堆疊</dd></dl></div>
+<div class="pit"><h3>沒有對齊就把 usable 切成頁</h3><dl><dt>症狀</dt><dd>配出去的頁有一部分落在保留區</dd><dt>後果</dt><dd>0x9F000 那一頁的後 1 KB 是 EBDA</dd><dt>正解</dt><dd>起點往上、終點往下對齊 4 KB</dd></dl></div>
+<div class="pit"><h3>先把 bitmap 清成 0，再標保留區</h3><dl><dt>症狀</dt><dd>配到地圖上沒寫的位址（VGA、裝置）</dd><dt>後果</dt><dd>洞不在任何一筆裡，沒人去標它（推論，這一章沒有實測）</dd><dt>正解</dt><dd>先全部填 1，只挖 usable</dd></dl></div>
+<div class="pit"><h3>自己把 EBX 加一</h3><dl><dt>症狀</dt><dd>地圖少了幾筆或重複</dd><dt>後果</dt><dd>EBX 是 BIOS 自己定義的接續值，不一定是索引（推論）</dd><dt>正解</dt><dd>原樣傳回 BIOS 上一次給的值，0 就停</dd></dl></div>
+<div class="pit"><h3>kernel 變大卻沒改磁區數</h3><dl><dt>症狀</dt><dd>建置失敗，或（沒有檢查的話）只載入一半的 kernel</dd><dt>後果</dt><dd>Stage 1 只讀 <code>KERNEL_SECTORS</code> 個磁區（@@S:build@@）</dd><dt>正解</dt><dd>Makefile 與 boot.S 一起改</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>E820 一次回一筆「位址、長度、型別」，EBX 是接續值；只能在 real mode 呼叫，所以 Stage 2 先存到 0x500（@@S:e820@@、@@S:realmode@@）。</li>
+<li>一筆 24 bytes，64-bit 的欄位先放低 32 bits；QEMU 128 MiB 回 7 筆（@@S:layout@@）。</li>
+<li>地圖有洞；給 5 GB 時，32-bit 的 kernel 只用得到 3 GB（@@S:physmap@@）。</li>
+<li>bitmap 一頁 1 bit，先全滿、再挖 usable（頭尾對齊）、再保留第一個 1 MB：128 MiB 剩 32480 頁（@@S:bitmap@@、@@S:init@@）。</li>
+<li>配頁從 <code>next_word</code> 找第一個 0；還頁要求那個 bit 是 1，所以抓得到重複釋放（@@S:alloc@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：配置器給出的是實體位址，kernel 仍然直接用實體位址存取一切，任何指標寫錯都能改到任何地方。ROADMAP 的 Step 10 開分頁：建 page directory 與 page table，把 kernel 用到的範圍 identity map，打開 CR0.PG，並且讓 page fault 印出出錯的位址（CR2）。頁表本身的每一頁，就從這一章的 <code>pmm_alloc_frame</code> 拿。E820 的完整說明見 OSDev Wiki 的「Detecting Memory (x86)」。</p>
+<details class="quiz"><summary>自我測驗 1：E820 回了一筆 base 0x00100000、length 0x00002800、type 1，它會貢獻幾個空頁框？</summary><p>2 個。結尾是 0x102800，往下對齊到 0x102000；起點已經對齊。0x100000 與 0x101000 兩頁完整，0x102000 那頁只有前 2 KB，不要。</p></details>
+<details class="quiz"><summary>自我測驗 2：bitmap 的第 10 個 word 的 bit 5 是 0，它代表哪個實體位址？</summary><p>頁框 10 × 32 + 5 = 325，位址 325 × 4096 = 0x145000。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼筆數放在 0x500，第 0 筆卻從 0x508 開始，而不是 0x504？</summary><p>讓每一筆的起點對齊 8 bytes（每筆 24 bytes 也是 8 的倍數）。筆數只用 4 bytes，0x504–0x507 空著。</p></details>
+<details class="quiz"><summary>自我測驗 4：給 QEMU <code>-m 5G</code>，為什麼配置器只看到約 3 GB？</summary><p>BIOS 把 3 GB–4 GB 留給 PCI 裝置的位址，剩下的 2 GB 放到 4 GB 以上；32-bit 的位址到不了 4 GB 以上，配置器只能忽略那一筆。</p></details>
+<details class="quiz"><summary>自我測驗 5：<code>pmm_alloc_frame</code> 為什麼可以用 0 表示失敗？什麼情況下這個約定會出問題？</summary><p>第 0 頁永遠在保留的 1 MB 裡，不會被配出去。一旦拿掉 1 MB 的保留（@@S:init@@ 的實驗），第 0 頁變成合法答案，呼叫的人就分不出「配到第 0 頁」和「沒有空頁」。</p></details>

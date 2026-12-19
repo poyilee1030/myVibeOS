@@ -1,0 +1,40 @@
+i686-elf-as -o build/boot.o boot/boot.S
+i686-elf-ld --no-warn-rwx-segments -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/kernel.o kernel/kernel.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/vga.o kernel/vga.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/serial.o kernel/serial.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/idt.o kernel/idt.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/isr.o kernel/isr.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/isr_stubs.o kernel/isr_stubs.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/pic.o kernel/pic.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/irq.o kernel/irq.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/pit.o kernel/pit.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/keyboard.o kernel/keyboard.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/print.o kernel/print.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 -c -o build/pmm.o kernel/pmm.c
+i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o build/keyboard.o build/print.o build/pmm.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (10167 bytes payload, padded to 16384 = 32 sectors)
+cat build/boot.bin build/stage2.bin > build/os.img
+Built build/os.img (16896 bytes total)
+PASS: 13 行期望全部依序出現（tests/boot.expect）
+e820: 7 entries from BIOS (saved at 0x500 by stage2)
+  [0] 0x00000000 - 0x0009fbff  usable
+  [1] 0x0009fc00 - 0x0009ffff  reserved
+  [2] 0x000f0000 - 0x000fffff  reserved
+  [3] 0x00100000 - 0x07fdffff  usable
+  [4] 0x07fe0000 - 0x07ffffff  reserved
+  [5] 0xfffc0000 - 0xffffffff  reserved
+  [6] 0x000000fd00000000 - 0x000000ffffffffff  reserved (above 4 GB, ignored)
+pmm: bitmap 4092 bytes at 0x0000b000; first 1 MB reserved
+pmm: 32480 free frames (126 MB) of 32736
+[test] alloc 3 frames: 0x00100000 0x00101000 0x00102000
+[test] free 0x00101000, alloc again -> 0x00101000 (reused)
+[test] double free of 0x00101000 rejected
+[test] free count back to 32480
+[test] PASS: pmm
+Echo mode: type anything (Step 12 turns this into a shell).
+pmm ok

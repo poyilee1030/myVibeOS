@@ -28,7 +28,8 @@
 | Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
 | 收尾 | 完成 | CLAUDE.md、ROADMAP、退役 check-docs.py、test_check.py、全書驗收、PR |
-| Step 8 | 完成 | 中文約 4670 字；9 張 SVG＋VGA 截圖（rsvg-convert 看過，沒在瀏覽器看）；替身工具鏈 |
+| Step 8 | 完成 | 中文約 4790 字；9 張 SVG＋VGA 截圖（rsvg-convert 看過，沒在瀏覽器看）；替身工具鏈 |
+| Step 9 | 完成 | 中文約 4270 字；8 張 SVG（rsvg-convert 看過）；產生器 tools/svg_step09.py；替身工具鏈 |
 
 ## 新章 checklist（Step 8 起）
 

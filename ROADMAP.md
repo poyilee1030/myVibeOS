@@ -128,10 +128,12 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 
 ## 階段三：記憶體管理（讓系統長大）
 
-- [ ] **PR #9 — 實體記憶體管理（PMM）**　`M–L`
+- [x] **PR #9 — 實體記憶體管理（PMM）**　`M–L`
   - **三大觀念**：①用 `int 0x15, E820` 取得 BIOS 記憶體地圖　②page frame（4KB）　③bitmap 或 stack allocator
   - ⚠️ **架構伏筆**：E820 是 BIOS 服務，**只能在 real mode 用**。進 PR #3 的 Protected Mode 後就呼叫不到了。所以做這步時要**回頭在 Stage 2（切 PM 之前）呼叫 `int 0x15/E820`，把記憶體地圖存到固定位址**，再讓 32-bit kernel 來解析。等於這個 PR 會同時動到 real-mode 與 C 兩邊。
   - **常見錯誤**：忘了在 real mode 階段先抓 E820；把 kernel 自己佔的記憶體標成 free；沒對齊 4KB；把低位 0–1MB 當成可用。
+  - **決策（PR #9）**：地圖存在實體位址 0x500（筆數）/ 0x508（每筆 24 bytes、最多 32 筆），`boot/stage2.S` 與 `kernel/e820.h` 各寫一份常數。配置器用 bitmap（一頁 1 bit），放在 `__kernel_end` 之後的 4 KB 邊界；初始化先全部填 1、再挖 usable（頭尾對齊）、再保留整個第一個 1 MB。只管 4 GB 以下。`STAGE2_SECTORS` / `KERNEL_SECTORS` 16 → 32；CFLAGS 加 `--param=min-pagesize=0`。
+  - **驗收**：QEMU 128 MiB 回 7 筆（含一筆 4 GB 以上的保留區），空頁框 32480；第一頁 0x100000、還了再配拿回同一頁、重複釋放被拒、計數歸位。
 
 - [ ] **PR #10 — 分頁 Paging（虛擬記憶體）**　`L`（概念最難，不可分割）
   - **三大觀念**：①page directory / page table 兩層結構　②`CR3` 放 page directory 的實體位址、`CR0.PG` 開啟　③identity mapping 與 page fault（#PF）
