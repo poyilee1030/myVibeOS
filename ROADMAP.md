@@ -141,9 +141,11 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
   - **決策（PR #10）**：page directory 與 page table 都從 PMM 拿、先清 0；一對一映射前 4 MB（一張 page table），kernel、堆疊、VGA、E820 地圖、bitmap 與頁表本身都在裡面，所以「實體位址當指標用」仍成立——`get_table` 拒絕放在 4 MB 以外的新 page table。`isr.c` 加 `isr_set_handler`：例外 handler 回 1 表示修好了，`isr_handler` 直接返回、重新執行出事的指令。#PF handler 讀 CR2 與 error code；只有 0xD0000000–0xDFFFFFFF 的「不存在」錯誤會當場配一頁、清 0、映射（需求分頁的示範），其他印出原因後停機。`map_page` / `unmap_page` 都 `invlpg`。配不到 4 MB 以內的頁時，開分頁之前印出原因停機。Step 9 的 PMM 自我測試保留當回歸。
   - **驗收**：PD 在 0x100000、第一張 PT 在 0x101000，CR3 = 0x100000、CR0.PG = 1 後照常印字；0xC0000000 映射到新頁框寫入、從實體位址讀回；同一頁框第二個虛擬位址讀到同一個值；解除映射後查不到；寫 0xD0000000 觸發 #PF、配到 0x104000 後重新執行成功。實驗：不做一對一映射 → #PF → #DF → triple fault；拿掉 `unmap_page` 的 `invlpg` → 解除後照樣讀到舊值。
 
-- [ ] **PR #11 — Heap 與 kmalloc**　`M`
+- [x] **PR #11 — Heap 與 kmalloc**　`M`
   - **三大觀念**：①`kmalloc`/`kfree` 與 free list　②block header（metadata）　③對齊與碎片化
   - **常見錯誤**：回傳指標沒對齊；metadata 被使用者資料覆蓋；釋放時沒合併相鄰 free block 造成碎片；heap 成長時沒向 paging 要新頁。
+  - **決策（PR #11）**：heap 在虛擬位址 0xE0000000，上限 4 MB（一張 page table）。每塊 16 bytes 標頭（magic 兼表示用掉/空著、size、prev、requested），大小湊成 16 的倍數，回傳指標對齊 16。所有區塊依位址串成 implicit list，first-fit，大太多就切；kfree 先走一遍確認是區塊開頭（拒絕重複釋放、指到中間、標頭被蓋掉），再和前後的空塊合併；跟著 size 走之前先檢查標頭（`block_ok`），串列斷了 kmalloc 就回 0。不夠時向 PMM 要頁、`map_page` 接在尾端；heap 的頁只透過虛擬位址用，頁框可以在 4 MB 以外。Step 9、10 的自我測試保留當回歸。
+  - **驗收**：一開始 1 頁、1 個 4080 bytes 的空塊；kmalloc 10/100/32 → 0xe0000010/0xe0000030/0xe00000b0；還中間那塊再要 50 拿回同一位置；重複釋放與中間指標被拒絕；全部還回去合併成 1 塊 4080；kmalloc 10000 長到 3 頁、寫滿驗證；還回去 1 塊 12272；8 MB 回 0。
 
 ---
 

@@ -1,0 +1,465 @@
+<!--LEDE-->
+<p>Step 9 的 PMM 一次給一整頁（4 KB），Step 10 的分頁能把頁放到任何虛擬位址。但 kernel 真正要的常常是「40 bytes 放一個結構」「一行輸入 80 bytes」，為了這點東西用掉一整頁太浪費，也沒有人記得哪一頁裡哪幾個 bytes 在用。這一章蓋一個 <strong class="k">heap</strong>：在虛擬位址 0xE0000000 起的一段記憶體裡，把頁切成任意大小的<strong class="k">區塊</strong>，每塊前面放一個 16 bytes 的<strong class="k">標頭（block header）</strong>記大小與狀態，提供 <code>kmalloc</code> / <code>kfree</code>。釋放時和相鄰的空塊<strong class="k">合併</strong>，免得 heap 被切碎；不夠時向 PMM 要頁、用 <code>map_page</code> 接在尾端讓 heap 長大。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>heap 一開始只映射 1 頁，是一個 4080 bytes 的空塊（4096 減掉 16 bytes 標頭）。kmalloc 10、100、32 拿到 0xe0000010、0xe0000030、0xe00000b0，都對齊 16；還了 b 再要 50 拿回同一個位置；重複釋放與指到區塊中間的指標都被拒絕；全部還回去合併成一塊 4080。要 10000 bytes 時 heap 向 PMM 要 2 頁、長到 3 頁，還回去之後是一塊 12272；要 8 MB 超過上限，回 0。</dd>
+<dt>誰和誰互動</dt><dd>kernel 的程式呼叫 <code>kmalloc</code> / <code>kfree</code>；heap 只用虛擬位址讀寫自己的區塊。不夠的時候 heap 呼叫 Step 9 的 <code>pmm_alloc_frame</code> 拿頁框、Step 10 的 <code>map_page</code> 把它映射到 heap 尾端。CPU 只在查頁表時參與，heap 的邏輯全是一般的 C。</dd>
+<dt>這一章不講</dt><dd>不把空頁還給 PMM（heap 只會長大）；不做多個大小分類的 free list、slab、buddy 這些更快的配置器；沒有鎖（還沒有多工，中斷 handler 也不呼叫 <code>kmalloc</code>）；沒有 <code>krealloc</code>、<code>kcalloc</code>。</dd>
+<!--FILES-->
+tests/boot.expect | 開機後必須依序出現的 35 行：Step 9、10 的回歸，加上 heap 的初始狀態與自我測試 | run
+kernel/heap.h | heap 的位置、上限、對齊，與四個函式
+kernel/heap.c | 區塊標頭、first-fit 配置與切割、驗證與合併、向 PMM 要頁長大、走一遍檢查結構
+kernel/kernel.c | 呼叫 <code>heap_init</code> 與 heap 的五項自我測試；標題改成 Step 11
+Makefile | 加 <code>build/heap.o</code>
+tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
+<!--BODY-->
+<h2 id="run">kernel 第一次能要「剛好需要的大小」</h2>
+<h3>先跑一次：建置、開機、看 heap 的自我測試</h3>
+@@C run=step11/boot@@
+@@O run=step11/boot lines=22,25-38 marks=22,25,26,27,28,29,30,31,32,33,34,35,36,38@@
+<ol class="marks">
+<li>payload 15836 bytes，離 32 個磁區（16384 bytes）只剩 548 bytes：下一章的 shell 一定放不下，到時要再加磁區。</li>
+<li>35 行期望全部依序出現，包括 Step 9 的 PMM 與 Step 10 的分頁自我測試。</li>
+<li>heap 一開始映射 1 頁，整頁是一個空塊：4096 − 16 = 4080 bytes。</li>
+<li>三塊連續排列、位址都是 16 的倍數。三個位址的間隔是 0x20 與 0x80，不是 10 與 100：每塊有 16 bytes 標頭，資料區又湊成 16 的倍數。</li>
+<li>還掉 b 再要 50：first-fit 找到 b 原本的位置，切下 64 bytes 給它。</li>
+<li>同一塊還兩次：第二次被拒絕，heap 沒有被弄壞。</li>
+<li>指到 c 中間的指標：不是任何一塊的開頭，被拒絕。</li>
+<li>全部還回去，相鄰的空塊合併，回到一塊 4080。</li>
+<li>要 10000 bytes：一頁放不下，heap 向 PMM 要了 2 頁，長到 3 頁。拿到的位址又是 0xe0000010，因為整個 heap 是空的，最前面那塊最先被找到。</li>
+<li>10000 bytes 全部寫一遍再讀一遍，跨三頁都對。</li>
+<li>還回去之後又是一塊：3 × 4096 − 16 = 12272。heap 不會縮回去。</li>
+<li>8 MB 超過上限（4 MB），回 0，heap 不變。</li>
+<li>五項都成立。</li>
+<li>鍵盤在 heap 之後照樣能用。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step11-vga.png@@" alt="QEMU 的 VGA 畫面：上半是 Step 10 分頁的自我測試與綠色的 [test] PASS: paging，接著 heap 的初始狀態、kmalloc 三塊、重用、兩行 kfree 的警告、合併、長到 3 頁、寫入驗證、上限，綠色的 [test] PASS: heap，最後是回顯模式打的 heap ok"><figcaption>@@SCR:s-vga@@ — 同一份按鍵送完之後的 VGA 畫面。兩行 <code>kfree:</code> 是 heap 自己印的警告，不是錯誤：自我測試故意做錯，看它擋不擋得住。</figcaption></figure>
+<p>期望檔裡的位址是先照「標頭 16 bytes、大小湊成 16 的倍數、first-fit」算好才寫實作的。有一處<strong>寫錯</strong>：期望檔原本把「指到區塊中間」的指標寫成 0xe0000018（a + 8），但自我測試裡用的是 c + 8，因為那時 a 已經還掉了。第一次跑紅在那一行，改成 0xe00000b8；heap 本身的行為和預期一樣。</p>
+@@L path=tests/boot.expect lines=37-55 hot=38,41,43,45,46,48,50,52,54 cap="期望：heap 的初始狀態、五項自我測試，位址都是先算好的"@@
+
+<h2 id="why">為什麼頁不夠用，還要 heap</h2>
+<p>到 Step 10 為止，kernel 要記憶體只有一種方法：<code>pmm_alloc_frame</code> 給一頁，自己記住位址。這對頁表剛好合適（頁表本來就是 4 KB），對其他東西都不合適：</p>
+<div class="tablewrap"><table>
+<tr><th>需求</th><th>只有 PMM</th><th>有 heap</th></tr>
+<tr><td>放一個 40 bytes 的結構</td><td>用掉 4096 bytes，浪費 99%</td><td>用掉 48 + 16 bytes（資料湊 16、加標頭）</td></tr>
+<tr><td>12 KB 連續的緩衝區</td><td>PMM 給的三頁不一定相鄰</td><td>heap 在虛擬位址上連續，實體頁框是哪幾頁都無所謂（@@S:grow@@）</td></tr>
+<tr><td>用完歸還</td><td>要記住是哪一頁</td><td><code>kfree(p)</code>：標頭記著大小</td></tr>
+<tr><td>Step 12 的 shell：一行輸入、指令表</td><td>每一樣都佔一頁</td><td>要多少拿多少</td></tr>
+</table></div>
+<p>heap 是兩層之上的第三層：PMM 管實體頁框，分頁把頁框放到虛擬位址，heap 再把虛擬位址的一段切成小塊。使用 heap 的程式完全不知道下面兩層，它只看到「給我 n bytes」「還你」。</p>
+<div class="ask"><p class="q">malloc / free 是怎麼實作的？free 怎麼知道要釋放多大？</p>
+<p><strong>在一段連續的記憶體裡，每個區塊前面放一個標頭記錄大小與是否空著；malloc 找一個夠大的空塊（first-fit、best-fit…），太大就切開，回傳標頭之後的位址；free 從指標往回退一個標頭的大小讀出區塊資訊，標成空，並和相鄰的空塊合併。</strong>空間不夠時向作業系統（或在 kernel 裡向頁配置器）要更多頁接在尾端。</p>
+<p>在 myVibeOS 裡，標頭 16 bytes（magic、size、prev、requested），資料湊成 16 的倍數，所有區塊依位址排成一串，first-fit；QEMU 上實測 kmalloc 10、100、32 拿到 0xe0000010、0xe0000030、0xe00000b0，全部還回去合併成一塊 4080 bytes。</p>
+<p>延伸：glibc 的 malloc 把空塊依大小分到多條 bin、在空塊尾端也放大小（boundary tag），大區塊直接用 mmap；Linux kernel 的 kmalloc 建在 slab / SLUB 之上，一種大小一個快取。</p></div>
+
+<h2 id="journey">全景：kmalloc 與 kfree 各走哪幾步</h2>
+<p class="legend"><span class="cc">heap 的 C 程式</span><span class="cpu">分頁與 PMM（前兩章）</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 330" role="img" aria-label="上半是 kmalloc：大小湊成 16 的倍數，從第一塊往後找第一個夠大的空塊；找到就切開、標成用掉、回傳標頭之後的位址；找不到就算還差幾頁，向 PMM 要頁框、用 map_page 接在 heap 尾端，再找一次；超過 4 MB 上限就回 0。下半是 kfree：從頭走一遍確認指標是某一塊的開頭，不是就印警告；標頭壞了或已經是空的也印警告；否則標成空，先和後面的空塊合併，再和前面的空塊合併">
+<defs><marker id="s11-ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">kmalloc(size)</text>
+<rect class="s-box r-c" x="20" y="36" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="90" y="59" text-anchor="middle">湊成 16 的倍數</text>
+<text class="s-sm" x="90" y="79" text-anchor="middle">10 → 16、100 → 112</text>
+<a class="figlink" href="#alloc"><rect class="s-box r-c" x="190" y="36" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="275" y="59" text-anchor="middle">first-fit 往後找</text>
+<text class="s-sm" x="275" y="79" text-anchor="middle">第一個夠大的空塊</text></a>
+<a class="figlink" href="#alloc"><rect class="s-box r-c" x="400" y="36" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="480" y="59" text-anchor="middle">找到：切開</text>
+<text class="s-sm" x="480" y="79" text-anchor="middle">標成用掉、回傳 +16</text></a>
+<a class="figlink" href="#grow"><rect class="s-box r-c" x="190" y="122" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="275" y="145" text-anchor="middle">找不到：長大</text>
+<text class="s-sm" x="275" y="165" text-anchor="middle">算還差幾頁</text></a>
+<a class="figlink" href="#grow"><rect class="s-box r-cpu" x="400" y="122" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="500" y="145" text-anchor="middle">pmm_alloc_frame</text>
+<text class="s-sm" x="500" y="165" text-anchor="middle">+ map_page 接在尾端</text></a>
+<rect class="s-box" x="640" y="122" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="715" y="145" text-anchor="middle">超過 4 MB</text>
+<text class="s-sm" x="715" y="165" text-anchor="middle">回 0</text>
+<line x1="160" y1="64" x2="186" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="360" y1="64" x2="396" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="275" y1="92" x2="275" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="360" y1="150" x2="396" y2="150" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="600" y1="150" x2="636" y2="150" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#s11-ar1)"/>
+<path d="M500,122 V108 H330 V96" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<text class="s-sm" x="420" y="104">再找一次</text>
+<text class="s-head" x="20" y="214">kfree(p)</text>
+<a class="figlink" href="#free"><rect class="s-box r-c" x="20" y="226" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="105" y="249" text-anchor="middle">從頭走一遍</text>
+<text class="s-sm" x="105" y="269" text-anchor="middle">p − 16 是某一塊嗎</text></a>
+<a class="figlink" href="#overflow"><rect class="s-box r-c" x="220" y="226" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="310" y="249" text-anchor="middle">看 magic</text>
+<text class="s-sm" x="310" y="269" text-anchor="middle">壞了、已經空著：警告</text></a>
+<a class="figlink" href="#free"><rect class="s-box r-c" x="430" y="226" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="500" y="249" text-anchor="middle">標成空</text>
+<text class="s-sm" x="500" y="269" text-anchor="middle">資料不清掉</text></a>
+<a class="figlink" href="#free"><rect class="s-box r-c" x="600" y="226" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="700" y="249" text-anchor="middle">合併相鄰的空塊</text>
+<text class="s-sm" x="700" y="269" text-anchor="middle">先和後面、再和前面</text></a>
+<line x1="190" y1="254" x2="216" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="400" y1="254" x2="426" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="570" y1="254" x2="596" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<text class="s-sm" x="450" y="316" text-anchor="middle">藍框是前兩章的東西：heap 只在不夠的時候才碰到 PMM 與分頁，平常全在自己的區塊裡打轉</text>
+</svg>
+<figcaption>@@FIG:f-journey@@ — 兩個函式的全部路徑。kmalloc 的迴圈最多走兩次：一次找、不夠就長大再找。方框可以點。</figcaption>
+</figure>
+
+<h2 id="layout">區塊與標頭：16 bytes 記住一塊的一切</h2>
+<h3>先跑一次：用 QEMU monitor 讀 heap 的記憶體與頁表</h3>
+<p>自我測試跑完三秒後，問 monitor：heap 映射了哪些虛擬位址（<code>info mem</code>）、各對到哪個實體頁框（<code>info tlb</code>），再用 <code>x</code>（讀<strong>虛擬</strong>位址，<code>xp</code> 才是實體）讀三個地方的 16 bytes：</p>
+@@C run=step11/mem@@
+@@O run=step11/mem marks=1,2,5,6,7@@
+<ol class="marks">
+<li>heap 映射了 0xE0000000 起的 3 頁（12 KB），可寫。</li>
+<li>三頁對到的實體頁框是 0x106000、0x108000、0x109000：不相鄰，中間的 0x107000 是 heap 那一區的 page table（@@S:grow@@）。D 與 A 是 CPU 設的「寫過」「讀過」。</li>
+<li>0xE0000000 的標頭：magic 0xf2eeb10c（空塊）、size 0x2ff0 = 12272、prev 0（第一塊）、requested 0。這就是自我測試最後那一行「1 block, 12272 bytes free」。</li>
+<li>0xE0000020 原本是 b 的標頭，現在是 10000 bytes 那一塊的資料：0x70、0x77、0x7e、0x85 是 <code>i * 7</code> 在 i = 16 到 19 的值。還掉的區塊資料不會被清掉。</li>
+<li>0xE0002720 原本是切剩的空塊（size 0x8d0 = 2256、prev 0xE0000000），合併時 magic 被清成 0：它已經不是一塊了，只是第一塊資料區裡的舊位元組。</li>
+</ol>
+<figure class="fig" id="f-header">
+<svg viewBox="0 0 900 250" role="img" aria-label="一個區塊標頭的 16 bytes，以自我測試做完時 0xE0000000 的那一塊為例：offset 0 是 magic 0xf2eeb10c，表示空塊；offset 4 是 size 0x2ff0，也就是 12272；offset 8 是 prev，第一塊是 0；offset 12 是 requested，空塊是 0。資料區從 offset 16 開始，kmalloc 回傳的就是這個位址；下一塊的標頭在 0xE0000000 + 16 + 12272 = 0xE0003000，也就是 heap 的結尾">
+<text class="s-head" x="20" y="22">struct block（16 bytes）：QEMU 的 x /4xw 0xe0000000 讀到的值</text>
+<text class="s-mono" x="44" y="50">+0</text>
+<rect class="s-box r-bios" x="40" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="123.0" y="78" text-anchor="middle">magic</text>
+<text class="s-hex" x="123.0" y="102" text-anchor="middle">0xf2eeb10c</text>
+<text class="s-sm" x="123.0" y="132" text-anchor="middle">HEAP_FREE（用掉是 0xa110ca7e）</text>
+<text class="s-mono" x="214" y="50">+4</text>
+<rect class="s-box r-bios" x="210" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="293.0" y="78" text-anchor="middle">size</text>
+<text class="s-hex" x="293.0" y="102" text-anchor="middle">0x00002ff0</text>
+<text class="s-sm" x="293.0" y="132" text-anchor="middle">資料區 12272 bytes</text>
+<text class="s-mono" x="384" y="50">+8</text>
+<rect class="s-box r-bios" x="380" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="463.0" y="78" text-anchor="middle">prev</text>
+<text class="s-hex" x="463.0" y="102" text-anchor="middle">0x00000000</text>
+<text class="s-sm" x="463.0" y="132" text-anchor="middle">前一塊：第一塊沒有</text>
+<text class="s-mono" x="554" y="50">+12</text>
+<rect class="s-box r-bios" x="550" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="633.0" y="78" text-anchor="middle">requested</text>
+<text class="s-hex" x="633.0" y="102" text-anchor="middle">0x00000000</text>
+<text class="s-sm" x="633.0" y="132" text-anchor="middle">空塊：0</text>
+<text class="s-mono" x="724" y="50">+16</text>
+<rect class="s-box r-c" x="720" y="56" width="140" height="56" rx="3" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-lbl" x="790" y="78" text-anchor="middle">資料區</text>
+<text class="s-sm" x="790" y="100" text-anchor="middle">kmalloc 回傳這裡</text>
+<text class="s-sm" x="40" y="172">下一塊不用存：位址 + 16 + size = 0xE0000000 + 16 + 12272 = 0xE0003000，剛好是 heap 的結尾。</text>
+<text class="s-sm" x="40" y="194">往前要靠 prev：kfree 要和前一塊合併時，沒有它就得從頭走一遍。</text>
+<text class="s-sm" x="40" y="216">magic 有兩個值，一個欄位同時說「這是標頭」與「空著沒」；不是這兩個值，就是標頭被蓋掉了。</text>
+<text class="s-sm" x="40" y="238">16 bytes 剛好讓資料區對齊 16；requested 只是為了看「要了多少、給了多少」。</text>
+</svg>
+<figcaption>@@FIG:f-header@@ — 一個標頭的四個欄位。數字是自我測試做完時 0xE0000000 那一塊的真實值，由 QEMU monitor 讀出。</figcaption>
+</figure>
+@@L path=kernel/heap.h lines=14-16 hot=14,15,16 cap="heap 的位置、上限與對齊"@@
+@@L path=kernel/heap.c lines=30-74 hot=30,31,32,35,36,37,38,41,50,51,52,57,60,61,73 cap="標頭的結構、block_ok，與從一塊找到下一塊、最後一塊的方法"@@
+<p>下一塊的位址是算出來的（第 60 行），所以整個 heap 是一串「隱式」串起來的區塊（implicit list）：沒有任何指標指向下一塊，大小本身就是指標。往前沒辦法算，所以存一個 <code>prev</code>，合併時用。第 61 行判斷「下一塊」是否已經超出 heap：最後一塊的下一個位址剛好是 <code>heap_end</code>。</p>
+<p>第 50 到 53 行的 <code>block_ok</code> 是自審時加的。size 是使用者寫得壞的欄位，最初的 <code>next_block</code> 照單全收：自審時把 b 的 size 改寫成 0xFFFFFFF0 做手動實驗，「自己 + 16 + size」繞回 b 自己，下一次 kmalloc 找不到空塊、heap 一路長到 1024 頁（4 MB 的上限）。現在凡是 magic 不認得、size 不是 16 的倍數、或會超出 heap 的標頭，<code>next_block</code> 都當成串列到此為止，kmalloc 與 kfree 改成回報 heap 壞了（@@S:overflow@@）。</p>
+<p>magic 用兩個不同的值代替一個「空著」的 bit。好處是同一個欄位同時回答兩個問題：這 4 bytes 是不是標頭？是的話空著沒？任何其他值都代表這裡被寫壞了（@@S:overflow@@）。這不是萬無一失的檢查，使用者的資料剛好寫出 0xa110ca7e 的機率不是 0，所以 <code>kfree</code> 另外靠走一遍確認位置（@@S:free@@）。</p>
+
+<h2 id="alloc">配置：first-fit 與切開</h2>
+<!--norun: 實跑結果是 11.1 自我測試的 ① ② 兩行-->
+<figure class="fig" id="f-states">
+<svg viewBox="0 0 900 410" role="img" aria-label="自我測試中 heap 第一頁的六個狀態（寬度不照比例）。一開始是一個 4080 bytes 的空塊；kmalloc 10、100、32 之後是 a 16、b 112、c 32 三個用掉的區塊加上 3872 的空塊；kfree(b) 之後 b 變空；kmalloc(50) 拿 b 的位置，切成 64 的 d 和 32 的空塊；kfree(a)、kfree(c) 之後，c 和後面的 3872、前面的 32 合併成 3968；kfree(d) 之後 d 和前後的空塊合併，回到一個 4080 的空塊">
+<text class="s-head" x="20" y="22">heap 第一頁（0xE0000000 起），每一塊 = 標頭 16 bytes + 資料區</text>
+<text class="s-lbl" x="20" y="66">heap_init</text>
+<rect class="s-box r-bios" x="220.0" y="44" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="90">000</text>
+<rect class="s-box" x="242.0" y="44" width="282.5" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="383.2" y="65" text-anchor="middle">空 4080</text>
+<text class="s-lbl" x="20" y="124">① kmalloc 10、100、32</text>
+<rect class="s-box r-bios" x="220.0" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="148">000</text>
+<rect class="s-box r-c" x="242.0" y="102" width="43.0" height="32" rx="2"/>
+<text class="s-lbl" x="263.5" y="123" text-anchor="middle">a 16</text>
+<rect class="s-box r-bios" x="288.0" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="148">020</text>
+<rect class="s-box r-c" x="310.0" y="102" width="69.3" height="32" rx="2"/>
+<text class="s-lbl" x="344.7" y="123" text-anchor="middle">b 112</text>
+<rect class="s-box r-bios" x="382.3" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="383.3" y="148">0a0</text>
+<rect class="s-box r-c" x="404.3" y="102" width="49.6" height="32" rx="2"/>
+<text class="s-lbl" x="429.1" y="123" text-anchor="middle">c 32</text>
+<rect class="s-box r-bios" x="457.0" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="458.0" y="148">0d0</text>
+<rect class="s-box" x="479.0" y="102" width="275.9" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="616.9" y="123" text-anchor="middle">空 3872</text>
+<text class="s-lbl" x="20" y="182">② kfree(b)</text>
+<rect class="s-box r-bios" x="220.0" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="206">000</text>
+<rect class="s-box r-c" x="242.0" y="160" width="43.0" height="32" rx="2"/>
+<text class="s-lbl" x="263.5" y="181" text-anchor="middle">a 16</text>
+<rect class="s-box r-bios" x="288.0" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="206">020</text>
+<rect class="s-box" x="310.0" y="160" width="69.3" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="344.7" y="181" text-anchor="middle">空 112</text>
+<rect class="s-box r-bios" x="382.3" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="383.3" y="206">0a0</text>
+<rect class="s-box r-c" x="404.3" y="160" width="49.6" height="32" rx="2"/>
+<text class="s-lbl" x="429.1" y="181" text-anchor="middle">c 32</text>
+<rect class="s-box r-bios" x="457.0" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="458.0" y="206">0d0</text>
+<rect class="s-box" x="479.0" y="160" width="275.9" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="616.9" y="181" text-anchor="middle">空 3872</text>
+<text class="s-lbl" x="20" y="240">② kmalloc(50)：切開</text>
+<rect class="s-box r-bios" x="220.0" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="264">000</text>
+<rect class="s-box r-c" x="242.0" y="218" width="43.0" height="32" rx="2"/>
+<text class="s-lbl" x="263.5" y="239" text-anchor="middle">a 16</text>
+<rect class="s-box r-bios" x="288.0" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="264">020</text>
+<rect class="s-box r-c" x="310.0" y="218" width="59.0" height="32" rx="2"/>
+<text class="s-lbl" x="339.5" y="239" text-anchor="middle">d 64</text>
+<rect class="s-box r-bios" x="372.0" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="373.0" y="264">070</text>
+<rect class="s-box" x="394.0" y="218" width="49.6" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="418.8" y="239" text-anchor="middle">空 32</text>
+<rect class="s-box r-bios" x="446.6" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="447.6" y="264">0a0</text>
+<rect class="s-box r-c" x="468.6" y="218" width="49.6" height="32" rx="2"/>
+<text class="s-lbl" x="493.4" y="239" text-anchor="middle">c 32</text>
+<rect class="s-box r-bios" x="521.3" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="522.3" y="264">0d0</text>
+<rect class="s-box" x="543.3" y="218" width="275.9" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="681.2" y="239" text-anchor="middle">空 3872</text>
+<text class="s-lbl" x="20" y="298">③ kfree(a)、kfree(c)</text>
+<rect class="s-box r-bios" x="220.0" y="276" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="322">000</text>
+<rect class="s-box" x="242.0" y="276" width="43.0" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="263.5" y="297" text-anchor="middle">空 16</text>
+<rect class="s-box r-bios" x="288.0" y="276" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="322">020</text>
+<rect class="s-box r-c" x="310.0" y="276" width="59.0" height="32" rx="2"/>
+<text class="s-lbl" x="339.5" y="297" text-anchor="middle">d 64</text>
+<rect class="s-box r-bios" x="372.0" y="276" width="20" height="32" rx="2"/>
+<text class="s-mono" x="373.0" y="322">070</text>
+<rect class="s-box" x="394.0" y="276" width="279.0" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="533.5" y="297" text-anchor="middle">空 3968</text>
+<text class="s-lbl" x="20" y="356">③ kfree(d)：前後合併</text>
+<rect class="s-box r-bios" x="220.0" y="334" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="380">000</text>
+<rect class="s-box" x="242.0" y="334" width="282.5" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="383.2" y="355" text-anchor="middle">空 4080</text>
+<rect class="s-box r-bios" x="220" y="389" width="12" height="12"/>
+<text class="s-sm" x="238" y="400">標頭（16 bytes）</text>
+<rect class="s-box r-c" x="360" y="389" width="12" height="12"/>
+<text class="s-sm" x="378" y="400">用掉的資料區</text>
+<rect class="s-box" x="480" y="389" width="12" height="12" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="498" y="400">空塊</text>
+<text class="s-sm" x="560" y="400">標頭下的數字是位址的低 12 bits；寬度不照比例</text>
+</svg>
+<figcaption>@@FIG:f-states@@ — 自我測試 ①②③ 時 heap 第一頁的六個狀態（寬度不照比例）。每一列都是同一頁，從 0xE0000000 排到 0xE0000FFF。</figcaption>
+</figure>
+<p>上面六列是自我測試前三項時 heap 第一頁的樣子。①：三次 kmalloc 各從尾端的大空塊切下一塊。②：還掉 b 之後，它變成兩個用掉的區塊之間的一個空洞；再要 50（湊成 64），first-fit 從頭找，第一個夠大的就是這個洞，切下 64、剩下的 112 − 64 − 16 = 32 變成新的空塊。③ 之後的合併在 @@S:free@@。</p>
+@@L path=kernel/heap.c lines=129-174 hot=131,134,139,140,142,150,153,154,155,156,158,160,163,164,168,169,170 cap="split 與 kmalloc：找到夠大的就切，找不到就長大再找；串列斷了就放棄"@@
+<p>第 131 行決定什麼時候不切：剩下的空間連「標頭 + 最小的 16 bytes」都放不下，切出來也沒人能用，乾脆整塊給出去。代價是呼叫者拿到的比要的多，這叫<strong>內部碎片</strong>（internal fragmentation）：多出來的 bytes 在區塊裡面，別人用不到。湊成 16 的倍數也是同一種浪費：要 10 給 16。<code>requested</code> 欄位就是為了看得到這個差距。</p>
+<p>第 140 到 143 行容易漏：切開之後，後面那塊的「前一塊」變成新切出來的空塊，不更新的話，之後合併會接錯人。<code>heap_walk</code>（@@S:free@@）會檢查每一塊的 <code>prev</code> 是不是真的前一塊，漏了這一步自我測試會失敗。第 163 行處理另一種情況：走到一半標頭壞了，<code>last</code> 停在壞掉的那一塊之前，算不出真正的尾端；這時長大也走不到新空間，只會白白吃掉 PMM 的頁，所以直接回 0。</p>
+<p>first-fit 不是唯一的策略：best-fit 找「夠大裡最小的」，留下的碎塊比較少，但每次都要走完全部；next-fit 從上次停的地方繼續找。myVibeOS 選 first-fit 是因為最容易說清楚，區塊也少，走一遍不花什麼時間。</p>
+
+<h2 id="free">釋放：驗證、合併，與不合併的代價</h2>
+<h3>先跑一次：同一段程式，有合併與沒有合併</h3>
+<p>在「free all」之後多要一塊 4000 bytes；第一次照常，第二次把 <code>kfree</code> 裡兩個 <code>merge_with_next</code> 都拿掉：</p>
+@@C run=step11/frag@@
+@@O run=step11/frag lines=1-6 marks=1,2,4,5,6@@
+<ol class="marks">
+<li>有合併：全部還回去是一塊 4080。</li>
+<li>4000 放得進那一塊，位址 0xe0000010，heap 還是 1 頁。</li>
+<li>沒有合併：同樣全部還回去，卻是 5 塊、共 4016 bytes 空著（少的 64 bytes 是多出來的 4 個標頭）。</li>
+<li>4016 bytes 空著，卻沒有一塊放得下 4000：最大的是尾端的 3872。heap 只好向 PMM 再要一頁，長到 2 頁。</li>
+<li><code>heap_walk</code> 發現兩個空塊相鄰，自我測試失敗。</li>
+</ol>
+<figure class="fig" id="f-frag">
+<svg viewBox="0 0 900 230" role="img" aria-label="全部釋放之後的 heap 第一頁。有合併：一個 4080 bytes 的空塊，放得下 4000。沒有合併：五個空塊 16、64、32、32、3872，加起來 4016 bytes，但每一塊都小於 4000，所以 4000 放不下，heap 要多一頁">
+<text class="s-head" x="20" y="24">全部 kfree 之後，再要 4000 bytes</text>
+<text class="s-lbl" x="20" y="64">有合併</text>
+<rect class="s-box r-bios" x="130" y="44" width="14" height="32" rx="2"/>
+<rect class="s-box" x="146" y="44" width="720" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="506" y="65" text-anchor="middle">空 4080：4000 放得下</text>
+<text class="s-lbl" x="20" y="124">沒有合併</text>
+<rect class="s-box r-bios" x="130" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="146" y="104" width="34" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="163" y="125" text-anchor="middle">16</text>
+<rect class="s-box r-bios" x="182" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="198" y="104" width="62" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="229" y="125" text-anchor="middle">64</text>
+<rect class="s-box r-bios" x="262" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="278" y="104" width="44" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="300" y="125" text-anchor="middle">32</text>
+<rect class="s-box r-bios" x="324" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="340" y="104" width="44" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="362" y="125" text-anchor="middle">32</text>
+<rect class="s-box r-bios" x="386" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="402" y="104" width="464" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="634" y="125" text-anchor="middle">空 3872：最大的一塊，還是不到 4000</text>
+<path d="M146,146 H866" fill="none" stroke="var(--amber)" stroke-width="1.2"/>
+<text class="s-key" x="506" y="166" text-anchor="middle">加起來 4016 bytes 空著，卻放不下 4000</text>
+<text class="s-sm" x="20" y="200">這叫外部碎片（external fragmentation）：空間在區塊之間，被標頭與用掉的區塊切開。</text>
+<text class="s-sm" x="20" y="220">合併只能救「相鄰」的空塊；兩個空塊中間夾著一塊用掉的，合併也沒辦法（自我測試的 ② 就是這種時刻）。</text>
+</svg>
+<figcaption>@@FIG:f-frag@@ — 同樣的空間，切碎與沒切碎的差別（寬度不照比例）。沒合併的 heap 只好長大，PMM 少一頁。</figcaption>
+</figure>
+@@L path=kernel/heap.c lines=176-224 hot=179,180,183,191,193,194,197,203,209,215,218,219,221,222 cap="merge_with_next 與 kfree：先確認是一塊、沒壞、沒還過，再合併前後"@@
+<p>合併只需要看兩個鄰居，因為每次 <code>kfree</code> 都會合併，heap 裡永遠不會有兩個相鄰的空塊。所以新還回來的這塊，後面最多一個空塊、前面最多一個空塊，各併一次就好。第 180 行把被吞掉的標頭的 magic 清成 0：它的位元組還在（上面 0xE0002720 的實驗），清掉之後就不會被誤認成一塊。</p>
+<p>第 193 到 196 行是這個 heap 最慢的地方：為了確認 <code>p</code> 真的是某一塊的開頭，從第一塊走到它。只看 <code>p − 16</code> 那裡的 magic 不夠，因為那裡可能是別人的資料，剛好長得像 magic。走一遍也順便擋掉指到中間的指標（@@S:run@@ 的 0xe00000b8）。真正的配置器不會這樣做，它們相信呼叫者，或用額外的位元圖記錄區塊開頭；kernel 自己的錯誤 <code>kfree</code> 是很常見的 bug，在教學 OS 裡多花一點時間抓它是值得的。</p>
+@@L path=kernel/heap.c lines=226-257 hot=233,234,235,236,238,239,247,249,250 cap="heap_walk：自我測試用來確認結構完好；壞掉回 −1、沒合併回 −2"@@
+<div class="ask"><p class="q">什麼是內部碎片與外部碎片？free 時為什麼要合併相鄰的空塊？</p>
+<p><strong>內部碎片是配給呼叫者、但他沒用到的空間（對齊、區塊大小的進位、不值得切開的尾巴）；外部碎片是空著的空間被用掉的區塊切成許多小塊，總量夠、卻沒有一塊放得下。free 時把相鄰的空塊併成一塊，是對付外部碎片最基本的方法。</strong>合併需要能找到前後鄰居：後面的用「位址 + 大小」算，前面的要另外記（prev 指標或在區塊尾端放大小的 boundary tag）。</p>
+<p>在 myVibeOS 裡實測過：拿掉合併之後，全部釋放剩 5 個空塊、共 4016 bytes，卻放不下 4000 bytes，heap 只好多要一頁；有合併時是一塊 4080，直接放得下。</p>
+<p>延伸：buddy allocator 用 2 的冪次大小讓合併只需查一個「夥伴」位址；slab 讓同一種大小的物件住在一起，從根本上避開外部碎片。</p></div>
+
+<h2 id="overflow">標頭就在資料旁邊：寫超過會發生什麼</h2>
+<h3>先跑一次：a 只要了 10 bytes，寫 20 個 bytes 進去</h3>
+@@C run=step11/overflow@@
+@@O run=step11/overflow lines=1-9 marks=2,3,4,8,9@@
+<ol class="marks">
+<li>還 b 的時候，b 的標頭已經被蓋掉了：位置對（走一遍找得到），magic 不對，<code>kfree</code> 拒絕動它。</li>
+<li>再要 50：kmalloc 從頭走，走到 b 就斷了（後面的 c 與尾端的空塊都走不到），放棄。</li>
+<li>所以這次拿到 0，b 的位置沒有被重用。</li>
+<li><code>heap_walk</code> 停在 b 的壞標頭，只數到第一塊。後面兩行「not a heap block」也是同一個原因：c 在斷掉的地方之後，走不到。</li>
+<li>自我測試失敗。</li>
+</ol>
+<figure class="fig" id="f-overflow">
+<svg viewBox="0 0 900 220" role="img" aria-label="記憶體由左到右：0xE0000000 是 a 的標頭，0xE0000010 起是 a 的資料區 16 bytes（要了 10，給了 16），0xE0000020 起是 b 的標頭，前 4 bytes 是 magic。寫 20 個 0x58：前 10 個是 a 要的，接下來 6 個還在 a 的區塊裡（內部碎片，寫了也沒事），最後 4 個蓋掉 b 標頭的 magic，變成 0x58585858">
+<text class="s-head" x="20" y="24">a = kmalloc(10)，然後寫 20 個 bytes</text>
+<rect class="s-box r-bios" x="40" y="60" width="160" height="40" rx="3"/>
+<text class="s-lbl" x="120" y="85" text-anchor="middle">a 的標頭</text>
+<rect class="s-box r-c" x="204" y="60" width="200" height="40" rx="3"/>
+<text class="s-lbl" x="304" y="85" text-anchor="middle">a 要的 10 bytes</text>
+<rect class="s-box r-c" x="408" y="60" width="120" height="40" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="468" y="85" text-anchor="middle">多給的 6</text>
+<rect class="s-box r-bios" x="532" y="60" width="80" height="40" rx="3"/>
+<text class="s-sm" x="572" y="85" text-anchor="middle">magic</text>
+<rect class="s-box r-bios" x="616" y="60" width="240" height="40" rx="3"/>
+<text class="s-sm" x="736" y="85" text-anchor="middle">b 標頭的其餘 12 bytes</text>
+<text class="s-mono" x="40" y="54">0xe0000000</text>
+<text class="s-mono" x="204" y="54">0xe0000010</text>
+<text class="s-mono" x="532" y="54">0xe0000020</text>
+<path d="M204,116 H612" fill="none" stroke="var(--amber)" stroke-width="2"/>
+<path d="M204,110 V122 M612,110 V122" fill="none" stroke="var(--amber)" stroke-width="2"/>
+<text class="s-key" x="408" y="140" text-anchor="middle">寫了 20 bytes 的 0x58</text>
+<text class="s-sm" x="304" y="162" text-anchor="middle">合法</text>
+<text class="s-sm" x="468" y="162" text-anchor="middle">越界，但剛好沒事</text>
+<text class="s-sm" x="572" y="162" text-anchor="middle">蓋掉 magic</text>
+<text class="s-sm" x="450" y="200" text-anchor="middle">一般的程式碼不知道標頭在哪：寫超過一點點，壞的是別人的標頭，出事的是下一次 kfree 或 kmalloc</text>
+</svg>
+<figcaption>@@FIG:f-overflow@@ — 越界寫入先吃掉內部碎片（沒人發現），再吃掉下一塊的標頭（下一個碰到它的人才發現）。這正是 heap 上的 bug 難找的原因：寫壞的人和出事的人不是同一個。</figcaption>
+</figure>
+<p>標頭和資料放在一起是這種配置器的本質：省一個額外的表，代價是使用者的越界寫入直接改到配置器自己的資料。magic 是最便宜的防線，它只能在「事後」發現。更強的作法有：在資料區尾端也放一個 canary（每次 kfree 檢查），或把每塊放在獨立的頁、後面跟一個不映射的頁（越界一碰就 #PF，Step 10 的機制）。後者就是除錯用配置器（例如 Linux 的 KFENCE）的作法。</p>
+<div class="ask"><p class="q">heap 的 metadata 被覆蓋會怎樣？配置器怎麼發現或防止？</p>
+<p><strong>標頭緊鄰使用者的資料，越界寫入會改掉下一塊的大小或狀態，症狀通常延後出現在下一次 malloc / free：配錯位置、同一塊配給兩個人、或走串列時跳到垃圾位址。</strong>常見的偵測方式是 magic 或 canary 值、檢查前後鏈接是否一致，以及除錯時用守護頁讓越界立刻觸發 page fault。</p>
+<p>在 myVibeOS 裡實測過：對 10 bytes 的區塊寫 20 bytes，下一塊標頭的 magic 被蓋成 0x58585858；之後的 <code>kfree</code> 印出「header … is corrupted」拒絕處理，<code>kmalloc</code> 發現串列斷了就回 0，<code>heap_walk</code> 也報告結構壞了。</p>
+<p>延伸：glibc 在 free 時檢查相鄰區塊的大小與鏈接，偵測到就 abort（「free(): invalid next size」）；這類攻擊與防禦是 heap exploitation 的核心題目。</p></div>
+
+<h2 id="align">對齊：為什麼是 16</h2>
+<h3>先跑一次：只湊成 4 的倍數</h3>
+@@C run=step11/align@@
+@@O run=step11/align lines=1-2 marks=1,2@@
+<ol class="marks">
+<li>只湊成 4：10 → 12，下一塊在 0x10 + 12 + 16 = 0x2c，再下一塊在 0x2c + 100 + 16 = 0xa0。b 的位址不是 16 的倍數。</li>
+<li>自我測試因為對齊檢查失敗；heap 本身其實沒有壞，<code>kfree</code> 與合併照樣正確。</li>
+</ol>
+<figure class="fig" id="f-align">
+<svg viewBox="0 0 900 200" role="img" aria-label="兩種湊整方式下三個區塊的位址。湊成 16：0xe0000010、0xe0000030、0xe00000b0，每個都落在 16 的格線上。湊成 4：0xe0000010、0xe000002c、0xe00000a0，第二個落在格線之間">
+<text class="s-head" x="20" y="24">資料區的起點（虛線是 16 bytes 的格線，0xe0000000 起）</text>
+<g stroke="var(--hair)" stroke-dasharray="2 3">
+<line x1="140" y1="36" x2="140" y2="170"/><line x1="200" y1="36" x2="200" y2="170"/><line x1="260" y1="36" x2="260" y2="170"/><line x1="320" y1="36" x2="320" y2="170"/><line x1="380" y1="36" x2="380" y2="170"/><line x1="440" y1="36" x2="440" y2="170"/><line x1="500" y1="36" x2="500" y2="170"/><line x1="560" y1="36" x2="560" y2="170"/><line x1="620" y1="36" x2="620" y2="170"/><line x1="680" y1="36" x2="680" y2="170"/><line x1="740" y1="36" x2="740" y2="170"/><line x1="800" y1="36" x2="800" y2="170"/>
+</g>
+<text class="s-mono" x="140" y="186" text-anchor="middle">0x00</text>
+<text class="s-mono" x="260" y="186" text-anchor="middle">0x20</text>
+<text class="s-mono" x="380" y="186" text-anchor="middle">0x40</text>
+<text class="s-mono" x="500" y="186" text-anchor="middle">0x60</text>
+<text class="s-mono" x="620" y="186" text-anchor="middle">0x80</text>
+<text class="s-mono" x="740" y="186" text-anchor="middle">0xa0</text>
+<text class="s-lbl" x="20" y="72">湊成 16</text>
+<circle cx="200" cy="66" r="6" fill="var(--c-c)"/><text class="s-mono" x="200" y="54" text-anchor="middle">a</text>
+<circle cx="320" cy="66" r="6" fill="var(--c-c)"/><text class="s-mono" x="320" y="54" text-anchor="middle">b</text>
+<circle cx="800" cy="66" r="6" fill="var(--c-c)"/><text class="s-mono" x="800" y="54" text-anchor="middle">c（0xb0）</text>
+<text class="s-lbl" x="20" y="132">湊成 4</text>
+<circle cx="200" cy="126" r="6" fill="var(--c-c)"/><text class="s-mono" x="200" y="114" text-anchor="middle">a</text>
+<circle cx="305" cy="126" r="6" fill="var(--amber)"/><text class="s-mono" x="305" y="114" text-anchor="middle">b（0x2c）</text>
+<circle cx="740" cy="126" r="6" fill="var(--amber)"/><text class="s-mono" x="740" y="114" text-anchor="middle">c（0xa0）</text>
+<text class="s-sm" x="450" y="156" text-anchor="middle">c 剛好落在格線上，是巧合；b 落在兩條格線之間</text>
+</svg>
+<figcaption>@@FIG:f-align@@ — 對齊不是某一塊的事：前面的區塊大小不整齊，後面每一塊的起點都跟著歪掉。</figcaption>
+</figure>
+<p>x86 對沒對齊的一般存取很寬容：讀一個跨兩個 cache line 的 <code>uint32_t</code> 只是慢一點，不會出錯，所以上面的實驗除了自我測試自己的檢查之外，什麼也沒壞。但有些指令要求對齊：SSE 的 <code>movaps</code> 要 16 bytes 對齊，否則 #GP；別的架構（早期的 ARM、SPARC）讀沒對齊的 word 直接出錯。C 標準要求 <code>malloc</code> 回傳的指標「對任何型別都對齊」，x86-64 上通常是 16。這個 kernel 目前沒用 SSE，選 16 是照慣例、也讓標頭剛好一格。</p>
+<p>做法只有兩個條件：heap 的起點對齊（0xE0000000 當然對齊），每塊的「標頭 + 資料」都是 16 的倍數。標頭 16 bytes，資料用 <code>round_up</code> 湊成 16 的倍數（@@S:layout@@ 節錄的第 72 到 74 行）。<code>(n + a − 1) &amp; ~(a − 1)</code> 只在 a 是 2 的冪次時成立。</p>
+<div class="ask"><p class="q">malloc 回傳的指標要對齊到多少？怎麼做到？</p>
+<p><strong>要對齊到平台上最嚴格的基本型別（x86-64 上通常是 16 bytes，讓 long double 與 SSE 型別能直接放），做法是讓 heap 起點對齊、標頭大小是對齊值的倍數、每塊的大小也往上湊成對齊值的倍數。</strong>沒對齊在 x86 多半只是慢，但對齊敏感的指令或別的架構會直接出錯；需要更大對齊的（例如 4 KB 頁）另外用 aligned_alloc / posix_memalign。</p>
+<p>在 myVibeOS 裡，標頭 16 bytes、大小湊成 16，所以 kmalloc 10、100、32 拿到 0x…10、0x…30、0x…b0；實驗把湊整改成 4，第二塊就落在 0xe000002c。</p>
+<p>延伸：<code>alignof(max_align_t)</code> 告訴你平台的值；glibc 在 x86-64 上是 16，而它的區塊標頭只有 8 bytes（另 8 bytes 和前一塊共用）。</p></div>
+
+<h2 id="grow">長大：向 PMM 要頁，接在 heap 尾端</h2>
+<!--norun: 實跑結果是 11.1 的「heap grew to 3 pages」與 11.4 的 info tlb-->
+<figure class="fig" id="f-grow">
+<svg viewBox="0 0 900 330" role="img" aria-label="kmalloc(10000) 讓 heap 長到三頁。最上面是區塊：第一塊的標頭在 0xE0000000、10000 bytes 的資料區橫跨三頁，0xE0002720 起是剩下 2256 bytes 的空塊。中間是虛擬位址：0xE0000000 起連續三頁。下面是實體頁框：第一頁在 0x106000，0x107000 是 heap 那一區的 page table，第二、三頁在 0x108000 與 0x109000。虛擬上連續，實體上不連續，中間夾著一張 page table">
+<defs><marker id="s11-ar-grow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<text class="s-head" x="20" y="20">區塊：kmalloc(10000) 之後</text>
+<rect class="s-box r-bios" x="60.0" y="30" width="10" height="32" rx="2"/>
+<rect class="s-box r-c" x="63.0" y="30" width="630.8" height="32" rx="2"/>
+<text class="s-lbl" x="378" y="51" text-anchor="middle">big：資料區 10000 bytes，跨三頁</text>
+<rect class="s-box r-bios" x="695.8" y="30" width="10" height="32" rx="2"/>
+<rect class="s-box" x="698.8" y="30" width="139.2" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="768" y="51" text-anchor="middle">空 2256</text>
+<text class="s-mono" x="696" y="74" text-anchor="middle">0xe0002720</text>
+<text class="s-head" x="20" y="98">虛擬：0xE0000000 起連續 3 頁（heap 只用這邊的位址）</text>
+<rect class="s-box r-asm" x="60" y="108" width="256" height="30" rx="3"/>
+<text class="s-mono" x="188.0" y="128" text-anchor="middle">0xe0000000</text>
+<rect class="s-box r-asm" x="320" y="108" width="256" height="30" rx="3"/>
+<text class="s-mono" x="448.0" y="128" text-anchor="middle">0xe0001000</text>
+<rect class="s-box r-asm" x="580" y="108" width="256" height="30" rx="3"/>
+<text class="s-mono" x="708.0" y="128" text-anchor="middle">0xe0002000</text>
+<rect class="s-box r-asm" x="60" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="154.5" y="224" text-anchor="middle">0x00106000</text>
+<text class="s-sm" x="154.5" y="242" text-anchor="middle">heap 第 1 頁</text>
+<rect class="s-box r-c" x="255" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="349.5" y="224" text-anchor="middle">0x00107000</text>
+<text class="s-sm" x="349.5" y="242" text-anchor="middle">heap 那一區的 page table</text>
+<rect class="s-box r-asm" x="450" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="544.5" y="224" text-anchor="middle">0x00108000</text>
+<text class="s-sm" x="544.5" y="242" text-anchor="middle">heap 第 2 頁</text>
+<rect class="s-box r-asm" x="645" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="739.5" y="224" text-anchor="middle">0x00109000</text>
+<text class="s-sm" x="739.5" y="242" text-anchor="middle">heap 第 3 頁</text>
+<path d="M188,138 C188,175 154,165 154,202" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s11-ar-grow)"/>
+<path d="M448,138 C448,175 544,165 544,202" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s11-ar-grow)"/>
+<path d="M708,138 C708,175 740,165 740,202" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s11-ar-grow)"/>
+<text class="s-head" x="20" y="272">實體：PMM 給什麼就是什麼（info tlb 讀到的）</text>
+<text class="s-sm" x="20" y="296">heap 只透過虛擬位址讀寫，所以頁框不必相鄰，也不必在一對一映射的 4 MB 裡；</text>
+<text class="s-sm" x="20" y="316">真正要在 4 MB 裡的只有 page table（0x107000），因為 kernel 用實體位址改它（Step 10）。</text>
+</svg>
+<figcaption>@@FIG:f-grow@@ — kmalloc(10000) 之後的 heap：一塊資料跨三頁，三頁的頁框不相鄰。</figcaption>
+</figure>
+@@L path=kernel/heap.c lines=76-110 hot=79,82,86,90,94,100,101,103,104,105,106 cap="grow：一頁一頁要、一頁一頁接，新空間併進尾端的空塊"@@
+<p>kmalloc 算出還差多少（@@S:alloc@@ 節錄的第 168 到 170 行）：尾端是空塊的話，只差「要的 − 尾端已有的」；否則還要多一個標頭。10000 − 4080 = 5920，湊成 2 頁。<code>grow</code> 之後尾端的空塊變成 4080 + 8192 = 12272，kmalloc 再找一次就找到了。第 82 行要在動 <code>heap_end</code> 之前先記住最後一塊：<code>last_block</code> 是靠 <code>heap_end</code> 判斷結尾的。</p>
+<p>上一章說頁表必須在一對一映射的 4 MB 裡，因為 kernel 用實體位址改它。heap 的頁沒有這個限制：heap 永遠只透過 0xE0000000 起的虛擬位址讀寫，PMM 給 100 MB 處的頁框也一樣能用。這是第一個真正「只認虛擬位址」的使用者。仍然在 4 MB 裡的只有 0x107000 那張 page table，由 <code>map_page</code> 負責。</p>
+@@L path=kernel/kernel.c lines=188-215 hot=189,190,196,200,203,208,215 cap="自我測試 ④：要 10000、跨三頁寫一遍讀一遍、還回去"@@
+<div class="ask"><p class="q">heap 空間不夠時怎麼長大？和分頁有什麼關係？</p>
+<p><strong>heap 是一段虛擬位址，結尾之後沒有映射；不夠時向頁配置器要實體頁框、在頁表裡映射到結尾之後，結尾往後推，新空間併進最後一個空塊。</strong>user space 的 malloc 透過 brk / sbrk（推 program break）或 mmap 向 kernel 要，kernel 那邊通常先只改位址範圍，真的碰到時才在 page fault 裡配頁。</p>
+<p>在 myVibeOS 裡，kmalloc(10000) 讓 heap 從 1 頁長到 3 頁；<code>info tlb</code> 看到三頁對到 0x106000、0x108000、0x109000，虛擬上連續、實體上不連續。上限是 4 MB，超過就回 0。</p>
+<p>延伸：這一章長大是「立刻配頁」；也可以只推結尾、讓 Step 10 的需求分頁在第一次碰到時才配，省下從沒用到的頁。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>回傳的指標沒對齊</h3><dl><dt>症狀</dt><dd>x86 上通常沒事；用到 SSE 或換架構才 #GP / bus error</dd><dt>後果</dt><dd>一塊大小沒湊整，後面每一塊都歪（@@S:align@@ 的實驗）</dd><dt>正解</dt><dd>起點、標頭、每塊大小都是對齊值的倍數</dd></dl></div>
+<div class="pit"><h3>使用者寫超過，蓋掉下一塊的標頭</h3><dl><dt>症狀</dt><dd>下一次 kfree 或 kmalloc 才出事，位置和寫錯的地方無關</dd><dt>後果</dt><dd>標頭就在資料旁邊（@@S:overflow@@ 的實驗）</dd><dt>正解</dt><dd>magic 檢查、走一遍確認結構；除錯時用守護頁</dd></dl></div>
+<div class="pit"><h3>釋放時不合併</h3><dl><dt>症狀</dt><dd>空間明明夠，大一點的配置卻失敗，或 heap 一直長大</dd><dt>後果</dt><dd>外部碎片（@@S:free@@ 的實驗：4016 bytes 空著放不下 4000）</dd><dt>正解</dt><dd>每次 kfree 都和前後的空塊合併</dd></dl></div>
+<div class="pit"><h3>相信標頭裡的 size</h3><dl><dt>症狀</dt><dd>kmalloc 卡在無限迴圈，或 heap 一路長到上限</dd><dt>後果</dt><dd>壞掉的 size 讓「下一塊」繞回自己或跳出 heap（@@S:layout@@ 說的自審實驗）</dd><dt>正解</dt><dd>跟著 size 走之前先檢查標頭（<code>block_ok</code>）</dd></dl></div>
+<div class="pit"><h3>切開之後沒更新後一塊的 prev</h3><dl><dt>症狀</dt><dd>合併時接錯區塊，heap 的串列斷掉</dd><dt>後果</dt><dd>往前的鏈接只存在 prev 裡（推論，這一章沒有實測；<code>heap_walk</code> 會抓到）</dd><dt>正解</dt><dd>split 與 merge 之後都修正下一塊的 prev</dd></dl></div>
+<div class="pit"><h3>heap 長大時沒有映射新頁</h3><dl><dt>症狀</dt><dd>寫到 heap 尾端之後就 #PF</dd><dt>後果</dt><dd>只推了 heap_end，頁表裡沒有那幾頁（推論）</dd><dt>正解</dt><dd>每一頁都 <code>pmm_alloc_frame</code> + <code>map_page</code>，成功才推 heap_end</dd></dl></div>
+<div class="pit"><h3>以為 kfree 會清掉資料</h3><dl><dt>症狀</dt><dd>還掉之後還讀得到舊資料（use-after-free 看起來「正常」）</dd><dt>後果</dt><dd>kfree 只改標頭（@@S:layout@@ 的 0xE0000020）</dd><dt>正解</dt><dd>還了就不再用那個指標；敏感資料自己先清</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>heap 在 0xE0000000，每塊 = 16 bytes 標頭 + 湊成 16 的倍數的資料；下一塊靠大小算、前一塊靠 prev（@@S:layout@@）。</li>
+<li>kmalloc 是 first-fit，大太多就切；切不出最小區塊時整塊給，多的是內部碎片（@@S:alloc@@）。</li>
+<li>kfree 先確認是一塊、沒壞、沒還過，再和前後的空塊合併；不合併就有外部碎片（@@S:free@@）。</li>
+<li>標頭在資料旁邊，越界寫入會蓋掉下一塊的 magic（@@S:overflow@@）；對齊靠每一塊都整齊（@@S:align@@）。</li>
+<li>不夠時向 PMM 要頁、map_page 接在尾端；heap 的頁框不必相鄰、也不必在 4 MB 裡（@@S:grow@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：heap 只長不縮；最多 4 MB；kfree 要從頭走一遍，區塊多了會慢；沒有鎖，不能在中斷 handler 裡用。stage2 的 payload 已經 15836 bytes，接近 32 個磁區的上限。ROADMAP 的 Step 12 把前面全部組起來：主迴圈從鍵盤緩衝區讀字、行編輯（含 backspace）、解析指令、查指令表執行，一行輸入的緩衝區與指令的參數就從這一章的 <code>kmalloc</code> 拿。K&amp;R《The C Programming Language》第 8.7 節的儲存配置器，是這一章 first-fit 加合併的經典原型。</p>
+
+<details class="quiz"><summary>自我測驗 1：在這個 heap 裡 kmalloc(33)，實際用掉多少 bytes？內部碎片多大？</summary><p>33 湊成 48，加上 16 bytes 標頭，共用掉 64 bytes。內部碎片是 48 − 33 = 15 bytes（不算標頭）。</p></details>
+<details class="quiz"><summary>自我測驗 2：heap 是一塊 4080 的空塊時，連續 kmalloc(16) 三次，第三次拿到的位址是多少？</summary><p>每塊 16 + 16 = 32 bytes：0xe0000010、0xe0000030、0xe0000050。</p></details>
+<details class="quiz"><summary>自我測驗 3：一個 112 bytes 的空塊，kmalloc(80) 會切開嗎？kmalloc(64) 呢？</summary><p>都會。切開的條件是空塊 ≥ 要的 + 標頭 16 + 最小資料 16：112 ≥ 80 + 32 剛好成立，切成 80 與一個 16 bytes 的空塊；112 ≥ 64 + 32，切成 64 與 32，@@S:run@@ 的 ② 就是這個。kmalloc(81) 湊成 96，112 &lt; 128，整塊給出去，多出來的 16 bytes 是內部碎片。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 kfree 只要看前後兩個鄰居，就能保證 heap 裡沒有相鄰的空塊？</summary><p>因為每一次 kfree 都會合併：在這次釋放之前，heap 已經沒有相鄰的空塊，所以新空出來的這塊兩邊最多各一個空塊，併掉就恢復原狀。只要有一次漏合併（例如拿掉合併的實驗），這個保證就不成立了。</p></details>
+<details class="quiz"><summary>自我測驗 5：heap 的頁可以在 4 MB 以外，為什麼 Step 10 的頁表不行？</summary><p>heap 只透過自己的虛擬位址（0xE0000000 起）讀寫頁框，映射在頁表裡，頁框在哪都行。頁表的內容存的是實體位址，kernel 要改頁表時，手上只有它的實體位址，只能靠一對一映射把實體位址當指標用，所以頁表必須在 4 MB 裡。</p></details>
