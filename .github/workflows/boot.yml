@@ -1,0 +1,75 @@
+# =============================================================================
+# boot.yml — 每個 PR 與 main 的每次 push：建置映像、在 QEMU 無頭開機、比對輸出、驗教材
+# =============================================================================
+#  這是 ROADMAP「PR 完成定義」的前兩項（make 成功、QEMU 印出預期輸出）在 GitHub 上的版本，
+#  外加教材的三支檢查器。本機的跑法完全一樣，見每一步的 run: 指令。
+#
+#  工具鏈：CI 不從原始碼編 i686-elf-gcc（要下載 gcc/binutils、編很久），而是用
+#  scripts/host-toolchain.sh 把系統的 gcc/binutils 包成 i686-elf-* 替身（差異見那支腳本的註解）。
+# =============================================================================
+name: build-and-boot
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # 教材檢查器要 `git show <commit>:路徑`，需要完整歷史
+
+      - name: Install QEMU and 32-bit gcc support
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 gcc-multilib
+
+      - name: Install i686-elf-* shims (host gcc/binutils)
+        run: |
+          scripts/host-toolchain.sh "$HOME/opt/cross/bin"
+          echo "$HOME/opt/cross/bin" >> "$GITHUB_PATH"
+
+      - name: make
+        run: make
+
+      - name: Boot in QEMU (headless) and check serial output
+        run: |
+          if [ -f tests/boot.keys ]; then
+            scripts/qemu-check.sh -t 12 -k tests/boot.keys tests/boot.expect
+          else
+            scripts/qemu-check.sh -t 10 tests/boot.expect
+          fi
+
+      - name: Upload serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serial-log
+          path: build/*.log
+          if-no-files-found: ignore
+
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rebuild docs and make sure nothing changed (docs/*.html 不手改)
+        run: |
+          python3 docs/_build/build.py
+          git diff --exit-code -- docs/
+
+      - name: Check chapters, whole book, and the checker's own tests
+        run: |
+          python3 docs/_build/check.py
+          python3 docs/_build/check_book.py docs
+          python3 docs/_build/test_check.py
