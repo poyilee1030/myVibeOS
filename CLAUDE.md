@@ -28,6 +28,11 @@
 確認現在跑不出來,實作完再確認跑得出來。QEMU 的正確跑法(timeout + 重導到檔案,
 不要 pipe 到 `head`)見 ROADMAP.md 的「Headless 驗證的正確姿勢」。
 
+具體檔案:**`tests/boot.expect`**(這一步開機後序列埠上必須依序出現的文字)與
+**`tests/boot.keys`**(要模擬按鍵時,送進 QEMU monitor 的指令),由
+`scripts/qemu-check.sh` 比對;CI(`.github/workflows/boot.yml`)每個 PR 都跑。
+每個 step 先改這兩個檔、跑一次確認紅,再寫實作到綠。
+
 建置期的斷言也算數(例如 Makefile 檢查 `boot.bin` 必須剛好 512 bytes、
 stage2 不得超過 `STAGE2_SECTORS` 個磁區)——那些是會在 build 時就擋下來的紅燈。
 
