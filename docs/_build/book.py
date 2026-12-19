@@ -58,7 +58,7 @@ CHAPTERS = [
          title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="5610584", tools=TOOLS_SHIM),
     dict(key="step09", file="step09.html", num="9", badge="STEP 09", phase=PHASE3,
          label="Step 9", short="E820 與 PMM",
-         title="E820 記憶體地圖與實體記憶體管理（PMM）", rev="cdcf030", tools=TOOLS_SHIM),
+         title="E820 記憶體地圖與實體記憶體管理（PMM）", rev="104983d", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

@@ -85,12 +85,12 @@ def init():
     X0 = 150
     rows = [
         ("③ 全部填 1", lambda i: 1),
-        ("④ usable 清成 0", lambda i: 0 if (i < 20 or i >= 32) else 1),   # [0] 0–0x9f000、洞、[3] 1 MB 起
-        ("⑤ 1 MB 標回 1", lambda i: 0 if i >= 32 else 1),
+        ("只看規則 2", lambda i: 0 if (i < 20 or i >= 32) else 1),   # [0] 0–0x9f000、洞、[3] 1 MB 起
+        ("④ 規則 1+2+3", lambda i: 0 if i >= 32 else 1),
     ]
-    out = ['<svg viewBox="0 0 900 270" role="img" aria-label="bitmap 初始化三步的示意（一格代表 8 個頁框）：'
-           '第三步全部填 1；第四步把 E820 的 usable 範圍清成 0，低位址 0 到 0x9f000 與 1 MB 以上變成 0，'
-           '中間的 VGA 與 BIOS 洞仍是 1；第五步把第一個 1 MB 再標回 1，只剩 1 MB 以上是 0">']
+    out = ['<svg viewBox="0 0 900 270" role="img" aria-label="bitmap 初始化的示意（一格代表 8 個頁框）：'
+           '第三步全部填 1；只看「整頁在 usable 裡」的話，低位址 0 到 0x9f000 與 1 MB 以上是 0，'
+           '中間的 VGA 與 BIOS 洞仍是 1；再加上「1 MB 以下不要」，只剩 1 MB 以上是 0">']
     for r, (label, f) in enumerate(rows):
         y = 40 + r * 60
         out.append(f'<text class="s-lbl" x="20" y="{y + 18}">{esc(label)}</text>')

@@ -5,11 +5,11 @@
 <dt>誰和誰互動</dt><dd>Stage 2（16-bit 組語）在切 protected mode 之前反覆呼叫 BIOS（<code>int 0x15</code>，EAX=0xE820），每次拿一筆、存到 0x508 起，筆數寫到 0x500；切到 32-bit 之後，BIOS 再也叫不到。C 的 <code>pmm_init</code> 讀 0x500 的地圖，在 kernel 結尾（<code>__kernel_end</code>，連結器給的符號）之後放 bitmap；之後 kernel 呼叫 <code>pmm_alloc_frame</code> / <code>pmm_free_frame</code> 拿頁、還頁。</dd>
 <dt>這一章不講</dt><dd>不開分頁（Step 10），配出去的頁目前沒有人用；不管 4 GB 以上的 RAM（32-bit 位址到不了）；不一次配連續多頁、不分區（DMA zone）；不讀 ACPI 表；E820 以外的舊式記憶體偵測（E801、int 0x12）不做。</dd>
 <!--FILES-->
-tests/boot.expect | 這一步開機後必須依序出現的 13 行：E820 的筆數、usable 那一筆、空頁框數、配置器自我測試 | run
+tests/boot.expect | 這一步開機後必須依序出現的 15 行：E820 的筆數、usable 那一筆、空頁框數、配置器自我測試 | run
 boot/stage2.S | 新增 <code>detect_memory</code>：real mode 下反覆呼叫 E820，存到 0x500 / 0x508
 kernel/e820.h | 地圖存放位址、型別代碼、一筆 24 bytes 的結構
 kernel/pmm.h | <code>PAGE_SIZE</code> 與五個函式
-kernel/pmm.c | 印地圖、建 bitmap（先全滿、再挖 usable、再保留 1 MB）、配頁、還頁
+kernel/pmm.c | 印地圖、<code>frame_allocatable</code>（哪些頁能配）、建 bitmap、配頁、還頁
 kernel/print.c | <code>print_dec</code>、<code>print_hex8/32/64</code>：從 kernel.c 搬出來共用 | bitmap
 kernel/print.h | 上面四個函式的宣告 | bitmap
 kernel/kernel.c | 呼叫 <code>pmm_init</code>、自我測試、回顯模式
@@ -23,8 +23,8 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 @@C run=step09/boot@@
 @@O run=step09/boot lines=20,23-40 marks=20,23,24,28,31,32,33,34,35,36,37,40@@
 <ol class="marks">
-<li>payload 10167 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（@@S:build@@）。</li>
-<li>13 行期望全部依序出現。</li>
+<li>payload 10183 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（@@S:build@@）。</li>
+<li>15 行期望全部依序出現。</li>
 <li>BIOS 回了 7 筆。這 7 筆是 Stage 2 在 real mode 時存在 0x500 的，C 現在才來讀。</li>
 <li>真正的大塊 RAM：1 MB 到 0x07FDFFFF。128 MiB 是 0x08000000，最後 128 KB 被 BIOS 保留。</li>
 <li>第 7 筆在 4 GB 以上，32-bit 的配置器不管它。</li>
@@ -37,7 +37,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <li>回顯模式還在，鍵盤沒有被這一步弄壞。</li>
 </ol>
 <p>期望檔裡的數字是先照規格算好才寫實作的。有一處<strong>猜錯</strong>：常見的資料說 QEMU 128 MiB 會回 6 筆，第一次跑就紅了，實際是 7 筆，多的是 4 GB 以上的保留區；期望檔改成 7 並在註解寫明原因。</p>
-@@L path=tests/boot.expect lines=7-23 hot=8,11,13,16,17,18,19,20,21 cap="期望：筆數、usable 那一筆、4 GB 以上被忽略、空頁框數、自我測試"@@
+@@L path=tests/boot.expect lines=4-26 hot=5,8,11,13,15,18,20,21,22,23,24,26 cap="期望：Step 7、8 的回歸行、筆數、usable 那一筆、4 GB 以上被忽略、空頁框數、自我測試"@@
 
 <h2 id="why">為什麼要一張記憶體地圖</h2>
 <p>「有多少 RAM」看起來是一個數字，其實是一張有洞的地圖。PC 的實體位址空間裡，有些範圍背後是 RAM，有些是顯示卡、BIOS ROM、PCI 裝置，有些什麼都沒有。kernel 把資料寫到沒有 RAM 的位址，輕則寫了讀不回來，重則改到裝置的暫存器。</p>
@@ -126,7 +126,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 @@L path=boot/stage2.S lines=27-34 hot=30,31,32,33,34 cap="地圖的存放位置與 'SMAP' 暗號；e820.h 有同一份，兩邊必須一致"@@
 @@L path=boot/stage2.S lines=45-51 hot=49 cap="_stage2：在開 A20、切 protected mode 之前先抓地圖"@@
 @@L path=boot/stage2.S lines=62-99 hot=72,73,74,79,80,81,82,83,86,87,88,90,91,92,93,95,96 cap="detect_memory：一次一筆，直到 CF=1、EBX=0 或存滿 32 筆"@@
-<p>第 79 行是 ACPI 3.0 加的細節：新版 BIOS 會回 24 bytes，最後 4 bytes 的 bit 0 是「這一筆有效」；舊 BIOS 只回 20 bytes、不碰那 4 bytes。先填 1，舊 BIOS 回來的每一筆就預設有效，C 那邊可以用同一條規則判斷（<code>entry_usable</code>）。<code>pushal</code> / <code>popal</code> 把 32-bit 暫存器整組存起來：16-bit 程式碼一樣可以用 32-bit 暫存器，只是指令前面多一個 0x66 前綴。</p>
+<p>第 79 行是 ACPI 3.0 加的細節：新版 BIOS 會回 24 bytes，最後 4 bytes 的 bit 0 是「這一筆有效」；舊 BIOS 只回 20 bytes、不碰那 4 bytes。先填 1，舊 BIOS 回來的每一筆就預設有效，C 那邊可以用同一條規則判斷（<code>entry_usable</code>）。這一行用 <code>%es:</code> 寫，因為 BIOS 寫的是 ES:DI 那一格；此刻 DS 和 ES 剛好都是 0，但不要靠這個巧合。<code>pushal</code> / <code>popal</code> 把 32-bit 暫存器整組存起來：16-bit 程式碼一樣可以用 32-bit 暫存器，只是指令前面多一個 0x66 前綴。</p>
 <div class="ask"><p class="q">作業系統怎麼知道機器有多少記憶體？為什麼要在 real mode 做？</p>
 <p><strong>向韌體要一張記憶體地圖：PC BIOS 用 int 0x15、EAX=0xE820，一次回一筆「起始位址、長度、型別」。</strong>只有型別 1（usable）是可以自由使用的 RAM，其他是保留、ACPI 或壞掉的記憶體；地圖上沒寫到的範圍也不能用。</p>
 <p>BIOS 服務是 16-bit real mode 的程式，切到 protected mode 之後 <code>int 0x15</code> 查的是自己的 IDT。所以 myVibeOS 在 Stage 2 切換之前呼叫 E820，存到實體位址 0x500，32-bit 的 kernel 再來讀。QEMU 128 MiB 回了 7 筆，可用的是 0–0x9FBFF 與 1 MB–0x07FDFFFF。</p>
@@ -320,7 +320,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 </svg>
 <figcaption>@@FIG:f-bitmap@@ — 9.1 自我測試第二步的那一刻：配了 0x100000–0x102000 三頁、還掉中間那頁。下一次配置從 next_word = 8 找起，第一個 0 就是 bit 1，所以拿回 0x101000。</figcaption>
 </figure>
-@@L path=kernel/pmm.c lines=26-40 hot=26,27,30,32,35,38,39,40 cap="bitmap 的位置、計數器、找空格的起點，以及「第 f 格在哪個 word 的哪個 bit」"@@
+@@L path=kernel/pmm.c lines=28-44 hot=28,29,32,34,36,39,42,43,44 cap="bitmap 的位置、計數器、找空格的起點，以及「第 f 格在哪個 word 的哪個 bit」"@@
 @@L path=kernel/print.c lines=26-31 hot=28,29 cap="print_hex32：一次取 4 bits，從最高位印起（PMM 印位址用）"@@
 <p>bit 的編號照 <a href="step08.html">Step 8</a> 看 scancode 的方式：從最右邊、最低位的 bit 0 數起。一個 <code>uint32_t</code> 管 32 頁，所以 128 MiB 的 32736 頁要 1023 個 word = 4092 bytes。<code>print_dec</code> 這幾個函式原本是 kernel.c 的 <code>static</code> 函式，這一步 PMM 也要印位址，所以搬到 <code>print.c</code> 共用。</p>
 <div class="tablewrap"><table>
@@ -336,19 +336,19 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <p>myVibeOS 用 bitmap：128 MiB 的 bitmap 是 4092 bytes；配置從上次停下的 word 往後找，整個 word 是 0xFFFFFFFF 就一次跳過 32 頁；還頁時那個 bit 必須是 1，否則回傳錯誤。我實測同一頁還兩次，第二次被拒絕。</p>
 <p>延伸：Linux 用 buddy allocator，依 2 的次方把連續頁分組，配大塊、合併都很快；開機早期則先用 memblock 這種簡單的範圍表，再交給 buddy。</p></div>
 
-<h2 id="init">pmm_init：先全滿，再挖出可用的，再把 1 MB 標回去</h2>
+<h2 id="init">哪些頁可以配：frame_allocatable 一個函式說了算</h2>
 <h3>先跑一次：照常（9.1 的輸出）與不保留第一個 1 MB</h3>
-<p>照常的結果在 @@S:run@@：32480 個空頁框。現在把 <code>pmm_init</code> 第 ⑤ 步（第 141 行）的迴圈改成一次都不跑（最後一行把檔案還原）：</p>
+<p>照常的結果在 @@S:run@@：32480 個空頁框。現在把 <code>frame_allocatable</code> 的規則 1（第 68 行「1 MB 以下不要」）改成永遠不成立（最後一行把檔案還原）：</p>
 @@C run=step09/nolow@@
 @@O run=step09/nolow marks=1,2,3,6@@
 <ol class="marks">
 <li>空頁框多了 159 個：0–0x9EFFF 這 159 頁現在也算「可以配」。</li>
-<li>第一次配到的是 <strong class="bad">0x00000000</strong>：這是實體位址 0，IVT 所在的那一頁，而且 0 正好是 <code>pmm_alloc_frame</code> 用來表示「沒有空頁」的值，呼叫的人分不出來。再配下去，第 7 頁（0x7000）起就是 kernel 自己的程式碼，第 0x80–0x8F 頁是堆疊。</li>
-<li>還頁的那一邊還在檢查「1 MB 以下不收」（第 190 行），所以 0x1000 還不回去，再配就拿到 0x3000：兩條規則不一致，帳就亂了。</li>
-<li>自我測試抓到了：FAIL。</li>
+<li>第一次配到的是 <strong class="bad">0x00000000</strong>：實體位址 0，IVT 所在的那一頁；而且 0 正好是 <code>pmm_alloc_frame</code> 用來表示「沒有空頁」的值，呼叫的人分不出來。再配下去，第 7 頁（0x7000）起就是 kernel 自己的程式碼，0x80000 以上是堆疊。</li>
+<li>配頁和還頁問的是同一個函式，所以還了再配、重複釋放這兩項照樣正確：規則改了，兩邊一起改。</li>
+<li>自我測試抓到了：第一頁是 0，FAIL。</li>
 </ol>
 <figure class="fig" id="f-init">
-<svg viewBox="0 0 900 270" role="img" aria-label="bitmap 初始化三步的示意（一格代表 8 個頁框）：第三步全部填 1；第四步把 E820 的 usable 範圍清成 0，低位址 0 到 0x9f000 與 1 MB 以上變成 0，中間的 VGA 與 BIOS 洞仍是 1；第五步把第一個 1 MB 再標回 1，只剩 1 MB 以上是 0">
+<svg viewBox="0 0 900 270" role="img" aria-label="bitmap 初始化的示意（一格代表 8 個頁框）：第三步全部填 1；只看「整頁在 usable 裡」的話，低位址 0 到 0x9f000 與 1 MB 以上是 0，中間的 VGA 與 BIOS 洞仍是 1；再加上「1 MB 以下不要」，只剩 1 MB 以上是 0">
 <text class="s-lbl" x="20" y="58">③ 全部填 1</text>
 <rect class="s-box r-bios" x="150" y="40" width="12" height="26"/>
 <rect class="s-box r-bios" x="164" y="40" width="12" height="26"/>
@@ -399,7 +399,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <rect class="s-box r-bios" x="794" y="40" width="12" height="26"/>
 <rect class="s-box r-bios" x="808" y="40" width="12" height="26"/>
 <text class="s-mono" x="830" y="58">0 格空</text>
-<text class="s-lbl" x="20" y="118">④ usable 清成 0</text>
+<text class="s-lbl" x="20" y="118">只看規則 2</text>
 <rect class="s-box r-c" x="150" y="100" width="12" height="26" fill-opacity="0.35"/>
 <rect class="s-box r-c" x="164" y="100" width="12" height="26" fill-opacity="0.35"/>
 <rect class="s-box r-c" x="178" y="100" width="12" height="26" fill-opacity="0.35"/>
@@ -449,7 +449,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <rect class="s-box r-c" x="794" y="100" width="12" height="26" fill-opacity="0.35"/>
 <rect class="s-box r-c" x="808" y="100" width="12" height="26" fill-opacity="0.35"/>
 <text class="s-mono" x="830" y="118">36 格空</text>
-<text class="s-lbl" x="20" y="178">⑤ 1 MB 標回 1</text>
+<text class="s-lbl" x="20" y="178">④ 規則 1+2+3</text>
 <rect class="s-box r-bios" x="150" y="160" width="12" height="26"/>
 <rect class="s-box r-bios" x="164" y="160" width="12" height="26"/>
 <rect class="s-box r-bios" x="178" y="160" width="12" height="26"/>
@@ -512,12 +512,15 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <text class="s-sm" x="340" y="259">0 = 空著，可以配</text>
 <text class="s-sm" x="480" y="259">示意：一格代表 8 個頁框，只畫到 1 MB 之後一小段</text>
 </svg>
-<figcaption>@@FIG:f-init@@ — <code>pmm_init</code> 對 bitmap 做的三步（示意）。先全部當成不能用，地圖沒寫到的洞自然維持 1；最後一步把 E820 誤報成可用的低位址收回來。</figcaption>
+<figcaption>@@FIG:f-init@@ — <code>pmm_init</code> 對 bitmap 做的事（示意）。先全部當成不能用，地圖沒寫到的洞自然維持 1；再逐頁問 <code>frame_allocatable</code>，第二列只算規則 2（整頁在 usable 裡），第三列再加上規則 1（1 MB 以下不要），就是實際的結果。</figcaption>
 </figure>
-@@L path=kernel/pmm.c lines=86-114 hot=87,88,92,96,98,101,102,103,105,108,109,110,111 cap="pmm_init ①②：讀地圖、找最高的可用位址、決定 bitmap 的大小與位置"@@
-@@L path=kernel/pmm.c lines=116-147 hot=118,130,131,132,133,134,135,141,142,143,144 cap="pmm_init ③④⑤：全部填 1、usable 裡完整的頁清成 0、第一個 1 MB 標回 1"@@
+@@L path=kernel/pmm.c lines=63-85 hot=66,67,68,69,74,79,80,81,84 cap="frame_allocatable：1 MB 以下不要、整頁要在 usable 裡、碰到不能用的一筆就不要"@@
+@@L path=kernel/pmm.c lines=116-161 hot=117,118,122,123,128,130,133,134,137,140,141,143,150,155,156,157,158 cap="pmm_init：讀地圖、決定 bitmap 的大小與位置、全部填 1、逐頁問 frame_allocatable"@@
+<p>初始化與還頁都呼叫 <code>frame_allocatable</code>：一開始我寫成兩套（初始化挖 usable、還頁另外檢查「1 MB 以下不收」），自審時發現兩套規則對不上的地方，就合成這一個函式。</p>
+<h3>重疊的兩筆：保留的贏</h3>
+<p>BIOS 有時會回彼此重疊的兩筆，例如一大塊 usable 裡又有一小段 reserved。規則 3（第 80–81 行）讓「碰到任何一筆不能用的」那一頁直接出局，不管順序。QEMU 的地圖沒有重疊，所以 @@S:run@@ 看不出差別；自審時我用一張假地圖（usable 1–15 MB、reserved 15–16 MB、usable 16–64 MB，外加一筆和 usable 重疊的 reserved 60–61 MB）驗證過：舊寫法會把 60–61 MB 配出去、也會收下 15 MB 那個洞的還頁，新寫法兩者都拒絕，空頁框少了那 256 頁。假地圖的作法記在 <code>docs/_build/tools/step09_fakemap.py</code>，不是讀者要跑的指令。</p>
 <h3>不滿一頁的頭尾不要</h3>
-<p>第 130–131 行把起點往上、終點往下對齊到 4 KB。第 0 筆 usable 是 0–0x9FBFF，最後一頁 0x9F000–0x9FFFF 只有前 3 KB 是 usable，後 1 KB 是第 1 筆的 EBDA：</p>
+<p>規則 2 要「整頁」都在 usable 裡（第 79 行的 <code>b &lt;= lo &amp;&amp; hi &lt;= end</code>）。第 0 筆 usable 是 0–0x9FBFF，最後一頁 0x9F000–0x9FFFF 只有前 3 KB 是 usable，後 1 KB 是第 1 筆的 EBDA：</p>
 <figure class="fig" id="f-align">
 <svg viewBox="0 0 900 170" role="img" aria-label="0x9e000 到 0xa0000 的放大圖：0x9e000 到 0x9efff 整頁都在 usable 裡；0x9f000 到 0x9fbff 是 usable，0x9fc00 到 0x9ffff 是 EBDA reserved，這一頁跨兩種，所以不算進空頁框；終點 0x9fc00 往下對齊到 0x9f000">
 <rect class="s-box r-c" x="60" y="40" width="300" height="50"/>
@@ -533,26 +536,26 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <text class="s-mono" x="360" y="132" text-anchor="middle">0x9f000</text>
 <text class="s-mono" x="585" y="132" text-anchor="middle">0x9fc00</text>
 <text class="s-mono" x="660" y="132" text-anchor="middle">0xa0000</text>
-<text class="s-key" x="700" y="62">last = 0x9fc00 &gt;&gt; 12</text>
-<text class="s-sm" x="700" y="84">= 0x9F（不含）：只到 0x9E</text>
+<text class="s-key" x="700" y="62">hi = 0xa0000 &gt; 0x9fc00</text>
+<text class="s-sm" x="700" y="84">整頁不在 usable 裡：只到 0x9E</text>
 <text class="s-sm" x="450" y="160" text-anchor="middle">這正是「不保留 1 MB」實驗裡多出來的 159 頁（0 到 0x9E）的由來</text>
 </svg>
-<figcaption>@@FIG:f-align@@ — 頭往上對齊、尾往下對齊。<code>&gt;&gt; 12</code> 等於除以 4096 再捨去，對 64-bit 的值也不用呼叫除法函式。</figcaption>
+<figcaption>@@FIG:f-align@@ — 「整頁都在裡面」等於頭往上對齊、尾往下對齊。頁的位址用 <code>f &lt;&lt; 12</code> 算，對 64-bit 的值也不用呼叫乘除法函式。</figcaption>
 </figure>
-<p>第 94–95 行的註解交代了另一個限制：地圖的值是 64-bit，這裡只用加法、比較和位移。64-bit 的除法在 32-bit CPU 上要呼叫 libgcc 的 <code>__udivdi3</code>，而 Makefile 沒有連 libgcc，寫了 <code>/ 4096</code> 就會連結失敗（<a href="step00.html">Step 0</a> 留下的伏筆）。這一句是推論：這一章沒有實際寫一個 64-bit 除法去看連結錯誤。</p>
+<p>第 126–127 行的註解交代了另一個限制：地圖的值是 64-bit，這裡只用加法、比較和位移。64-bit 的除法在 32-bit CPU 上要呼叫 libgcc 的 <code>__udivdi3</code>，而 Makefile 沒有連 libgcc，寫了 <code>/ 4096</code> 就會連結失敗（<a href="step00.html">Step 0</a> 留下的伏筆）。這一句是推論：這一章沒有實際寫一個 64-bit 除法去看連結錯誤。</p>
 <div class="ask"><p class="q">為什麼你的 PMM 把第一個 1 MB 整塊保留，即使 E820 說 0–0x9FBFF 可以用？</p>
 <p><strong>因為「BIOS 沒有在用」不等於「我沒有在用」。</strong>E820 描述的是開機那一刻的硬體與韌體；kernel 自己的程式（0x7E00 起）、堆疊（0x90000 往下）、bitmap（0xB000）、E820 地圖本身（0x500）全都在那塊 usable 裡，配出去就會被覆寫。</p>
-<p>我試過拿掉這個保留：第一次就配到實體位址 0，也就是 IVT 那一頁，而且 0 剛好是我用來表示「沒有空頁」的值；再配下去會配到 kernel 自己。保留 1 MB 之後，第一頁是 0x100000，可用的從 32639 頁變成 32480 頁，損失不到 1 MB。</p>
+<p>我試過拿掉這個保留：第一次就配到實體位址 0，也就是 IVT 那一頁，而且 0 剛好是我用來表示「沒有空頁」的值；再配下去會配到 kernel 自己。保留 1 MB 之後，第一頁是 0x100000，可用的從 32639 頁變成 32480 頁，損失不到 1 MB。這條規則和「整頁在 usable 裡」「不碰保留區」寫在同一個函式裡，配頁和還頁都問它。</p>
 <p>邊界：更精細的做法是只保留 kernel 的 <code>__kernel_end</code> 以下、堆疊、bitmap 這幾段；低記憶體在真硬體上還有 DMA 的用途（ISA DMA 只能定址 16 MB 以下），Linux 會另外分出 DMA zone。</p></div>
 
 <h2 id="alloc">配頁、還頁與自我測試</h2>
 <!--norun: 實跑結果是 9.1 的輸出（自我測試的五行）-->
-@@L path=kernel/pmm.c lines=163-199 hot=165,166,167,170,174,175,176,177,178,182,186,190,191,195,196 cap="pmm_alloc_frame 與 pmm_free_frame"@@
+@@L path=kernel/pmm.c lines=177-213 hot=179,180,181,184,188,189,190,191,192,196,200,204,205,209,210 cap="pmm_alloc_frame 與 pmm_free_frame：還頁也問 frame_allocatable"@@
 @@L path=kernel/kernel.c lines=33-73 hot=38,48,50,51,57,59,60,64,71 cap="pmm_selftest：照期望檔的順序做五件事，每件都要成立"@@
 <div class="tablewrap"><table>
 <tr><th>寫法</th><th>為什麼</th></tr>
 <tr><td>回傳 0 表示沒有空頁</td><td>第 0 頁永遠在保留的 1 MB 裡，不會是合法答案；呼叫的人用 <code>if (!addr)</code> 判斷（@@S:init@@ 的實驗說明了這個前提為什麼重要）</td></tr>
-<tr><td>還頁時檢查對齊、範圍、目前是 1</td><td>配置器只給出 4 KB 對齊的位址；本來就是 0 的那一頁再還一次是重複釋放，在 bitmap 上一看就知道</td></tr>
+<tr><td>還頁時檢查對齊、範圍、<code>frame_allocatable</code>、目前是 1</td><td>配置器只給出 4 KB 對齊、可以配的頁；保留區或洞的位址不收（否則下一次就會把它配出去）；本來就是 0 的那一頁再還一次是重複釋放，在 bitmap 上一看就知道</td></tr>
 <tr><td><code>next_word</code> 只在配頁時往前、還頁時往回</td><td>它前面的 word 都是滿的，可以跳過；還回來的頁在它前面，就要把它拉回來，否則那一頁永遠找不到</td></tr>
 <tr><td>自我測試最後比對空頁框數</td><td>配了幾頁、還了幾頁，最後要回到原點；多一頁少一頁都代表某一步計數錯了</td></tr>
 </table></div>
@@ -567,7 +570,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 @@O run=step09/build marks=1,4@@
 <ol class="marks">
 <li>沒有那個參數，gcc 對 <code>*(uint32_t *)0x500</code> 報 <code>-Warray-bounds</code>：它預設 4 KB 以下的位址是「NULL 指標加上一點位移」，不可能有物件。這在一般程式是好心的提醒，在裸機上 0x500 是真的記憶體，所以 Makefile 把這個假設關掉（第 33–35 行的註解）。這是開發時真的遇到的警告，不是為了這一章做出來的。</li>
-<li>改回 16 個磁區，<code>stage2.bin</code> 的 10167 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
+<li>改回 16 個磁區，<code>stage2.bin</code> 的 10183 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
 </ol>
 @@L path=Makefile lines=30-35 hot=33,34,35 cap="CFLAGS：--param=min-pagesize=0 的理由寫在上面兩行"@@
 @@L path=boot/boot.S lines=30-37 hot=34,35,37 cap="KERNEL_SECTORS 改成 32：仍在第一條磁軌、仍不跨 64 KB 邊界"@@
@@ -579,6 +582,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <div class="pit"><h3>進了 protected mode 才呼叫 E820</h3><dl><dt>症狀</dt><dd>印出一個莫名其妙的例外（這裡是 #CP）或直接重開機</dd><dt>後果</dt><dd><code>int 0x15</code> 查的是自己的 IDT，不是 BIOS（@@S:realmode@@）</dd><dt>正解</dt><dd>在 Stage 2 切換之前呼叫，存到固定位址</dd></dl></div>
 <div class="pit"><h3>把第一個 1 MB 當成可用</h3><dl><dt>症狀</dt><dd>配到實體位址 0；之後 kernel 莫名其妙壞掉</dd><dt>後果</dt><dd>kernel、堆疊、bitmap 都在那裡（@@S:init@@ 的實驗）</dd><dt>正解</dt><dd>整塊保留，或至少保留 <code>__kernel_end</code> 以下與堆疊</dd></dl></div>
 <div class="pit"><h3>沒有對齊就把 usable 切成頁</h3><dl><dt>症狀</dt><dd>配出去的頁有一部分落在保留區</dd><dt>後果</dt><dd>0x9F000 那一頁的後 1 KB 是 EBDA</dd><dt>正解</dt><dd>起點往上、終點往下對齊 4 KB</dd></dl></div>
+<div class="pit"><h3>重疊時讓 usable 蓋掉 reserved</h3><dl><dt>症狀</dt><dd>配出 BIOS 或 ACPI 正在用的頁</dd><dt>後果</dt><dd>先處理 reserved、後處理 usable 的寫法，重疊的部分被清成可用（自審時用假地圖重現過）</dd><dt>正解</dt><dd>逐頁判斷：碰到任何一筆不能用的就不要</dd></dl></div>
 <div class="pit"><h3>先把 bitmap 清成 0，再標保留區</h3><dl><dt>症狀</dt><dd>配到地圖上沒寫的位址（VGA、裝置）</dd><dt>後果</dt><dd>洞不在任何一筆裡，沒人去標它（推論，這一章沒有實測）</dd><dt>正解</dt><dd>先全部填 1，只挖 usable</dd></dl></div>
 <div class="pit"><h3>自己把 EBX 加一</h3><dl><dt>症狀</dt><dd>地圖少了幾筆或重複</dd><dt>後果</dt><dd>EBX 是 BIOS 自己定義的接續值，不一定是索引（推論）</dd><dt>正解</dt><dd>原樣傳回 BIOS 上一次給的值，0 就停</dd></dl></div>
 <div class="pit"><h3>kernel 變大卻沒改磁區數</h3><dl><dt>症狀</dt><dd>建置失敗，或（沒有檢查的話）只載入一半的 kernel</dd><dt>後果</dt><dd>Stage 1 只讀 <code>KERNEL_SECTORS</code> 個磁區（@@S:build@@）</dd><dt>正解</dt><dd>Makefile 與 boot.S 一起改</dd></dl></div>
@@ -589,8 +593,8 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <li>E820 一次回一筆「位址、長度、型別」，EBX 是接續值；只能在 real mode 呼叫，所以 Stage 2 先存到 0x500（@@S:e820@@、@@S:realmode@@）。</li>
 <li>一筆 24 bytes，64-bit 的欄位先放低 32 bits；QEMU 128 MiB 回 7 筆（@@S:layout@@）。</li>
 <li>地圖有洞；給 5 GB 時，32-bit 的 kernel 只用得到 3 GB（@@S:physmap@@）。</li>
-<li>bitmap 一頁 1 bit，先全滿、再挖 usable（頭尾對齊）、再保留第一個 1 MB：128 MiB 剩 32480 頁（@@S:bitmap@@、@@S:init@@）。</li>
-<li>配頁從 <code>next_word</code> 找第一個 0；還頁要求那個 bit 是 1，所以抓得到重複釋放（@@S:alloc@@）。</li>
+<li>bitmap 一頁 1 bit，先全部填 1，再逐頁問 <code>frame_allocatable</code>：1 MB 以下不要、整頁在 usable 裡、不碰保留區；128 MiB 剩 32480 頁（@@S:bitmap@@、@@S:init@@）。</li>
+<li>配頁從 <code>next_word</code> 找第一個 0；還頁要求那一頁可以配、而且 bit 是 1，所以抓得到重複釋放與亂還的位址（@@S:alloc@@）。</li>
 </ul>
 <p><strong>目前限制</strong>：配置器給出的是實體位址，kernel 仍然直接用實體位址存取一切，任何指標寫錯都能改到任何地方。ROADMAP 的 Step 10 開分頁：建 page directory 與 page table，把 kernel 用到的範圍 identity map，打開 CR0.PG，並且讓 page fault 印出出錯的位址（CR2）。頁表本身的每一頁，就從這一章的 <code>pmm_alloc_frame</code> 拿。E820 的完整說明見 OSDev Wiki 的「Detecting Memory (x86)」。</p>
 <details class="quiz"><summary>自我測驗 1：E820 回了一筆 base 0x00100000、length 0x00002800、type 1，它會貢獻幾個空頁框？</summary><p>2 個。結尾是 0x102800，往下對齊到 0x102000；起點已經對齊。0x100000 與 0x101000 兩頁完整，0x102000 那頁只有前 2 KB，不要。</p></details>
