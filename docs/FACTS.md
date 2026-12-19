@@ -35,6 +35,7 @@
 | Step 9 | af1e44d | PR #19 的 squash commit；替身工具鏈 |
 | Step 10 | e4cfd88 | PR #21 的 squash commit；替身工具鏈 |
 | Step 11 | 073909c | PR #23 的 squash commit；替身工具鏈 |
+| Step 12 | 9ee6b97 | PR #25 的 squash commit；替身工具鏈 |
 
 ## 名詞首見處（章、小節）
 
