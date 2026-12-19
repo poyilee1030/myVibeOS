@@ -1,13 +1,14 @@
 /* =============================================================================
- * kernel.c — kernel 進入點（Step 9：E820 記憶體地圖 + 實體記憶體管理）
+ * kernel.c — kernel 進入點（Step 10：分頁）
  * =============================================================================
- *  這一步 kernel 第一次知道「機器有多少 RAM、哪裡能用」：
- *    （stage2.S 在 real mode 先用 int 0x15/E820 把記憶體地圖存到 0x500）
+ *  這一步打開分頁：之後 CPU 用的每個位址都要經過 page directory / page table 翻譯。
  *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
- *    pmm_init()                   讀 0x500 的地圖，建 4 KB 頁框的 bitmap
+ *    pmm_init()                   Step 9：E820 地圖 → 4 KB 頁框的配置器
+ *    paging_init()                頁表從 PMM 拿；一對一映射前 4 MB；載入 CR3、設 CR0.PG
  *
- *  驗證方式：配三個頁框、還一個再配（要拿回同一個）、重複釋放（要被拒絕）、
- *  全部還回去之後空頁框數要回到原值，全部成立印 PASS。最後進入鍵盤回顯模式。
+ *  驗證方式：把 0xC0000000 映射到新頁框寫值、從實體位址讀回；同一頁框的第二個虛擬位址；
+ *  解除映射後查不到；寫需求分頁區的未映射位址，由 #PF handler 當場配頁、指令重新執行。
+ *  全部成立印 PASS，最後進入鍵盤回顯模式。
  * ========================================================================== */
 
 #include "vga.h"
@@ -18,6 +19,7 @@
 #include "keyboard.h"
 #include "pmm.h"
 #include "print.h"
+#include "paging.h"
 
 #define PIT_HZ  100                     /* tick 頻率：100 Hz → 一個 tick = 10ms */
 
@@ -30,45 +32,49 @@ static char wait_char(void) {
     return (char)c;
 }
 
-/* pmm_selftest：照 Step 9 的驗收順序呼叫 PMM，每一步印出來，全部成立回 1 */
-static int pmm_selftest(void) {
+/* paging_selftest：照 Step 10 的驗收順序操作分頁，每一步印出來，全部成立回 1 */
+static int paging_selftest(void) {
     int ok = 1;
-    uint32_t before = pmm_free_count();
 
-    uint32_t a = pmm_alloc_frame();
-    uint32_t b = pmm_alloc_frame();
-    uint32_t c = pmm_alloc_frame();
-    vga_write("[test] alloc 3 frames: ");
-    print_hex32(a);
-    vga_putchar(' ');
-    print_hex32(b);
-    vga_putchar(' ');
-    print_hex32(c);
+    /* ① 高位址映射：先配資料頁，再 map（map_page 會自己替 0xC0000000 那一區配 page table）*/
+    uint32_t frame = pmm_alloc_frame();
+    map_page(0xC0000000u, frame, PG_WRITE);
+    *(volatile uint32_t *)0xC0000000u = 0xCAFEBABEu;           /* 透過新的虛擬位址寫 */
+    uint32_t via_phys = *(volatile uint32_t *)frame;            /* 透過一對一映射（實體位址）讀 */
+    vga_write("[test] map 0xc0000000 -> ");
+    print_hex32(frame);
+    vga_write(", write 0xcafebabe, read back via ");
+    print_hex32(frame);
+    vga_write(": ");
+    print_hex32(via_phys);
     vga_putchar('\n');
-    ok &= (a != 0 && b == a + PAGE_SIZE && c == b + PAGE_SIZE);   /* 從最低的空頁框起，連號 */
+    ok &= (via_phys == 0xCAFEBABEu);
 
-    pmm_free_frame(b);
-    uint32_t d = pmm_alloc_frame();                /* 剛還的那格在最前面：應該拿回同一格 */
-    vga_write("[test] free ");
-    print_hex32(b);
-    vga_write(", alloc again -> ");
-    print_hex32(d);
-    vga_write(d == b ? " (reused)\n" : " (NOT reused)\n");
-    ok &= (d == b);
-
-    int first  = pmm_free_frame(d);
-    int second = pmm_free_frame(d);                /* 同一格還兩次：第二次要被拒絕 */
-    vga_write("[test] double free of ");
-    print_hex32(d);
-    vga_write(second < 0 ? " rejected\n" : " ACCEPTED (bug)\n");
-    ok &= (first == 0 && second < 0);
-
-    pmm_free_frame(a);
-    pmm_free_frame(c);
-    vga_write("[test] free count back to ");
-    print_dec(pmm_free_count());
+    /* ② 同一個頁框的第二個虛擬位址（別名）*/
+    map_page(0xC0001000u, frame, PG_WRITE);
+    uint32_t via_alias = *(volatile uint32_t *)0xC0001000u;
+    vga_write("[test] alias 0xc0001000 -> ");
+    print_hex32(frame);
+    vga_write(" reads ");
+    print_hex32(via_alias);
     vga_putchar('\n');
-    ok &= (pmm_free_count() == before);
+    ok &= (via_alias == 0xCAFEBABEu);
+
+    /* ③ 解除映射 */
+    unmap_page(0xC0000000u);
+    uint32_t after = virt_to_phys(0xC0000000u);
+    vga_write("[test] unmap 0xc0000000: lookup -> ");
+    vga_write(after == 0xFFFFFFFFu ? "not mapped\n" : "STILL MAPPED\n");
+    ok &= (after == 0xFFFFFFFFu);
+
+    /* ④ 需求分頁：寫一個還沒映射的位址，#PF handler 配一頁、映射、返回，寫入重新執行 */
+    vga_write("[test] write to unmapped 0xd0000000 ...\n");
+    *(volatile uint32_t *)0xD0000000u = 0x12345678u;
+    uint32_t v = *(volatile uint32_t *)0xD0000000u;
+    vga_write("[test] value at 0xd0000000 = ");
+    print_hex32(v);
+    vga_putchar('\n');
+    ok &= (v == 0x12345678u);
     return ok;
 }
 
@@ -76,9 +82,9 @@ void kernel_main(void) {
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
-    vga_write("vibeOS -- physical memory manager (Step 9)\n");
+    vga_write("vibeOS -- paging (Step 10)\n");
     vga_set_color(VGA_DARK_GREY, VGA_BLACK);
-    vga_write("==========================================\n");
+    vga_write("==========================\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     idt_init();
@@ -103,12 +109,14 @@ void kernel_main(void) {
 
     pmm_init();                         /* 印出 E820 地圖、bitmap 的位置與空頁框數 */
 
-    if (pmm_selftest()) {
+    paging_init();                      /* 建頁表、一對一映射前 4 MB、開 CR0.PG */
+
+    if (paging_selftest()) {
         vga_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
-        vga_write("[test] PASS: pmm\n");
+        vga_write("[test] PASS: paging\n");
     } else {
         vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
-        vga_write("[test] FAIL: pmm\n");
+        vga_write("[test] FAIL: paging\n");
     }
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
     vga_write("Echo mode: type anything (Step 12 turns this into a shell).\n");

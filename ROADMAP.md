@@ -135,9 +135,11 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
   - **決策（PR #9）**：地圖存在實體位址 0x500（筆數）/ 0x508（每筆 24 bytes、最多 32 筆），`boot/stage2.S` 與 `kernel/e820.h` 各寫一份常數。配置器用 bitmap（一頁 1 bit），放在 `__kernel_end` 之後的 4 KB 邊界；初始化先全部填 1、再挖 usable（頭尾對齊）、再保留整個第一個 1 MB。只管 4 GB 以下。`STAGE2_SECTORS` / `KERNEL_SECTORS` 16 → 32；CFLAGS 加 `--param=min-pagesize=0`。
   - **驗收**：QEMU 128 MiB 回 7 筆（含一筆 4 GB 以上的保留區），空頁框 32480；第一頁 0x100000、還了再配拿回同一頁、重複釋放被拒、計數歸位。
 
-- [ ] **PR #10 — 分頁 Paging（虛擬記憶體）**　`L`（概念最難，不可分割）
+- [x] **PR #10 — 分頁 Paging（虛擬記憶體）**　`L`（概念最難，不可分割）
   - **三大觀念**：①page directory / page table 兩層結構　②`CR3` 放 page directory 的實體位址、`CR0.PG` 開啟　③identity mapping 與 page fault（#PF）
   - **常見錯誤**：開 paging 前沒先 identity map 目前正在執行的程式碼（一開就 fault）；PTE 的 present/rw 位元錯；改了映射沒 `invlpg` flush TLB；page table 沒 4KB 對齊。
+  - **決策（PR #10）**：page directory 與 page table 都從 PMM 拿、先清 0；一對一映射前 4 MB（一張 page table），kernel、堆疊、VGA、E820 地圖、bitmap 與頁表本身都在裡面，所以「實體位址當指標用」仍成立——`get_table` 拒絕放在 4 MB 以外的新 page table。`isr.c` 加 `isr_set_handler`：例外 handler 回 1 表示修好了，`isr_handler` 直接返回、重新執行出事的指令。#PF handler 讀 CR2 與 error code；只有 0xD0000000–0xDFFFFFFF 的「不存在」錯誤會當場配一頁、清 0、映射（需求分頁的示範），其他印出原因後停機。`map_page` / `unmap_page` 都 `invlpg`。
+  - **驗收**：PD 在 0x100000、第一張 PT 在 0x101000，CR3 = 0x100000、CR0.PG = 1 後照常印字；0xC0000000 映射到新頁框寫入、從實體位址讀回；同一頁框第二個虛擬位址讀到同一個值；解除映射後查不到；寫 0xD0000000 觸發 #PF、配到 0x104000 後重新執行成功。實驗：不做一對一映射 → #PF → #DF → triple fault；拿掉 `unmap_page` 的 `invlpg` → 解除後照樣讀到舊值。
 
 - [ ] **PR #11 — Heap 與 kmalloc**　`M`
   - **三大觀念**：①`kmalloc`/`kfree` 與 free list　②block header（metadata）　③對齊與碎片化

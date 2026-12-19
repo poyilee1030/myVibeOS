@@ -1,0 +1,166 @@
+/* =============================================================================
+ * paging.c — 兩層頁表、一對一映射、開分頁、#PF 需求分頁（Step 10）
+ * =============================================================================
+ *
+ * 【兩層表】page directory 與 page table 都是 4 KB、1024 個 32-bit 項目，都要 4 KB 對齊
+ *  （項目裡只放實體位址的高 20 bits，低 12 bits 拿去當旗標）。
+ *      PDE：bits 31–12 = page table 的實體位址；bits 11–0 = 旗標
+ *      PTE：bits 31–12 = 頁框的實體位址；      bits 11–0 = 旗標
+ *  兩層表本身的頁框都從 Step 9 的 PMM 拿（pmm_alloc_frame）。
+ *
+ * 【為什麼要一對一映射（identity map）】打開 CR0.PG 的那一瞬間，下一條指令的位址就已經是
+ *  虛擬位址了。如果「kernel 正在跑的位址」沒有被映射到同一個實體位址，CPU 取下一條指令
+ *  就 #PF——而 #PF handler 本身也沒映射，接著 double fault、triple fault、重開機。
+ *  所以先把前 4 MB 映射成虛擬 = 實體：kernel（0x7E00 起）、堆疊（0x90000 往下）、VGA（0xB8000）、
+ *  E820 地圖（0x500）、bitmap（0xB000），以及 PMM 一開始配出去的頁框（0x100000 起）都在裡面。
+ *
+ * 【頁表要能被 kernel 自己改】改 PTE 就是寫記憶體，而開了分頁之後寫的是虛擬位址。
+ *  這裡的頁表都在一對一映射的 4 MB 裡，所以「實體位址當指標用」仍然成立。
+ *  ⚠ 這是一個前提：PMM 由低往高配，配出的前 768 頁（3 MB）都在 4 MB 以內。超過的話
+ *  新的 page table 不在映射裡，kernel 改不到它——map_page 會檢查並拒絕。
+ * ========================================================================== */
+
+#include "paging.h"
+#include "pmm.h"
+#include "isr.h"
+#include "print.h"
+#include "vga.h"
+
+#define PD_INDEX(v)   ((v) >> 22)             /* 最高 10 bits：第幾個 PDE */
+#define PT_INDEX(v)   (((v) >> 12) & 0x3FF)   /* 中間 10 bits：第幾個 PTE */
+#define FRAME(e)      ((e) & 0xFFFFF000u)     /* 去掉低 12 bits 的旗標，剩實體位址 */
+
+/* #PF 的 error code：CPU 推上堆疊，告訴我們這次是哪一種存取出事 */
+#define PF_PRESENT    0x1   /* 0 = 那一頁不存在；1 = 存在但權限不對 */
+#define PF_WRITE      0x2   /* 0 = 讀；1 = 寫 */
+#define PF_USER       0x4   /* 0 = kernel（ring 0）；1 = user（ring 3）*/
+
+static uint32_t *page_directory;               /* 實體位址 = 虛擬位址（在一對一映射裡）*/
+
+/* 清空一頁：新的 page table 一定要先清成 0，否則裡面殘留的位元會被當成「present」*/
+static void zero_page(uint32_t phys) {
+    uint32_t *p = (uint32_t *)phys;
+    for (int i = 0; i < 1024; i++) {
+        p[i] = 0;
+    }
+}
+
+/* get_table：virt 所在的那一張 page table；沒有就向 PMM 要一頁新建（create=1 時）*/
+static uint32_t *get_table(uint32_t virt, int create) {
+    uint32_t *pde = &page_directory[PD_INDEX(virt)];
+    if (*pde & PG_PRESENT) {
+        return (uint32_t *)FRAME(*pde);
+    }
+    if (!create) {
+        return 0;
+    }
+    uint32_t pt = pmm_alloc_frame();
+    if (pt == 0 || pt >= IDENTITY_LIMIT) {
+        if (pt) pmm_free_frame(pt);            /* 在 4 MB 以外：kernel 改不到它，不能拿來當 page table */
+        return 0;
+    }
+    zero_page(pt);
+    *pde = pt | PG_PRESENT | PG_WRITE;         /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
+    return (uint32_t *)pt;
+}
+
+int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
+    uint32_t *table = get_table(virt, 1);
+    if (!table) {
+        return -1;
+    }
+    table[PT_INDEX(virt)] = FRAME(phys) | (flags & 0xFFF) | PG_PRESENT;
+    /* 這一頁之前可能映射到別的地方，TLB 裡還留著舊的翻譯：清掉它（沒映射過的頁清了也無妨）*/
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    return 0;
+}
+
+void unmap_page(uint32_t virt) {
+    uint32_t *table = get_table(virt, 0);
+    if (!table) {
+        return;
+    }
+    table[PT_INDEX(virt)] = 0;
+    /* 不清 TLB 的話，CPU 可能繼續用快取裡的舊翻譯，「已經解除」的頁照樣讀得到 */
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+}
+
+uint32_t virt_to_phys(uint32_t virt) {
+    uint32_t *table = get_table(virt, 0);
+    if (!table || !(table[PT_INDEX(virt)] & PG_PRESENT)) {
+        return 0xFFFFFFFFu;
+    }
+    return FRAME(table[PT_INDEX(virt)]) | (virt & 0xFFF);
+}
+
+/* -----------------------------------------------------------------------------
+ * page_fault：14 號例外（#PF）的 handler。CR2 是出事的那個虛擬位址。
+ *   回 1 = 修好了，isr_handler 直接返回，CPU 重新執行出事的那條指令；
+ *   回 0 = 修不了，交給 isr_handler 印暫存器並停機。
+ * --------------------------------------------------------------------------- */
+static int page_fault(struct regs *r) {
+    uint32_t addr;
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
+
+    vga_write("#PF at ");
+    print_hex32(addr);
+    vga_write(r->err_code & PF_PRESENT ? " (protection, " : " (not-present, ");
+    vga_write(r->err_code & PF_WRITE ? "write, " : "read, ");
+    vga_write(r->err_code & PF_USER ? "user)" : "kernel)");
+
+    /* 需求分頁：只在約定好的範圍、而且是「不存在」的那一種，才當場配一頁 */
+    if (!(r->err_code & PF_PRESENT) && addr >= DEMAND_START && addr < DEMAND_END) {
+        uint32_t frame = pmm_alloc_frame();
+        if (frame && frame < IDENTITY_LIMIT) {
+            zero_page(frame);                  /* 新頁給出去前清成 0：不能讓上一個使用者的資料漏出去 */
+            if (map_page(addr & 0xFFFFF000u, frame, PG_WRITE) == 0) {
+                vga_write(": demand-mapped to ");
+                print_hex32(frame);
+                vga_putchar('\n');
+                return 1;                      /* 返回後 CPU 重新執行那條寫入，這次就成功了 */
+            }
+        }
+        if (frame) pmm_free_frame(frame);
+        vga_write(": out of memory\n");
+        return 0;
+    }
+    vga_write(": not handled\n");
+    return 0;
+}
+
+void paging_init(void) {
+    page_directory = (uint32_t *)pmm_alloc_frame();
+    zero_page((uint32_t)page_directory);
+    vga_write("paging: page directory at ");
+    print_hex32((uint32_t)page_directory);
+    vga_putchar('\n');
+
+    /* 一對一映射 0 ~ 4 MB：虛擬 = 實體，可寫 */
+    for (uint32_t a = 0; a < IDENTITY_LIMIT; a += PAGE_SIZE) {
+        map_page(a, a, PG_WRITE);
+    }
+    vga_write("paging: identity-mapped 0x00000000 - ");
+    print_hex32(IDENTITY_LIMIT - 1);
+    vga_write(" (1024 pages, page table at ");
+    print_hex32(FRAME(page_directory[0]));
+    vga_write(")\n");
+
+    isr_set_handler(14, page_fault);          /* 開分頁之前先接好 #PF，第一次出事才印得出原因 */
+
+    /* CR3 = page directory 的實體位址；再把 CR0 的 bit 31（PG）設成 1。
+     * 寫 CR3 之後、設 PG 之前，CPU 還沒用分頁；設 PG 的下一條指令開始，位址都要查表。 */
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(page_directory) : "memory");
+    uint32_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= 0x80000000u;
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0) : "memory");
+
+    uint32_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    vga_write("paging: CR3 = ");
+    print_hex32(cr3);
+    vga_write(", CR0.PG = ");
+    print_dec(cr0 >> 31);
+    vga_write(" -- paging is on\n");
+}

@@ -57,6 +57,12 @@ static void print_reg(const char *name, uint32_t v) {
     print_hex32(v);
 }
 
+static exc_handler_t exc_handlers[32];   /* .bss，開機清零 = 都沒有人註冊 */
+
+void isr_set_handler(uint8_t n, exc_handler_t h) {
+    exc_handlers[n & 31] = h;
+}
+
 void isr_install(void) {
     for (int i = 0; i < 32; i++) {
         idt_set_gate((uint8_t)i, isr_stub_table[i]);
@@ -69,6 +75,13 @@ void isr_install(void) {
 void isr_handler(struct regs *r);   /* 給 -Wmissing-prototypes 類警告一個交代 */
 
 void isr_handler(struct regs *r) {
+    /* 有人註冊了這個例外、而且說修好了（例如 #PF 把頁映射好了）：直接返回，
+     * iret 回到出事的那條指令重新執行。這就是檔頭說的「正經 OS 會修好原因再返回」。 */
+    exc_handler_t h = exc_handlers[r->int_no & 31];
+    if (h && h(r)) {
+        return;
+    }
+
     vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
     vga_write("EXC ");
     print_hex32(r->int_no);
