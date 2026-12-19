@@ -28,12 +28,14 @@
 | Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
 | 收尾 | 完成 | CLAUDE.md、ROADMAP、退役 check-docs.py、test_check.py、全書驗收、PR |
+| Step 8 | 完成 | 中文約 4670 字；9 張 SVG＋VGA 截圖（rsvg-convert 看過，沒在瀏覽器看）；替身工具鏈 |
 
 ## 新章 checklist（Step 8 起）
 
 1. `docs/_build/book.py` 的 CHAPTERS 加一筆（rev 先填 PR 分支的 commit，合併後改成合併 commit 並重跑 run.py）。
 2. `docs/_build/runs/stepNN/*.sh` 寫實跑指令，`run.py stepNN`；原稿 `docs/_build/src/stepNN.body.html`。
-3. `build.py` 的 `nav()` 對最後一章寫死了「Step 8：PS/2 鍵盤（尚未撰寫）」，加了 Step 8 後要改成 Step 9 的名稱；`toc()` 裡「程式還沒寫」的清單也要刪掉 Step 8。
+3. `book.py` 的 `PLANNED` 刪掉這一章那一筆（最後一章的「後章」與目錄頁的「還沒寫」都從這張表產生）。
+   在沒有 Step 0 cross-compiler 的環境寫的章，`CHAPTERS` 那一筆加 `tools=TOOLS_SHIM`（頁尾的工具鏈說明）。
 4. `check.py`、`check_book.py docs`、`test_check.py` 全過；`tools/shot.py --figs` 看圖。
 
 ## 工具用法
@@ -95,4 +97,7 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
 - `objdump -d` 反組譯 .code16 程式要 `-m i8086`。
 - Chrome headless 截長頁要給夠高的 `--window-size`（pa 約 18000px），shot.py 會提醒。`--figs` 只截圖。
 - run.py 的 `# after:` 讓一支指令接在另一支之後（同一個 worktree）。
-- QEMU VGA 截圖：`python3 docs/_build/tools/vgashot.py <rev> <秒> docs/_build/figs/x.png [映像]`，章裡用 `@@DATA:figs/x.png@@`。
+- QEMU VGA 截圖：`python3 docs/_build/tools/vgashot.py <rev> <秒> docs/_build/figs/x.png [映像] [按鍵檔]`，章裡用 `@@DATA:figs/x.png@@`。
+  按鍵檔格式同 tests/boot.keys（Step 8 起）。
+- 座標多的圖用 `docs/_build/tools/svg_step08.py` 這類產生器印出來，再貼進原稿；改版面改產生器重跑。
+- 驗收：`scripts/qemu-check.sh -t 秒 -k tests/boot.keys tests/boot.expect`（Step 8 起每章的「先跑一次」都用它）。

@@ -1,0 +1,37 @@
+i686-elf-as -o build/boot.o boot/boot.S
+i686-elf-ld --no-warn-rwx-segments -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/kernel.o kernel/kernel.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/vga.o kernel/vga.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/serial.o kernel/serial.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/idt.o kernel/idt.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/isr.o kernel/isr.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/isr_stubs.o kernel/isr_stubs.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/pic.o kernel/pic.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/irq.o kernel/irq.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/pit.o kernel/pit.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra -c -o build/keyboard.o kernel/keyboard.c
+i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o build/keyboard.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (7637 bytes payload, padded to 8192 = 16 sectors)
+cat build/boot.bin build/stage2.bin > build/os.img
+Built build/os.img (8704 bytes total)
+PASS: 10 行期望全部依序出現（tests/boot.expect）
+[PM] 32-bit protected mode active!
+vibeOS -- PS/2 keyboard (Step 8)
+================================
+idt: 256 gates ready, exceptions 0..31 installed.
+pic: IRQ 0..15 remapped to vectors 32..47 (all masked).
+pit: channel 0 at 100 Hz, IRQ0 handler hooked & unmasked.
+kbd: PS/2 keyboard on IRQ1 (scancode set 1), ring buffer 64 bytes.
+sti: interrupts enabled -- the timer is now live.
+
+[test] type "Hello, World!" then Enter:
+> Hello, World!
+kbd: 33 scancodes (17 make, 16 break), 0 dropped.
+first scancodes: 2a 23 a3 aa 12 92 26 a6 26 a6 18 98 33 b3 39 b9
+[test] PASS: keyboard read "Hello, World!"
+Echo mode: type anything (Step 12 turns this into a shell).
+OS v8

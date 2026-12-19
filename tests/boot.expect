@@ -1,9 +1,17 @@
-# tests/boot.expect — 目前這一步（Step 7）開機後，序列埠上必須依序出現的輸出。
-# 由 scripts/qemu-check.sh 比對（逐字子字串、依序）；CI 每個 PR 都會跑。
+# tests/boot.expect — 目前這一步（Step 8）開機後，序列埠上必須依序出現的輸出。
+# 由 scripts/qemu-check.sh 比對（逐字子字串、依序）；按鍵由 tests/boot.keys 經 QEMU monitor 送進去。
 # 每個 step 改 kernel 的輸出時，先改這個檔（讓檢查變紅），再寫實作讓它變綠。
 [PM] 32-bit protected mode active!
 pic: IRQ 0..15 remapped to vectors 32..47 (all masked).
+kbd: PS/2 keyboard on IRQ1 (scancode set 1), ring buffer 64 bytes.
 sti: interrupts enabled -- the timer is now live.
-  tick=100  uptime=1s
-  tick=500  uptime=5s
-[test] PASS: PIC remap + EOI + PIT verified
+[test] type "Hello, World!" then Enter:
+> Hello, World!
+# 17 個鍵各有一個 make；統計只算主迴圈「取出過」的 scancode，而 read_line 取到 Enter 的 make
+# （變成 '\n'）就返回，Enter 的 break 還沒被取出，所以 break 少一個
+kbd: 33 scancodes (17 make, 16 break), 0 dropped.
+# shift-h 是「按 Shift、按 H、放 H、放 Shift」；break = make | 0x80（set 1 規格，不是照實作抄的）
+first scancodes: 2a 23 a3 aa 12 92 26 a6 26 a6 18 98 33 b3 39 b9
+[test] PASS: keyboard read "Hello, World!"
+# PASS 之後是回顯模式：Caps Lock 只影響字母，數字不受影響
+OS v8

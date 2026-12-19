@@ -1,0 +1,725 @@
+<!--LEDE-->
+<p>Step 7 讓計時器每秒敲 CPU 一百次，但 kernel 還是聽不到人。這一章接上第二條硬體中斷線 <strong class="k">IRQ1</strong>：每按一個鍵、放開一個鍵，PS/2 控制器就把一個 <strong class="k">scancode</strong> 放進 port 0x60 並拉一次 IRQ1。中斷處理程式只做一件事：讀走那個 byte、放進環狀緩衝區；主迴圈再把 scancode 翻成字元，追蹤 Shift 與 Caps Lock，印回螢幕。驗收方式是讓 QEMU 替我們打 <code>Hello, World!</code>，kernel 逐字回顯，再把它收到的 scancode 原樣印出來對照規格。
+這一章也逐一拿掉「讀走 0x60」「忽略放開碼」兩個步驟看會發生什麼，並說明為什麼 <code>make run</code> 的終端機打字傳不進 kernel。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>按 Shift 再按 H，控制器依序送出 <code>2a 23 a3 aa</code>：按下的碼（make）bit 7 是 0，放開的碼（break）是同一個號碼加 0x80。IRQ1 handler 只把這些 byte 放進 64 格的環狀緩衝區；主迴圈的 <code>keyboard_getchar</code> 從緩衝區取出、記住 Shift 狀態、查表得到 <code>'H'</code>。打完 <code>Hello, World!</code> 取出 33 個 scancode（17 個 make、16 個 break，Enter 的放開碼還沒被取出），PASS。</dd>
+<dt>誰和誰互動</dt><dd>鍵盤（周邊）把按鍵變成 scancode 送給主機板上的 8042 PS/2 控制器；控制器把它放進 port 0x60、狀態 port 0x64 的 bit 0 設成 1、在 IRQ1 線上發訊號；主 PIC（IMR = 0xFC，IRQ0 與 IRQ1 都開著）把向量 0x21 交給 CPU；CPU 查 IDT 第 33 格進 <code>irq1</code> stub，<code>irq_handler</code> 呼叫我們的 <code>keyboard_irq1</code>（讀 0x64、讀 0x60、寫進緩衝區），再送 EOI；<code>iret</code> 之後，在 <code>hlt</code> 睡著的主迴圈醒來，呼叫 <code>keyboard_getchar</code> 取字元、<code>vga_putchar</code> 回顯到 VGA 與 COM1。</dd>
+<dt>這一章不講</dt><dd>不處理方向鍵與右 Ctrl 這類帶 0xE0 前綴的延伸鍵（收到就略過）；不送命令給鍵盤（不設 LED、不改 typematic 速率、不切換 scancode set）；不做退格、游標移動這類行編輯（Step 12 的 shell）；不處理 spurious IRQ7（排進 ROADMAP 的待辦）。</dd>
+<!--FILES-->
+tests/boot.keys | 驗收用的按鍵：開機後經 QEMU monitor 的 <code>sendkey</code> 打字 | run
+tests/boot.expect | 這一步開機後序列埠上必須依序出現的 10 行 | run
+kernel/keyboard.c | 8042 的 port、IRQ1 handler、環狀緩衝區、scancode 對照表與翻譯
+kernel/keyboard.h | <code>KBD_BUF_SIZE</code>、統計結構與四個函式
+kernel/kernel.c | 多呼叫 <code>keyboard_init</code>；收一行、印統計、比對 PASS，然後進回顯模式
+Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終端機的按鍵進得了 PS/2 鍵盤
+<!--BODY-->
+<h2 id="run">kernel 第一次聽到鍵盤</h2>
+<h3>先跑一次：建置、開機，讓 QEMU 替你打字</h3>
+<p><code>scripts/qemu-check.sh</code> 在背景開 QEMU，照 <code>tests/boot.keys</code> 的內容一鍵一鍵送進 QEMU monitor（<code>sendkey shift-h</code> 就是「按 Shift、按 H、放 H、放 Shift」），再逐行比對序列埠的輸出：</p>
+@@C run=step08/boot@@
+@@O run=step08/boot lines=15,18,21-37 marks=15,18,21,28,32,33,34,35,37@@
+<ol class="marks">
+<li>新的 <code>keyboard.c</code> 編進來，其他檔案和 Step 7 一樣。</li>
+<li>內容 7637 bytes，16 個磁區（8192 bytes）還放得下，但只剩 555 bytes：Step 9 一定要加大磁區數。這個數字是用替身工具鏈量的（頁尾有說明），比 Step 0 的真 cross-compiler 編出來的小一點。</li>
+<li><code>tests/boot.expect</code> 的 10 行全部依序出現。</li>
+<li>鍵盤驅動在 <code>sti</code> <strong>之前</strong>掛好：先填 handler、再開 IRQ1 的遮罩、最後才開中斷總開關（Step 7 的規矩）。</li>
+<li>kernel 印出提示後，QEMU 打的 13 個字逐字回顯，大寫、逗號、驚嘆號都對：<strong class="ok">Shift 有作用</strong>。</li>
+<li>收到 33 個 scancode：17 個「按下」、16 個「放開」。少的那個是 Enter 的放開碼，原因見 @@S:main@@。</li>
+<li>開機以來最早的 16 個 scancode，照規格拆開就是 Shift↓ H↓ H↑ Shift↑ E↓ E↑ L↓ L↑……，@@S:scancode@@ 逐一對照。</li>
+<li>收到的字串和預期相同：<strong class="ok">PASS</strong>。</li>
+<li>之後是回顯模式：按了 Caps Lock 再打 <code>os</code>，印出大寫 <code>OS</code>；數字 8 不受 Caps Lock 影響。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step08-vga.png@@" alt="QEMU 的 VGA 畫面：淺藍色標題 vibeOS -- PS/2 keyboard (Step 8)，接著五行初始化訊息，[test] 提示、> Hello, World!、scancode 統計與前 16 個 scancode，綠色的 [test] PASS 那一行，最後是回顯模式的 OS v8 與游標"><figcaption>@@SCR:s-vga@@ — 同一份按鍵送完之後的 VGA 畫面（不是序列埠）。PASS 那行是綠色，序列埠上看不出顏色。</figcaption></figure>
+<p>驗收的按鍵與期望都是檔案，CI 每個 PR 都照這兩個檔跑一次。期望檔的註解寫了每一行為什麼是這個值，它們是照<strong>規格</strong>先寫好的，不是照實作的輸出抄回來的：</p>
+@@L path=tests/boot.keys lines=1-17 hot=4,5,10,16 cap="開機三秒後開始打字；shift-h、shift-w、shift-1 是按著 Shift 的組合"@@
+@@L path=tests/boot.expect lines=8-17 hot=12,14,15,17 cap="期望：回顯、統計、最早 16 個 scancode、PASS、Caps Lock 之後的回顯"@@
+
+<h2 id="why">按一個鍵，經過哪些東西</h2>
+<p>「鍵盤把字送給電腦」聽起來是一件事，實際上分成好幾層，每一層只負責一小段。寫驅動之前，先分清楚哪些是硬體已經做好的、哪些是我們要寫的：</p>
+<div class="tablewrap"><table>
+<tr><th>層</th><th>誰提供</th><th>負責什麼</th><th>這一章碰它的方式</th></tr>
+<tr><td>鍵盤本身</td><td>鍵盤裡的微控制器</td><td>掃描按鍵矩陣，按下、放開各送一個碼；按住不放時每隔一段時間重送按下的碼（typematic）</td><td>不碰；QEMU 的 <code>sendkey</code> 模擬它</td></tr>
+<tr><td>PS/2 控制器</td><td>主機板上的 8042（QEMU 模擬）</td><td>收鍵盤的 byte，預設把 set 2 翻成 set 1，放進 port 0x60，狀態 port 0x64 的 bit 0 設 1，拉 IRQ1</td><td>讀 0x64、讀 0x60（@@S:ctrl@@）</td></tr>
+<tr><td>中斷控制器</td><td>8259 PIC（Step 7 remap 過）</td><td>IRQ1 → 向量 33（0x21），等 EOI</td><td><code>irq_set_handler(1, …)</code> 打開 IRQ1 的遮罩</td></tr>
+<tr><td>CPU</td><td>處理器</td><td>查 IDT 第 33 格、推 EFLAGS/CS/EIP、關 IF</td><td>沿用 Step 6、7 的 stub 與 <code>irq_handler</code></td></tr>
+<tr><td>鍵盤驅動</td><td>我們（<code>keyboard.c</code>）</td><td>中斷裡收 byte；主迴圈裡追蹤修飾鍵、把位置碼翻成字元</td><td>這一章的主角</td></tr>
+<tr><td>回顯</td><td>我們（<code>kernel.c</code>、<code>vga.c</code>）</td><td>把字元印回螢幕；鍵盤不會自己把字顯示出來</td><td>@@S:main@@</td></tr>
+</table></div>
+<p>最容易誤會的一點：鍵盤送的不是字元，是<strong class="k">鍵的位置</strong>。H 鍵不管有沒有按 Shift 都送 0x23；「這次要大寫」這件事只存在驅動的記憶裡。所以驅動一定要同時看「按下」與「放開」，才知道 Shift 此刻是不是按著。</p>
+
+<h2 id="journey">全景：一次按鍵的旅程</h2>
+<p class="legend"><span class="dev">周邊硬體</span><span class="cpu">CPU 自己做的事</span><span class="asm">我們寫的組語</span><span class="cc">我們寫的 C</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 370" role="img" aria-label="一次按鍵：鍵盤送出碼；8042 控制器翻成 set 1、放進 port 0x60、拉 IRQ1；主 PIC 送出向量 0x21；CPU 查 IDT 第 33 格進 irq1 stub；irq_handler 呼叫 keyboard_irq1 讀 0x64 與 0x60、寫進環狀緩衝區；送 EOI、iret。之後主迴圈的 keyboard_getchar 從緩衝區取出 scancode，translate 追蹤 Shift 並查表得到字元，vga_putchar 印到 VGA 與 COM1">
+<defs><marker id="s8-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="115" y="56" text-anchor="middle">鍵盤</text>
+<text class="s-sm" x="115" y="78" text-anchor="middle">按下 H → 送出一個碼</text>
+<a class="figlink" href="#ctrl"><rect class="s-box r-dev" x="240" y="30" width="200" height="64" rx="6"/>
+<text class="s-lbl" x="340" y="56" text-anchor="middle">8042 PS/2 控制器</text>
+<text class="s-sm" x="340" y="78" text-anchor="middle">0x23 放進 0x60，拉 IRQ1</text></a>
+<rect class="s-box r-dev" x="470" y="30" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="565" y="56" text-anchor="middle">主 PIC</text>
+<text class="s-sm" x="565" y="78" text-anchor="middle">IMR = 0xFC → 向量 0x21</text>
+<rect class="s-box r-cpu" x="690" y="30" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="785" y="56" text-anchor="middle">CPU（IF = 1）</text>
+<text class="s-sm" x="785" y="78" text-anchor="middle">IDT[33] → irq1；清 IF</text>
+<text class="s-head" x="20" y="134">中斷裡（IF = 0）：只搬資料</text>
+<rect class="s-box r-asm" x="640" y="146" width="240" height="64" rx="6"/>
+<text class="s-lbl" x="760" y="172" text-anchor="middle">irq1 → irq_handler</text>
+<text class="s-sm" x="760" y="194" text-anchor="middle">查表：handlers[1]</text>
+<a class="figlink" href="#ctrl"><rect class="s-box r-c" x="330" y="146" width="280" height="64" rx="6"/>
+<text class="s-lbl" x="470" y="172" text-anchor="middle">keyboard_irq1</text>
+<text class="s-sm" x="470" y="194" text-anchor="middle">讀 0x64、讀 0x60 → buf[head++]</text></a>
+<rect class="s-box r-c" x="20" y="146" width="280" height="64" rx="6"/>
+<text class="s-lbl" x="160" y="172" text-anchor="middle">pic_send_eoi(1) → iret</text>
+<text class="s-sm" x="160" y="194" text-anchor="middle">PIC 才會送下一個 IRQ1</text>
+<text class="s-head" x="20" y="250">主迴圈：慢慢翻譯、回顯</text>
+<a class="figlink" href="#ring"><rect class="s-box r-c" x="20" y="262" width="280" height="64" rx="6"/>
+<text class="s-lbl" x="160" y="288" text-anchor="middle">hlt 醒來 → keyboard_getchar</text>
+<text class="s-sm" x="160" y="310" text-anchor="middle">sc = buf[tail++]</text></a>
+<a class="figlink" href="#translate"><rect class="s-box r-c" x="330" y="262" width="280" height="64" rx="6"/>
+<text class="s-lbl" x="470" y="288" text-anchor="middle">translate</text>
+<text class="s-sm" x="470" y="310" text-anchor="middle">Shift 按著？查表 0x23 → 'H'</text></a>
+<a class="figlink" href="#main"><rect class="s-box r-c" x="640" y="262" width="240" height="64" rx="6"/>
+<text class="s-lbl" x="760" y="288" text-anchor="middle">vga_putchar('H')</text>
+<text class="s-sm" x="760" y="310" text-anchor="middle">寫 0xB8000，鏡像到 COM1</text></a>
+<line x1="210" y1="62" x2="236" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="440" y1="62" x2="466" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="660" y1="62" x2="686" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="785" y1="94" x2="785" y2="142" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="640" y1="178" x2="614" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="330" y1="178" x2="304" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="300" y1="294" x2="326" y2="294" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<line x1="610" y1="294" x2="636" y2="294" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8-ar)"/>
+<path d="M470,210 V236 H280 V258" fill="none" stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#s8-ar)"/>
+<text class="s-sm" x="482" y="240">環狀緩衝區：兩半之間唯一共用的東西</text>
+<text class="s-sm" x="450" y="356" text-anchor="middle">一次按鍵走上面兩排，一次放開也走一次（放開的碼在 translate 裡只更新狀態、不產生字元）</text>
+</svg>
+<figcaption>@@FIG:f-journey@@ — 一個 scancode 從鍵盤到螢幕的路。上兩排在中斷裡，越短越好；虛線是兩半唯一的交接點，翻譯和印字都在第三排的主迴圈做。方框可以點。</figcaption>
+</figure>
+
+<h2 id="ctrl">8042 控制器：port 0x60 與 0x64</h2>
+<h3>先跑一次：按一個鍵，看 PIC 與 IRQ1 的計數</h3>
+<p>開機三秒後讓 QEMU 按一下 <code>a</code>，再用 monitor 看主 PIC 的狀態與每條 IRQ 線觸發的次數（<code>info irq</code>）：</p>
+@@C run=step08/irq@@
+@@O run=step08/irq marks=2,3,5,6@@
+<ol class="marks">
+<li>kernel 回顯了 <code>a</code>：一個 scancode 進來、翻成字元、印出來。</li>
+<li>主 PIC 的 <code>imr=fc</code>：二進位 1111 1100，bit 0（IRQ0 計時器）與 bit 1（IRQ1 鍵盤）是 0，也就是開著；Step 7 時是 <code>fe</code>，只開 IRQ0。</li>
+<li>IRQ0 從開機到這裡觸發了 390 次左右（約 4 秒、每秒 100 次；QEMU 開機的時間每次略有不同，重跑兩次分別是 389 與 390）。</li>
+<li>IRQ1 觸發 <strong class="k">2</strong> 次：按一下 <code>a</code> 是兩個 scancode，按下 0x1E 一次、放開 0x9E 一次，每個 byte 一次中斷。</li>
+</ol>
+<figure class="fig" id="f-ports">
+<svg viewBox="0 0 900 250" role="img" aria-label="port 0x64 的狀態 byte：bit 0 是輸出緩衝區滿（0x60 有資料可讀），bit 5 是資料來自第二個 PS/2 埠（滑鼠）。port 0x60 是資料。handler 先讀 0x64，bit 0 是 1 才讀 0x60；bit 5 是 1 就丟掉；否則放進緩衝區">
+<defs><marker id="s8p-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">port 0x64（讀）：狀態 byte</text>
+<rect class="s-box" x="20" y="44" width="60" height="40"/><text class="s-mono" x="50" y="69" text-anchor="middle">bit 7</text>
+<rect class="s-box" x="80" y="44" width="60" height="40"/><text class="s-mono" x="110" y="69" text-anchor="middle">6</text>
+<rect class="s-box r-cpu" x="140" y="44" width="60" height="40"/><text class="s-mono" x="170" y="69" text-anchor="middle">5 AUX</text>
+<rect class="s-box" x="200" y="44" width="60" height="40"/><text class="s-mono" x="230" y="69" text-anchor="middle">4</text>
+<rect class="s-box" x="260" y="44" width="60" height="40"/><text class="s-mono" x="290" y="69" text-anchor="middle">3</text>
+<rect class="s-box" x="320" y="44" width="60" height="40"/><text class="s-mono" x="350" y="69" text-anchor="middle">2</text>
+<rect class="s-box" x="380" y="44" width="60" height="40"/><text class="s-mono" x="410" y="69" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="440" y="44" width="60" height="40" stroke-width="3"/><text class="s-key" x="470" y="69" text-anchor="middle">0 OBF</text>
+<text class="s-sm" x="470" y="104" text-anchor="middle">1 = 0x60 有一個 byte</text>
+<text class="s-sm" x="170" y="104" text-anchor="middle">1 = 那個 byte 是滑鼠的</text>
+<text class="s-sm" x="320" y="124" text-anchor="middle">（其他位元這一章不用）</text>
+<text class="s-head" x="560" y="30">port 0x60（讀）：資料</text>
+<rect class="s-box r-dev" x="560" y="44" width="120" height="40"/><text class="s-key" x="620" y="69" text-anchor="middle">0x23</text>
+<text class="s-sm" x="700" y="62">讀走之後 OBF 變回 0，</text>
+<text class="s-sm" x="700" y="80">控制器才送下一個 byte</text>
+<text class="s-head" x="20" y="146">keyboard_irq1 的三關</text>
+<rect class="s-box r-c" x="20" y="160" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="120" y="184" text-anchor="middle">OBF = 0？</text>
+<text class="s-sm" x="120" y="204" text-anchor="middle">沒資料：不要讀 0x60</text>
+<rect class="s-box r-c" x="250" y="160" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="350" y="184" text-anchor="middle">讀 0x60</text>
+<text class="s-sm" x="350" y="204" text-anchor="middle">一定要讀走</text>
+<rect class="s-box r-c" x="480" y="160" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="575" y="184" text-anchor="middle">AUX = 1？</text>
+<text class="s-sm" x="575" y="204" text-anchor="middle">滑鼠的：丟掉</text>
+<rect class="s-box r-c" x="700" y="160" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="184" text-anchor="middle">放進緩衝區</text>
+<text class="s-sm" x="790" y="204" text-anchor="middle">滿了就 dropped++</text>
+<line x1="220" y1="188" x2="246" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8p-ar)"/>
+<line x1="450" y1="188" x2="476" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8p-ar)"/>
+<line x1="670" y1="188" x2="696" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8p-ar)"/>
+<text class="s-sm" x="450" y="240" text-anchor="middle">順序重要：先看狀態再讀資料；讀資料一定要在判斷 AUX 之前，否則滑鼠的 byte 會一直卡在 0x60</text>
+</svg>
+<figcaption>@@FIG:f-ports@@ — 兩個 port 的分工與 handler 的三關。OBF（Output Buffer Full）是「輸出」是從控制器的角度說的：控制器輸出給 CPU 的緩衝區滿了。</figcaption>
+</figure>
+@@L path=kernel/keyboard.c lines=28-31 hot=28,29,30,31 cap="兩個 port 與狀態 byte 的兩個位元"@@
+@@L path=kernel/keyboard.c lines=87-112 hot=89,90,93,94,97,98,101,102,108,109,111 cap="keyboard_irq1：看狀態、讀走、丟掉滑鼠的、放進緩衝區；keyboard_init：先清空控制器再開線"@@
+<p>handler 裡沒有 EOI：Step 7 的 <code>irq_handler</code> 在呼叫完裝置的 handler 之後統一送，所以鍵盤驅動不必記得。<code>keyboard_init</code> 的迴圈最多讀 32 次，是為了把 BIOS 時期留在控制器裡的 byte 清掉；不清的話，0x60 一直是滿的，控制器不會為新的按鍵拉 IRQ1。</p>
+<h3>再跑一次：IRQ1 進來卻不讀 0x60</h3>
+<p>把第 93 行換成「什麼都不讀就返回」（最後一行把檔案還原），連按 <code>a</code>、<code>b</code>、<code>c</code> 三個鍵：</p>
+@@C run=step08/nodrain@@
+@@O run=step08/nodrain marks=1,4@@
+<ol class="marks">
+<li>提示後面什麼都沒印。</li>
+<li>三個鍵是六個 scancode，IRQ1 卻只觸發了 <strong class="bad">1 次</strong>：第一個 byte 一直留在 0x60，OBF 一直是 1，控制器不會再送新的 byte，也就不會再拉 IRQ1。這和 Step 7「忘了 EOI，計時器停在 1」的症狀很像，但卡住的是另一層：PIC 這次有收到 EOI，是鍵盤控制器在等 CPU 讀資料。</li>
+</ol>
+<div class="ask"><p class="q">PS/2 鍵盤的中斷處理程式為什麼一定要讀 port 0x60？</p>
+<p><strong>因為 8042 控制器只有一個 byte 的輸出緩衝區，CPU 不讀走，它就不會送下一個。</strong>按鍵時控制器把 scancode 放進 0x60、把狀態 port 0x64 的 bit 0（OBF）設成 1、拉 IRQ1；CPU 讀了 0x60，OBF 才清成 0。</p>
+<p>我在 myVibeOS 上把讀 0x60 那行拿掉，連按三個鍵：六個 scancode 只觸發了一次 IRQ1，之後鍵盤完全沒反應。所以 handler 的順序是：先讀 0x64 確認 OBF 是 1，再無條件讀走 0x60，最後才判斷這個 byte 要不要（bit 5 表示它來自滑鼠）。</p>
+<p>邊界：就算這個 byte 不要，也要讀走；初始化時也要先把 BIOS 留下的 byte 讀乾淨，否則一開線就卡住。</p></div>
+
+<h2 id="scancode">scancode set 1：按下與放開</h2>
+<h3>先跑一次：方向鍵、Caps Lock 與 Shift 送出的碼</h3>
+<p>這次讓 QEMU 依序按：↑、Caps Lock、Shift+A、A、Caps Lock、Enter。<code>qemu-check.sh</code> 會報 FAIL（打的不是 Hello, World!），所以把它的輸出丟掉，只看序列埠：</p>
+@@C run=step08/extended@@
+@@O run=step08/extended marks=1,2,3@@
+<ol class="marks">
+<li>只印出 <code>aA</code>：Caps Lock 開著時按 Shift+A 得到小寫，單按 A 得到大寫；↑ 什麼都沒印。</li>
+<li>15 個 scancode，但 make 加 break 只有 13：兩個 0xE0 是前綴，不算按下也不算放開。Enter 的放開碼還沒被取出，所以 make 比 break 多一個（@@S:main@@）。</li>
+<li>拆開來看：<code>e0 48</code> 是 ↑ 按下、<code>e0 c8</code> 是 ↑ 放開；<code>3a ba</code> 是 Caps Lock；<code>2a 1e 9e aa</code> 是 Shift↓ A↓ A↑ Shift↑；<code>1e 9e</code> 是 A；<code>3a ba</code> 是 Caps Lock；<code>1c</code> 是 Enter 按下。</li>
+</ol>
+<figure class="fig" id="f-shifth">
+<svg viewBox="0 0 900 270" role="img" aria-label="shift-h 的時間軸：Shift 從第一個時間點按到第四個時間點，H 從第二個時間點按到第三個時間點。port 0x60 依序送出 2a、23、a3、aa。右邊拆解 0x23 與 0xA3 的二進位：只差在 bit 7，bit 7 是 1 表示放開，其餘 7 位元是鍵的位置">
+<text class="s-sm" x="20" y="56">Shift 鍵</text>
+<text class="s-sm" x="20" y="104">H 鍵</text>
+<text class="s-sm" x="20" y="158">0x60 送出</text>
+<line class="axis" x1="90" y1="50" x2="500" y2="50"/>
+<line class="axis" x1="90" y1="98" x2="500" y2="98"/>
+<rect class="s-box r-cpu" x="130" y="40" width="280" height="20" rx="3"/>
+<rect class="s-box r-dev" x="210" y="88" width="120" height="20" rx="3"/>
+<rect class="s-box r-cpu" x="108" y="140" width="44" height="28" rx="4"/><text class="s-hex" x="130" y="160" text-anchor="middle">2a</text>
+<rect class="s-box r-dev" x="188" y="140" width="44" height="28" rx="4"/><text class="s-hex hl" x="210" y="160" text-anchor="middle">23</text>
+<rect class="s-box r-dev" x="308" y="140" width="44" height="28" rx="4"/><text class="s-hex" x="330" y="160" text-anchor="middle">a3</text>
+<rect class="s-box r-cpu" x="388" y="140" width="44" height="28" rx="4"/><text class="s-hex" x="410" y="160" text-anchor="middle">aa</text>
+<text class="s-sm" x="130" y="190" text-anchor="middle">Shift 按下</text>
+<text class="s-sm" x="210" y="190" text-anchor="middle">H 按下</text>
+<text class="s-sm" x="330" y="190" text-anchor="middle">H 放開</text>
+<text class="s-sm" x="410" y="190" text-anchor="middle">Shift 放開</text>
+<text class="s-key" x="210" y="214" text-anchor="middle">→ 'H'</text>
+<text class="s-sm" x="330" y="214" text-anchor="middle">不產生字元</text>
+<text class="s-sm" x="270" y="250" text-anchor="middle">只有 H 按下的那一刻產生字元；那一刻 Shift 按著，所以是大寫</text>
+<text class="s-head" x="560" y="30">bit 7 = 放開</text>
+<text class="s-mono" x="600" y="60" text-anchor="middle">bit</text>
+<text class="s-mono" x="645" y="60" text-anchor="middle">7</text>
+<text class="s-mono" x="675" y="60" text-anchor="middle">6</text>
+<text class="s-mono" x="705" y="60" text-anchor="middle">5</text>
+<text class="s-mono" x="735" y="60" text-anchor="middle">4</text>
+<text class="s-mono" x="765" y="60" text-anchor="middle">3</text>
+<text class="s-mono" x="795" y="60" text-anchor="middle">2</text>
+<text class="s-mono" x="825" y="60" text-anchor="middle">1</text>
+<text class="s-mono" x="855" y="60" text-anchor="middle">0</text>
+<text class="s-key" x="600" y="94" text-anchor="middle">0x23</text>
+<rect class="s-box" x="630" y="72" width="30" height="32"/><text class="s-hex" x="645" y="95" text-anchor="middle">0</text>
+<rect class="s-box" x="660" y="72" width="30" height="32"/><text class="s-hex" x="675" y="95" text-anchor="middle">0</text>
+<rect class="s-box" x="690" y="72" width="30" height="32"/><text class="s-hex" x="705" y="95" text-anchor="middle">1</text>
+<rect class="s-box" x="720" y="72" width="30" height="32"/><text class="s-hex" x="735" y="95" text-anchor="middle">0</text>
+<rect class="s-box" x="750" y="72" width="30" height="32"/><text class="s-hex" x="765" y="95" text-anchor="middle">0</text>
+<rect class="s-box" x="780" y="72" width="30" height="32"/><text class="s-hex" x="795" y="95" text-anchor="middle">0</text>
+<rect class="s-box" x="810" y="72" width="30" height="32"/><text class="s-hex" x="825" y="95" text-anchor="middle">1</text>
+<rect class="s-box" x="840" y="72" width="30" height="32"/><text class="s-hex" x="855" y="95" text-anchor="middle">1</text>
+<text class="s-key" x="600" y="138" text-anchor="middle">0xA3</text>
+<rect class="s-box r-dev" x="630" y="116" width="30" height="32" stroke-width="3"/><text class="s-hex hl" x="645" y="139" text-anchor="middle">1</text>
+<rect class="s-box" x="660" y="116" width="30" height="32"/><text class="s-hex" x="675" y="139" text-anchor="middle">0</text>
+<rect class="s-box" x="690" y="116" width="30" height="32"/><text class="s-hex" x="705" y="139" text-anchor="middle">1</text>
+<rect class="s-box" x="720" y="116" width="30" height="32"/><text class="s-hex" x="735" y="139" text-anchor="middle">0</text>
+<rect class="s-box" x="750" y="116" width="30" height="32"/><text class="s-hex" x="765" y="139" text-anchor="middle">0</text>
+<rect class="s-box" x="780" y="116" width="30" height="32"/><text class="s-hex" x="795" y="139" text-anchor="middle">0</text>
+<rect class="s-box" x="810" y="116" width="30" height="32"/><text class="s-hex" x="825" y="139" text-anchor="middle">1</text>
+<rect class="s-box" x="840" y="116" width="30" height="32"/><text class="s-hex" x="855" y="139" text-anchor="middle">1</text>
+<text class="s-sm" x="645" y="174" text-anchor="middle">放開？</text>
+<text class="s-sm" x="765" y="174" text-anchor="middle">bit 0–6：鍵的位置（0x23 = H）</text>
+<text class="s-sm" x="560" y="206">released = sc &amp; 0x80</text>
+<text class="s-sm" x="560" y="226">code = sc &amp; ~0x80　（兩個都得到 0x23）</text>
+</svg>
+<figcaption>@@FIG:f-shifth@@ — <code>sendkey shift-h</code> 實際送出的四個 byte（正是 PASS 輸出那行的前四個）。按下與放開只差 bit 7，所以「放開哪個鍵」一看就知道。</figcaption>
+</figure>
+@@L path=kernel/keyboard.c lines=33-38 hot=33,34,35,36,37,38 cap="scancode 的記號、兩種前綴與三個修飾鍵的 make code"@@
+<p>set 1 是 IBM PC/XT 鍵盤的碼。現在的 PS/2 鍵盤預設送的是 set 2（放開時多送一個 0xF0 前綴），但 8042 控制器開機時預設開著「翻譯」，把 set 2 翻成 set 1 再交給 CPU，所以作業系統讀到的幾乎都是 set 1。這也是為什麼 OSDev 與各家教學都從 set 1 講起。</p>
+<h3>鍵盤上的位置與號碼</h3>
+<figure class="fig" id="f-keyboard">
+<svg viewBox="0 0 900 352" role="img" aria-label="美式鍵盤上每個鍵的 set 1 make code：第二排 Q 到 P 是 0x10 到 0x19，第三排 A 到 L 是 0x1E 到 0x26，第四排 Z 到 M 是 0x2C 到 0x32；H 是 0x23；Shift 是 0x2A 與 0x36，Caps Lock 是 0x3A。號碼照鍵的位置排，和字母順序無關">
+<rect class="s-box r-dev" x="40" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="65" y="59" text-anchor="middle">`</text>
+<text class="s-mono" x="65" y="76" text-anchor="middle">29</text>
+<rect class="s-box r-dev" x="96" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="121" y="59" text-anchor="middle">1</text>
+<text class="s-mono" x="121" y="76" text-anchor="middle">02</text>
+<rect class="s-box r-dev" x="152" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="177" y="59" text-anchor="middle">2</text>
+<text class="s-mono" x="177" y="76" text-anchor="middle">03</text>
+<rect class="s-box r-dev" x="208" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="233" y="59" text-anchor="middle">3</text>
+<text class="s-mono" x="233" y="76" text-anchor="middle">04</text>
+<rect class="s-box r-dev" x="264" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="289" y="59" text-anchor="middle">4</text>
+<text class="s-mono" x="289" y="76" text-anchor="middle">05</text>
+<rect class="s-box r-dev" x="320" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="345" y="59" text-anchor="middle">5</text>
+<text class="s-mono" x="345" y="76" text-anchor="middle">06</text>
+<rect class="s-box r-dev" x="376" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="401" y="59" text-anchor="middle">6</text>
+<text class="s-mono" x="401" y="76" text-anchor="middle">07</text>
+<rect class="s-box r-dev" x="432" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="457" y="59" text-anchor="middle">7</text>
+<text class="s-mono" x="457" y="76" text-anchor="middle">08</text>
+<rect class="s-box r-dev" x="488" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="513" y="59" text-anchor="middle">8</text>
+<text class="s-mono" x="513" y="76" text-anchor="middle">09</text>
+<rect class="s-box r-dev" x="544" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="569" y="59" text-anchor="middle">9</text>
+<text class="s-mono" x="569" y="76" text-anchor="middle">0a</text>
+<rect class="s-box r-dev" x="600" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="625" y="59" text-anchor="middle">0</text>
+<text class="s-mono" x="625" y="76" text-anchor="middle">0b</text>
+<rect class="s-box r-dev" x="656" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="681" y="59" text-anchor="middle">-</text>
+<text class="s-mono" x="681" y="76" text-anchor="middle">0c</text>
+<rect class="s-box r-dev" x="712" y="40" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="737" y="59" text-anchor="middle">=</text>
+<text class="s-mono" x="737" y="76" text-anchor="middle">0d</text>
+<rect class="s-box r-dev" x="768" y="40" width="84" height="44" rx="5"/>
+<text class="s-lbl" x="810" y="59" text-anchor="middle">Bksp</text>
+<text class="s-mono" x="810" y="76" text-anchor="middle">0e</text>
+<rect class="s-box r-dev" x="40" y="90" width="72" height="44" rx="5"/>
+<text class="s-lbl" x="76" y="109" text-anchor="middle">Tab</text>
+<text class="s-mono" x="76" y="126" text-anchor="middle">0f</text>
+<rect class="s-box r-c" x="118" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="143" y="109" text-anchor="middle">Q</text>
+<text class="s-mono" x="143" y="126" text-anchor="middle">10</text>
+<rect class="s-box r-c" x="174" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="199" y="109" text-anchor="middle">W</text>
+<text class="s-mono" x="199" y="126" text-anchor="middle">11</text>
+<rect class="s-box r-c" x="230" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="255" y="109" text-anchor="middle">E</text>
+<text class="s-mono" x="255" y="126" text-anchor="middle">12</text>
+<rect class="s-box r-c" x="286" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="311" y="109" text-anchor="middle">R</text>
+<text class="s-mono" x="311" y="126" text-anchor="middle">13</text>
+<rect class="s-box r-c" x="342" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="367" y="109" text-anchor="middle">T</text>
+<text class="s-mono" x="367" y="126" text-anchor="middle">14</text>
+<rect class="s-box r-c" x="398" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="423" y="109" text-anchor="middle">Y</text>
+<text class="s-mono" x="423" y="126" text-anchor="middle">15</text>
+<rect class="s-box r-c" x="454" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="479" y="109" text-anchor="middle">U</text>
+<text class="s-mono" x="479" y="126" text-anchor="middle">16</text>
+<rect class="s-box r-c" x="510" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="535" y="109" text-anchor="middle">I</text>
+<text class="s-mono" x="535" y="126" text-anchor="middle">17</text>
+<rect class="s-box r-c" x="566" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="591" y="109" text-anchor="middle">O</text>
+<text class="s-mono" x="591" y="126" text-anchor="middle">18</text>
+<rect class="s-box r-c" x="622" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="647" y="109" text-anchor="middle">P</text>
+<text class="s-mono" x="647" y="126" text-anchor="middle">19</text>
+<rect class="s-box r-dev" x="678" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="703" y="109" text-anchor="middle">[</text>
+<text class="s-mono" x="703" y="126" text-anchor="middle">1a</text>
+<rect class="s-box r-dev" x="734" y="90" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="759" y="109" text-anchor="middle">]</text>
+<text class="s-mono" x="759" y="126" text-anchor="middle">1b</text>
+<rect class="s-box r-cpu" x="40" y="140" width="89" height="44" rx="5"/>
+<text class="s-lbl" x="85" y="159" text-anchor="middle">Caps</text>
+<text class="s-mono" x="85" y="176" text-anchor="middle">3a</text>
+<rect class="s-box r-dev" x="135" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="160" y="159" text-anchor="middle">A</text>
+<text class="s-mono" x="160" y="176" text-anchor="middle">1e</text>
+<rect class="s-box r-dev" x="191" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="216" y="159" text-anchor="middle">S</text>
+<text class="s-mono" x="216" y="176" text-anchor="middle">1f</text>
+<rect class="s-box r-dev" x="247" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="272" y="159" text-anchor="middle">D</text>
+<text class="s-mono" x="272" y="176" text-anchor="middle">20</text>
+<rect class="s-box r-dev" x="303" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="328" y="159" text-anchor="middle">F</text>
+<text class="s-mono" x="328" y="176" text-anchor="middle">21</text>
+<rect class="s-box r-dev" x="359" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="384" y="159" text-anchor="middle">G</text>
+<text class="s-mono" x="384" y="176" text-anchor="middle">22</text>
+<rect class="s-box r-dev" x="415" y="140" width="50" height="44" rx="5" stroke-width="3"/>
+<text class="s-lbl" x="440" y="159" text-anchor="middle">H</text>
+<text class="s-key" x="440" y="176" text-anchor="middle">23</text>
+<rect class="s-box r-dev" x="471" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="496" y="159" text-anchor="middle">J</text>
+<text class="s-mono" x="496" y="176" text-anchor="middle">24</text>
+<rect class="s-box r-dev" x="527" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="552" y="159" text-anchor="middle">K</text>
+<text class="s-mono" x="552" y="176" text-anchor="middle">25</text>
+<rect class="s-box r-dev" x="583" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="608" y="159" text-anchor="middle">L</text>
+<text class="s-mono" x="608" y="176" text-anchor="middle">26</text>
+<rect class="s-box r-dev" x="639" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="664" y="159" text-anchor="middle">;</text>
+<text class="s-mono" x="664" y="176" text-anchor="middle">27</text>
+<rect class="s-box r-dev" x="695" y="140" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="720" y="159" text-anchor="middle">'</text>
+<text class="s-mono" x="720" y="176" text-anchor="middle">28</text>
+<rect class="s-box r-dev" x="751" y="140" width="89" height="44" rx="5"/>
+<text class="s-lbl" x="796" y="159" text-anchor="middle">Enter</text>
+<text class="s-mono" x="796" y="176" text-anchor="middle">1c</text>
+<rect class="s-box r-cpu" x="40" y="190" width="117" height="44" rx="5"/>
+<text class="s-lbl" x="99" y="209" text-anchor="middle">Shift</text>
+<text class="s-mono" x="99" y="226" text-anchor="middle">2a</text>
+<rect class="s-box r-dev" x="163" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="188" y="209" text-anchor="middle">Z</text>
+<text class="s-mono" x="188" y="226" text-anchor="middle">2c</text>
+<rect class="s-box r-dev" x="219" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="244" y="209" text-anchor="middle">X</text>
+<text class="s-mono" x="244" y="226" text-anchor="middle">2d</text>
+<rect class="s-box r-dev" x="275" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="300" y="209" text-anchor="middle">C</text>
+<text class="s-mono" x="300" y="226" text-anchor="middle">2e</text>
+<rect class="s-box r-dev" x="331" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="356" y="209" text-anchor="middle">V</text>
+<text class="s-mono" x="356" y="226" text-anchor="middle">2f</text>
+<rect class="s-box r-dev" x="387" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="412" y="209" text-anchor="middle">B</text>
+<text class="s-mono" x="412" y="226" text-anchor="middle">30</text>
+<rect class="s-box r-dev" x="443" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="468" y="209" text-anchor="middle">N</text>
+<text class="s-mono" x="468" y="226" text-anchor="middle">31</text>
+<rect class="s-box r-dev" x="499" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="524" y="209" text-anchor="middle">M</text>
+<text class="s-mono" x="524" y="226" text-anchor="middle">32</text>
+<rect class="s-box r-dev" x="555" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="580" y="209" text-anchor="middle">,</text>
+<text class="s-mono" x="580" y="226" text-anchor="middle">33</text>
+<rect class="s-box r-dev" x="611" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="636" y="209" text-anchor="middle">.</text>
+<text class="s-mono" x="636" y="226" text-anchor="middle">34</text>
+<rect class="s-box r-dev" x="667" y="190" width="50" height="44" rx="5"/>
+<text class="s-lbl" x="692" y="209" text-anchor="middle">/</text>
+<text class="s-mono" x="692" y="226" text-anchor="middle">35</text>
+<rect class="s-box r-cpu" x="723" y="190" width="117" height="44" rx="5"/>
+<text class="s-lbl" x="782" y="209" text-anchor="middle">Shift</text>
+<text class="s-mono" x="782" y="226" text-anchor="middle">36</text>
+<rect class="s-box r-cpu" x="40" y="240" width="78" height="44" rx="5"/>
+<text class="s-lbl" x="79" y="259" text-anchor="middle">Ctrl</text>
+<text class="s-mono" x="79" y="276" text-anchor="middle">1d</text>
+<rect class="s-box r-cpu" x="124" y="240" width="67" height="44" rx="5"/>
+<text class="s-lbl" x="157" y="259" text-anchor="middle">Alt</text>
+<text class="s-mono" x="157" y="276" text-anchor="middle">38</text>
+<rect class="s-box r-dev" x="197" y="240" width="330" height="44" rx="5"/>
+<text class="s-lbl" x="362" y="259" text-anchor="middle">Space</text>
+<text class="s-mono" x="362" y="276" text-anchor="middle">39</text>
+<rect class="s-box r-c" x="40" y="302" width="18" height="14" rx="3"/>
+<text class="s-sm" x="66" y="314">第二排連號 0x10–0x19：號碼跟著位置走，不是字母順序</text>
+<rect class="s-box r-cpu" x="470" y="302" width="18" height="14" rx="3"/>
+<text class="s-sm" x="496" y="314">修飾鍵：表裡是 0，translate 另外處理</text>
+<text class="s-sm" x="40" y="338">粗框的 H = 0x23：shift-h 送出的第二個 byte。同一顆 H 鍵，按著 Shift 也還是 0x23，大小寫由驅動決定</text>
+</svg>
+<figcaption>@@FIG:f-keyboard@@ — 美式鍵盤每個鍵的 set 1 make code。號碼沿著原始 XT 鍵盤的排列一排一排往下數，所以同一排的字母連號，<code>keymap</code> 一列 16 格就能對上。</figcaption>
+</figure>
+@@L path=kernel/keyboard.c lines=62-81 hot=69,73,78 cap="兩張對照表：一列 16 格、列首註解是那一列第一格的 scancode；0 表示這個鍵不產生字元"@@
+<p>對照表開成 128 格而不是剛好 0x3B 格：查表用的是去掉 bit 7 的 <code>code</code>，範圍 0x00–0x7F，後面沒寫的格子 C 會補 0，任何鍵都不會讀出陣列。兩張表的位置一一對應，Shift 只是換一張表查。</p>
+<div class="ask"><p class="q">scancode 的 make code 和 break code 是什麼？為什麼驅動兩種都要處理？</p>
+<p><strong>按下一個鍵送 make code，放開時送 break code；在 scancode set 1 裡 break = make | 0x80。</strong>例如 H 按下是 0x23、放開是 0xA3。碼代表的是鍵的位置，不是字元。</p>
+<p>驅動需要 break code 才知道修飾鍵什麼時候放開：Shift 的 0x2A 進來設成按著、0xAA 進來設成放開，中間按的字母才是大寫。一般鍵的 break code 不產生字元；我在 myVibeOS 上試過把這個判斷拿掉，<code>Hello, World!</code> 變成 <code>HHeelllloo,,  WWoorrlldd!!</code>，每個字都印兩次。</p>
+<p>延伸：方向鍵這類延伸鍵前面多一個 0xE0 前綴；鍵盤本身預設送 set 2（放開用 0xF0 前綴），是 8042 控制器翻成 set 1 的。</p></div>
+
+<h2 id="ring">環狀緩衝區：中斷與主迴圈的交接</h2>
+<!--norun: 實跑結果是 8.1 與 8.5 的輸出（統計與 scancode 都是從緩衝區取出時記的）-->
+<p>中斷處理程式隨時會打斷主迴圈，而且越短越好；主迴圈什麼時候有空處理，中斷不知道。兩邊要交接資料，需要一個「中斷這頭放、主迴圈那頭拿」的佇列。這裡用最簡單、也是 Linux 驅動裡最常見的形狀：<strong class="k">單一生產者、單一消費者的環狀緩衝區</strong>。</p>
+<figure class="fig" id="f-ring">
+<svg viewBox="0 0 900 360" role="img" aria-label="環狀緩衝區示意（畫成 16 格，實際 64 格）：tail 指向下一個要讀的格子、head 指向下一個要寫的格子，兩者之間是還沒讀的 scancode。IRQ1 寫在 head 然後 head 加 1；主迴圈讀 tail 然後 tail 加 1；head 減 tail 是個數，等於 64 就滿了，新的 scancode 丟掉並計數">
+<defs><marker id="s8r-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<path class="s-box r-host" d="M220.0,40.0 A135,135 0 0 1 271.7,50.3 L254.4,91.9 A90,90 0 0 0 220.0,85.0 z" fill-opacity="0.35"/>
+<text class="s-mono" x="241.9" y="68.7" text-anchor="middle">0</text>
+<path class="s-box r-host" d="M271.7,50.3 A135,135 0 0 1 315.5,79.5 L283.6,111.4 A90,90 0 0 0 254.4,91.9 z" fill-opacity="0.35"/>
+<text class="s-mono" x="282.5" y="85.5" text-anchor="middle">1</text>
+<path class="s-box r-host" d="M315.5,79.5 A135,135 0 0 1 344.7,123.3 L303.1,140.6 A90,90 0 0 0 283.6,111.4 z" fill-opacity="0.35"/>
+<text class="s-mono" x="313.5" y="116.5" text-anchor="middle">2</text>
+<path class="s-box r-c" d="M344.7,123.3 A135,135 0 0 1 355.0,175.0 L310.0,175.0 A90,90 0 0 0 303.1,140.6 z" fill-opacity="1"/>
+<text class="s-mono" x="330.3" y="157.1" text-anchor="middle">3</text>
+<path class="s-box r-c" d="M355.0,175.0 A135,135 0 0 1 344.7,226.7 L303.1,209.4 A90,90 0 0 0 310.0,175.0 z" fill-opacity="1"/>
+<text class="s-mono" x="330.3" y="200.9" text-anchor="middle">4</text>
+<path class="s-box r-c" d="M344.7,226.7 A135,135 0 0 1 315.5,270.5 L283.6,238.6 A90,90 0 0 0 303.1,209.4 z" fill-opacity="1"/>
+<text class="s-mono" x="313.5" y="241.5" text-anchor="middle">5</text>
+<path class="s-box r-c" d="M315.5,270.5 A135,135 0 0 1 271.7,299.7 L254.4,258.1 A90,90 0 0 0 283.6,238.6 z" fill-opacity="1"/>
+<text class="s-mono" x="282.5" y="272.5" text-anchor="middle">6</text>
+<path class="s-box r-c" d="M271.7,299.7 A135,135 0 0 1 220.0,310.0 L220.0,265.0 A90,90 0 0 0 254.4,258.1 z" fill-opacity="1"/>
+<text class="s-mono" x="241.9" y="289.3" text-anchor="middle">7</text>
+<path class="s-box r-c" d="M220.0,310.0 A135,135 0 0 1 168.3,299.7 L185.6,258.1 A90,90 0 0 0 220.0,265.0 z" fill-opacity="1"/>
+<text class="s-mono" x="198.1" y="289.3" text-anchor="middle">8</text>
+<path class="s-box r-host" d="M168.3,299.7 A135,135 0 0 1 124.5,270.5 L156.4,238.6 A90,90 0 0 0 185.6,258.1 z" fill-opacity="0.35"/>
+<text class="s-mono" x="157.5" y="272.5" text-anchor="middle">9</text>
+<path class="s-box r-host" d="M124.5,270.5 A135,135 0 0 1 95.3,226.7 L136.9,209.4 A90,90 0 0 0 156.4,238.6 z" fill-opacity="0.35"/>
+<text class="s-mono" x="126.5" y="241.5" text-anchor="middle">10</text>
+<path class="s-box r-host" d="M95.3,226.7 A135,135 0 0 1 85.0,175.0 L130.0,175.0 A90,90 0 0 0 136.9,209.4 z" fill-opacity="0.35"/>
+<text class="s-mono" x="109.7" y="200.9" text-anchor="middle">11</text>
+<path class="s-box r-host" d="M85.0,175.0 A135,135 0 0 1 95.3,123.3 L136.9,140.6 A90,90 0 0 0 130.0,175.0 z" fill-opacity="0.35"/>
+<text class="s-mono" x="109.7" y="157.1" text-anchor="middle">12</text>
+<path class="s-box r-host" d="M95.3,123.3 A135,135 0 0 1 124.5,79.5 L156.4,111.4 A90,90 0 0 0 136.9,140.6 z" fill-opacity="0.35"/>
+<text class="s-mono" x="126.5" y="116.5" text-anchor="middle">13</text>
+<path class="s-box r-host" d="M124.5,79.5 A135,135 0 0 1 168.3,50.3 L185.6,91.9 A90,90 0 0 0 156.4,111.4 z" fill-opacity="0.35"/>
+<text class="s-mono" x="157.5" y="85.5" text-anchor="middle">14</text>
+<path class="s-box r-host" d="M168.3,50.3 A135,135 0 0 1 220.0,40.0 L220.0,85.0 A90,90 0 0 0 185.6,91.9 z" fill-opacity="0.35"/>
+<text class="s-mono" x="198.1" y="68.7" text-anchor="middle">15</text>
+<text class="s-key" x="370.1" y="149.2" text-anchor="middle">2a</text>
+<text class="s-key" x="370.1" y="208.8" text-anchor="middle">23</text>
+<text class="s-key" x="347.2" y="264.0" text-anchor="middle">a3</text>
+<text class="s-key" x="305.0" y="306.2" text-anchor="middle">aa</text>
+<text class="s-key" x="249.8" y="329.1" text-anchor="middle">12</text>
+<text class="s-key" x="190.2" y="329.1" text-anchor="middle">92</text>
+<line x1="259.2" y1="167.2" x2="304.3" y2="158.2" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s8r-ar)"/>
+<text class="s-head" x="247.5" y="173.5" text-anchor="middle">tail</text>
+<line x1="197.8" y1="208.3" x2="172.2" y2="246.5" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s8r-ar)"/>
+<text class="s-head" x="204.4" y="202.3" text-anchor="middle">head</text>
+<rect class="s-box r-dev" x="440" y="30" width="430" height="74" rx="6"/>
+<text class="s-lbl" x="456" y="54">IRQ1 handler（生產者，在中斷裡）</text>
+<text class="s-sm" x="456" y="76">buf[head &amp; 63] = sc;　然後 head++</text>
+<text class="s-sm" x="456" y="94">只改 head，永遠不碰 tail</text>
+<rect class="s-box r-c" x="440" y="118" width="430" height="74" rx="6"/>
+<text class="s-lbl" x="456" y="142">keyboard_getchar（消費者，在主迴圈）</text>
+<text class="s-sm" x="456" y="164">sc = buf[tail &amp; 63];　然後 tail++</text>
+<text class="s-sm" x="456" y="182">只改 tail，永遠不碰 head</text>
+<text class="s-head" x="440" y="228">三條算式</text>
+<text class="s-key" x="440" y="254">head − tail</text>
+<text class="s-sm" x="560" y="254">緩衝區裡的個數（無號數，繞回也對）</text>
+<text class="s-key" x="440" y="280">head &amp; 63</text>
+<text class="s-sm" x="560" y="280">陣列位置：64 是 2 的次方，&amp; 63 = % 64</text>
+<text class="s-key" x="440" y="306">head − tail ≥ 64</text>
+<text class="s-sm" x="580" y="306">滿了：丟掉新的，dropped++</text>
+<text class="s-sm" x="220" y="345" text-anchor="middle">示意：畫成 16 格，實際是 64 格</text>
+</svg>
+<figcaption>@@FIG:f-ring@@ — 生產者只改 head、消費者只改 tail，兩個計數器一直往上加，用 <code>&amp; 63</code> 折回陣列裡。兩邊從不寫同一個變數，所以在單核心上不需要關中斷或上鎖。</figcaption>
+</figure>
+@@L path=kernel/keyboard.h lines=14-27 hot=14,24,25 cap="KBD_BUF_SIZE 是 2 的次方；keyboard_getchar 給主迴圈用"@@
+@@L path=kernel/keyboard.c lines=42-52 hot=49,50,51,52 cap="緩衝區與兩個計數器；註解寫了誰寫哪一個"@@
+@@L path=kernel/keyboard.c lines=154-175 hot=157,158,159,165,166,169,170,171 cap="keyboard_getchar：取到一個字元或緩衝區空了為止；0xE0、0xE1 兩個前綴不算 make 也不算 break"@@
+<div class="tablewrap"><table>
+<tr><th>寫法</th><th>為什麼</th></tr>
+<tr><td>head、tail 一直往上加，不在 64 繞回 0</td><td><code>head - tail</code> 直接就是個數；如果兩個都在 0–63 之間繞，「滿」和「空」都是 head == tail，分不出來</td></tr>
+<tr><td><code>&amp; (KBD_BUF_SIZE - 1)</code></td><td>64 是 2 的次方，<code>&amp; 63</code> 等於 <code>% 64</code>，而且 32-bit 計數器在 2<sup>32</sup> 繞回時仍然連續（2<sup>32</sup> 是 64 的倍數）</td></tr>
+<tr><td>handler 先寫 <code>buf</code> 再加 <code>head</code></td><td>主迴圈一看到 head 前進，那一格的資料已經寫好</td></tr>
+<tr><td>主迴圈先讀 <code>buf</code> 再加 <code>tail</code></td><td>tail 前進之前，那一格不會被 handler 覆寫</td></tr>
+<tr><td>滿了丟新的（<code>dropped++</code>）</td><td>覆寫舊的會讓主迴圈讀到一半被換掉的序列；丟新的至少前面的按鍵完整。8.1 的輸出 <code>0 dropped</code></td></tr>
+<tr><td>三個共用變數都是 <code>volatile</code></td><td>和 Step 7 的 <code>ticks</code> 同一個理由：對方隨時會改，編譯器不能把它留在暫存器裡</td></tr>
+</table></div>
+<p>Shift、Caps Lock 的狀態放在主迴圈這一半（<code>translate</code> 裡），中斷完全不碰，所以那幾個變數不必 <code>volatile</code>。這就是「中斷裡只搬 raw scancode」的好處：共用的東西只剩一個佇列，要想清楚的並行問題也只剩上面這張表。</p>
+<div class="ask"><p class="q">中斷處理程式和主程式之間怎麼傳資料？為什麼你的環狀緩衝區不用鎖？</p>
+<p><strong>用單一生產者、單一消費者（SPSC）的環狀緩衝區：中斷只改寫入位置 head，主程式只改讀取位置 tail。</strong>每個變數只有一個寫入者，不會兩邊同時改同一個值，所以在單核心上不需要鎖，也不必關中斷。</p>
+<p>myVibeOS 的鍵盤緩衝區是 64 格；head、tail 是一直加上去的 32-bit 計數器，<code>head - tail</code> 是個數，<code>&amp; 63</code> 是陣列位置。順序上，生產者先寫資料再移 head，消費者先讀資料再移 tail，三個共用變數都宣告成 <code>volatile</code>。滿了就丟掉新的並計數，實測打完一行是 0 dropped。</p>
+<p>邊界：單核心上，中斷看到的就是程式寫下的順序，只要編譯器不把 <code>volatile</code> 存取對調就好；多核心時生產者和消費者在不同 CPU 上，光靠 <code>volatile</code> 不夠，還要記憶體屏障（例如 Linux <code>kfifo</code> 用的 <code>smp_wmb</code>）。</p></div>
+
+<h2 id="translate">translate：Shift、Caps Lock 與查表</h2>
+<h3>先跑一次：照常翻譯（8.1 的輸出）與故意不分按下放開</h3>
+<p>照常的結果已經在 @@S:run@@：回顯 <code>Hello, World!</code>。現在把第 137 行的 <code>if (released)</code> 換成 <code>if (0)</code>，讓放開的碼也去查表（最後一行把檔案還原）：</p>
+@@C run=step08/nobreak@@
+@@O run=step08/nobreak marks=1,2,4@@
+<ol class="marks">
+<li><strong class="bad">每個字都印兩次</strong>：按下一次、放開又一次。H 放開時 Shift 還按著，所以第二個 H 也是大寫；Enter 也收到兩次，第一次就結束了這一行。</li>
+<li>收到的 scancode 和正常版完全一樣：問題不在硬體，在翻譯。</li>
+<li>比對失敗。這正是 ROADMAP 列的常見錯誤「沒區分按下/放開造成重複輸入」。</li>
+</ol>
+<figure class="fig" id="f-translate">
+<svg viewBox="0 0 900 380" role="img" aria-label="translate 的判斷順序：是 0xE0 就記下前綴、不產生字元；上一個是前綴就略過這個延伸鍵；拆出 released 與 code；Shift 更新左右 Shift 狀態；Caps Lock 只在從放開變按下時翻轉；其他鍵放開不產生字元；按下時，字母看 Shift 與 Caps Lock 是否只有一個開著，其他鍵只看 Shift；查表得到字元">
+<defs><marker id="s8t-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="20" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="45" text-anchor="middle">sc == 0xE0？</text>
+<rect class="s-box r-c" x="20" y="80" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="105" text-anchor="middle">上一個是 0xE0？</text>
+<rect class="s-box r-c" x="20" y="140" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="165" text-anchor="middle">released、code = 拆 bit 7</text>
+<rect class="s-box r-c" x="20" y="200" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="225" text-anchor="middle">code 是 Shift / Caps？</text>
+<rect class="s-box r-c" x="20" y="260" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="285" text-anchor="middle">released？</text>
+<rect class="s-box r-c" x="20" y="320" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="345" text-anchor="middle">按下：決定查哪張表</text>
+<line x1="145" y1="60" x2="145" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="145" y1="120" x2="145" y2="136" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="145" y1="180" x2="145" y2="196" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="145" y1="240" x2="145" y2="256" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="145" y1="300" x2="145" y2="316" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="270" y1="40" x2="306" y2="40" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="270" y1="100" x2="306" y2="100" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="270" y1="220" x2="306" y2="220" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="270" y1="280" x2="306" y2="280" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<text class="s-sm" x="276" y="34">是</text>
+<text class="s-sm" x="276" y="94">是</text>
+<text class="s-sm" x="276" y="214">是</text>
+<text class="s-sm" x="276" y="274">是</text>
+<text class="s-sm" x="312" y="44">extended = 1，回 -1（等下一個 byte）</text>
+<text class="s-sm" x="312" y="104">延伸鍵（↑、右 Ctrl…）：這一步略過，回 -1</text>
+<text class="s-sm" x="312" y="224">更新 lshift / rshift / capslock，回 -1</text>
+<text class="s-sm" x="312" y="280">一般鍵放開：不產生字元，回 -1</text>
+<rect class="s-box r-dev" x="330" y="312" width="260" height="56" rx="6"/>
+<text class="s-lbl" x="460" y="336" text-anchor="middle">字母：Shift 和 Caps 只開一個？</text>
+<text class="s-sm" x="460" y="356" text-anchor="middle">是 → keymap_shift（大寫）</text>
+<rect class="s-box r-dev" x="610" y="312" width="270" height="56" rx="6"/>
+<text class="s-lbl" x="745" y="336" text-anchor="middle">數字、符號：Shift 按著？</text>
+<text class="s-sm" x="745" y="356" text-anchor="middle">是 → keymap_shift；Caps 不管</text>
+<line x1="270" y1="340" x2="326" y2="340" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<line x1="590" y1="340" x2="606" y2="340" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8t-ar)"/>
+<text class="s-sm" x="598" y="306" text-anchor="middle">不是字母</text>
+<text class="s-head" x="700" y="150" text-anchor="middle">字母的大小寫</text>
+<text class="s-sm" x="640" y="178" text-anchor="middle">Shift</text>
+<text class="s-sm" x="700" y="178" text-anchor="middle">Caps</text>
+<text class="s-sm" x="760" y="178" text-anchor="middle">結果</text>
+<text class="s-mono" x="640" y="200" text-anchor="middle">0</text>
+<text class="s-mono" x="700" y="200" text-anchor="middle">0</text>
+<text class="s-key" x="760" y="200" text-anchor="middle">a</text>
+<text class="s-mono" x="640" y="222" text-anchor="middle">1</text>
+<text class="s-mono" x="700" y="222" text-anchor="middle">0</text>
+<text class="s-key" x="760" y="222" text-anchor="middle">A</text>
+<text class="s-mono" x="640" y="244" text-anchor="middle">0</text>
+<text class="s-mono" x="700" y="244" text-anchor="middle">1</text>
+<text class="s-key" x="760" y="244" text-anchor="middle">A</text>
+<text class="s-mono" x="640" y="266" text-anchor="middle">1</text>
+<text class="s-mono" x="700" y="266" text-anchor="middle">1</text>
+<text class="s-key" x="760" y="266" text-anchor="middle">a</text>
+</svg>
+<figcaption>@@FIG:f-translate@@ — 一個 scancode 進 <code>translate</code> 之後的判斷順序。字母的大小寫是 Shift 與 Caps Lock 的互斥或（XOR）：8.5 的實驗裡 Caps 開著按 Shift+A，得到小寫 a。</figcaption>
+</figure>
+@@L path=kernel/keyboard.c lines=114-152 hot=116,120,125,126,128,129,131,134,137,145,148 cap="translate：前綴、拆 bit 7、修飾鍵、放開、查表"@@
+<p>幾個細節都對應到上面的圖：</p>
+<div class="tablewrap"><table>
+<tr><th>寫法</th><th>為什麼</th></tr>
+<tr><td>左右 Shift 分開記（第 128–129 行）</td><td>按著右 Shift、放開左 Shift，仍然是大寫；只用一個變數，放開任一邊就會變小寫</td></tr>
+<tr><td>Caps Lock 只在「放開 → 按下」那一刻翻轉（第 131–134 行）</td><td>放開不算一次；長按時鍵盤每隔一段時間重送 make code（typematic），每個都翻轉的話放手時是開是關全憑運氣</td></tr>
+<tr><td><code>shift != capslock</code>（第 145 行）</td><td>兩個都開會互相抵銷，和一般鍵盤一樣；數字與符號只看 Shift（第 148 行）</td></tr>
+<tr><td>延伸鍵整個略過（第 120–123 行）</td><td>↑ 的 <code>e0 48</code> 若不略過，0x48 會被當成一般鍵去查表（完整的 set 1 表裡那一格是小鍵盤的 8）；這一步還用不到方向鍵</td></tr>
+</table></div>
+<p>Caps Lock 長按這一條，QEMU 的 <code>sendkey</code> 測不到：它按下、停一下、放開，不會模擬 typematic 的重複 make。這裡的寫法是照鍵盤規格推論的，沒有在 QEMU 裡重現過那個錯誤。</p>
+<div class="ask"><p class="q">鍵盤驅動怎麼把 scancode 變成字元？Shift 和 Caps Lock 怎麼處理？</p>
+<p><strong>scancode 只代表鍵的位置，驅動用它查對照表，查哪一張表由驅動記住的修飾鍵狀態決定。</strong>myVibeOS 有兩張 128 格的表：一般與按著 Shift；Shift 的按下與放開碼更新狀態，本身不產生字元。</p>
+<p>字母的大小寫是 Shift 與 Caps Lock 的 XOR，數字和符號只看 Shift。Caps Lock 是切換鍵，只在從放開變成按下的那一刻翻轉一次。我實測 Caps 開著時 Shift+A 得到 a、單按 A 得到 A。</p>
+<p>延伸：真正的作業系統會再多一層 keymap（不同國家的鍵盤配置）與輸入法；Linux 的 input 子系統只往上報「鍵號 + 按下/放開」，翻成字元是終端機或 X/Wayland 那一層的事。</p></div>
+
+<h2 id="main">kernel_main：等字元、收一行、印統計</h2>
+<!--norun: 實跑結果是 8.1 的輸出-->
+@@L path=kernel/kernel.c lines=57-85 hot=58,59,60,63,64,75,79,81 cap="wait_char 用 hlt 等字元（註解寫了空窗）；read_line 只回顯收進來的字元"@@
+<p><code>wait_char</code> 的註解提到一個空窗：<code>keyboard_getchar()</code> 回了 -1、還沒執行 <code>hlt</code> 的那一瞬間，如果 IRQ1 正好進來，資料已經進了緩衝區，CPU 卻接著睡下去，要等下一個中斷才醒：</p>
+<figure class="fig" id="f-hlt">
+<svg viewBox="0 0 900 230" role="img" aria-label="時間軸：主迴圈呼叫 keyboard_getchar 得到負 1，在執行 hlt 之前 IRQ1 進來把 scancode 放進緩衝區；主迴圈接著執行 hlt 睡著，直到下一個 PIT 的 IRQ0（最多 10 毫秒後）才醒來，再呼叫 keyboard_getchar 拿到字元">
+<defs><marker id="s8h-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="64">主迴圈</text>
+<text class="s-sm" x="20" y="134">中斷</text>
+<line class="axis" x1="90" y1="60" x2="880" y2="60"/>
+<line class="axis" x1="90" y1="130" x2="880" y2="130"/>
+<rect class="s-box r-c" x="100" y="44" width="170" height="32" rx="4"/>
+<text class="s-sm" x="185" y="65" text-anchor="middle">getchar() → -1</text>
+<rect x="270" y="44" width="40" height="32" fill="var(--bad)" fill-opacity="0.3" stroke="var(--bad)"/>
+<rect class="s-box r-cpu" x="310" y="44" width="400" height="32" rx="4"/>
+<text class="s-sm" x="510" y="65" text-anchor="middle">hlt：睡著（緩衝區裡其實已經有一個 scancode）</text>
+<rect class="s-box r-c" x="720" y="44" width="160" height="32" rx="4"/>
+<text class="s-sm" x="800" y="65" text-anchor="middle">getchar() → 'H'</text>
+<rect class="s-box r-dev" x="262" y="114" width="56" height="32" rx="4"/>
+<text class="s-sm" x="290" y="135" text-anchor="middle">IRQ1</text>
+<rect class="s-box r-dev" x="682" y="114" width="56" height="32" rx="4"/>
+<text class="s-sm" x="710" y="135" text-anchor="middle">IRQ0</text>
+<line x1="290" y1="112" x2="290" y2="80" stroke="var(--bad)" stroke-width="1.5" marker-end="url(#s8h-ar)"/>
+<line x1="710" y1="112" x2="710" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8h-ar)"/>
+<text class="s-sm" x="290" y="168" text-anchor="middle">空窗：檢查完、還沒睡</text>
+<text class="s-sm" x="710" y="168" text-anchor="middle">PIT 每 10 ms 一次，把它叫醒</text>
+<line class="axis" x1="318" y1="190" x2="682" y2="190"/>
+<text class="s-key" x="500" y="210" text-anchor="middle">最多晚 10 ms 看到這個鍵</text>
+</svg>
+<figcaption>@@FIG:f-hlt@@ — 「先檢查、再睡」之間的空窗（示意，時間沒有照比例）。因為計時器一直在跑，最壞只是晚 10 ms；正規的寫法是 <code>cli</code> 之後檢查、用 <code>sti; hlt</code> 一起睡，這一步沒有改。</figcaption>
+</figure>
+@@L path=kernel/kernel.c lines=108-119 hot=108,114,119 cap="keyboard_init 在 sti 之前；提示之後讀一行"@@
+@@L path=kernel/kernel.c lines=154-159 hot=155,156 cap="回顯模式：只印可見字元與換行（Esc 是 27，鏡像到序列埠會被終端機當成控制序列的開頭）"@@
+<h3>為什麼統計是 16 個 break，不是 17 個</h3>
+<p>17 個鍵都按了也都放了，可是統計印出 16 個 break。原因在統計<strong>怎麼算</strong>：計數是在 <code>keyboard_getchar</code> 從緩衝區<strong>取出</strong>時加的，而 <code>read_line</code> 拿到 Enter 變成的 <code>'\n'</code> 就返回，不再取下一個。Enter 的放開碼 0x9C 不管有沒有已經進到緩衝區，都還沒被取出，所以沒算進去；它要等回顯模式的下一次 <code>keyboard_getchar</code> 才會被取走（不產生字元）。</p>
+<figure class="fig" id="f-enter">
+<svg viewBox="0 0 900 190" role="img" aria-label="緩衝區裡的 scancode 依序被 keyboard_getchar 取出並計數；取到 Enter 的 1c 時產生換行，read_line 返回，接著印出統計 33 個、16 個 break；後面的 9c 還在緩衝區裡沒被取出，要到回顯模式的下一次 keyboard_getchar 才取走">
+<defs><marker id="s8e-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="44">緩衝區裡</text>
+<text class="s-sm" x="20" y="60">（依序）</text>
+<rect class="s-box r-c" x="110" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="132" y="50" text-anchor="middle">39</text>
+<rect class="s-box r-c" x="164" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="186" y="50" text-anchor="middle">b9</text>
+<text class="s-mono" x="240" y="50" text-anchor="middle">…</text>
+<rect class="s-box r-c" x="270" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="292" y="50" text-anchor="middle">2a</text>
+<rect class="s-box r-c" x="324" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="346" y="50" text-anchor="middle">02</text>
+<rect class="s-box r-c" x="378" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="400" y="50" text-anchor="middle">82</text>
+<rect class="s-box r-c" x="432" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="454" y="50" text-anchor="middle">aa</text>
+<rect class="s-box r-c" x="486" y="30" width="44" height="28" rx="4" stroke-width="3"/><text class="s-hex hl" x="508" y="50" text-anchor="middle">1c</text>
+<rect class="s-box r-host" x="620" y="30" width="44" height="28" rx="4" stroke-dasharray="4 3"/><text class="s-hex" x="642" y="50" text-anchor="middle">9c</text>
+<line class="axis" x1="575" y1="20" x2="575" y2="110"/>
+<text class="s-sm" x="330" y="84" text-anchor="middle">已經取出、已經計數：33 個（17 make、16 break）</text>
+<text class="s-sm" x="740" y="84" text-anchor="middle">還沒取出：不算</text>
+<rect class="s-box r-c" x="110" y="120" width="420" height="40" rx="6"/>
+<text class="s-sm" x="320" y="145" text-anchor="middle">取到 1c → '\n' → read_line 返回 → 印統計</text>
+<rect class="s-box r-c" x="600" y="120" width="280" height="40" rx="6"/>
+<text class="s-sm" x="740" y="145" text-anchor="middle">回顯模式的下一次 getchar 才取走 9c</text>
+<line x1="508" y1="60" x2="508" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8e-ar)"/>
+<line x1="642" y1="60" x2="700" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8e-ar)"/>
+<text class="s-sm" x="450" y="182" text-anchor="middle">圖中的 2a 02 82 aa 是 Shift+1（驚嘆號）；統計只看「取出過幾個」，不看「到了幾個」</text>
+</svg>
+<figcaption>@@FIG:f-enter@@ — 統計數的是取出過的 scancode。期望檔一開始照「17 個鍵 × 2」寫成 34 個、17 個 break，第一次跑就紅了；查清楚之後改成 33 / 16，並把理由寫進期望檔的註解。</figcaption>
+</figure>
+
+<h2 id="curses">自己打字：make run-curses</h2>
+<h3>先跑一次：make run 的終端機打字，kernel 收不到</h3>
+<p>Step 1 起一直用的 <code>make run</code> 是 <code>-nographic</code>。開機三秒後往它的標準輸入打 <code>Hello</code> 再按 Enter：</p>
+@@C run=step08/nographic@@
+@@O run=step08/nographic marks=2@@
+<ol class="marks">
+<li>提示後面什麼都沒有：<code>Hello</code> 送進的是 <strong class="bad">COM1 序列埠</strong>，不是 PS/2 鍵盤。kernel 只把字寫到 COM1、從來不讀它，所以打什麼都不會出現。</li>
+</ol>
+<figure class="fig" id="f-tty">
+<svg viewBox="0 0 900 220" role="img" aria-label="兩種跑法的按鍵路線。make run（-nographic）：終端機的按鍵進到 QEMU 模擬的 COM1，kernel 不讀 COM1；kernel 的輸出從 COM1 回到終端機。make run-curses（-display curses）：終端機的按鍵變成 PS/2 鍵盤的 scancode，經 IRQ1 進到 kernel；終端機顯示的是 VGA 文字畫面">
+<defs><marker id="s8c-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">make run（-nographic）</text>
+<rect class="s-box r-host" x="20" y="40" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="100" y="70" text-anchor="middle">你的終端機</text>
+<rect class="s-box r-dev" x="260" y="40" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="340" y="70" text-anchor="middle">COM1（序列埠）</text>
+<rect class="s-box r-c" x="500" y="40" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="580" y="70" text-anchor="middle">kernel</text>
+<line x1="180" y1="56" x2="256" y2="56" stroke="var(--bad)" stroke-width="1.5" marker-end="url(#s8c-ar)"/>
+<text class="s-sm" x="218" y="50" text-anchor="middle">按鍵</text>
+<text class="s-sm" x="460" y="50" text-anchor="middle">不讀 ✗</text>
+<line x1="496" y1="76" x2="424" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8c-ar)"/>
+<line x1="256" y1="76" x2="184" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8c-ar)"/>
+<text class="s-sm" x="700" y="60">只看得到 kernel 的輸出</text>
+<text class="s-sm" x="700" y="78">（vga_putchar 鏡像到 COM1）</text>
+<text class="s-head" x="20" y="130">make run-curses（-display curses）</text>
+<rect class="s-box r-host" x="20" y="142" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="100" y="172" text-anchor="middle">你的終端機</text>
+<rect class="s-box r-dev" x="260" y="142" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="340" y="172" text-anchor="middle">PS/2 鍵盤（8042）</text>
+<rect class="s-box r-c" x="500" y="142" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="580" y="172" text-anchor="middle">kernel</text>
+<line x1="180" y1="158" x2="256" y2="158" stroke="var(--ok)" stroke-width="1.5" marker-end="url(#s8c-ar)"/>
+<text class="s-sm" x="218" y="152" text-anchor="middle">按鍵</text>
+<line x1="420" y1="158" x2="496" y2="158" stroke="var(--ok)" stroke-width="1.5" marker-end="url(#s8c-ar)"/>
+<text class="s-sm" x="460" y="152" text-anchor="middle">IRQ1</text>
+<text class="s-sm" x="700" y="162">終端機畫出 VGA 文字畫面</text>
+<text class="s-sm" x="700" y="180">離開：Esc、2，打 quit</text>
+</svg>
+<figcaption>@@FIG:f-tty@@ — 同一個終端機，兩種接法。<code>-nographic</code> 把終端機接在序列埠上；<code>-display curses</code> 把終端機當成螢幕與鍵盤。</figcaption>
+</figure>
+@@L path=Makefile lines=132-137 hot=133,134,135,137 cap="run-curses：要打字給 kernel 時用這個"@@
+<h3>再跑一次：用 tmux 代替你的手打字</h3>
+<p>自己試就是 <code>make run-curses</code>，在畫面上打字、按 Enter，離開時按 Esc、2 切到 QEMU monitor 打 <code>quit</code>。下面用 tmux 開一個看不見的終端機、送出 <code>Hi there</code> 與 Enter、再把畫面抓下來，證明真的終端機按鍵會走 PS/2：</p>
+@@C run=step08/curses@@
+@@O run=step08/curses marks=1,2@@
+<ol class="marks">
+<li>終端機打的字出現在 VGA 畫面上（curses 畫出來的，所以前面有縮排）。</li>
+<li>10 個 make：H 要 Shift，所以 <code>Hi there</code> 加 Enter 是 10 個鍵；這次的 scancode 是 QEMU 從終端機的按鍵轉出來的，和 <code>sendkey</code> 走同一條路。</li>
+</ol>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>IRQ1 裡沒讀 0x60</h3><dl><dt>症狀</dt><dd>第一個鍵之後鍵盤完全沒反應</dd><dt>後果</dt><dd>控制器的輸出緩衝區一直滿著，不再拉 IRQ1（@@S:ctrl@@ 的實驗：6 個 scancode 只觸發 1 次）</dd><dt>正解</dt><dd>先讀 0x64 確認有資料，再無條件讀走 0x60</dd></dl></div>
+<div class="pit"><h3>不分按下與放開</h3><dl><dt>症狀</dt><dd>每個字出現兩次</dd><dt>後果</dt><dd>break code 去掉 bit 7 之後也查到同一個字元（@@S:translate@@ 的實驗）</dd><dt>正解</dt><dd>bit 7 是 1 的只更新修飾鍵狀態，不產生字元</dd></dl></div>
+<div class="pit"><h3>Shift 只看按下</h3><dl><dt>症狀</dt><dd>按過一次 Shift 之後永遠是大寫</dd><dt>後果</dt><dd>沒處理 Shift 的 break（0xAA / 0xB6），狀態回不去</dd><dt>正解</dt><dd>make 設 1、break 設 0，左右各記一個</dd></dl></div>
+<div class="pit"><h3>在中斷裡翻譯、印字</h3><dl><dt>症狀</dt><dd>打字快時可能掉字、計時器變慢（推論，這一章沒有實測）</dd><dt>後果</dt><dd>handler 期間所有可遮罩中斷都被擋住；印字又慢、又可能和被打斷的主迴圈同時改 VGA 狀態</dd><dt>正解</dt><dd>中斷只把 raw scancode 放進環狀緩衝區，主迴圈再處理（@@S:ring@@）</dd></dl></div>
+<div class="pit"><h3>用 make run 測鍵盤</h3><dl><dt>症狀</dt><dd>怎麼打都沒反應，以為驅動壞了</dd><dt>後果</dt><dd><code>-nographic</code> 的按鍵進的是 COM1（@@S:curses@@）</dd><dt>正解</dt><dd><code>make run-curses</code>，或用 monitor 的 <code>sendkey</code></dd></dl></div>
+<div class="pit"><h3>先 sti 再掛鍵盤</h3><dl><dt>症狀</dt><dd>開機時按著的鍵讓 IRQ1 一開始就卡住（推論，QEMU 裡沒重現）</dd><dt>後果</dt><dd>控制器裡殘留 BIOS 時期的 byte，0x60 一直是滿的</dd><dt>正解</dt><dd><code>keyboard_init</code> 先清空 0x60、再註冊，最後才 <code>sti</code></dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>8042 控制器每收到一個 byte 就放進 port 0x60、設 0x64 的 bit 0、拉 IRQ1；不讀走 0x60 就不會有下一次（@@S:ctrl@@）。</li>
+<li>scancode set 1：make code 是鍵的位置，break = make | 0x80；<code>shift-h</code> 送出 <code>2a 23 a3 aa</code>，延伸鍵多一個 0xE0 前綴（@@S:scancode@@）。</li>
+<li>IRQ1 只把 raw scancode 放進 64 格的 SPSC 環狀緩衝區；生產者只改 head、消費者只改 tail，單核心不必上鎖（@@S:ring@@）。</li>
+<li>翻譯在主迴圈做：左右 Shift 分開記、Caps Lock 只在按下的那一刻翻轉、字母的大小寫是 Shift XOR Caps（@@S:translate@@）。</li>
+<li><code>make run</code> 的按鍵進的是序列埠；要打字給 kernel 用 <code>make run-curses</code>（@@S:curses@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：kernel 只會回顯，沒有退格、沒有指令；記憶體也還是 Step 4 的樣子：kernel 在 0x7E00、堆疊在 0x90000，沒有人知道機器到底有多少 RAM、哪些可以用。ROADMAP 的 Step 9 回到 real mode，用 BIOS 的 <code>int 0x15, E820</code> 取得記憶體地圖，做出以 4 KB 為單位的實體記憶體配置器。映像也只剩 555 bytes 的空間，那一步要先把磁區數加大。8042 的完整命令見 OSDev Wiki 的「&quot;8042&quot; PS/2 Controller」，scancode 表見「PS/2 Keyboard」。</p>
+<details class="quiz"><summary>自我測驗 1：按住左 Shift、按 1、放 1、放左 Shift，控制器依序送出哪四個 byte？kernel 印出什麼？</summary><p><code>2a 02 82 aa</code>。0x02 是 1 鍵的 make，按著 Shift 查 <code>keymap_shift</code> 得到 <code>!</code>；0x82 是它的 break、0xAA 是左 Shift 的 break，都不產生字元。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼 head 和 tail 要一直往上加，而不是到 64 就歸零？</summary><p>一直加的話 <code>head - tail</code> 就是個數，滿是 64、空是 0。兩個都在 0–63 之間繞的話，滿和空都是 <code>head == tail</code>，分不出來，只能少用一格或另外記個數。</p></details>
+<details class="quiz"><summary>自我測驗 3：Caps Lock 開著，按 Shift+5 印出什麼？按 Shift+Q 呢？</summary><p>Shift+5 印 <code>%</code>：數字只看 Shift。Shift+Q 印小寫 <code>q</code>：字母的大小寫是 Shift XOR Caps，兩個都開會抵銷。</p></details>
+<details class="quiz"><summary>自我測驗 4：把 IRQ1 handler 裡「讀 0x60」那行刪掉，為什麼 IRQ1 只會觸發一次，而不是每個鍵都觸發？</summary><p>8042 的輸出緩衝區只有一個 byte。第一個 scancode 放進 0x60、OBF 設成 1 之後，CPU 不讀它，OBF 就一直是 1，控制器不會放下一個 byte，也不會再拉 IRQ1。PIC 這邊有正常收到 EOI，卡住的是鍵盤控制器。</p></details>
+<details class="quiz"><summary>自我測驗 5：統計說 33 個 scancode、16 個 break。如果在印統計之前多等 200 ms，數字會變嗎？</summary><p>不會，還是 33 / 16。統計只算主迴圈從緩衝區取出過的 scancode；Enter 的放開碼 0x9C 這時多半已經進了緩衝區，但 <code>read_line</code> 拿到 <code>'\n'</code> 之後就不再呼叫 <code>keyboard_getchar</code>。要算到它，得在印統計之前再呼叫一次 <code>keyboard_getchar</code>（它取出 0x9C、不產生字元，回 -1）。</p></details>
