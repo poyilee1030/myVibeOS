@@ -44,7 +44,19 @@ static struct block *first_block(void) {
     return heap_end > HEAP_START ? (struct block *)HEAP_START : 0;
 }
 
+/* block_ok：這個標頭還可信嗎？size 是使用者寫得壞的欄位（越界寫入），跟著壞的 size 走，
+ * 可能繞回自己（無限迴圈）或跳進沒映射的位址（#PF）。magic 不認得、size 不是 16 的倍數、
+ * 或區塊會超出 heap，都當成壞了。 */
+static int block_ok(struct block *b) {
+    return (b->magic == HEAP_USED || b->magic == HEAP_FREE) && (b->size & (HEAP_ALIGN - 1)) == 0 &&
+           b->size <= heap_end - (uint32_t)b - HDR;
+}
+
+/* next_block：下一塊在「自己 + 16 + size」；標頭壞了就當串列到此為止 */
 static struct block *next_block(struct block *b) {
+    if (!block_ok(b)) {
+        return 0;
+    }
     uint32_t n = (uint32_t)b + HDR + b->size;
     return n < heap_end ? (struct block *)n : 0;
 }
@@ -137,16 +149,22 @@ void *kmalloc(uint32_t size) {
     }
     uint32_t need = round_up(size, HEAP_ALIGN);
     for (;;) {
-        for (struct block *b = first_block(); b; b = next_block(b)) {
+        struct block *last = 0;
+        for (struct block *b = first_block(); b && block_ok(b); b = next_block(b)) {
             if (b->magic == HEAP_FREE && b->size >= need) {     /* first-fit */
                 split(b, need);
                 b->magic = HEAP_USED;
                 b->requested = size;
                 return (void *)((uint32_t)b + HDR);
             }
+            last = b;
+        }
+        /* 走到一半就斷了（標頭壞了）：長大也走不到新的空間，不要把 heap 撐到上限 */
+        if (heap_end != HEAP_START && (!last || (uint32_t)last + HDR + last->size != heap_end)) {
+            vga_write("kmalloc: heap is corrupted, giving up\n");
+            return 0;
         }
         /* 沒有夠大的空塊：算還差多少，向 PMM 要頁 */
-        struct block *last = last_block();
         uint32_t have = (last && last->magic == HEAP_FREE) ? last->size : 0;
         uint32_t deficit = (last && last->magic == HEAP_FREE) ? need - have : need + HDR;
         if (grow(round_up(deficit, PAGE_SIZE) / PAGE_SIZE) == 0) {
@@ -182,7 +200,7 @@ void kfree(void *p) {
         vga_write(" is not a heap block, ignored\n");
         return;
     }
-    if (b->magic != HEAP_USED && b->magic != HEAP_FREE) {
+    if (!block_ok(b)) {
         vga_write("kfree: header of ");        /* 位置對，標頭卻被蓋掉了：多半是前一塊寫超過 */
         print_hex32((uint32_t)p);
         vga_write(" is corrupted, ignored\n");
@@ -218,7 +236,7 @@ int heap_walk(uint32_t *blocks, uint32_t *free_blocks, uint32_t *free_bytes, uin
             break;
         }
         if (b->magic == HEAP_FREE && prev && prev->magic == HEAP_FREE) {
-            ok = -1;                                /* 兩個空塊相鄰：該合併的沒合併（還能繼續數）*/
+            ok = -2;                                /* 兩個空塊相鄰：該合併的沒合併（結構沒壞，繼續數）*/
         }
         nb++;
         if (b->magic == HEAP_FREE) {

@@ -134,10 +134,10 @@ static int paging_selftest(void) {
     return ok;
 }
 
-/* heap_report：印出 heap 現在有幾塊、空著多少；結構壞了回 0 */
+/* heap_report：heap 現在有幾塊、空著多少；回傳 heap_walk 的結果（0 = 完好）*/
 static int heap_report(uint32_t *blocks, uint32_t *free_bytes, uint32_t *pages) {
     uint32_t free_blocks;
-    return heap_walk(blocks, &free_blocks, free_bytes, pages) == 0;
+    return heap_walk(blocks, &free_blocks, free_bytes, pages);
 }
 
 /* heap_selftest：照 Step 11 的驗收順序呼叫 kmalloc / kfree，每一步印出來，全部成立回 1 */
@@ -175,17 +175,19 @@ static int heap_selftest(void) {
     kfree(c + 8);                                /* 指到區塊中間 */
     kfree(c);
     kfree(d);
-    ok &= heap_report(&blocks, &free_bytes, &pages);
+    int walk = heap_report(&blocks, &free_bytes, &pages);
+    ok &= (walk == 0);
     vga_write("[test] free all -> ");
     print_dec(blocks);
     vga_write(blocks == 1 ? " block, " : " blocks, ");
     print_dec(free_bytes);
-    vga_write(blocks == 1 ? " bytes free (coalesced)\n" : " bytes free (NOT coalesced)\n");
+    vga_write(walk == -1 ? " bytes free (heap corrupted)\n" :
+              walk == -2 ? " bytes free (NOT coalesced)\n" : " bytes free (coalesced)\n");
     ok &= (blocks == 1 && free_bytes == PAGE_SIZE - 16);
 
     /* ④ 比 heap 現有的空間大：heap 向 PMM 要頁長大 */
     uint8_t *big = kmalloc(10000);
-    heap_report(&blocks, &free_bytes, &pages);
+    ok &= (heap_report(&blocks, &free_bytes, &pages) == 0);
     vga_write("[test] kmalloc 10000 -> ");
     print_hex32((uint32_t)big);
     vga_write(", heap grew to ");
@@ -204,7 +206,7 @@ static int heap_selftest(void) {
         ok &= good;
     }
     kfree(big);
-    ok &= heap_report(&blocks, &free_bytes, &pages);
+    ok &= (heap_report(&blocks, &free_bytes, &pages) == 0);
     vga_write("[test] kfree -> ");
     print_dec(blocks);
     vga_write(blocks == 1 ? " block, " : " blocks, ");
@@ -215,7 +217,7 @@ static int heap_selftest(void) {
     /* ⑤ 超過上限：回 0，heap 不變 */
     void *huge = kmalloc(8u << 20);
     uint32_t before = pages;
-    heap_report(&blocks, &free_bytes, &pages);
+    ok &= (heap_report(&blocks, &free_bytes, &pages) == 0);
     vga_write("[test] kmalloc 8 MB -> ");
     print_hex32((uint32_t)huge);
     vga_write(" (over the 4 MB heap limit)\n");
