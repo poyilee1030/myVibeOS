@@ -67,7 +67,7 @@ CHAPTERS = [
          title="Heap：kmalloc、區塊標頭與碎片", rev="073909c", tools=TOOLS_SHIM),
     dict(key="step12", file="step12.html", num="12", badge="STEP 12", phase=PHASE4,
          label="Step 12", short="互動式 Shell",
-         title="互動式 shell：行編輯、指令解析與指令表", rev="f20231d", tools=TOOLS_SHIM),
+         title="互動式 shell：行編輯、指令解析與指令表", rev="9ee6b97", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
