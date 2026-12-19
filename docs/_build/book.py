@@ -64,7 +64,7 @@ CHAPTERS = [
          title="分頁：兩層頁表、一對一映射與 page fault", rev="e4cfd88", tools=TOOLS_SHIM),
     dict(key="step11", file="step11.html", num="11", badge="STEP 11", phase=PHASE3,
          label="Step 11", short="Heap 與 kmalloc",
-         title="Heap：kmalloc、區塊標頭與碎片", rev="f5afd3d", tools=TOOLS_SHIM),
+         title="Heap：kmalloc、區塊標頭與碎片", rev="073909c", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
