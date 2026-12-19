@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 10：分頁）
+# Makefile — 建置 bootloader + C kernel（Step 11：heap 與 kmalloc）
 # =============================================================================
 #
 # 【建置流程】
@@ -56,7 +56,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/idt.o build/isr.o build/isr_stubs.o \
               build/pic.o build/irq.o build/pit.o \
               build/keyboard.o build/print.o build/pmm.o \
-              build/paging.o
+              build/paging.o build/heap.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。

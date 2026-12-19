@@ -1,4 +1,4 @@
-# tests/boot.expect — 目前這一步（Step 10）開機後，序列埠上必須依序出現的輸出。
+# tests/boot.expect — 目前這一步（Step 11）開機後，序列埠上必須依序出現的輸出。
 # 由 scripts/qemu-check.sh 比對（逐字子字串、依序）；按鍵由 tests/boot.keys 經 QEMU monitor 送進去。
 # 每個 step 改 kernel 的輸出時，先改這個檔（讓檢查變紅），再寫實作讓它變綠。
 [PM] 32-bit protected mode active!
@@ -34,6 +34,25 @@ paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
 #PF at 0xd0000000 (not-present, write, kernel): demand-mapped to 0x00104000
 [test] value at 0xd0000000 = 0x12345678
 [test] PASS: paging
+# Heap：放在虛擬位址 0xE0000000，一開始只映射 1 頁；區塊標頭 16 bytes，所以第一個空區塊是 4096 - 16 = 4080
+heap: 0xe0000000 - 0xe0000fff (1 page), 1 free block of 4080 bytes
+# 10、100、32 各自往上湊成 16 的倍數（16、112、32），每塊前面有 16 bytes 標頭：
+#   0xe0000000 標頭 → 0xe0000010；0xe0000020 標頭 → 0xe0000030；0xe00000a0 標頭 → 0xe00000b0
+[test] kmalloc 10, 100, 32 -> 0xe0000010 0xe0000030 0xe00000b0 (16-byte aligned)
+# 還掉 112 的那塊，再要 50（→ 64）：first-fit 找到同一塊，切成 64 + 剩下的空塊
+[test] free 0xe0000030, kmalloc 50 -> 0xe0000030 (reused, split)
+# 同一塊還兩次、還一個指向區塊中間的指標（c + 8）：都要被拒絕，heap 不能被弄壞
+kfree: double free of 0xe0000010, ignored
+kfree: 0xe00000b8 is not a heap block, ignored
+# 全部還回去：相鄰的空塊要合併，回到 1 塊 4080
+[test] free all -> 1 block, 4080 bytes free (coalesced)
+# 要 10000 bytes：現有 4080 不夠，向 PMM 要 2 頁、映射到 heap 尾端（共 3 頁），最後一塊空塊變成 4080 + 8192 = 12272
+[test] kmalloc 10000 -> 0xe0000010, heap grew to 3 pages
+[test] wrote and checked 10000 bytes
+[test] kfree -> 1 block, 12272 bytes free
+# 超過 heap 的上限（4 MB）：回 0，heap 不變
+[test] kmalloc 8 MB -> 0x00000000 (over the 4 MB heap limit)
+[test] PASS: heap
 # 鍵盤仍然能用（Step 8 的回歸）
 Echo mode: type anything
-paging ok
+heap ok

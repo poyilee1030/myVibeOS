@@ -1,13 +1,14 @@
 /* =============================================================================
- * kernel.c — kernel 進入點（Step 10：分頁）
+ * kernel.c — kernel 進入點（Step 11：heap 與 kmalloc）
  * =============================================================================
- *  這一步打開分頁：之後 CPU 用的每個位址都要經過 page directory / page table 翻譯。
+ *  這一步在分頁之上蓋 heap：kmalloc / kfree 給任意大小的記憶體，不再一次一整頁。
  *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
  *    pmm_init()                   Step 9：E820 地圖 → 4 KB 頁框的配置器
- *    paging_init()                頁表從 PMM 拿；一對一映射前 4 MB；載入 CR3、設 CR0.PG
+ *    paging_init()                Step 10：頁表、一對一映射前 4 MB、CR3、CR0.PG
+ *    heap_init()                  heap 放在 0xE0000000，先映射一頁，不夠再向 PMM 要
  *
- *  驗證方式：把 0xC0000000 映射到新頁框寫值、從實體位址讀回；同一頁框的第二個虛擬位址；
- *  解除映射後查不到；寫需求分頁區的未映射位址，由 #PF handler 當場配頁、指令重新執行。
+ *  驗證方式：Step 9、10 的自我測試照跑（回歸）；heap：三塊對齊 16、還了再要拿回同一塊、
+ *  錯誤的釋放被拒絕、全部還回去合併成一塊、要 10000 bytes 時長大到 3 頁、超過上限回 0。
  *  全部成立印 PASS，最後進入鍵盤回顯模式。
  * ========================================================================== */
 
@@ -20,6 +21,7 @@
 #include "pmm.h"
 #include "print.h"
 #include "paging.h"
+#include "heap.h"
 
 #define PIT_HZ  100                     /* tick 頻率：100 Hz → 一個 tick = 10ms */
 
@@ -132,13 +134,102 @@ static int paging_selftest(void) {
     return ok;
 }
 
+/* heap_report：印出 heap 現在有幾塊、空著多少；結構壞了回 0 */
+static int heap_report(uint32_t *blocks, uint32_t *free_bytes, uint32_t *pages) {
+    uint32_t free_blocks;
+    return heap_walk(blocks, &free_blocks, free_bytes, pages) == 0;
+}
+
+/* heap_selftest：照 Step 11 的驗收順序呼叫 kmalloc / kfree，每一步印出來，全部成立回 1 */
+static int heap_selftest(void) {
+    int ok = 1;
+    uint32_t blocks, free_bytes, pages;
+
+    /* ① 三個大小不同的區塊：位址連續、都對齊 16 */
+    uint8_t *a = kmalloc(10);
+    uint8_t *b = kmalloc(100);
+    uint8_t *c = kmalloc(32);
+    vga_write("[test] kmalloc 10, 100, 32 -> ");
+    print_hex32((uint32_t)a);
+    vga_putchar(' ');
+    print_hex32((uint32_t)b);
+    vga_putchar(' ');
+    print_hex32((uint32_t)c);
+    int aligned = a && b && c && (((uint32_t)a | (uint32_t)b | (uint32_t)c) & (HEAP_ALIGN - 1)) == 0;
+    vga_write(aligned ? " (16-byte aligned)\n" : " (NOT aligned)\n");
+    ok &= aligned;
+
+    /* ② 還掉中間那塊再要一塊小的：first-fit 拿回同一個位置，多的切成空塊 */
+    kfree(b);
+    uint8_t *d = kmalloc(50);
+    vga_write("[test] free ");
+    print_hex32((uint32_t)b);
+    vga_write(", kmalloc 50 -> ");
+    print_hex32((uint32_t)d);
+    vga_write(d == b ? " (reused, split)\n" : " (NOT reused)\n");
+    ok &= (d == b);
+
+    /* ③ 錯誤的釋放：被拒絕，heap 照樣完好 */
+    kfree(a);
+    kfree(a);                                    /* 重複釋放 */
+    kfree(c + 8);                                /* 指到區塊中間 */
+    kfree(c);
+    kfree(d);
+    ok &= heap_report(&blocks, &free_bytes, &pages);
+    vga_write("[test] free all -> ");
+    print_dec(blocks);
+    vga_write(blocks == 1 ? " block, " : " blocks, ");
+    print_dec(free_bytes);
+    vga_write(blocks == 1 ? " bytes free (coalesced)\n" : " bytes free (NOT coalesced)\n");
+    ok &= (blocks == 1 && free_bytes == PAGE_SIZE - 16);
+
+    /* ④ 比 heap 現有的空間大：heap 向 PMM 要頁長大 */
+    uint8_t *big = kmalloc(10000);
+    heap_report(&blocks, &free_bytes, &pages);
+    vga_write("[test] kmalloc 10000 -> ");
+    print_hex32((uint32_t)big);
+    vga_write(", heap grew to ");
+    print_dec(pages);
+    vga_write(" pages\n");
+    ok &= (big != 0 && pages == 3);
+    if (big) {
+        int good = 1;
+        for (uint32_t i = 0; i < 10000; i++) {
+            big[i] = (uint8_t)(i * 7);
+        }
+        for (uint32_t i = 0; i < 10000; i++) {
+            good &= (big[i] == (uint8_t)(i * 7));
+        }
+        vga_write(good ? "[test] wrote and checked 10000 bytes\n" : "[test] data MISMATCH in 10000 bytes\n");
+        ok &= good;
+    }
+    kfree(big);
+    ok &= heap_report(&blocks, &free_bytes, &pages);
+    vga_write("[test] kfree -> ");
+    print_dec(blocks);
+    vga_write(blocks == 1 ? " block, " : " blocks, ");
+    print_dec(free_bytes);
+    vga_write(" bytes free\n");
+    ok &= (blocks == 1 && free_bytes == 3 * PAGE_SIZE - 16);
+
+    /* ⑤ 超過上限：回 0，heap 不變 */
+    void *huge = kmalloc(8u << 20);
+    uint32_t before = pages;
+    heap_report(&blocks, &free_bytes, &pages);
+    vga_write("[test] kmalloc 8 MB -> ");
+    print_hex32((uint32_t)huge);
+    vga_write(" (over the 4 MB heap limit)\n");
+    ok &= (huge == 0 && pages == before);
+    return ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
-    vga_write("vibeOS -- paging (Step 10)\n");
+    vga_write("vibeOS -- heap & kmalloc (Step 11)\n");
     vga_set_color(VGA_DARK_GREY, VGA_BLACK);
-    vga_write("==========================\n");
+    vga_write("================================\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     idt_init();
@@ -167,6 +258,9 @@ void kernel_main(void) {
     paging_init();                      /* 建頁表、一對一映射前 4 MB、開 CR0.PG */
 
     print_result("paging", paging_selftest());
+
+    heap_init();                        /* heap 在 0xE0000000，先映射一頁 */
+    print_result("heap", heap_selftest());
     vga_write("Echo mode: type anything (Step 12 turns this into a shell).\n");
 
     for (;;) {
