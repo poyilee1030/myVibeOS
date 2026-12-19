@@ -144,7 +144,7 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 - [x] **PR #11 — Heap 與 kmalloc**　`M`
   - **三大觀念**：①`kmalloc`/`kfree` 與 free list　②block header（metadata）　③對齊與碎片化
   - **常見錯誤**：回傳指標沒對齊；metadata 被使用者資料覆蓋；釋放時沒合併相鄰 free block 造成碎片；heap 成長時沒向 paging 要新頁。
-  - **決策（PR #11）**：heap 在虛擬位址 0xE0000000，上限 4 MB（一張 page table）。每塊 16 bytes 標頭（magic 兼表示用掉/空著、size、prev、requested），大小湊成 16 的倍數，回傳指標對齊 16。所有區塊依位址串成 implicit list，first-fit，大太多就切；kfree 先走一遍確認是區塊開頭（拒絕重複釋放、指到中間、標頭被蓋掉），再和前後的空塊合併。不夠時向 PMM 要頁、`map_page` 接在尾端；heap 的頁只透過虛擬位址用，頁框可以在 4 MB 以外。Step 9、10 的自我測試保留當回歸。
+  - **決策（PR #11）**：heap 在虛擬位址 0xE0000000，上限 4 MB（一張 page table）。每塊 16 bytes 標頭（magic 兼表示用掉/空著、size、prev、requested），大小湊成 16 的倍數，回傳指標對齊 16。所有區塊依位址串成 implicit list，first-fit，大太多就切；kfree 先走一遍確認是區塊開頭（拒絕重複釋放、指到中間、標頭被蓋掉），再和前後的空塊合併；跟著 size 走之前先檢查標頭（`block_ok`），串列斷了 kmalloc 就回 0。不夠時向 PMM 要頁、`map_page` 接在尾端；heap 的頁只透過虛擬位址用，頁框可以在 4 MB 以外。Step 9、10 的自我測試保留當回歸。
   - **驗收**：一開始 1 頁、1 個 4080 bytes 的空塊；kmalloc 10/100/32 → 0xe0000010/0xe0000030/0xe00000b0；還中間那塊再要 50 拿回同一位置；重複釋放與中間指標被拒絕；全部還回去合併成 1 塊 4080；kmalloc 10000 長到 3 頁、寫滿驗證；還回去 1 塊 12272；8 MB 回 0。
 
 ---
