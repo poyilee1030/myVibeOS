@@ -66,17 +66,19 @@ static char wait_char(void) {
     return (char)c;
 }
 
-/* read_line：回顯並收一行，直到 Enter。不處理退格這類行編輯（Step 12 的事）。 */
+/* read_line：回顯並收一行，直到 Enter。不處理退格這類行編輯（Step 12 的事）：
+ * 控制字元（Tab、Backspace、Esc…）不收也不回顯，螢幕上看到的永遠等於收進來的。 */
 static void read_line(char *line, int max) {
     int n = 0;
     for (;;) {
         char c = wait_char();
-        vga_putchar(c);                 /* 回顯：鍵盤不會自己把字印到螢幕上 */
         if (c == '\n') {
+            vga_putchar(c);
             break;
         }
         if (n < max - 1 && c >= ' ') {
             line[n++] = c;
+            vga_putchar(c);             /* 回顯：鍵盤不會自己把字印到螢幕上 */
         }
     }
     line[n] = '\0';
@@ -150,6 +152,9 @@ void kernel_main(void) {
     vga_write("Echo mode: type anything (Step 12 turns this into a shell).\n");
 
     for (;;) {
-        vga_putchar(wait_char());
+        char c = wait_char();
+        if (c >= ' ' || c == '\n') {   /* 只回顯可見字元與換行：Esc（27）鏡像到 COM1 會被終端機當成控制序列 */
+            vga_putchar(c);
+        }
     }
 }

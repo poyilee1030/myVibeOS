@@ -32,6 +32,7 @@
 
 #define SC_BREAK        0x80   /* break code 的記號：bit 7 = 1 表示「放開」*/
 #define SC_EXTENDED     0xE0   /* 延伸鍵的前綴（方向鍵、右 Ctrl、右 Alt…）*/
+#define SC_PAUSE        0xE1   /* Pause 鍵專用的前綴（按一下送 e1 1d 45 e1 9d c5，沒有放開碼）*/
 #define SC_LSHIFT       0x2A
 #define SC_RSHIFT       0x36
 #define SC_CAPSLOCK     0x3A
@@ -161,7 +162,7 @@ int keyboard_getchar(void) {
             trace[stats.scancodes] = sc;
         }
         stats.scancodes++;
-        if (sc != SC_EXTENDED) {        /* 0xE0 的 bit 7 也是 1，但它是前綴，不是 break */
+        if (sc != SC_EXTENDED && sc != SC_PAUSE) {  /* 兩個前綴的 bit 7 也是 1，但不是 break */
             if (sc & SC_BREAK) stats.breaks++; else stats.makes++;
         }
 
