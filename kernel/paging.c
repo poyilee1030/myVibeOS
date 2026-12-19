@@ -37,6 +37,16 @@
 
 static uint32_t *page_directory;               /* 實體位址 = 虛擬位址（在一對一映射裡）*/
 
+/* 開分頁之前出事就停在這裡：印出原因，不要帶著不完整的頁表打開 CR0.PG（那會 triple fault，什麼都印不出來）*/
+static void paging_panic(const char *why) {
+    vga_write("paging: PANIC: ");
+    vga_write(why);
+    vga_putchar('\n');
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
 /* 清空一頁：新的 page table 一定要先清成 0，否則裡面殘留的位元會被當成「present」*/
 static void zero_page(uint32_t phys) {
     uint32_t *p = (uint32_t *)phys;
@@ -108,10 +118,16 @@ static int page_fault(struct regs *r) {
     vga_write(r->err_code & PF_WRITE ? "write, " : "read, ");
     vga_write(r->err_code & PF_USER ? "user)" : "kernel)");
 
-    /* 需求分頁：只在約定好的範圍、而且是「不存在」的那一種，才當場配一頁 */
-    if (!(r->err_code & PF_PRESENT) && addr >= DEMAND_START && addr < DEMAND_END) {
+    /* 需求分頁：只在約定好的範圍、而且是 kernel 的「不存在」錯誤，才當場配一頁
+     * （user 的存取要配 PG_USER 的頁，這一章還沒有 user mode，先不收）*/
+    if (!(r->err_code & (PF_PRESENT | PF_USER)) && addr >= DEMAND_START && addr < DEMAND_END) {
         uint32_t frame = pmm_alloc_frame();
-        if (frame && frame < IDENTITY_LIMIT) {
+        if (frame == 0) {
+            vga_write(": out of memory\n");
+            return 0;
+        }
+        /* 要用實體位址把它清 0，所以頁框必須在一對一映射裡（檔頭的 ⚠）*/
+        if (frame < IDENTITY_LIMIT) {
             zero_page(frame);                  /* 新頁給出去前清成 0：不能讓上一個使用者的資料漏出去 */
             if (map_page(addr & 0xFFFFF000u, frame, PG_WRITE) == 0) {
                 vga_write(": demand-mapped to ");
@@ -120,8 +136,8 @@ static int page_fault(struct regs *r) {
                 return 1;                      /* 返回後 CPU 重新執行那條寫入，這次就成功了 */
             }
         }
-        if (frame) pmm_free_frame(frame);
-        vga_write(": out of memory\n");
+        pmm_free_frame(frame);
+        vga_write(": no frame below 4 MB for it or its page table\n");
         return 0;
     }
     vga_write(": not handled\n");
@@ -129,15 +145,21 @@ static int page_fault(struct regs *r) {
 }
 
 void paging_init(void) {
-    page_directory = (uint32_t *)pmm_alloc_frame();
-    zero_page((uint32_t)page_directory);
+    uint32_t pd = pmm_alloc_frame();
+    if (pd == 0 || pd >= IDENTITY_LIMIT) {
+        paging_panic("no frame below 4 MB for the page directory");
+    }
+    page_directory = (uint32_t *)pd;
+    zero_page(pd);
     vga_write("paging: page directory at ");
     print_hex32((uint32_t)page_directory);
     vga_putchar('\n');
 
     /* 一對一映射 0 ~ 4 MB：虛擬 = 實體，可寫 */
     for (uint32_t a = 0; a < IDENTITY_LIMIT; a += PAGE_SIZE) {
-        map_page(a, a, PG_WRITE);
+        if (map_page(a, a, PG_WRITE) != 0) {
+            paging_panic("no frame below 4 MB for the identity page table");
+        }
     }
     vga_write("paging: identity-mapped 0x00000000 - ");
     print_hex32(IDENTITY_LIMIT - 1);

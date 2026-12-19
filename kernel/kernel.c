@@ -32,13 +32,67 @@ static char wait_char(void) {
     return (char)c;
 }
 
+/* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
+static void print_result(const char *name, int ok) {
+    vga_set_color(ok ? VGA_LIGHT_GREEN : VGA_LIGHT_RED, VGA_BLACK);
+    vga_write(ok ? "[test] PASS: " : "[test] FAIL: ");
+    vga_write(name);
+    vga_putchar('\n');
+    vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+}
+
+/* pmm_selftest：Step 9 的驗收，這一步當回歸測試、在開分頁之前跑；配的頁全部還回去，每一步印出來，全部成立回 1 */
+static int pmm_selftest(void) {
+    int ok = 1;
+    uint32_t before = pmm_free_count();
+
+    uint32_t a = pmm_alloc_frame();
+    uint32_t b = pmm_alloc_frame();
+    uint32_t c = pmm_alloc_frame();
+    vga_write("[test] alloc 3 frames: ");
+    print_hex32(a);
+    vga_putchar(' ');
+    print_hex32(b);
+    vga_putchar(' ');
+    print_hex32(c);
+    vga_putchar('\n');
+    ok &= (a != 0 && b == a + PAGE_SIZE && c == b + PAGE_SIZE);   /* 從最低的空頁框起，連號 */
+
+    pmm_free_frame(b);
+    uint32_t d = pmm_alloc_frame();                /* 剛還的那格在最前面：應該拿回同一格 */
+    vga_write("[test] free ");
+    print_hex32(b);
+    vga_write(", alloc again -> ");
+    print_hex32(d);
+    vga_write(d == b ? " (reused)\n" : " (NOT reused)\n");
+    ok &= (d == b);
+
+    int first  = pmm_free_frame(d);
+    int second = pmm_free_frame(d);                /* 同一格還兩次：第二次要被拒絕 */
+    vga_write("[test] double free of ");
+    print_hex32(d);
+    vga_write(second < 0 ? " rejected\n" : " ACCEPTED (bug)\n");
+    ok &= (first == 0 && second < 0);
+
+    pmm_free_frame(a);
+    pmm_free_frame(c);
+    vga_write("[test] free count back to ");
+    print_dec(pmm_free_count());
+    vga_putchar('\n');
+    ok &= (pmm_free_count() == before);
+    return ok;
+}
+
 /* paging_selftest：照 Step 10 的驗收順序操作分頁，每一步印出來，全部成立回 1 */
 static int paging_selftest(void) {
     int ok = 1;
 
     /* ① 高位址映射：先配資料頁，再 map（map_page 會自己替 0xC0000000 那一區配 page table）*/
     uint32_t frame = pmm_alloc_frame();
-    map_page(0xC0000000u, frame, PG_WRITE);
+    if (frame == 0 || frame >= IDENTITY_LIMIT || map_page(0xC0000000u, frame, PG_WRITE) != 0) {
+        vga_write("[test] no usable frame below 4 MB\n");   /* 下面要用實體位址讀它，必須在一對一映射裡 */
+        return 0;
+    }
     *(volatile uint32_t *)0xC0000000u = 0xCAFEBABEu;           /* 透過新的虛擬位址寫 */
     uint32_t via_phys = *(volatile uint32_t *)frame;            /* 透過一對一映射（實體位址）讀 */
     vga_write("[test] map 0xc0000000 -> ");
@@ -108,17 +162,11 @@ void kernel_main(void) {
     vga_write("sti: interrupts enabled.\n\n");
 
     pmm_init();                         /* 印出 E820 地圖、bitmap 的位置與空頁框數 */
+    print_result("pmm", pmm_selftest());
 
     paging_init();                      /* 建頁表、一對一映射前 4 MB、開 CR0.PG */
 
-    if (paging_selftest()) {
-        vga_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
-        vga_write("[test] PASS: paging\n");
-    } else {
-        vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
-        vga_write("[test] FAIL: paging\n");
-    }
-    vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+    print_result("paging", paging_selftest());
     vga_write("Echo mode: type anything (Step 12 turns this into a shell).\n");
 
     for (;;) {

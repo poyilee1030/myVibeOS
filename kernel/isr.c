@@ -60,7 +60,9 @@ static void print_reg(const char *name, uint32_t v) {
 static exc_handler_t exc_handlers[32];   /* .bss，開機清零 = 都沒有人註冊 */
 
 void isr_set_handler(uint8_t n, exc_handler_t h) {
-    exc_handlers[n & 31] = h;
+    if (n < 32) {                         /* 只有 CPU 例外（0–31）；IRQ 走 irq.c 自己的表 */
+        exc_handlers[n] = h;
+    }
 }
 
 void isr_install(void) {
