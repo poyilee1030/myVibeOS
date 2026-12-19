@@ -2,7 +2,7 @@
 <p>Step 7 讓計時器每秒敲 CPU 一百次，但 kernel 還是聽不到人。這一章接上第二條硬體中斷線 <strong class="k">IRQ1</strong>：每按一個鍵、放開一個鍵，PS/2 控制器就把一個 <strong class="k">scancode</strong> 放進 port 0x60 並拉一次 IRQ1。中斷處理程式只做一件事：讀走那個 byte、放進環狀緩衝區；主迴圈再把 scancode 翻成字元，追蹤 Shift 與 Caps Lock，印回螢幕。驗收方式是讓 QEMU 替我們打 <code>Hello, World!</code>，kernel 逐字回顯，再把它收到的 scancode 原樣印出來對照規格。
 這一章也逐一拿掉「讀走 0x60」「忽略放開碼」兩個步驟看會發生什麼，並說明為什麼 <code>make run</code> 的終端機打字傳不進 kernel。</p>
 <!--BRIEF-->
-<dt>一句話</dt><dd>按 Shift 再按 H，控制器依序送出 <code>2a 23 a3 aa</code>：按下的碼（make）bit 7 是 0，放開的碼（break）是同一個號碼加 0x80。IRQ1 handler 只把這些 byte 放進 64 格的環狀緩衝區；主迴圈的 <code>keyboard_getchar</code> 從緩衝區取出、記住 Shift 狀態、查表得到 <code>'H'</code>。打完 <code>Hello, World!</code> 收到 33 個 scancode（17 個 make、16 個 break，最後一個 break 還在路上），PASS。</dd>
+<dt>一句話</dt><dd>按 Shift 再按 H，控制器依序送出 <code>2a 23 a3 aa</code>：按下的碼（make）bit 7 是 0，放開的碼（break）是同一個號碼加 0x80。IRQ1 handler 只把這些 byte 放進 64 格的環狀緩衝區；主迴圈的 <code>keyboard_getchar</code> 從緩衝區取出、記住 Shift 狀態、查表得到 <code>'H'</code>。打完 <code>Hello, World!</code> 取出 33 個 scancode（17 個 make、16 個 break，Enter 的放開碼還沒被取出），PASS。</dd>
 <dt>誰和誰互動</dt><dd>鍵盤（周邊）把按鍵變成 scancode 送給主機板上的 8042 PS/2 控制器；控制器把它放進 port 0x60、狀態 port 0x64 的 bit 0 設成 1、在 IRQ1 線上發訊號；主 PIC（IMR = 0xFC，IRQ0 與 IRQ1 都開著）把向量 0x21 交給 CPU；CPU 查 IDT 第 33 格進 <code>irq1</code> stub，<code>irq_handler</code> 呼叫我們的 <code>keyboard_irq1</code>（讀 0x64、讀 0x60、寫進緩衝區），再送 EOI；<code>iret</code> 之後，在 <code>hlt</code> 睡著的主迴圈醒來，呼叫 <code>keyboard_getchar</code> 取字元、<code>vga_putchar</code> 回顯到 VGA 與 COM1。</dd>
 <dt>這一章不講</dt><dd>不處理方向鍵與右 Ctrl 這類帶 0xE0 前綴的延伸鍵（收到就略過）；不送命令給鍵盤（不設 LED、不改 typematic 速率、不切換 scancode set）；不做退格、游標移動這類行編輯（Step 12 的 shell）；不處理 spurious IRQ7（排進 ROADMAP 的待辦）。</dd>
 <!--FILES-->
@@ -20,7 +20,7 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 @@O run=step08/boot lines=15,18,21-37 marks=15,18,21,28,32,33,34,35,37@@
 <ol class="marks">
 <li>新的 <code>keyboard.c</code> 編進來，其他檔案和 Step 7 一樣。</li>
-<li>內容 7669 bytes，16 個磁區（8192 bytes）還放得下，但只剩 523 bytes：Step 9 一定要加大磁區數。這個數字是用替身工具鏈量的（頁尾有說明），比 Step 0 的真 cross-compiler 編出來的小一點。</li>
+<li>內容 7637 bytes，16 個磁區（8192 bytes）還放得下，但只剩 555 bytes：Step 9 一定要加大磁區數。這個數字是用替身工具鏈量的（頁尾有說明），比 Step 0 的真 cross-compiler 編出來的小一點。</li>
 <li><code>tests/boot.expect</code> 的 10 行全部依序出現。</li>
 <li>鍵盤驅動在 <code>sti</code> <strong>之前</strong>掛好：先填 handler、再開 IRQ1 的遮罩、最後才開中斷總開關（Step 7 的規矩）。</li>
 <li>kernel 印出提示後，QEMU 打的 13 個字逐字回顯，大寫、逗號、驚嘆號都對：<strong class="ok">Shift 有作用</strong>。</li>
@@ -150,10 +150,10 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 <figcaption>@@FIG:f-ports@@ — 兩個 port 的分工與 handler 的三關。OBF（Output Buffer Full）是「輸出」是從控制器的角度說的：控制器輸出給 CPU 的緩衝區滿了。</figcaption>
 </figure>
 @@L path=kernel/keyboard.c lines=28-31 hot=28,29,30,31 cap="兩個 port 與狀態 byte 的兩個位元"@@
-@@L path=kernel/keyboard.c lines=86-111 hot=88,89,92,93,96,97,100,101,107,108,110 cap="keyboard_irq1：看狀態、讀走、丟掉滑鼠的、放進緩衝區；keyboard_init：先清空控制器再開線"@@
+@@L path=kernel/keyboard.c lines=87-112 hot=89,90,93,94,97,98,101,102,108,109,111 cap="keyboard_irq1：看狀態、讀走、丟掉滑鼠的、放進緩衝區；keyboard_init：先清空控制器再開線"@@
 <p>handler 裡沒有 EOI：Step 7 的 <code>irq_handler</code> 在呼叫完裝置的 handler 之後統一送，所以鍵盤驅動不必記得。<code>keyboard_init</code> 的迴圈最多讀 32 次，是為了把 BIOS 時期留在控制器裡的 byte 清掉；不清的話，0x60 一直是滿的，控制器不會為新的按鍵拉 IRQ1。</p>
 <h3>再跑一次：IRQ1 進來卻不讀 0x60</h3>
-<p>把第 92 行換成「什麼都不讀就返回」（最後一行把檔案還原），連按 <code>a</code>、<code>b</code>、<code>c</code> 三個鍵：</p>
+<p>把第 93 行換成「什麼都不讀就返回」（最後一行把檔案還原），連按 <code>a</code>、<code>b</code>、<code>c</code> 三個鍵：</p>
 @@C run=step08/nodrain@@
 @@O run=step08/nodrain marks=1,4@@
 <ol class="marks">
@@ -172,7 +172,7 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 @@O run=step08/extended marks=1,2,3@@
 <ol class="marks">
 <li>只印出 <code>aA</code>：Caps Lock 開著時按 Shift+A 得到小寫，單按 A 得到大寫；↑ 什麼都沒印。</li>
-<li>15 個 scancode，但 make 加 break 只有 13：兩個 0xE0 是前綴，不算按下也不算放開。Enter 的放開碼又還在路上，所以 make 比 break 多一個。</li>
+<li>15 個 scancode，但 make 加 break 只有 13：兩個 0xE0 是前綴，不算按下也不算放開。Enter 的放開碼還沒被取出，所以 make 比 break 多一個（@@S:main@@）。</li>
 <li>拆開來看：<code>e0 48</code> 是 ↑ 按下、<code>e0 c8</code> 是 ↑ 放開；<code>3a ba</code> 是 Caps Lock；<code>2a 1e 9e aa</code> 是 Shift↓ A↓ A↑ Shift↑；<code>1e 9e</code> 是 A；<code>3a ba</code> 是 Caps Lock；<code>1c</code> 是 Enter 按下。</li>
 </ol>
 <figure class="fig" id="f-shifth">
@@ -230,7 +230,7 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 </svg>
 <figcaption>@@FIG:f-shifth@@ — <code>sendkey shift-h</code> 實際送出的四個 byte（正是 PASS 輸出那行的前四個）。按下與放開只差 bit 7，所以「放開哪個鍵」一看就知道。</figcaption>
 </figure>
-@@L path=kernel/keyboard.c lines=33-37 hot=33,34,35,36,37 cap="scancode 的兩個記號與三個修飾鍵的 make code"@@
+@@L path=kernel/keyboard.c lines=33-38 hot=33,34,35,36,37,38 cap="scancode 的記號、兩種前綴與三個修飾鍵的 make code"@@
 <p>set 1 是 IBM PC/XT 鍵盤的碼。現在的 PS/2 鍵盤預設送的是 set 2（放開時多送一個 0xF0 前綴），但 8042 控制器開機時預設開著「翻譯」，把 set 2 翻成 set 1 再交給 CPU，所以作業系統讀到的幾乎都是 set 1。這也是為什麼 OSDev 與各家教學都從 set 1 講起。</p>
 <h3>鍵盤上的位置與號碼</h3>
 <figure class="fig" id="f-keyboard">
@@ -408,7 +408,7 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 </svg>
 <figcaption>@@FIG:f-keyboard@@ — 美式鍵盤每個鍵的 set 1 make code。號碼沿著原始 XT 鍵盤的排列一排一排往下數，所以同一排的字母連號，<code>keymap</code> 一列 16 格就能對上。</figcaption>
 </figure>
-@@L path=kernel/keyboard.c lines=61-80 hot=68,72,77 cap="兩張對照表：一列 16 格、列首註解是那一列第一格的 scancode；0 表示這個鍵不產生字元"@@
+@@L path=kernel/keyboard.c lines=62-81 hot=69,73,78 cap="兩張對照表：一列 16 格、列首註解是那一列第一格的 scancode；0 表示這個鍵不產生字元"@@
 <p>對照表開成 128 格而不是剛好 0x3B 格：查表用的是去掉 bit 7 的 <code>code</code>，範圍 0x00–0x7F，後面沒寫的格子 C 會補 0，任何鍵都不會讀出陣列。兩張表的位置一一對應，Shift 只是換一張表查。</p>
 <div class="ask"><p class="q">scancode 的 make code 和 break code 是什麼？為什麼驅動兩種都要處理？</p>
 <p><strong>按下一個鍵送 make code，放開時送 break code；在 scancode set 1 裡 break = make | 0x80。</strong>例如 H 按下是 0x23、放開是 0xA3。碼代表的是鍵的位置，不是字元。</p>
@@ -483,8 +483,8 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 <figcaption>@@FIG:f-ring@@ — 生產者只改 head、消費者只改 tail，兩個計數器一直往上加，用 <code>&amp; 63</code> 折回陣列裡。兩邊從不寫同一個變數，所以在單核心上不需要關中斷或上鎖。</figcaption>
 </figure>
 @@L path=kernel/keyboard.h lines=14-27 hot=14,24,25 cap="KBD_BUF_SIZE 是 2 的次方；keyboard_getchar 給主迴圈用"@@
-@@L path=kernel/keyboard.c lines=41-51 hot=48,49,50,51 cap="緩衝區與兩個計數器；註解寫了誰寫哪一個"@@
-@@L path=kernel/keyboard.c lines=153-174 hot=156,157,158,164,165,168,169,170 cap="keyboard_getchar：取到一個字元或緩衝區空了為止；0xE0 不算 make 也不算 break"@@
+@@L path=kernel/keyboard.c lines=42-52 hot=49,50,51,52 cap="緩衝區與兩個計數器；註解寫了誰寫哪一個"@@
+@@L path=kernel/keyboard.c lines=154-175 hot=157,158,159,165,166,169,170,171 cap="keyboard_getchar：取到一個字元或緩衝區空了為止；0xE0、0xE1 兩個前綴不算 make 也不算 break"@@
 <div class="tablewrap"><table>
 <tr><th>寫法</th><th>為什麼</th></tr>
 <tr><td>head、tail 一直往上加，不在 64 繞回 0</td><td><code>head - tail</code> 直接就是個數；如果兩個都在 0–63 之間繞，「滿」和「空」都是 head == tail，分不出來</td></tr>
@@ -502,7 +502,7 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 
 <h2 id="translate">translate：Shift、Caps Lock 與查表</h2>
 <h3>先跑一次：照常翻譯（8.1 的輸出）與故意不分按下放開</h3>
-<p>照常的結果已經在 @@S:run@@：回顯 <code>Hello, World!</code>。現在把第 136 行的 <code>if (released)</code> 換成 <code>if (0)</code>，讓放開的碼也去查表（最後一行把檔案還原）：</p>
+<p>照常的結果已經在 @@S:run@@：回顯 <code>Hello, World!</code>。現在把第 137 行的 <code>if (released)</code> 換成 <code>if (0)</code>，讓放開的碼也去查表（最後一行把檔案還原）：</p>
 @@C run=step08/nobreak@@
 @@O run=step08/nobreak marks=1,2,4@@
 <ol class="marks">
@@ -570,14 +570,14 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 </svg>
 <figcaption>@@FIG:f-translate@@ — 一個 scancode 進 <code>translate</code> 之後的判斷順序。字母的大小寫是 Shift 與 Caps Lock 的互斥或（XOR）：8.5 的實驗裡 Caps 開著按 Shift+A，得到小寫 a。</figcaption>
 </figure>
-@@L path=kernel/keyboard.c lines=113-151 hot=115,119,124,125,127,128,130,133,136,144,147 cap="translate：前綴、拆 bit 7、修飾鍵、放開、查表"@@
+@@L path=kernel/keyboard.c lines=114-152 hot=116,120,125,126,128,129,131,134,137,145,148 cap="translate：前綴、拆 bit 7、修飾鍵、放開、查表"@@
 <p>幾個細節都對應到上面的圖：</p>
 <div class="tablewrap"><table>
 <tr><th>寫法</th><th>為什麼</th></tr>
-<tr><td>左右 Shift 分開記（第 127–128 行）</td><td>按著右 Shift、放開左 Shift，仍然是大寫；只用一個變數，放開任一邊就會變小寫</td></tr>
-<tr><td>Caps Lock 只在「放開 → 按下」那一刻翻轉（第 130–133 行）</td><td>放開不算一次；長按時鍵盤每隔一段時間重送 make code（typematic），每個都翻轉的話放手時是開是關全憑運氣</td></tr>
-<tr><td><code>shift != capslock</code>（第 144 行）</td><td>兩個都開會互相抵銷，和一般鍵盤一樣；數字與符號只看 Shift（第 147 行）</td></tr>
-<tr><td>延伸鍵整個略過（第 119–122 行）</td><td>↑ 的 <code>e0 48</code> 若不略過，0x48 會被當成一般鍵去查表（完整的 set 1 表裡那一格是小鍵盤的 8）；這一步還用不到方向鍵</td></tr>
+<tr><td>左右 Shift 分開記（第 128–129 行）</td><td>按著右 Shift、放開左 Shift，仍然是大寫；只用一個變數，放開任一邊就會變小寫</td></tr>
+<tr><td>Caps Lock 只在「放開 → 按下」那一刻翻轉（第 131–134 行）</td><td>放開不算一次；長按時鍵盤每隔一段時間重送 make code（typematic），每個都翻轉的話放手時是開是關全憑運氣</td></tr>
+<tr><td><code>shift != capslock</code>（第 145 行）</td><td>兩個都開會互相抵銷，和一般鍵盤一樣；數字與符號只看 Shift（第 148 行）</td></tr>
+<tr><td>延伸鍵整個略過（第 120–123 行）</td><td>↑ 的 <code>e0 48</code> 若不略過，0x48 會被當成一般鍵去查表（完整的 set 1 表裡那一格是小鍵盤的 8）；這一步還用不到方向鍵</td></tr>
 </table></div>
 <p>Caps Lock 長按這一條，QEMU 的 <code>sendkey</code> 測不到：它按下、停一下、放開，不會模擬 typematic 的重複 make。這裡的寫法是照鍵盤規格推論的，沒有在 QEMU 裡重現過那個錯誤。</p>
 <div class="ask"><p class="q">鍵盤驅動怎麼把 scancode 變成字元？Shift 和 Caps Lock 怎麼處理？</p>
@@ -587,7 +587,7 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 
 <h2 id="main">kernel_main：等字元、收一行、印統計</h2>
 <!--norun: 實跑結果是 8.1 的輸出-->
-@@L path=kernel/kernel.c lines=57-83 hot=58,59,60,63,64,74,78 cap="wait_char 用 hlt 等字元（註解寫了空窗）；read_line 回顯並收一行"@@
+@@L path=kernel/kernel.c lines=57-85 hot=58,59,60,63,64,75,79,81 cap="wait_char 用 hlt 等字元（註解寫了空窗）；read_line 只回顯收進來的字元"@@
 <p><code>wait_char</code> 的註解提到一個空窗：<code>keyboard_getchar()</code> 回了 -1、還沒執行 <code>hlt</code> 的那一瞬間，如果 IRQ1 正好進來，資料已經進了緩衝區，CPU 卻接著睡下去，要等下一個中斷才醒：</p>
 <figure class="fig" id="f-hlt">
 <svg viewBox="0 0 900 230" role="img" aria-label="時間軸：主迴圈呼叫 keyboard_getchar 得到負 1，在執行 hlt 之前 IRQ1 進來把 scancode 放進緩衝區；主迴圈接著執行 hlt 睡著，直到下一個 PIT 的 IRQ0（最多 10 毫秒後）才醒來，再呼叫 keyboard_getchar 拿到字元">
@@ -616,25 +616,36 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 </svg>
 <figcaption>@@FIG:f-hlt@@ — 「先檢查、再睡」之間的空窗（示意，時間沒有照比例）。因為計時器一直在跑，最壞只是晚 10 ms；正規的寫法是 <code>cli</code> 之後檢查、用 <code>sti; hlt</code> 一起睡，這一步沒有改。</figcaption>
 </figure>
-@@L path=kernel/kernel.c lines=106-117 hot=106,112,117 cap="keyboard_init 在 sti 之前；提示之後讀一行"@@
+@@L path=kernel/kernel.c lines=108-119 hot=108,114,119 cap="keyboard_init 在 sti 之前；提示之後讀一行"@@
+@@L path=kernel/kernel.c lines=154-159 hot=155,156 cap="回顯模式：只印可見字元與換行（Esc 是 27，鏡像到序列埠會被終端機當成控制序列的開頭）"@@
 <h3>為什麼統計是 16 個 break，不是 17 個</h3>
-<p>17 個鍵都按了也都放了，可是統計印出 16 個 break。原因是印統計的時間點：<code>read_line</code> 在 Enter 的 make code 變成 <code>'\n'</code> 的那一刻就結束，接著立刻印統計；<code>sendkey</code> 按住 Enter 約 100 ms 才放開，那時統計早就印完了。</p>
+<p>17 個鍵都按了也都放了，可是統計印出 16 個 break。原因在統計<strong>怎麼算</strong>：計數是在 <code>keyboard_getchar</code> 從緩衝區<strong>取出</strong>時加的，而 <code>read_line</code> 拿到 Enter 變成的 <code>'\n'</code> 就返回，不再取下一個。Enter 的放開碼 0x9C 不管有沒有已經進到緩衝區，都還沒被取出，所以沒算進去；它要等回顯模式的下一次 <code>keyboard_getchar</code> 才會被取走（不產生字元）。</p>
 <figure class="fig" id="f-enter">
-<svg viewBox="0 0 900 170" role="img" aria-label="時間軸：Enter 按下時送出 1c，主迴圈翻成換行、結束 read_line，立刻印出統計 33 個、16 個 break；大約 100 毫秒後 Enter 放開才送出 9c，這時統計已經印完">
-<text class="s-sm" x="20" y="54">Enter 鍵</text>
-<text class="s-sm" x="20" y="114">主迴圈</text>
-<line class="axis" x1="90" y1="50" x2="880" y2="50"/>
-<line class="axis" x1="90" y1="110" x2="880" y2="110"/>
-<rect class="s-box r-dev" x="150" y="40" width="560" height="20" rx="3"/>
-<text class="s-hex hl" x="150" y="34" text-anchor="middle">1c</text>
-<text class="s-hex" x="710" y="34" text-anchor="middle">9c</text>
-<rect class="s-box r-c" x="160" y="96" width="320" height="28" rx="4"/>
-<text class="s-sm" x="320" y="115" text-anchor="middle">'\n' → 結束 read_line → 印統計（16 break）</text>
-<rect class="s-box r-c" x="690" y="96" width="190" height="28" rx="4"/>
-<text class="s-sm" x="785" y="115" text-anchor="middle">9c 進緩衝區，回顯模式才取</text>
-<text class="s-sm" x="430" y="154" text-anchor="middle">按住約 100 ms（sendkey 的預設按住時間）</text>
+<svg viewBox="0 0 900 190" role="img" aria-label="緩衝區裡的 scancode 依序被 keyboard_getchar 取出並計數；取到 Enter 的 1c 時產生換行，read_line 返回，接著印出統計 33 個、16 個 break；後面的 9c 還在緩衝區裡沒被取出，要到回顯模式的下一次 keyboard_getchar 才取走">
+<defs><marker id="s8e-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="44">緩衝區裡</text>
+<text class="s-sm" x="20" y="60">（依序）</text>
+<rect class="s-box r-c" x="110" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="132" y="50" text-anchor="middle">39</text>
+<rect class="s-box r-c" x="164" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="186" y="50" text-anchor="middle">b9</text>
+<text class="s-mono" x="240" y="50" text-anchor="middle">…</text>
+<rect class="s-box r-c" x="270" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="292" y="50" text-anchor="middle">2a</text>
+<rect class="s-box r-c" x="324" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="346" y="50" text-anchor="middle">02</text>
+<rect class="s-box r-c" x="378" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="400" y="50" text-anchor="middle">82</text>
+<rect class="s-box r-c" x="432" y="30" width="44" height="28" rx="4"/><text class="s-hex" x="454" y="50" text-anchor="middle">aa</text>
+<rect class="s-box r-c" x="486" y="30" width="44" height="28" rx="4" stroke-width="3"/><text class="s-hex hl" x="508" y="50" text-anchor="middle">1c</text>
+<rect class="s-box r-host" x="620" y="30" width="44" height="28" rx="4" stroke-dasharray="4 3"/><text class="s-hex" x="642" y="50" text-anchor="middle">9c</text>
+<line class="axis" x1="575" y1="20" x2="575" y2="110"/>
+<text class="s-sm" x="330" y="84" text-anchor="middle">已經取出、已經計數：33 個（17 make、16 break）</text>
+<text class="s-sm" x="740" y="84" text-anchor="middle">還沒取出：不算</text>
+<rect class="s-box r-c" x="110" y="120" width="420" height="40" rx="6"/>
+<text class="s-sm" x="320" y="145" text-anchor="middle">取到 1c → '\n' → read_line 返回 → 印統計</text>
+<rect class="s-box r-c" x="600" y="120" width="280" height="40" rx="6"/>
+<text class="s-sm" x="740" y="145" text-anchor="middle">回顯模式的下一次 getchar 才取走 9c</text>
+<line x1="508" y1="60" x2="508" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8e-ar)"/>
+<line x1="642" y1="60" x2="700" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s8e-ar)"/>
+<text class="s-sm" x="450" y="182" text-anchor="middle">圖中的 2a 02 82 aa 是 Shift+1（驚嘆號）；統計只看「取出過幾個」，不看「到了幾個」</text>
 </svg>
-<figcaption>@@FIG:f-enter@@ — 最後一個 break 晚到。期望檔一開始照「17 個鍵 × 2」寫成 34 個、17 個 break，第一次跑就紅了；查清楚是統計的時間點之後改成 33 / 16，並把理由寫進期望檔的註解。</figcaption>
+<figcaption>@@FIG:f-enter@@ — 統計數的是取出過的 scancode。期望檔一開始照「17 個鍵 × 2」寫成 34 個、17 個 break，第一次跑就紅了；查清楚之後改成 33 / 16，並把理由寫進期望檔的註解。</figcaption>
 </figure>
 
 <h2 id="curses">自己打字：make run-curses</h2>
@@ -706,9 +717,9 @@ Makefile | 加 <code>keyboard.o</code>；新增 <code>run-curses</code>，讓終
 <li>翻譯在主迴圈做：左右 Shift 分開記、Caps Lock 只在按下的那一刻翻轉、字母的大小寫是 Shift XOR Caps（@@S:translate@@）。</li>
 <li><code>make run</code> 的按鍵進的是序列埠；要打字給 kernel 用 <code>make run-curses</code>（@@S:curses@@）。</li>
 </ul>
-<p><strong>目前限制</strong>：kernel 只會回顯，沒有退格、沒有指令；記憶體也還是 Step 4 的樣子：kernel 在 0x7E00、堆疊在 0x90000，沒有人知道機器到底有多少 RAM、哪些可以用。ROADMAP 的 Step 9 回到 real mode，用 BIOS 的 <code>int 0x15, E820</code> 取得記憶體地圖，做出以 4 KB 為單位的實體記憶體配置器。映像也只剩 523 bytes 的空間，那一步要先把磁區數加大。8042 的完整命令見 OSDev Wiki 的「&quot;8042&quot; PS/2 Controller」，scancode 表見「PS/2 Keyboard」。</p>
+<p><strong>目前限制</strong>：kernel 只會回顯，沒有退格、沒有指令；記憶體也還是 Step 4 的樣子：kernel 在 0x7E00、堆疊在 0x90000，沒有人知道機器到底有多少 RAM、哪些可以用。ROADMAP 的 Step 9 回到 real mode，用 BIOS 的 <code>int 0x15, E820</code> 取得記憶體地圖，做出以 4 KB 為單位的實體記憶體配置器。映像也只剩 555 bytes 的空間，那一步要先把磁區數加大。8042 的完整命令見 OSDev Wiki 的「&quot;8042&quot; PS/2 Controller」，scancode 表見「PS/2 Keyboard」。</p>
 <details class="quiz"><summary>自我測驗 1：按住左 Shift、按 1、放 1、放左 Shift，控制器依序送出哪四個 byte？kernel 印出什麼？</summary><p><code>2a 02 82 aa</code>。0x02 是 1 鍵的 make，按著 Shift 查 <code>keymap_shift</code> 得到 <code>!</code>；0x82 是它的 break、0xAA 是左 Shift 的 break，都不產生字元。</p></details>
 <details class="quiz"><summary>自我測驗 2：為什麼 head 和 tail 要一直往上加，而不是到 64 就歸零？</summary><p>一直加的話 <code>head - tail</code> 就是個數，滿是 64、空是 0。兩個都在 0–63 之間繞的話，滿和空都是 <code>head == tail</code>，分不出來，只能少用一格或另外記個數。</p></details>
 <details class="quiz"><summary>自我測驗 3：Caps Lock 開著，按 Shift+5 印出什麼？按 Shift+Q 呢？</summary><p>Shift+5 印 <code>%</code>：數字只看 Shift。Shift+Q 印小寫 <code>q</code>：字母的大小寫是 Shift XOR Caps，兩個都開會抵銷。</p></details>
 <details class="quiz"><summary>自我測驗 4：把 IRQ1 handler 裡「讀 0x60」那行刪掉，為什麼 IRQ1 只會觸發一次，而不是每個鍵都觸發？</summary><p>8042 的輸出緩衝區只有一個 byte。第一個 scancode 放進 0x60、OBF 設成 1 之後，CPU 不讀它，OBF 就一直是 1，控制器不會放下一個 byte，也不會再拉 IRQ1。PIC 這邊有正常收到 EOI，卡住的是鍵盤控制器。</p></details>
-<details class="quiz"><summary>自我測驗 5：統計說 33 個 scancode、16 個 break。如果在印統計之前多等 200 ms，會變成多少？</summary><p>34 個、17 個 break：Enter 的放開碼 0x9C 在按住約 100 ms 後送出，200 ms 後它已經在緩衝區裡。但 <code>keyboard_stats</code> 只算「主迴圈取出過」的，所以還要先呼叫 <code>keyboard_getchar</code> 把它取出來（它不產生字元，會回 -1）。</p></details>
+<details class="quiz"><summary>自我測驗 5：統計說 33 個 scancode、16 個 break。如果在印統計之前多等 200 ms，數字會變嗎？</summary><p>不會，還是 33 / 16。統計只算主迴圈從緩衝區取出過的 scancode；Enter 的放開碼 0x9C 這時多半已經進了緩衝區，但 <code>read_line</code> 拿到 <code>'\n'</code> 之後就不再呼叫 <code>keyboard_getchar</code>。要算到它，得在印統計之前再呼叫一次 <code>keyboard_getchar</code>（它取出 0x9C、不產生字元，回 -1）。</p></details>

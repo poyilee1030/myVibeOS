@@ -31,7 +31,7 @@
 | Step 5 | c49dd25 | |
 | Step 6 | 338e072 | |
 | Step 7 | a1a3f28 | |
-| Step 8 | ee94307（PR 中；合併後改成合併 commit） | 替身工具鏈 |
+| Step 8 | a8717f9（PR 中；合併後改成合併 commit） | 替身工具鏈 |
 
 ## 名詞首見處（章、小節）
 
@@ -142,10 +142,12 @@
 
 ## Step 8（2026-12-19，替身工具鏈）
 
-- payload 7669 bytes（16 磁區 = 8192，只剩 523 bytes）→ Step 9 要加大 STAGE2_SECTORS / KERNEL_SECTORS。
+- payload 7637 bytes（自審修正後；16 磁區 = 8192，只剩 555 bytes）→ Step 9 要加大 STAGE2_SECTORS / KERNEL_SECTORS。
 - `sendkey shift-h` → `2a 23 a3 aa`（按下依序、放開反向）；按住約 100 ms。
-- 打完 Hello, World! + Enter：33 scancodes（17 make、16 break）——Enter 的 break 在統計印出之後才到。
+- 打完 Hello, World! + Enter：33 scancodes（17 make、16 break）——統計只算取出過的；read_line 取到 Enter 的 make
+  就返回，Enter 的 break 還沒被取出（自審指出：原本寫成「break 還沒到」的時間問題，不對）。
   期望檔最初寫 34/17/17，第一次跑就紅，改成 33/16（章 8.6 寫了）。
+- Pause 鍵：QEMU 送 `e1 1d 45 e1 9d c5`（沒有放開碼）；0xE1 也是前綴，統計不算 break（自審修正）。
 - `info pic`：pic0 imr=fc；按一下 a：`info irq` 的 isa-i8259 IRQ1 = 2、IRQ0 = 389／390（兩次實跑，約 4 秒）。
 - IRQ1 不讀 0x60：按 a、b、c 三鍵（6 個 scancode）IRQ1 只觸發 1 次，之後沒反應。
 - 不分 make/break：`HHeelllloo,,  WWoorrlldd!!`。
