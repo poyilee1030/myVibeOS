@@ -138,7 +138,7 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 - [x] **PR #10 — 分頁 Paging（虛擬記憶體）**　`L`（概念最難，不可分割）
   - **三大觀念**：①page directory / page table 兩層結構　②`CR3` 放 page directory 的實體位址、`CR0.PG` 開啟　③identity mapping 與 page fault（#PF）
   - **常見錯誤**：開 paging 前沒先 identity map 目前正在執行的程式碼（一開就 fault）；PTE 的 present/rw 位元錯；改了映射沒 `invlpg` flush TLB；page table 沒 4KB 對齊。
-  - **決策（PR #10）**：page directory 與 page table 都從 PMM 拿、先清 0；一對一映射前 4 MB（一張 page table），kernel、堆疊、VGA、E820 地圖、bitmap 與頁表本身都在裡面，所以「實體位址當指標用」仍成立——`get_table` 拒絕放在 4 MB 以外的新 page table。`isr.c` 加 `isr_set_handler`：例外 handler 回 1 表示修好了，`isr_handler` 直接返回、重新執行出事的指令。#PF handler 讀 CR2 與 error code；只有 0xD0000000–0xDFFFFFFF 的「不存在」錯誤會當場配一頁、清 0、映射（需求分頁的示範），其他印出原因後停機。`map_page` / `unmap_page` 都 `invlpg`。
+  - **決策（PR #10）**：page directory 與 page table 都從 PMM 拿、先清 0；一對一映射前 4 MB（一張 page table），kernel、堆疊、VGA、E820 地圖、bitmap 與頁表本身都在裡面，所以「實體位址當指標用」仍成立——`get_table` 拒絕放在 4 MB 以外的新 page table。`isr.c` 加 `isr_set_handler`：例外 handler 回 1 表示修好了，`isr_handler` 直接返回、重新執行出事的指令。#PF handler 讀 CR2 與 error code；只有 0xD0000000–0xDFFFFFFF 的「不存在」錯誤會當場配一頁、清 0、映射（需求分頁的示範），其他印出原因後停機。`map_page` / `unmap_page` 都 `invlpg`。配不到 4 MB 以內的頁時，開分頁之前印出原因停機。Step 9 的 PMM 自我測試保留當回歸。
   - **驗收**：PD 在 0x100000、第一張 PT 在 0x101000，CR3 = 0x100000、CR0.PG = 1 後照常印字；0xC0000000 映射到新頁框寫入、從實體位址讀回；同一頁框第二個虛擬位址讀到同一個值；解除映射後查不到；寫 0xD0000000 觸發 #PF、配到 0x104000 後重新執行成功。實驗：不做一對一映射 → #PF → #DF → triple fault；拿掉 `unmap_page` 的 `invlpg` → 解除後照樣讀到舊值。
 
 - [ ] **PR #11 — Heap 與 kmalloc**　`M`

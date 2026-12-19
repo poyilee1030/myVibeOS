@@ -1,6 +1,6 @@
 # timeout: 60
 # ---
-sed -i 's|^    map_page(0xC0000000u, frame, PG_WRITE);$|    map_page(0xC0000000u, frame, 0);  // 實驗：唯讀|' kernel/kernel.c
+sed -i 's|map_page(0xC0000000u, frame, PG_WRITE) != 0|map_page(0xC0000000u, frame, 0) != 0  /* 實驗：唯讀 */|' kernel/kernel.c
 make > /dev/null 2>&1
 timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log > /dev/null 2>&1
 grep -a -A1 '^\[test\] map' build/serial.log | head -n 1

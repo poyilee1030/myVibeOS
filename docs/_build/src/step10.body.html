@@ -5,12 +5,12 @@
 <dt>誰和誰互動</dt><dd><code>paging_init</code> 向 PMM 要頁、填表、寫 CR3 與 CR0；從那條指令起，CPU 裡的 MMU 對每一次存取查表，查過的結果記在 TLB。查不到時 CPU 觸發 14 號例外，把出事的位址放進 CR2、錯誤碼推上堆疊，經 Step 6 的 <code>isr_common</code> 到 <code>isr_handler</code>；這一章讓 <code>isr_handler</code> 先問「有沒有人註冊這個例外」，<code>page_fault</code> 修好了就返回，CPU 重新執行那條指令。</dd>
 <dt>這一章不講</dt><dd>不把 kernel 搬到高位址（higher-half kernel）；不做 user mode 與每個行程一份頁表（U/S 位元定義了但沒開）；不用 4 MB 大頁、PAE、PGE；不換出到磁碟（swap）；需求分頁只在一個約定好的範圍示範，Step 11 的 heap 才是第一個真正的使用者。</dd>
 <!--FILES-->
-tests/boot.expect | 開機後必須依序出現的 16 行：頁表位置、CR3、四項自我測試 | run
+tests/boot.expect | 開機後必須依序出現的 24 行：E820 與 PMM 的回歸、頁表位置、CR3、四項自我測試 | run
 kernel/paging.h | 三個旗標、一對一映射範圍與需求分頁區、四個函式
 kernel/paging.c | 建表、<code>map_page</code> / <code>unmap_page</code> / <code>virt_to_phys</code>、<code>page_fault</code>、<code>paging_init</code>
 kernel/isr.h | 新增 <code>exc_handler_t</code> 與 <code>isr_set_handler</code>
 kernel/isr.c | 每個例外可以註冊一個 handler；回 1 就直接返回
-kernel/kernel.c | 呼叫 <code>paging_init</code>、四項自我測試、標題改成 Step 10
+kernel/kernel.c | 呼叫 <code>paging_init</code>、四項自我測試；Step 9 的 PMM 自我測試留著當回歸；標題改成 Step 10
 Makefile | 加 <code>build/paging.o</code>
 tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <!--BODY-->
@@ -19,8 +19,8 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 @@C run=step10/boot@@
 @@O run=step10/boot lines=21,24-36 marks=21,24,25,26,27,28,29,30,32,33,34,36@@
 <ol class="marks">
-<li>payload 11582 bytes，Step 9 改成的 32 個磁區（16384 bytes）還放得下。</li>
-<li>16 行期望全部依序出現。</li>
+<li>payload 12410 bytes，Step 9 改成的 32 個磁區（16384 bytes）還放得下。</li>
+<li>24 行期望全部依序出現，包括 Step 9 的 E820 與 PMM 自我測試（回歸）。</li>
 <li>page directory 是 PMM 配出的第一頁：Step 9 說過第一頁一定是 1 MB 之後的 0x00100000。</li>
 <li>前 4 MB 一對一映射，用掉第二頁 0x00101000 當 page table。1024 項 × 4 KB = 4 MB，一張表剛好。</li>
 <li>CR3 = 0x00100000、CR0.PG = 1。這一行本身就是證據：印它的程式碼、堆疊與 VGA 記憶體，此刻都要經過頁表才找得到。</li>
@@ -32,9 +32,9 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <li>四項都成立。</li>
 <li>回顯模式還在，鍵盤中斷在分頁打開之後照樣運作。</li>
 </ol>
-<figure class="screen" id="s-vga"><img src="@@DATA:figs/step10-vga.png@@" alt="QEMU 的 VGA 畫面：上半是 Step 9 的 E820 七筆與 pmm 兩行，接著 paging 的三行、[test] 的五行與 #PF 那一行（長的行在第 80 欄換行），綠色的 [test] PASS: paging，最後是回顯模式與打的 paging ok"><figcaption>@@SCR:s-vga@@ — 同一份按鍵送完之後的 VGA 畫面。超過 80 欄的行直接換到下一行，序列埠上則是一整行。</figcaption></figure>
-<p>期望檔是先照「PMM 由低往高、一次一頁」推算好位址才寫實作的。有一處在寫實作之前就改了：最初以為 <code>map_page</code> 會先替 0xC0000000 配 page table、再輪到資料頁，但自我測試是先向 PMM 要資料頁、再呼叫 <code>map_page</code>，所以資料頁是 0x00102000、page table 是 0x00103000。期望檔的註解把這個順序寫明了。</p>
-@@L path=tests/boot.expect lines=8-30 hot=10,12,14,17,19,21,24,25,26,27 cap="期望：PMM 的回歸行、頁表位置、CR3、四項自我測試與 #PF 那一行"@@
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step10-vga.png@@" alt="QEMU 的 VGA 畫面：上半是 Step 9 的 E820 地圖最後三筆、pmm 兩行與 PMM 自我測試（綠色的 [test] PASS: pmm），接著 paging 的三行、[test] 的五行與 #PF 那一行（長的行在第 80 欄換行），綠色的 [test] PASS: paging，最後是回顯模式與打的 paging ok"><figcaption>@@SCR:s-vga@@ — 同一份按鍵送完之後的 VGA 畫面。超過 80 欄的行直接換到下一行，序列埠上則是一整行。</figcaption></figure>
+<p>期望檔是先照「PMM 由低往高、一次一頁」推算好位址才寫實作的。有一處在寫實作之前就改了：最初以為 <code>map_page</code> 會先替 0xC0000000 配 page table、再輪到資料頁，但自我測試是先向 PMM 要資料頁、再呼叫 <code>map_page</code>，所以資料頁是 0x00102000、page table 是 0x00103000。期望檔的註解把這個順序寫明了。另外，Step 9 的 E820 與 PMM 自我測試原本被拿掉了，自審時放回來當回歸：先把那幾行加回期望檔、確認變紅，再恢復 <code>pmm_selftest</code>。它配的頁全部還回去，所以之後頁表拿到的位址不變。</p>
+@@L path=tests/boot.expect lines=8-39 hot=9,12,17,19,21,23,26,28,30,33,34,35,36 cap="期望：E820 與 PMM 的回歸行、頁表位置、CR3、四項自我測試與 #PF 那一行"@@
 
 <h2 id="why">為什麼要多一層翻譯</h2>
 <p>沒有分頁的時候，「指標的值」就是「記憶體晶片上的位置」。這很直接，但有三個麻煩是作業系統遲早要面對的：</p>
@@ -500,8 +500,8 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <li>錯誤碼 0x3 = 存在（bit 0）+ 寫（bit 1）+ kernel（bit 2 是 0）（@@S:pagefault@@）。</li>
 </ol>
 <p>所以這一章的 R/W 只是「寫好了，將來有 user mode 或打開 WP 時才生效」。開機時 CR0 = 0x80000011，WP 是 0，我們刻意保持這樣：一對一映射的 4 MB 全都設可寫，開不開都一樣，等真的有唯讀的頁（例如 kernel 的程式碼段）再決定。</p>
-@@L path=kernel/paging.c lines=48-76 hot=50,51,52,57,58,62,63,72,74 cap="get_table：沒有就配一張新表；map_page：填一個 PTE"@@
-<p>第 63 行把 PDE 開到最寬（present + 可寫），細的權限交給 PTE：x86 的規則是兩層取交集，PDE 不可寫的話，整張表的 1024 頁都不能寫。第 58 行是這個 kernel 的一個約定：新的 page table 一定要在一對一映射的 4 MB 裡，否則開了分頁之後 kernel 寫不到它（@@S:identity@@）。第 62 行先清 0：PMM 給的頁可能有上一個使用者留下的資料，殘留的 bit 0 會被 MMU 當成「這一項有效」，指到隨機的位址。</p>
+@@L path=kernel/paging.c lines=58-86 hot=60,61,62,67,68,72,73,82,84 cap="get_table：沒有就配一張新表；map_page：填一個 PTE"@@
+<p>第 73 行把 PDE 開到最寬（present + 可寫），細的權限交給 PTE：x86 的規則是兩層取交集，PDE 不可寫的話，整張表的 1024 頁都不能寫。第 68 行是這個 kernel 的一個約定：新的 page table 一定要在一對一映射的 4 MB 裡，否則開了分頁之後 kernel 寫不到它（@@S:identity@@）。第 72 行先清 0：PMM 給的頁可能有上一個使用者留下的資料，殘留的 bit 0 會被 MMU 當成「這一項有效」，指到隨機的位址。</p>
 
 <h2 id="identity">開分頁的那一瞬間：一對一映射</h2>
 <h3>先跑一次：拿掉一對一映射</h3>
@@ -633,8 +633,9 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <figcaption>@@FIG:f-space@@ — 自我測試做完時的映射。頁表本身（綠色）也住在一對一映射的範圍裡，這是 kernel 能直接改它們的原因。</figcaption>
 </figure>
 <p>這一章把整個前 4 MB 都映射，而不是只映射 kernel 用到的幾頁，有兩個好處：PMM 配出的頁（0x100000 起往上）自動在映射裡，頁表也是，kernel 拿到實體位址就能當指標用；而一張 page table 的成本固定是 4 KB，映射 1 頁和 1024 頁一樣貴。代價寫在檔頭的 ⚠：PMM 配到 4 MB 以上之後這個方便就沒了，Step 11 如果要大量配頁，得換成別的辦法（例如把頁表映射到固定的虛擬位址，常見的作法叫 recursive mapping）。</p>
-@@L path=kernel/paging.c lines=131-166 hot=132,133,139,140,148,152,155,156 cap="paging_init：配目錄、映射 4 MB、接好 #PF，最後才寫 CR3 與 CR0.PG"@@
-<p>寫 CR3 之後、設 PG 之前，CPU 還沒在用分頁，所以順序可以是先 CR3 後 PG（反過來就是開了分頁卻沒有表）。<code>"memory"</code> clobber 告訴 gcc：這條指令之後記憶體的意義變了，不要把前後的記憶體存取調換順序。第 158 到 165 行再讀一次 CR3 與 CR0 印出來，而不是印剛剛寫的變數：讀回來的才是 CPU 真正的狀態。</p>
+@@L path=kernel/paging.c lines=147-188 hot=148,149,150,153,159,160,161,170,174,177,178 cap="paging_init：配目錄、映射 4 MB、接好 #PF，最後才寫 CR3 與 CR0.PG"@@
+<p>寫 CR3 之後、設 PG 之前，CPU 還沒在用分頁，所以順序可以是先 CR3 後 PG（反過來就是開了分頁卻沒有表）。<code>"memory"</code> clobber 告訴 gcc：這條指令之後記憶體的意義變了，不要把前後的記憶體存取調換順序。第 180 到 187 行再讀一次 CR3 與 CR0 印出來，而不是印剛剛寫的變數：讀回來的才是 CPU 真正的狀態。</p>
+<p>第 149 與 160 行是自審時補的：配不到頁時，原本的程式會把 0 當成 page directory 清掉（那是 IVT 與 0x500 的 E820 地圖），或帶著缺一塊的頁表打開分頁，結果就是上面那種什麼都印不出來的 triple fault。現在改成在開分頁之前印出原因、停機（<code>paging_panic</code>）：開之前，VGA 與序列埠都還能用。</p>
 <div class="ask"><p class="q">打開分頁之前為什麼一定要先做 identity mapping？少了會怎樣？</p>
 <p><strong>設 CR0.PG 的下一條指令，CPU 就用目前的 EIP 當虛擬位址去查表；如果正在跑的程式碼沒被映射到它真正所在的實體位址，取指令就 #PF，而 #PF 的 handler、IDT、堆疊也沒映射，接著 double fault、triple fault，CPU 重設。</strong></p>
 <p>在 myVibeOS 裡實測過：拿掉一對一映射，QEMU 的 <code>-d int</code> 記下 #PF → #PF（升級成 #DF）→ #PF → triple fault，序列埠連下一行都印不出來。保留時，把前 4 MB 映射成虛擬 = 實體，kernel、堆疊、VGA、頁表本身都在裡面。</p>
@@ -643,9 +644,9 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <h2 id="mapping">映射、別名、解除：改一個 PTE 就好</h2>
 <!--norun: 實跑結果是 10.1 自我測試的 ①②③ 三行，與 10.4 的 info mem-->
 <p>有了表，「把虛擬位址 V 指到頁框 P」就是找到 V 的那一項 PTE，寫入 <code>P | 旗標 | PRESENT</code>。自我測試的前三項各做一件事：</p>
-@@L path=kernel/kernel.c lines=36-68 hot=40,41,42,43,54,55,64,65 cap="自我測試 ①②③：映射、別名、解除"@@
-<p>① 第 42 行透過 0xC0000000 寫、第 43 行透過 0x00102000 讀，後者是一對一映射裡的位址，等於直接讀實體記憶體。兩個不同的虛擬位址讀寫的是同一塊 RAM，這一行證明了翻譯真的發生。② 第 54 行讓 0xC0001000 也指到同一個頁框，第 55 行沒寫就讀到 0xcafebabe：一個頁框可以有任意多個虛擬名字，這是共享記憶體的基礎。③ 解除後用 <code>virt_to_phys</code> 查表確認：</p>
-@@L path=kernel/paging.c lines=78-94 hot=83,85,90,91,93 cap="unmap_page 與 virt_to_phys：P = 0 就是沒有映射"@@
+@@L path=kernel/kernel.c lines=87-122 hot=91,92,96,97,108,109,118,119 cap="自我測試 ①②③：映射、別名、解除"@@
+<p>① 第 92 行先確認頁框在 4 MB 以內、映射成功（下面要用它的實體位址當指標）；第 96 行透過 0xC0000000 寫、第 97 行透過 0x00102000 讀，後者是一對一映射裡的位址，等於直接讀實體記憶體。兩個不同的虛擬位址讀寫的是同一塊 RAM，這一行證明了翻譯真的發生。② 第 108 行讓 0xC0001000 也指到同一個頁框，第 109 行沒寫就讀到 0xcafebabe：一個頁框可以有任意多個虛擬名字，這是共享記憶體的基礎。③ 解除後用 <code>virt_to_phys</code> 查表確認：</p>
+@@L path=kernel/paging.c lines=88-104 hot=93,95,100,101,103 cap="unmap_page 與 virt_to_phys：P = 0 就是沒有映射"@@
 <p>注意 ③ 只解除了「0xC0000000 → 0x00102000」這條路，頁框本身沒有還給 PMM：0xC0001000 還在用它（@@S:translate@@ 的 <code>info mem</code> 看得到）。什麼時候能把頁框還回去、誰要負責記住「還有幾個虛擬位址指著它」，是之後 heap 與行程要處理的問題，這一章刻意不碰。</p>
 <p><code>virt_to_phys</code> 用 0xFFFFFFFF 表示「沒有映射」而不是 0：實體位址 0 是合法的頁（一對一映射裡的第 0 頁）。這和 Step 9 的 <code>pmm_alloc_frame</code> 用 0 表示失敗不同，那邊能用 0 是因為第 0 頁永遠不會配出去。</p>
 
@@ -711,8 +712,8 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <figcaption>@@FIG:f-tlb@@ — 同一份頁表、兩種結果。差別只在 CPU 裡那份看不見的快取。</figcaption>
 </figure>
 <p><strong>TLB</strong>（translation lookaside buffer）是 CPU 裡的翻譯快取。每查完一次兩層表，CPU 把「這個虛擬頁對到哪個實體頁、權限是什麼」記起來，下次同一頁就不用再讀記憶體裡的表。問題是 CPU 不會監看頁表：你改了 PTE，TLB 裡的舊結果還在，直到它自己被擠掉、或你明確叫它忘掉。<code>invlpg</code> 讓一頁的翻譯失效；重寫 CR3（就算寫同一個值）讓全部失效。</p>
-<p>這個 bug 很陰險：上面的實驗沒有任何錯誤訊息，程式「看起來是對的」。真實硬體上它甚至不一定重現，因為 TLB 可能剛好已經把那一項擠掉了；QEMU 的 TCG 也有自己的軟體 TLB，這次是剛好重現。所以 <code>map_page</code> 也做 <code>invlpg</code>：那一頁之前可能映射到別處（第 73 行的註解），沒映射過的頁清了也無妨。</p>
-@@L path=kernel/paging.c lines=78-86 hot=84,85 cap="unmap_page：改完 PTE 一定要 invlpg"@@
+<p>這個 bug 很陰險：上面的實驗沒有任何錯誤訊息，程式「看起來是對的」。真實硬體上它甚至不一定重現，因為 TLB 可能剛好已經把那一項擠掉了；QEMU 的 TCG 也有自己的軟體 TLB，這次是剛好重現。所以 <code>map_page</code> 也做 <code>invlpg</code>：那一頁之前可能映射到別處（@@S:entries@@ 節錄的第 83 行），沒映射過的頁清了也無妨。</p>
+@@L path=kernel/paging.c lines=88-96 hot=94,95 cap="unmap_page：改完 PTE 一定要 invlpg"@@
 <div class="ask"><p class="q">TLB 是什麼？什麼時候需要 flush？</p>
 <p><strong>TLB 是 CPU 裡快取「虛擬頁 → 實體頁與權限」的小表，讓大部分存取不用真的走兩層頁表。CPU 不會自動發現頁表被改，所以只要把一個有效的映射改掉或拿掉，就要清掉那一頁（x86 的 <code>invlpg</code>），或整個重載 CR3。</strong>新增一個原本不存在的映射理論上不必清，因為 TLB 不會快取「不存在」。</p>
 <p>在 myVibeOS 裡實測過：拿掉 <code>unmap_page</code> 裡的 <code>invlpg</code>，解除映射之後讀那一頁，照樣讀到舊值 0xcafebabe、沒有 #PF；保留時則立刻 #PF。</p>
@@ -757,12 +758,12 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 </svg>
 <figcaption>@@FIG:f-errcode@@ — 錯誤碼回答「哪一種存取」，CR2 回答「哪個位址」。三個 bit 的順序和 PTE 的低三個旗標一樣。</figcaption>
 </figure>
-@@L path=kernel/paging.c lines=101-129 hot=103,107,108,109,112,113,114,115,116,120,123,127 cap="page_fault：印出原因；在需求分頁區的「不存在」錯誤才當場補一頁"@@
-<p>第 112 行的條件很窄，這是刻意的：只有「不存在」（不是權限錯）、而且位址落在約定好的 0xD0000000–0xDFFFFFFF，才補頁。其他任何 #PF 都是 bug（寫錯指標、讀了已釋放的頁），默默補一頁只會把 bug 藏起來。第 114 行要求新頁框在 4 MB 以內，理由和 page table 一樣：第 115 行要用實體位址把它清 0。清 0 本身也是安全規則：頁框可能是別人用過還回來的，不清就把別人的資料交給新的使用者。</p>
+@@L path=kernel/paging.c lines=111-145 hot=113,117,118,119,123,124,125,126,130,131,132,136,139,140,143 cap="page_fault：印出原因；需求分頁區裡 kernel 的「不存在」錯誤才當場補一頁"@@
+<p>第 123 行的條件很窄，這是刻意的：只有 kernel 的「不存在」錯誤（不是權限錯、不是 user mode 的存取）、而且位址落在約定好的 0xD0000000–0xDFFFFFFF，才補頁。user 的存取要配帶 <code>PG_USER</code> 的頁，這一章還沒有 user mode，先不收。其他任何 #PF 都是 bug（寫錯指標、讀了已釋放的頁），默默補一頁只會把 bug 藏起來。第 130 行要求新頁框在 4 MB 以內，理由和 page table 一樣：第 131 行要用實體位址把它清 0。配不到頁（第 126 行）和配到了卻在 4 MB 以外（第 140 行）印不同的訊息，後者是這個 kernel 的限制，不是真的沒記憶體。清 0 本身也是安全規則：頁框可能是別人用過還回來的，不清就把別人的資料交給新的使用者。</p>
 <h3>handler 回 1，CPU 就重新執行那條指令</h3>
 <p>Step 6 的 <code>isr_handler</code> 對所有例外一律「印出現場、停機」（除了兩個 trap）。#PF 不一樣：它是 <strong>fault</strong>，CPU 推上堆疊的返回位址指向<strong>出事的那條指令本身</strong>，不是下一條。只要 handler 把原因修好、正常返回，<code>iret</code> 就會讓那條指令再執行一次。這一章給 <code>isr_handler</code> 加了一個掛勾：</p>
 @@L path=kernel/isr.h lines=28-31 hot=30,31 cap="例外的個別 handler：回 1 = 修好了"@@
-@@L path=kernel/isr.c lines=60-64,77-83 hot=60,63,80,81,82 cap="isr_handler 先問有沒有人註冊；說修好了就直接返回"@@
+@@L path=kernel/isr.c lines=60-66,79-85 hot=60,63,64,82,83,84 cap="isr_handler 先問有沒有人註冊；說修好了就直接返回"@@
 <figure class="fig" id="f-demand">
 <svg viewBox="0 0 900 410" role="img" aria-label="需求分頁的時序，四條生命線：paging_selftest、CPU 的 MMU、isr_handler、page_fault。自我測試寫 0xD0000000；MMU 發現 PDE[832] 的 P 是 0；CPU 推錯誤碼 0x2、把 0xD0000000 放進 CR2，經 isr_common 呼叫 isr_handler；isr_handler 呼叫註冊在 14 號的 page_fault；page_fault 向 PMM 配到 0x00104000 並清 0，map_page 順便配了 page table 0x00105000；回傳 1；isr_handler 返回，iret 回到同一條 mov；CPU 重新執行，這次查得到，寫入成功">
 <defs><marker id="s10-ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
@@ -805,7 +806,7 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 </svg>
 <figcaption>@@FIG:f-demand@@ — 需求分頁：位址先用，頁晚點才給。自我測試那條 C 敘述根本不知道中間發生過例外；它只看到寫入成功。</figcaption>
 </figure>
-@@L path=kernel/kernel.c lines=70-78 hot=72,73 cap="自我測試 ④：寫一個還沒映射的位址"@@
+@@L path=kernel/kernel.c lines=124-132 hot=126,127 cap="自我測試 ④：寫一個還沒映射的位址"@@
 <p>⑥ 的那張 page table 順帶說明了一件事：0xD0000000 是 page directory 的第 832 項，之前從來沒用過，所以 <code>map_page</code> 要先替它配一張表。<code>info mem</code> 只列出 0xD0000000 這一頁，這張新表的其他 1023 項仍是 0；同一個 4 MB 範圍裡下一次 #PF 就不用再配表了。</p>
 <div class="ask"><p class="q">發生 page fault 時，CPU 和作業系統各做了什麼？什麼是 demand paging？</p>
 <p><strong>CPU 把出事的虛擬位址放進 CR2、把錯誤碼（不存在或權限不對、讀或寫、kernel 或 user）推上堆疊，經 IDT 第 14 項進到 handler；因為 #PF 是 fault，返回位址指向出事的那條指令。作業系統判斷這是合法的存取（例如還沒配的 heap、換出去的頁、copy-on-write）就配頁、改表後返回，CPU 重新執行那條指令；不合法就結束那個程式（user）或 panic（kernel）。</strong>demand paging 就是前者：先給位址範圍，第一次碰到才配實體頁。</p>
