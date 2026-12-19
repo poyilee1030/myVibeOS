@@ -58,7 +58,7 @@ void irq_handler(struct regs *r) {
      *
      * ⚠ spurious IRQ（IRQ7/15 的幽靈中斷）暫未處理：它進來時 handler 是
      * NULL 會被跳過，但這裡照樣送出 non-specific EOI——真硬體上可能誤清
-     * 另一條真正服務中的 in-service bit。目前只開 IRQ0 踩不到；之後開更多
+     * 另一條真正服務中的 in-service bit。QEMU 不會產生；真硬體上開了 IRQ1 就可能遇到（ROADMAP 待辦）；開更多
      * 線時，IRQ7/15 要先讀 ISR 暫存器（OCW3 0x0B）確認不是幽靈才送 EOI。 */
     pic_send_eoi(irq);
 }
