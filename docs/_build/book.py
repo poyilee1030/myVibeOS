@@ -55,7 +55,7 @@ CHAPTERS = [
          title="PIC remap 與 PIT 計時器：第一個硬體中斷", rev="a1a3f28"),
     dict(key="step08", file="step08.html", num="8", badge="STEP 08", phase=PHASE2,
          label="Step 8", short="PS/2 鍵盤",
-         title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="a8717f9", tools=TOOLS_SHIM),
+         title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="5610584", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
