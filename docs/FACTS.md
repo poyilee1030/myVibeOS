@@ -32,7 +32,7 @@
 | Step 6 | 338e072 | |
 | Step 7 | a1a3f28 | |
 | Step 8 | 5610584 | PR #17 的 squash commit；替身工具鏈 |
-| Step 9 | 104983d（PR 中；合併後改成合併 commit） | 替身工具鏈 |
+| Step 9 | af1e44d | PR #19 的 squash commit；替身工具鏈 |
 
 ## 名詞首見處（章、小節）
 
