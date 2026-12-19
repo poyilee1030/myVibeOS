@@ -1,17 +1,13 @@
 /* =============================================================================
- * kernel.c — kernel 進入點（Step 8：PS/2 鍵盤）
+ * kernel.c — kernel 進入點（Step 9：E820 記憶體地圖 + 實體記憶體管理）
  * =============================================================================
- *  這一步 kernel 第一次能接收輸入：
- *    idt_init() / isr_install()   Step 6 的例外框架
- *    irq_install()                Step 7：remap PIC、填 IDT 32~47
- *    pit_init(100)                Step 7：計時器（這一步也靠它每 10ms 叫醒主迴圈，見下面 hlt 的說明）
- *    keyboard_init()              掛上 IRQ1：按鍵的 scancode 進環狀緩衝區
- *    sti                          打開中斷總開關
+ *  這一步 kernel 第一次知道「機器有多少 RAM、哪裡能用」：
+ *    （stage2.S 在 real mode 先用 int 0x15/E820 把記憶體地圖存到 0x500）
+ *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
+ *    pmm_init()                   讀 0x500 的地圖，建 4 KB 頁框的 bitmap
  *
- *  驗證方式：要求使用者打 "Hello, World!" 再按 Enter，逐字回顯；Enter 之後印出
- *  scancode 統計與最早的 16 個 scancode，並和預期的字串比對印 PASS / FAIL。
- *  之後進入回顯模式：打什麼印什麼（Step 12 會把它換成 shell）。
- *  headless 測試用 QEMU monitor 的 sendkey 打字（tests/boot.keys）。
+ *  驗證方式：配三個頁框、還一個再配（要拿回同一個）、重複釋放（要被拒絕）、
+ *  全部還回去之後空頁框數要回到原值，全部成立印 PASS。最後進入鍵盤回顯模式。
  * ========================================================================== */
 
 #include "vga.h"
@@ -20,44 +16,12 @@
 #include "irq.h"
 #include "pit.h"
 #include "keyboard.h"
+#include "pmm.h"
+#include "print.h"
 
-#define PIT_HZ     100                  /* tick 頻率：100 Hz → 一個 tick = 10ms */
-#define TEST_LINE  "Hello, World!"      /* 驗收要打的那一行 */
-#define LINE_MAX   64                   /* 一行最多收幾個字元（再多就不收，但照樣回顯）*/
+#define PIT_HZ  100                     /* tick 頻率：100 Hz → 一個 tick = 10ms */
 
-/* print_dec：印十進位正整數（freestanding 沒 printf，自己來）*/
-static void print_dec(uint32_t v) {
-    char buf[10];
-    int  i = 0;
-    do {
-        buf[i++] = (char)('0' + v % 10);
-        v /= 10;
-    } while (v);
-    while (i--) {
-        vga_putchar(buf[i]);
-    }
-}
-
-/* print_hex8：印一個 byte 的兩位十六進位（scancode 習慣用十六進位看）*/
-static void print_hex8(uint8_t v) {
-    const char *digits = "0123456789abcdef";
-    vga_putchar(digits[v >> 4]);
-    vga_putchar(digits[v & 0xF]);
-}
-
-/* str_eq：兩個字串完全相同嗎（沒有 libc 的 strcmp）*/
-static int str_eq(const char *a, const char *b) {
-    while (*a && *a == *b) {
-        a++;
-        b++;
-    }
-    return *a == *b;
-}
-
-/* wait_char：等到鍵盤給出一個字元。
- *   hlt 讓 CPU 睡到下一個中斷。注意這裡有一個空窗：如果按鍵的 IRQ1 剛好在
- *   「keyboard_getchar() 回 -1」之後、「hlt」之前進來，CPU 會睡過頭，直到下一個中斷才醒。
- *   這裡不怕，因為 PIT 每 10ms 一定會叫醒它一次——最多晚 10ms 看到那個鍵。 */
+/* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
 static char wait_char(void) {
     int c;
     while ((c = keyboard_getchar()) < 0) {
@@ -66,31 +30,55 @@ static char wait_char(void) {
     return (char)c;
 }
 
-/* read_line：回顯並收一行，直到 Enter。不處理退格這類行編輯（Step 12 的事）：
- * 控制字元（Tab、Backspace、Esc…）不收也不回顯，螢幕上看到的永遠等於收進來的。 */
-static void read_line(char *line, int max) {
-    int n = 0;
-    for (;;) {
-        char c = wait_char();
-        if (c == '\n') {
-            vga_putchar(c);
-            break;
-        }
-        if (n < max - 1 && c >= ' ') {
-            line[n++] = c;
-            vga_putchar(c);             /* 回顯：鍵盤不會自己把字印到螢幕上 */
-        }
-    }
-    line[n] = '\0';
+/* pmm_selftest：照 Step 9 的驗收順序呼叫 PMM，每一步印出來，全部成立回 1 */
+static int pmm_selftest(void) {
+    int ok = 1;
+    uint32_t before = pmm_free_count();
+
+    uint32_t a = pmm_alloc_frame();
+    uint32_t b = pmm_alloc_frame();
+    uint32_t c = pmm_alloc_frame();
+    vga_write("[test] alloc 3 frames: ");
+    print_hex32(a);
+    vga_putchar(' ');
+    print_hex32(b);
+    vga_putchar(' ');
+    print_hex32(c);
+    vga_putchar('\n');
+    ok &= (a != 0 && b == a + PAGE_SIZE && c == b + PAGE_SIZE);   /* 從最低的空頁框起，連號 */
+
+    pmm_free_frame(b);
+    uint32_t d = pmm_alloc_frame();                /* 剛還的那格在最前面：應該拿回同一格 */
+    vga_write("[test] free ");
+    print_hex32(b);
+    vga_write(", alloc again -> ");
+    print_hex32(d);
+    vga_write(d == b ? " (reused)\n" : " (NOT reused)\n");
+    ok &= (d == b);
+
+    int first  = pmm_free_frame(d);
+    int second = pmm_free_frame(d);                /* 同一格還兩次：第二次要被拒絕 */
+    vga_write("[test] double free of ");
+    print_hex32(d);
+    vga_write(second < 0 ? " rejected\n" : " ACCEPTED (bug)\n");
+    ok &= (first == 0 && second < 0);
+
+    pmm_free_frame(a);
+    pmm_free_frame(c);
+    vga_write("[test] free count back to ");
+    print_dec(pmm_free_count());
+    vga_putchar('\n');
+    ok &= (pmm_free_count() == before);
+    return ok;
 }
 
 void kernel_main(void) {
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
-    vga_write("vibeOS -- PS/2 keyboard (Step 8)\n");
+    vga_write("vibeOS -- physical memory manager (Step 9)\n");
     vga_set_color(VGA_DARK_GREY, VGA_BLACK);
-    vga_write("================================\n");
+    vga_write("==========================================\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     idt_init();
@@ -110,50 +98,24 @@ void kernel_main(void) {
     print_dec(KBD_BUF_SIZE);
     vga_write(" bytes.\n");
 
-    /* 所有 handler 都掛好、遮罩都設好之後才開中斷（Step 7 的規矩）*/
     __asm__ volatile ("sti");
-    vga_write("sti: interrupts enabled -- the timer is now live.\n");
+    vga_write("sti: interrupts enabled.\n\n");
 
-    vga_write("\n[test] type \"" TEST_LINE "\" then Enter:\n> ");
-    char line[LINE_MAX];
-    read_line(line, LINE_MAX);
+    pmm_init();                         /* 印出 E820 地圖、bitmap 的位置與空頁框數 */
 
-    struct kbd_stats st;
-    keyboard_stats(&st);
-    vga_write("kbd: ");
-    print_dec(st.scancodes);
-    vga_write(" scancodes (");
-    print_dec(st.makes);
-    vga_write(" make, ");
-    print_dec(st.breaks);
-    vga_write(" break), ");
-    print_dec(st.dropped);
-    vga_write(" dropped.\n");
-
-    uint8_t first[16];
-    uint32_t n = keyboard_trace(first, 16);
-    vga_write("first scancodes:");
-    for (uint32_t i = 0; i < n; i++) {
-        vga_putchar(' ');
-        print_hex8(first[i]);
-    }
-    vga_putchar('\n');
-
-    if (str_eq(line, TEST_LINE)) {
+    if (pmm_selftest()) {
         vga_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
-        vga_write("[test] PASS: keyboard read \"" TEST_LINE "\"\n");
+        vga_write("[test] PASS: pmm\n");
     } else {
         vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
-        vga_write("[test] FAIL: expected \"" TEST_LINE "\", got \"");
-        vga_write(line);
-        vga_write("\"\n");
+        vga_write("[test] FAIL: pmm\n");
     }
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
     vga_write("Echo mode: type anything (Step 12 turns this into a shell).\n");
 
     for (;;) {
         char c = wait_char();
-        if (c >= ' ' || c == '\n') {   /* 只回顯可見字元與換行：Esc（27）鏡像到 COM1 會被終端機當成控制序列 */
+        if (c >= ' ' || c == '\n') {   /* 只回顯可見字元與換行（Step 8 自審的修正）*/
             vga_putchar(c);
         }
     }

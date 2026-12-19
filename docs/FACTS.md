@@ -32,6 +32,7 @@
 | Step 6 | 338e072 | |
 | Step 7 | a1a3f28 | |
 | Step 8 | 5610584 | PR #17 的 squash commit；替身工具鏈 |
+| Step 9 | 104983d（PR 中；合併後改成合併 commit） | 替身工具鏈 |
 
 ## 名詞首見處（章、小節）
 
@@ -155,6 +156,26 @@
 - `-nographic` 打字進 COM1，kernel 沒反應；`-display curses`（tmux 實測）打 `Hi there` + Enter 有回顯，10 make / 9 break。
 - curses 模式離開：Esc、2 → monitor → quit（實測 QEMU 以結束碼 0 退出）。
 - Caps Lock 長按（typematic）的重複 make：QEMU sendkey 不模擬，沒有重現過，章裡標推論。
+
+## Step 9（2026-12-19，替身工具鏈）
+
+- payload 10167 bytes → 16 磁區放不下，改 32（Makefile STAGE2_SECTORS、boot.S KERNEL_SECTORS）。
+- QEMU 128 MiB 的 E820：**7 筆**（期望檔原本照常見資料寫 6 筆，第一次跑就紅）：
+  0–0x9fbff usable、0x9fc00–0x9ffff、0xf0000–0xfffff、0x100000–0x07fdffff usable、0x07fe0000–0x07ffffff、
+  0xfffc0000–0xffffffff、0xfd00000000–0xffffffffff（4 GB 以上，reserved）。
+- `xp /6xw 0x508`：`0 0 0x9fc00 0` / `1 1`；0x568（第 4 筆）`0x07fe0000 0 0x20000 0` / `2 1`。
+- __kernel_end = 0xAEF0、__bss 0xA5C0–0xAEF0、kernel_main 0x7F70；bitmap 4092 bytes 在 0xB000。
+- 空頁框 32480（126 MB）/ 總 32736；第一頁 0x100000；reuse、double free 被拒、計數回到 32480。
+- -m 512：[3] 到 0x1ffdffff，130784 / 131040，bitmap 16380。-m 5G：8 筆，usable 到 0xbffdffff，4 GB 以上 2 GB usable 被忽略；
+  786144 / 786400，bitmap 98300。
+- 不保留 1 MB（自審後的版本：改 frame_allocatable 的規則 1）：32639（+159 = 0–0x9E 頁），第一頁 0x00000000，
+  reuse 與 double free 仍正確（兩邊同一個函式），只因第一頁是 0 而 FAIL。
+  （自審前的版本 free 端另有「1 MB 以下不收」，兩套規則不一致，reuse 也錯；那次不算數，已改寫。）
+- 假地圖（tools/step09_fakemap.py）：usable 1–15 MB、reserved 15–16 MB、usable 16–64 MB、重疊 reserved 60–61 MB。
+  自審前：free(0xF00000) 被接受、60–61 MB 的頁被配出去，15872 頁；自審後：兩者都拒絕，15616 頁（少 256 頁）。
+- payload 自審後 10183 bytes。
+- protected mode 下 int $0x15 → `EXC 0x15 Control Protection (#CP) eip=0x8059`（objdump：int 在 0x8057）。
+- 沒有 `--param=min-pagesize=0`：gcc 13 對 0x500 的存取報 -Warray-bounds（開發時真的遇到）。
 
 ## 文件與程式不一致（repo 不改，寫進章）
 

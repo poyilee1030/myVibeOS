@@ -56,11 +56,13 @@ CHAPTERS = [
     dict(key="step08", file="step08.html", num="8", badge="STEP 08", phase=PHASE2,
          label="Step 8", short="PS/2 鍵盤",
          title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="5610584", tools=TOOLS_SHIM),
+    dict(key="step09", file="step09.html", num="9", badge="STEP 09", phase=PHASE3,
+         label="Step 9", short="E820 與 PMM",
+         title="E820 記憶體地圖與實體記憶體管理（PMM）", rev="104983d", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 09", "Step 9", "實體記憶體管理（PMM）"),
     ("STEP 10", "Step 10", "分頁 Paging"),
     ("STEP 11", "Step 11", "Heap 與 kmalloc"),
     ("STEP 12", "Step 12", "互動式 Shell"),

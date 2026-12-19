@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 8：PS/2 鍵盤）
+# Makefile — 建置 bootloader + C kernel（Step 9：E820 + 實體記憶體管理）
 # =============================================================================
 #
 # 【建置流程】
@@ -30,7 +30,9 @@ QEMU    = qemu-system-x86_64
 # freestanding：無作業系統、無標準函式庫、無 crt0
 #   -ffreestanding  不假設有 hosted 環境（不會自動連 libc、不認 main 為特殊）
 #   -O2 -Wall -Wextra  最佳化 + 開警告
-CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra
+#   --param=min-pagesize=0  （Step 9）gcc 12 起預設把 4 KB 以下的位址當成「NULL 附近、不會有物件」，
+#                           讀 0x500 的 E820 地圖會報 -Warray-bounds；裸機的低位址是真的記憶體，關掉這個假設
+CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0
 
 # 我們的開機映像是「程式碼+資料同在一塊、整塊載入」的扁平二進位，
 # 一個 LOAD segment 同時可讀寫可執行(RWX)是必然且正確的，
@@ -53,12 +55,12 @@ STAGE2_BIN = build/stage2.bin
 KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/idt.o build/isr.o build/isr_stubs.o \
               build/pic.o build/irq.o build/pit.o \
-              build/keyboard.o
+              build/keyboard.o build/print.o build/pmm.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
 #    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
-STAGE2_SECTORS = 16
+STAGE2_SECTORS = 32
 
 OS_IMG     = build/os.img
 

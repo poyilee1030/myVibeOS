@@ -37,6 +37,8 @@ SECTIONS {
         __bss_end = .;
     }
 
+    __kernel_end = .;       /* kernel（程式、資料、.bss）到這裡為止；Step 9 的 PMM 把 bitmap 放在這之後 */
+
     /* 丟掉編譯器附帶、開機用不到的 section，讓 objcopy 出來的純二進位乾淨 */
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame) }
 }

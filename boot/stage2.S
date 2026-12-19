@@ -1,5 +1,5 @@
 /* =============================================================================
- * stage2.S — Stage 2 trampoline（Step 4：設好環境，跳進 C kernel）
+ * stage2.S — Stage 2 trampoline（Step 4：設好環境，跳進 C kernel；Step 9：抓 E820 記憶體地圖）
  * =============================================================================
  *
  * 【這個檔在 Step 4 的角色】
@@ -24,6 +24,15 @@
 .set CODE_SEL, 0x08
 .set DATA_SEL, 0x10
 
+/* E820 記憶體地圖存放的位置（Step 9）。⚠ kernel/e820.h 也寫了一份，兩邊必須一致：
+ *   0x500 = 筆數（32-bit），0x508 起每筆 24 bytes，最多 32 筆（到 0x808 為止）。
+ *   0x500 是 BIOS Data Area（0x400–0x4FF）之後第一塊沒人用的低記憶體。 */
+.set E820_COUNT_ADDR, 0x500
+.set E820_MAP_ADDR,   0x508
+.set E820_MAX,        32
+.set E820_ENTRY_SIZE, 24
+.set SMAP,            0x534D4150    /* 'SMAP' 的四個 ASCII 碼：BIOS 用它確認呼叫者知道新版格式 */
+
 /* 進入點放進專屬 section .text.boot；stage2.ld 會把它排在最前面，
  * 確保 _stage2 剛好落在 0x7E00（Stage 1 ljmp 的目標）。 */
 .section .text.boot
@@ -37,6 +46,8 @@ _stage2:
     movw    $msg_rm, %si
     call    rm_print            /* 最後一則 real-mode 訊息（之後就不能用 int 0x10 了） */
 
+    call    detect_memory       /* ⓪ 趁還在 real mode，向 BIOS 要記憶體地圖（Step 9）*/
+
     call    enable_a20          /* ① 開 A20 線 */
 
     cli                         /* 切換期間關中斷：還沒有 IDT，來中斷會直接當機 */
@@ -47,6 +58,44 @@ _stage2:
     movl    %eax, %cr0
 
     ljmp    $CODE_SEL, $protected_mode_entry   /* far jump：清 pipeline、換 32-bit CS */
+
+/* -----------------------------------------------------------------------------
+ * detect_memory：int 0x15, EAX=0xE820，一次問一筆，把整張記憶體地圖存到 0x508 起
+ *   每次呼叫的輸入：EAX=0xE820、EDX='SMAP'、ECX=緩衝區大小(24)、ES:DI=緩衝區、
+ *                   EBX=接續值（第一次 0，之後用 BIOS 上一次回的值）
+ *   每次呼叫的輸出：CF=1 失敗或已經沒有下一筆；EAX='SMAP'；ECX=實際寫了幾 bytes；
+ *                   EBX=下一次的接續值，0 表示這是最後一筆
+ *   ES=DS=0（boot.S 設的），所以 DI 就是實體位址。
+ * --------------------------------------------------------------------------- */
+detect_memory:
+    pushal
+    xorl    %ebx, %ebx                  /* 接續值：第一次是 0 */
+    xorw    %bp, %bp                    /* 已經存了幾筆 */
+    movw    $E820_MAP_ADDR, %di
+1:
+    movl    $0xE820, %eax
+    movl    $SMAP, %edx
+    movl    $E820_ENTRY_SIZE, %ecx
+    movl    $1, %es:20(%di)             /* ACPI 3.0 擴充屬性先填 1（有效）：只回 20 bytes 的 BIOS 不會寫它 */
+    int     $0x15
+    jc      3f                          /* CF=1：不支援 E820，或上一筆已經是最後一筆 */
+    cmpl    $SMAP, %eax
+    jne     3f                          /* EAX 沒回 'SMAP'：BIOS 不懂這個呼叫 */
+    movl    8(%di), %eax
+    orl     12(%di), %eax
+    jz      2f                          /* 長度 0 的一筆：不存，DI 不前進，下一筆蓋過去 */
+    incw    %bp
+    addw    $E820_ENTRY_SIZE, %di
+2:
+    testl   %ebx, %ebx
+    jz      3f                          /* EBX=0：BIOS 說這是最後一筆 */
+    cmpw    $E820_MAX, %bp
+    jb      1b                          /* 還有空位就問下一筆 */
+3:
+    movzwl  %bp, %eax
+    movl    %eax, E820_COUNT_ADDR       /* 筆數寫成 32-bit，C 那邊直接讀 uint32_t */
+    popal
+    ret
 
 /* -----------------------------------------------------------------------------
  * enable_a20：用 Fast A20 Gate (port 0x92) 打開 A20 線（細節見 docs/step03.html#a20）

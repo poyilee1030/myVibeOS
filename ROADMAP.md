@@ -128,10 +128,12 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 
 ## 階段三：記憶體管理（讓系統長大）
 
-- [ ] **PR #9 — 實體記憶體管理（PMM）**　`M–L`
+- [x] **PR #9 — 實體記憶體管理（PMM）**　`M–L`
   - **三大觀念**：①用 `int 0x15, E820` 取得 BIOS 記憶體地圖　②page frame（4KB）　③bitmap 或 stack allocator
   - ⚠️ **架構伏筆**：E820 是 BIOS 服務，**只能在 real mode 用**。進 PR #3 的 Protected Mode 後就呼叫不到了。所以做這步時要**回頭在 Stage 2（切 PM 之前）呼叫 `int 0x15/E820`，把記憶體地圖存到固定位址**，再讓 32-bit kernel 來解析。等於這個 PR 會同時動到 real-mode 與 C 兩邊。
   - **常見錯誤**：忘了在 real mode 階段先抓 E820；把 kernel 自己佔的記憶體標成 free；沒對齊 4KB；把低位 0–1MB 當成可用。
+  - **決策（PR #9）**：地圖存在實體位址 0x500（筆數）/ 0x508（每筆 24 bytes、最多 32 筆），`boot/stage2.S` 與 `kernel/e820.h` 各寫一份常數。配置器用 bitmap（一頁 1 bit），放在 `__kernel_end` 之後的 4 KB 邊界；初始化先全部填 1、再挖 usable（頭尾對齊）、再保留整個第一個 1 MB。只管 4 GB 以下。`STAGE2_SECTORS` / `KERNEL_SECTORS` 16 → 32；CFLAGS 加 `--param=min-pagesize=0`。
+  - **驗收**：QEMU 128 MiB 回 7 筆（含一筆 4 GB 以上的保留區），空頁框 32480；第一頁 0x100000、還了再配拿回同一頁、重複釋放被拒、計數歸位。
 
 - [ ] **PR #10 — 分頁 Paging（虛擬記憶體）**　`L`（概念最難，不可分割）
   - **三大觀念**：①page directory / page table 兩層結構　②`CR3` 放 page directory 的實體位址、`CR0.PG` 開啟　③identity mapping 與 page fault（#PF）
@@ -154,6 +156,8 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 ## 待辦：做某一步時發現、但不屬於那一步的缺陷
 
 - [ ] **spurious IRQ7 / IRQ15**（PR #8 時記下）：`irq.c` 對每個 IRQ 都送 non-specific EOI。真硬體上 IRQ7/15 可能是雜訊造成的假中斷，要先讀 PIC 的 ISR（OCW3 0x0B）確認，假的就不送（IRQ15 只送主 PIC）。QEMU 不會產生，所以排在之後；開更多 IRQ 線（滑鼠、硬碟）之前要做。
+
+- [ ] **PMM 的 bitmap 放不下時改放 1 MB 以上**（PR #9 自審記下）：bitmap 固定放在 `__kernel_end` 之後、要在 0x80000（堆疊）以下。4 GB 的機器要 128 KB；kernel 長到 `__kernel_end` 超過約 0x60000 時會 PANIC。到時候改成放在第一塊夠大的 1 MB 以上 usable 區，並把它佔的頁標成用掉。
 
 - [ ] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
 
