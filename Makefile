@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 7：PIC remap + PIT 計時器）
+# Makefile — 建置 bootloader + C kernel（Step 8：PS/2 鍵盤）
 # =============================================================================
 #
 # 【建置流程】
@@ -17,7 +17,7 @@
 #
 # 【工具鏈】使用 Step 0 自建的 i686-elf cross-compiler（不是系統的 gcc/as/ld）。
 #
-# 【常用指令】 make / make run / make clean
+# 【常用指令】 make / make run / make run-curses / make clean
 # =============================================================================
 
 # --- 工具鏈（Step 0 的 cross-compiler）---
@@ -52,7 +52,8 @@ STAGE2_BIN = build/stage2.bin
 # C kernel：每多一個 .c（或 kernel/*.S）就在這行加一個對應的 build/*.o
 KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/idt.o build/isr.o build/isr_stubs.o \
-              build/pic.o build/irq.o build/pit.o
+              build/pic.o build/irq.o build/pit.o \
+              build/keyboard.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
@@ -61,7 +62,7 @@ STAGE2_SECTORS = 16
 
 OS_IMG     = build/os.img
 
-.PHONY: all run clean
+.PHONY: all run run-curses clean
 
 all: $(OS_IMG)
 
@@ -127,6 +128,13 @@ $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN)
 #       要看 VGA 畫面請改用有顯示的方式跑 QEMU；序列埠輸出則照常可見。
 run: $(OS_IMG)
 	$(QEMU) -drive format=raw,file=$(OS_IMG) -nographic
+
+# 要打字給 kernel 時用這個（Step 8 起）
+#   -nographic 把終端機接到「序列埠」：你打的字進的是 COM1，不是 PS/2 鍵盤，kernel 收不到。
+#   -display curses 用終端機畫出 VGA 文字畫面，你按的鍵會變成 PS/2 鍵盤的 scancode 送進去。
+#   離開：先按 Esc 再按 2 切到 QEMU monitor，打 quit 按 Enter。
+run-curses: $(OS_IMG)
+	$(QEMU) -drive format=raw,file=$(OS_IMG) -display curses
 
 clean:
 	rm -rf build
