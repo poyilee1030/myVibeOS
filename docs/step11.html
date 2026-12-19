@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 11：Heap 與 kmalloc</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step10.html">← 前章 Step 10：分頁 Paging</a>
+  <span class="off">後章 → Step 12：互動式 Shell（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 11</span><span class="phase">階段三 · 記憶體管理</span></div>
+  <h1>Heap：kmalloc、區塊標頭與碎片</h1>
+  <div class="lede"><p>Step 9 的 PMM 一次給一整頁（4 KB），Step 10 的分頁能把頁放到任何虛擬位址。但 kernel 真正要的常常是「40 bytes 放一個結構」「一行輸入 80 bytes」，為了這點東西用掉一整頁太浪費，也沒有人記得哪一頁裡哪幾個 bytes 在用。這一章蓋一個 <strong class="k">heap</strong>：在虛擬位址 0xE0000000 起的一段記憶體裡，把頁切成任意大小的<strong class="k">區塊</strong>，每塊前面放一個 16 bytes 的<strong class="k">標頭（block header）</strong>記大小與狀態，提供 <code>kmalloc</code> / <code>kfree</code>。釋放時和相鄰的空塊<strong class="k">合併</strong>，免得 heap 被切碎；不夠時向 PMM 要頁、用 <code>map_page</code> 接在尾端讓 heap 長大。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">11.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>開機後必須依序出現的 35 行：Step 9、10 的回歸，加上 heap 的初始狀態與自我測試</td></tr>
+<tr><td class="num"><a href="#run">11.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>回顯模式打一行，確認鍵盤沒壞</td></tr>
+<tr><td class="num"><a href="#layout">11.4</a></td><td><code class="new">kernel/heap.h</code></td><td>heap 的位置、上限、對齊，與四個函式</td></tr>
+<tr><td class="num"><a href="#layout">11.4</a></td><td><code class="new">kernel/heap.c</code></td><td>區塊標頭、first-fit 配置與切割、驗證與合併、向 PMM 要頁長大、走一遍檢查結構</td></tr>
+<tr><td class="num"><a href="#grow">11.9</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>呼叫 <code>heap_init</code> 與 heap 的五項自我測試；標題改成 Step 11</td></tr>
+<tr><td class="num">—</td><td><code>Makefile</code>（修改）</td><td>加 <code>build/heap.o</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>heap 一開始只映射 1 頁，是一個 4080 bytes 的空塊（4096 減掉 16 bytes 標頭）。kmalloc 10、100、32 拿到 0xe0000010、0xe0000030、0xe00000b0，都對齊 16；還了 b 再要 50 拿回同一個位置；重複釋放與指到區塊中間的指標都被拒絕；全部還回去合併成一塊 4080。要 10000 bytes 時 heap 向 PMM 要 2 頁、長到 3 頁，還回去之後是一塊 12272；要 8 MB 超過上限，回 0。</dd>
+<dt>誰和誰互動</dt><dd>kernel 的程式呼叫 <code>kmalloc</code> / <code>kfree</code>；heap 只用虛擬位址讀寫自己的區塊。不夠的時候 heap 呼叫 Step 9 的 <code>pmm_alloc_frame</code> 拿頁框、Step 10 的 <code>map_page</code> 把它映射到 heap 尾端。CPU 只在查頁表時參與，heap 的邏輯全是一般的 C。</dd>
+<dt>這一章不講</dt><dd>不把空頁還給 PMM（heap 只會長大）；不做多個大小分類的 free list、slab、buddy 這些更快的配置器；沒有鎖（還沒有多工，中斷 handler 也不呼叫 <code>kmalloc</code>）；沒有 <code>krealloc</code>、<code>kcalloc</code>。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>91657d5</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step11 91657d5
+cd ../myvibeos-step11</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step11</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">11.1</span>kernel 第一次能要「剛好需要的大小」</h2>
+<h3>先跑一次：建置、開機、看 heap 的自我測試</h3>
+<div class="cmdblock" data-run="step11/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 8 -k tests/boot.keys tests/boot.expect
+sed -n '/^heap:/,$p' build/serial.log</pre></div>
+<div class="outblock" data-run="step11/boot" data-lines="22,25-38"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">Built build/stage2.bin (15672 bytes payload, padded to 16384 = 32 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+PASS: 35 行期望全部依序出現（tests/boot.expect）  <span class="mk">②</span>
+heap: 0xe0000000 - 0xe0000fff (1 page), 1 free block of 4080 bytes  <span class="mk">③</span>
+[test] kmalloc 10, 100, 32 -&gt; 0xe0000010 0xe0000030 0xe00000b0 (16-byte aligned)  <span class="mk">④</span>
+[test] free 0xe0000030, kmalloc 50 -&gt; 0xe0000030 (reused, split)  <span class="mk">⑤</span>
+kfree: double free of 0xe0000010, ignored  <span class="mk">⑥</span>
+kfree: 0xe00000b8 is not a heap block, ignored  <span class="mk">⑦</span>
+[test] free all -&gt; 1 block, 4080 bytes free (coalesced)  <span class="mk">⑧</span>
+[test] kmalloc 10000 -&gt; 0xe0000010, heap grew to 3 pages  <span class="mk">⑨</span>
+[test] wrote and checked 10000 bytes  <span class="mk">⑩</span>
+[test] kfree -&gt; 1 block, 12272 bytes free  <span class="mk">⑪</span>
+[test] kmalloc 8 MB -&gt; 0x00000000 (over the 4 MB heap limit)  <span class="mk">⑫</span>
+[test] PASS: heap  <span class="mk">⑬</span>
+Echo mode: type anything (Step 12 turns this into a shell).
+heap ok  <span class="mk">⑭</span></pre></div><p class="outnote">節錄：只列出第 22,25–38 行，完整輸出共 38 行（存檔 docs/_build/runs/step11/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 15612 bytes，離 32 個磁區（16384 bytes）只剩 772 bytes：下一章的 shell 一定放不下，到時要再加磁區。</li>
+<li><b>②</b>35 行期望全部依序出現，包括 Step 9 的 PMM 與 Step 10 的分頁自我測試。</li>
+<li><b>③</b>heap 一開始映射 1 頁，整頁是一個空塊：4096 − 16 = 4080 bytes。</li>
+<li><b>④</b>三塊連續排列、位址都是 16 的倍數。三個位址的間隔是 0x20 與 0x80，不是 10 與 100：每塊有 16 bytes 標頭，資料區又湊成 16 的倍數。</li>
+<li><b>⑤</b>還掉 b 再要 50：first-fit 找到 b 原本的位置，切下 64 bytes 給它。</li>
+<li><b>⑥</b>同一塊還兩次：第二次被拒絕，heap 沒有被弄壞。</li>
+<li><b>⑦</b>指到 c 中間的指標：不是任何一塊的開頭，被拒絕。</li>
+<li><b>⑧</b>全部還回去，相鄰的空塊合併，回到一塊 4080。</li>
+<li><b>⑨</b>要 10000 bytes：一頁放不下，heap 向 PMM 要了 2 頁，長到 3 頁。拿到的位址又是 0xe0000010，因為整個 heap 是空的，最前面那塊最先被找到。</li>
+<li><b>⑩</b>10000 bytes 全部寫一遍再讀一遍，跨三頁都對。</li>
+<li><b>⑪</b>還回去之後又是一塊：3 × 4096 − 16 = 12272。heap 不會縮回去。</li>
+<li><b>⑫</b>8 MB 超過上限（4 MB），回 0，heap 不變。</li>
+<li><b>⑬</b>五項都成立。</li>
+<li><b>⑭</b>鍵盤在 heap 之後照樣能用。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="data:image/png;base64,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" alt="QEMU 的 VGA 畫面：上半是 Step 10 分頁的自我測試與綠色的 [test] PASS: paging，接著 heap 的初始狀態、kmalloc 三塊、重用、兩行 kfree 的警告、合併、長到 3 頁、寫入驗證、上限，綠色的 [test] PASS: heap，最後是回顯模式打的 heap ok"><figcaption>畫面 11.1 — 同一份按鍵送完之後的 VGA 畫面。兩行 <code>kfree:</code> 是 heap 自己印的警告，不是錯誤：自我測試故意做錯，看它擋不擋得住。</figcaption></figure>
+<p>期望檔裡的位址是先照「標頭 16 bytes、大小湊成 16 的倍數、first-fit」算好才寫實作的。有一處<strong>寫錯</strong>：期望檔原本把「指到區塊中間」的指標寫成 0xe0000018（a + 8），但自我測試裡用的是 c + 8，因為那時 a 已經還掉了。第一次跑紅在那一行，改成 0xe00000b8；heap 本身的行為和預期一樣。</p>
+<figure class="listing" data-src="tests/boot.expect" data-rev="91657d5" data-lines="37-55"><figcaption>tests/boot.expect@91657d5:37–55 — 期望：heap 的初始狀態、五項自我測試，位址都是先算好的</figcaption><pre><span class="ln" data-n="37"># Heap：放在虛擬位址 <span class="t-num">0xE0000000</span>，一開始只映射 <span class="t-num">1</span> 頁；區塊標頭 <span class="t-num">16</span> bytes，所以第一個空區塊是 <span class="t-num">4096</span> - <span class="t-num">16</span> = <span class="t-num">4080</span></span><span class="ln hot" data-n="38">heap: <span class="t-num">0xe0000000</span> - <span class="t-num">0xe0000fff</span> (<span class="t-num">1</span> page), <span class="t-num">1</span> free block of <span class="t-num">4080</span> bytes</span><span class="ln" data-n="39"># <span class="t-num">10</span>、<span class="t-num">100</span>、<span class="t-num">32</span> 各自往上湊成 <span class="t-num">16</span> 的倍數（<span class="t-num">16</span>、<span class="t-num">112</span>、<span class="t-num">32</span>），每塊前面有 <span class="t-num">16</span> bytes 標頭：</span><span class="ln" data-n="40">#   <span class="t-num">0xe0000000</span> 標頭 → <span class="t-num">0xe0000010</span>；<span class="t-num">0xe0000020</span> 標頭 → <span class="t-num">0xe0000030</span>；<span class="t-num">0xe00000a0</span> 標頭 → <span class="t-num">0xe00000b0</span></span><span class="ln hot" data-n="41">[test] kmalloc <span class="t-num">10</span>, <span class="t-num">100</span>, <span class="t-num">32</span> -&gt; <span class="t-num">0xe0000010</span> <span class="t-num">0xe0000030</span> <span class="t-num">0xe00000b0</span> (<span class="t-num">16</span>-byte aligned)</span><span class="ln" data-n="42"># 還掉 <span class="t-num">112</span> 的那塊，再要 <span class="t-num">50</span>（→ <span class="t-num">64</span>）：first-fit 找到同一塊，切成 <span class="t-num">64</span> + 剩下的空塊</span><span class="ln hot" data-n="43">[test] free <span class="t-num">0xe0000030</span>, kmalloc <span class="t-num">50</span> -&gt; <span class="t-num">0xe0000030</span> (reused, split)</span><span class="ln" data-n="44"># 同一塊還兩次、還一個指向區塊中間的指標（c + <span class="t-num">8</span>）：都要被拒絕，heap 不能被弄壞</span><span class="ln hot" data-n="45">kfree: double free of <span class="t-num">0xe0000010</span>, ignored</span><span class="ln hot" data-n="46">kfree: <span class="t-num">0xe00000b8</span> is not a heap block, ignored</span><span class="ln" data-n="47"># 全部還回去：相鄰的空塊要合併，回到 <span class="t-num">1</span> 塊 <span class="t-num">4080</span></span><span class="ln hot" data-n="48">[test] free all -&gt; <span class="t-num">1</span> block, <span class="t-num">4080</span> bytes free (coalesced)</span><span class="ln" data-n="49"># 要 <span class="t-num">10000</span> bytes：現有 <span class="t-num">4080</span> 不夠，向 PMM 要 <span class="t-num">2</span> 頁、映射到 heap 尾端（共 <span class="t-num">3</span> 頁），最後一塊空塊變成 <span class="t-num">4080</span> + <span class="t-num">8192</span> = <span class="t-num">12272</span></span><span class="ln hot" data-n="50">[test] kmalloc <span class="t-num">10000</span> -&gt; <span class="t-num">0xe0000010</span>, heap grew to <span class="t-num">3</span> pages</span><span class="ln" data-n="51">[test] wrote and checked <span class="t-num">10000</span> bytes</span><span class="ln hot" data-n="52">[test] kfree -&gt; <span class="t-num">1</span> block, <span class="t-num">12272</span> bytes free</span><span class="ln" data-n="53"># 超過 heap 的上限（<span class="t-num">4</span> MB）：回 <span class="t-num">0</span>，heap 不變</span><span class="ln hot" data-n="54">[test] kmalloc <span class="t-num">8</span> MB -&gt; <span class="t-num">0x00000000</span> (over the <span class="t-num">4</span> MB heap limit)</span><span class="ln" data-n="55">[test] PASS: heap</span></pre></figure>
+
+<h2 id="why"><span class="no">11.2</span>為什麼頁不夠用，還要 heap</h2>
+<p>到 Step 10 為止，kernel 要記憶體只有一種方法：<code>pmm_alloc_frame</code> 給一頁，自己記住位址。這對頁表剛好合適（頁表本來就是 4 KB），對其他東西都不合適：</p>
+<div class="tablewrap"><table>
+<tr><th>需求</th><th>只有 PMM</th><th>有 heap</th></tr>
+<tr><td>放一個 40 bytes 的結構</td><td>用掉 4096 bytes，浪費 99%</td><td>用掉 48 + 16 bytes（資料湊 16、加標頭）</td></tr>
+<tr><td>12 KB 連續的緩衝區</td><td>PMM 給的三頁不一定相鄰</td><td>heap 在虛擬位址上連續，實體頁框是哪幾頁都無所謂（<a href="#grow">11.9</a>）</td></tr>
+<tr><td>用完歸還</td><td>要記住是哪一頁</td><td><code>kfree(p)</code>：標頭記著大小</td></tr>
+<tr><td>Step 12 的 shell：一行輸入、指令表</td><td>每一樣都佔一頁</td><td>要多少拿多少</td></tr>
+</table></div>
+<p>heap 是兩層之上的第三層：PMM 管實體頁框，分頁把頁框放到虛擬位址，heap 再把虛擬位址的一段切成小塊。使用 heap 的程式完全不知道下面兩層，它只看到「給我 n bytes」「還你」。</p>
+<div class="ask"><p class="q">malloc / free 是怎麼實作的？free 怎麼知道要釋放多大？</p>
+<p><strong>在一段連續的記憶體裡，每個區塊前面放一個標頭記錄大小與是否空著；malloc 找一個夠大的空塊（first-fit、best-fit…），太大就切開，回傳標頭之後的位址；free 從指標往回退一個標頭的大小讀出區塊資訊，標成空，並和相鄰的空塊合併。</strong>空間不夠時向作業系統（或在 kernel 裡向頁配置器）要更多頁接在尾端。</p>
+<p>在 myVibeOS 裡，標頭 16 bytes（magic、size、prev、requested），資料湊成 16 的倍數，所有區塊依位址排成一串，first-fit；QEMU 上實測 kmalloc 10、100、32 拿到 0xe0000010、0xe0000030、0xe00000b0，全部還回去合併成一塊 4080 bytes。</p>
+<p>延伸：glibc 的 malloc 把空塊依大小分到多條 bin、在空塊尾端也放大小（boundary tag），大區塊直接用 mmap；Linux kernel 的 kmalloc 建在 slab / SLUB 之上，一種大小一個快取。</p></div>
+
+<h2 id="journey"><span class="no">11.3</span>全景：kmalloc 與 kfree 各走哪幾步</h2>
+<p class="legend"><span class="cc">heap 的 C 程式</span><span class="cpu">分頁與 PMM（前兩章）</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 330" role="img" aria-label="上半是 kmalloc：大小湊成 16 的倍數，從第一塊往後找第一個夠大的空塊；找到就切開、標成用掉、回傳標頭之後的位址；找不到就算還差幾頁，向 PMM 要頁框、用 map_page 接在 heap 尾端，再找一次；超過 4 MB 上限就回 0。下半是 kfree：從頭走一遍確認指標是某一塊的開頭，不是就印警告；標頭壞了或已經是空的也印警告；否則標成空，先和後面的空塊合併，再和前面的空塊合併">
+<defs><marker id="s11-ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">kmalloc(size)</text>
+<rect class="s-box r-c" x="20" y="36" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="90" y="59" text-anchor="middle">湊成 16 的倍數</text>
+<text class="s-sm" x="90" y="79" text-anchor="middle">10 → 16、100 → 112</text>
+<a class="figlink" href="#alloc"><rect class="s-box r-c" x="190" y="36" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="275" y="59" text-anchor="middle">first-fit 往後找</text>
+<text class="s-sm" x="275" y="79" text-anchor="middle">第一個夠大的空塊</text></a>
+<a class="figlink" href="#alloc"><rect class="s-box r-c" x="400" y="36" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="480" y="59" text-anchor="middle">找到：切開</text>
+<text class="s-sm" x="480" y="79" text-anchor="middle">標成用掉、回傳 +16</text></a>
+<a class="figlink" href="#grow"><rect class="s-box r-c" x="190" y="122" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="275" y="145" text-anchor="middle">找不到：長大</text>
+<text class="s-sm" x="275" y="165" text-anchor="middle">算還差幾頁</text></a>
+<a class="figlink" href="#grow"><rect class="s-box r-cpu" x="400" y="122" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="500" y="145" text-anchor="middle">pmm_alloc_frame</text>
+<text class="s-sm" x="500" y="165" text-anchor="middle">+ map_page 接在尾端</text></a>
+<rect class="s-box" x="640" y="122" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="715" y="145" text-anchor="middle">超過 4 MB</text>
+<text class="s-sm" x="715" y="165" text-anchor="middle">回 0</text>
+<line x1="160" y1="64" x2="186" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="360" y1="64" x2="396" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="275" y1="92" x2="275" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="360" y1="150" x2="396" y2="150" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="600" y1="150" x2="636" y2="150" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#s11-ar1)"/>
+<path d="M500,122 V108 H330 V96" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<text class="s-sm" x="420" y="104">再找一次</text>
+<text class="s-head" x="20" y="214">kfree(p)</text>
+<a class="figlink" href="#free"><rect class="s-box r-c" x="20" y="226" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="105" y="249" text-anchor="middle">從頭走一遍</text>
+<text class="s-sm" x="105" y="269" text-anchor="middle">p − 16 是某一塊嗎</text></a>
+<a class="figlink" href="#overflow"><rect class="s-box r-c" x="220" y="226" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="310" y="249" text-anchor="middle">看 magic</text>
+<text class="s-sm" x="310" y="269" text-anchor="middle">壞了、已經空著：警告</text></a>
+<a class="figlink" href="#free"><rect class="s-box r-c" x="430" y="226" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="500" y="249" text-anchor="middle">標成空</text>
+<text class="s-sm" x="500" y="269" text-anchor="middle">資料不清掉</text></a>
+<a class="figlink" href="#free"><rect class="s-box r-c" x="600" y="226" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="700" y="249" text-anchor="middle">合併相鄰的空塊</text>
+<text class="s-sm" x="700" y="269" text-anchor="middle">先和後面、再和前面</text></a>
+<line x1="190" y1="254" x2="216" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="400" y1="254" x2="426" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<line x1="570" y1="254" x2="596" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s11-ar1)"/>
+<text class="s-sm" x="450" y="316" text-anchor="middle">藍框是前兩章的東西：heap 只在不夠的時候才碰到 PMM 與分頁，平常全在自己的區塊裡打轉</text>
+</svg>
+<figcaption>圖 11.1 — 兩個函式的全部路徑。kmalloc 的迴圈最多走兩次：一次找、不夠就長大再找。方框可以點。</figcaption>
+</figure>
+
+<h2 id="layout"><span class="no">11.4</span>區塊與標頭：16 bytes 記住一塊的一切</h2>
+<h3>先跑一次：用 QEMU monitor 讀 heap 的記憶體與頁表</h3>
+<p>自我測試跑完三秒後，問 monitor：heap 映射了哪些虛擬位址（<code>info mem</code>）、各對到哪個實體頁框（<code>info tlb</code>），再用 <code>x</code>（讀<strong>虛擬</strong>位址，<code>xp</code> 才是實體）讀三個地方的 16 bytes：</p>
+<div class="cmdblock" data-run="step11/mem"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">(sleep 3; printf 'info mem\ninfo tlb\nx /4xw 0xe0000000\nx /4xw 0xe0000020\nx /4xw 0xe0002720\nquit\n') | qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log -monitor stdio &gt; build/mon.log 2&gt;&amp;1
+grep -a -E '^00000000e0[0-9a-f]{6}-' build/mon.log
+grep -a -E '^00000000e000[0-9a-f]{4}: 0000' build/mon.log
+grep -a -E '^00000000e000[0-9a-f]{4}: 0x' build/mon.log</pre></div>
+<div class="outblock" data-run="step11/mem" data-lines="1-7"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">00000000e0000000-00000000e0003000 0000000000003000 -rw  <span class="mk">①</span>
+00000000e0000000: 0000000000106000 ---DA---W  <span class="mk">②</span>
+00000000e0001000: 0000000000108000 ---DA---W
+00000000e0002000: 0000000000109000 ---DA---W
+00000000e0000000: 0xf2eeb10c 0x00002ff0 0x00000000 0x00000000  <span class="mk">③</span>
+00000000e0000020: 0x857e7770 0xa19a938c 0xbdb6afa8 0xd9d2cbc4  <span class="mk">④</span>
+00000000e0002720: 0x00000000 0x000008d0 0xe0000000 0x00000000  <span class="mk">⑤</span></pre></div>
+<ol class="marks">
+<li><b>①</b>heap 映射了 0xE0000000 起的 3 頁（12 KB），可寫。</li>
+<li><b>②</b>三頁對到的實體頁框是 0x106000、0x108000、0x109000：不相鄰，中間的 0x107000 是 heap 那一區的 page table（<a href="#grow">11.9</a>）。D 與 A 是 CPU 設的「寫過」「讀過」。</li>
+<li><b>③</b>0xE0000000 的標頭：magic 0xf2eeb10c（空塊）、size 0x2ff0 = 12272、prev 0（第一塊）、requested 0。這就是自我測試最後那一行「1 block, 12272 bytes free」。</li>
+<li><b>④</b>0xE0000020 原本是 b 的標頭，現在是 10000 bytes 那一塊的資料：0x70、0x77、0x7e、0x85 是 <code>i * 7</code> 在 i = 16 到 19 的值。還掉的區塊資料不會被清掉。</li>
+<li><b>⑤</b>0xE0002720 原本是切剩的空塊（size 0x8d0 = 2256、prev 0xE0000000），合併時 magic 被清成 0：它已經不是一塊了，只是第一塊資料區裡的舊位元組。</li>
+</ol>
+<figure class="fig" id="f-header">
+<svg viewBox="0 0 900 250" role="img" aria-label="一個區塊標頭的 16 bytes，以自我測試做完時 0xE0000000 的那一塊為例：offset 0 是 magic 0xf2eeb10c，表示空塊；offset 4 是 size 0x2ff0，也就是 12272；offset 8 是 prev，第一塊是 0；offset 12 是 requested，空塊是 0。資料區從 offset 16 開始，kmalloc 回傳的就是這個位址；下一塊的標頭在 0xE0000000 + 16 + 12272 = 0xE0003000，也就是 heap 的結尾">
+<text class="s-head" x="20" y="22">struct block（16 bytes）：QEMU 的 x /4xw 0xe0000000 讀到的值</text>
+<text class="s-mono" x="44" y="50">+0</text>
+<rect class="s-box r-bios" x="40" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="123.0" y="78" text-anchor="middle">magic</text>
+<text class="s-hex" x="123.0" y="102" text-anchor="middle">0xf2eeb10c</text>
+<text class="s-sm" x="123.0" y="132" text-anchor="middle">HEAP_FREE（用掉是 0xa110ca7e）</text>
+<text class="s-mono" x="214" y="50">+4</text>
+<rect class="s-box r-bios" x="210" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="293.0" y="78" text-anchor="middle">size</text>
+<text class="s-hex" x="293.0" y="102" text-anchor="middle">0x00002ff0</text>
+<text class="s-sm" x="293.0" y="132" text-anchor="middle">資料區 12272 bytes</text>
+<text class="s-mono" x="384" y="50">+8</text>
+<rect class="s-box r-bios" x="380" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="463.0" y="78" text-anchor="middle">prev</text>
+<text class="s-hex" x="463.0" y="102" text-anchor="middle">0x00000000</text>
+<text class="s-sm" x="463.0" y="132" text-anchor="middle">前一塊：第一塊沒有</text>
+<text class="s-mono" x="554" y="50">+12</text>
+<rect class="s-box r-bios" x="550" y="56" width="166" height="56" rx="3"/>
+<text class="s-lbl" x="633.0" y="78" text-anchor="middle">requested</text>
+<text class="s-hex" x="633.0" y="102" text-anchor="middle">0x00000000</text>
+<text class="s-sm" x="633.0" y="132" text-anchor="middle">空塊：0</text>
+<text class="s-mono" x="724" y="50">+16</text>
+<rect class="s-box r-c" x="720" y="56" width="140" height="56" rx="3" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-lbl" x="790" y="78" text-anchor="middle">資料區</text>
+<text class="s-sm" x="790" y="100" text-anchor="middle">kmalloc 回傳這裡</text>
+<text class="s-sm" x="40" y="172">下一塊不用存：位址 + 16 + size = 0xE0000000 + 16 + 12272 = 0xE0003000，剛好是 heap 的結尾。</text>
+<text class="s-sm" x="40" y="194">往前要靠 prev：kfree 要和前一塊合併時，沒有它就得從頭走一遍。</text>
+<text class="s-sm" x="40" y="216">magic 有兩個值，一個欄位同時說「這是標頭」與「空著沒」；不是這兩個值，就是標頭被蓋掉了。</text>
+<text class="s-sm" x="40" y="238">16 bytes 剛好讓資料區對齊 16；requested 只是為了看「要了多少、給了多少」。</text>
+</svg>
+<figcaption>圖 11.2 — 一個標頭的四個欄位。數字是自我測試做完時 0xE0000000 那一塊的真實值，由 QEMU monitor 讀出。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/heap.h" data-rev="91657d5" data-lines="14-16"><figcaption>kernel/heap.h@91657d5:14–16 — heap 的位置、上限與對齊</figcaption><pre><span class="ln hot" data-n="14"><span class="t-kw">#define</span> HEAP_START   <span class="t-num">0xE0000000u</span>   <span class="t-cmt">/* 需求分頁區（0xD…）之後；page directory 第 896 項 */</span></span><span class="ln hot" data-n="15"><span class="t-kw">#define</span> HEAP_LIMIT   <span class="t-num">0xE0400000u</span>   <span class="t-cmt">/* 最多 4 MB：一張 page table 管得到的範圍 */</span></span><span class="ln hot" data-n="16"><span class="t-kw">#define</span> HEAP_ALIGN   <span class="t-num">16</span>            <span class="t-cmt">/* 回傳的指標都對齊 16 bytes */</span></span></pre></figure>
+<figure class="listing" data-src="kernel/heap.c" data-rev="91657d5" data-lines="30-62"><figcaption>kernel/heap.c@91657d5:30–62 — 標頭的結構，與從一塊找到下一塊、最後一塊的方法</figcaption><pre><span class="ln hot" data-n="30"><span class="t-kw">#define</span> HEAP_USED   <span class="t-num">0xA110CA7Eu</span>   <span class="t-cmt">/* "allocate" */</span></span><span class="ln hot" data-n="31"><span class="t-kw">#define</span> HEAP_FREE   <span class="t-num">0xF2EEB10Cu</span>   <span class="t-cmt">/* "free block" */</span></span><span class="ln hot" data-n="32"><span class="t-kw">#define</span> HDR         <span class="t-num">16u</span>           <span class="t-cmt">/* sizeof(struct block) */</span></span><span class="ln" data-n="33"></span><span class="ln" data-n="34"><span class="t-kw">struct</span> block {</span><span class="ln hot" data-n="35">    <span class="t-kw">uint32_t</span> magic;</span><span class="ln hot" data-n="36">    <span class="t-kw">uint32_t</span> size;</span><span class="ln hot" data-n="37">    <span class="t-kw">struct</span> block *prev;</span><span class="ln hot" data-n="38">    <span class="t-kw">uint32_t</span> requested;</span><span class="ln" data-n="39">};</span><span class="ln" data-n="40"></span><span class="ln hot" data-n="41"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> heap_end = HEAP_START;   <span class="t-cmt">/* 已映射範圍的結尾（不含）；= HEAP_START 表示還沒有任何頁 */</span></span><span class="ln" data-n="42"></span><span class="ln" data-n="43"><span class="t-kw">static</span> <span class="t-kw">struct</span> block *first_block(<span class="t-kw">void</span>) {</span><span class="ln" data-n="44">    <span class="t-kw">return</span> heap_end &gt; HEAP_START ? (<span class="t-kw">struct</span> block *)HEAP_START : <span class="t-num">0</span>;</span><span class="ln" data-n="45">}</span><span class="ln" data-n="46"></span><span class="ln" data-n="47"><span class="t-kw">static</span> <span class="t-kw">struct</span> block *next_block(<span class="t-kw">struct</span> block *b) {</span><span class="ln hot" data-n="48">    <span class="t-kw">uint32_t</span> n = (<span class="t-kw">uint32_t</span>)b + HDR + b-&gt;size;</span><span class="ln hot" data-n="49">    <span class="t-kw">return</span> n &lt; heap_end ? (<span class="t-kw">struct</span> block *)n : <span class="t-num">0</span>;</span><span class="ln" data-n="50">}</span><span class="ln" data-n="51"></span><span class="ln" data-n="52"><span class="t-kw">static</span> <span class="t-kw">struct</span> block *last_block(<span class="t-kw">void</span>) {</span><span class="ln" data-n="53">    <span class="t-kw">struct</span> block *b = first_block();</span><span class="ln" data-n="54">    <span class="t-kw">while</span> (b &amp;&amp; next_block(b)) {</span><span class="ln" data-n="55">        b = next_block(b);</span><span class="ln" data-n="56">    }</span><span class="ln" data-n="57">    <span class="t-kw">return</span> b;</span><span class="ln" data-n="58">}</span><span class="ln" data-n="59"></span><span class="ln" data-n="60"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> round_up(<span class="t-kw">uint32_t</span> n, <span class="t-kw">uint32_t</span> a) {</span><span class="ln hot" data-n="61">    <span class="t-kw">return</span> (n + a - <span class="t-num">1</span>) &amp; ~(a - <span class="t-num">1</span>);</span><span class="ln" data-n="62">}</span></pre></figure>
+<p>下一塊的位址是算出來的（第 48 行），所以整個 heap 是一串「隱式」串起來的區塊（implicit list）：沒有任何指標指向下一塊，大小本身就是指標。往前沒辦法算，所以存一個 <code>prev</code>，合併時用。第 49 行判斷「下一塊」是否已經超出 heap：最後一塊的下一個位址剛好是 <code>heap_end</code>。</p>
+<p>magic 用兩個不同的值代替一個「空著」的 bit。好處是同一個欄位同時回答兩個問題：這 4 bytes 是不是標頭？是的話空著沒？任何其他值都代表這裡被寫壞了（<a href="#overflow">11.7</a>）。這不是萬無一失的檢查，使用者的資料剛好寫出 0xa110ca7e 的機率不是 0，所以 <code>kfree</code> 另外靠走一遍確認位置（<a href="#free">11.6</a>）。</p>
+
+<h2 id="alloc"><span class="no">11.5</span>配置：first-fit 與切開</h2>
+<!--norun: 實跑結果是 11.1 自我測試的 ① ② 兩行-->
+<figure class="fig" id="f-states">
+<svg viewBox="0 0 900 410" role="img" aria-label="自我測試中 heap 第一頁的六個狀態（寬度不照比例）。一開始是一個 4080 bytes 的空塊；kmalloc 10、100、32 之後是 a 16、b 112、c 32 三個用掉的區塊加上 3872 的空塊；kfree(b) 之後 b 變空；kmalloc(50) 拿 b 的位置，切成 64 的 d 和 32 的空塊；kfree(a)、kfree(c) 之後，c 和後面的 3872、前面的 32 合併成 3968；kfree(d) 之後 d 和前後的空塊合併，回到一個 4080 的空塊">
+<text class="s-head" x="20" y="22">heap 第一頁（0xE0000000 起），每一塊 = 標頭 16 bytes + 資料區</text>
+<text class="s-lbl" x="20" y="66">heap_init</text>
+<rect class="s-box r-bios" x="220.0" y="44" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="90">000</text>
+<rect class="s-box" x="242.0" y="44" width="282.5" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="383.2" y="65" text-anchor="middle">空 4080</text>
+<text class="s-lbl" x="20" y="124">① kmalloc 10、100、32</text>
+<rect class="s-box r-bios" x="220.0" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="148">000</text>
+<rect class="s-box r-c" x="242.0" y="102" width="43.0" height="32" rx="2"/>
+<text class="s-lbl" x="263.5" y="123" text-anchor="middle">a 16</text>
+<rect class="s-box r-bios" x="288.0" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="148">020</text>
+<rect class="s-box r-c" x="310.0" y="102" width="69.3" height="32" rx="2"/>
+<text class="s-lbl" x="344.7" y="123" text-anchor="middle">b 112</text>
+<rect class="s-box r-bios" x="382.3" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="383.3" y="148">0a0</text>
+<rect class="s-box r-c" x="404.3" y="102" width="49.6" height="32" rx="2"/>
+<text class="s-lbl" x="429.1" y="123" text-anchor="middle">c 32</text>
+<rect class="s-box r-bios" x="457.0" y="102" width="20" height="32" rx="2"/>
+<text class="s-mono" x="458.0" y="148">0d0</text>
+<rect class="s-box" x="479.0" y="102" width="275.9" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="616.9" y="123" text-anchor="middle">空 3872</text>
+<text class="s-lbl" x="20" y="182">② kfree(b)</text>
+<rect class="s-box r-bios" x="220.0" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="206">000</text>
+<rect class="s-box r-c" x="242.0" y="160" width="43.0" height="32" rx="2"/>
+<text class="s-lbl" x="263.5" y="181" text-anchor="middle">a 16</text>
+<rect class="s-box r-bios" x="288.0" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="206">020</text>
+<rect class="s-box" x="310.0" y="160" width="69.3" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="344.7" y="181" text-anchor="middle">空 112</text>
+<rect class="s-box r-bios" x="382.3" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="383.3" y="206">0a0</text>
+<rect class="s-box r-c" x="404.3" y="160" width="49.6" height="32" rx="2"/>
+<text class="s-lbl" x="429.1" y="181" text-anchor="middle">c 32</text>
+<rect class="s-box r-bios" x="457.0" y="160" width="20" height="32" rx="2"/>
+<text class="s-mono" x="458.0" y="206">0d0</text>
+<rect class="s-box" x="479.0" y="160" width="275.9" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="616.9" y="181" text-anchor="middle">空 3872</text>
+<text class="s-lbl" x="20" y="240">② kmalloc(50)：切開</text>
+<rect class="s-box r-bios" x="220.0" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="264">000</text>
+<rect class="s-box r-c" x="242.0" y="218" width="43.0" height="32" rx="2"/>
+<text class="s-lbl" x="263.5" y="239" text-anchor="middle">a 16</text>
+<rect class="s-box r-bios" x="288.0" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="264">020</text>
+<rect class="s-box r-c" x="310.0" y="218" width="59.0" height="32" rx="2"/>
+<text class="s-lbl" x="339.5" y="239" text-anchor="middle">d 64</text>
+<rect class="s-box r-bios" x="372.0" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="373.0" y="264">070</text>
+<rect class="s-box" x="394.0" y="218" width="49.6" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="418.8" y="239" text-anchor="middle">空 32</text>
+<rect class="s-box r-bios" x="446.6" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="447.6" y="264">0a0</text>
+<rect class="s-box r-c" x="468.6" y="218" width="49.6" height="32" rx="2"/>
+<text class="s-lbl" x="493.4" y="239" text-anchor="middle">c 32</text>
+<rect class="s-box r-bios" x="521.3" y="218" width="20" height="32" rx="2"/>
+<text class="s-mono" x="522.3" y="264">0d0</text>
+<rect class="s-box" x="543.3" y="218" width="275.9" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="681.2" y="239" text-anchor="middle">空 3872</text>
+<text class="s-lbl" x="20" y="298">③ kfree(a)、kfree(c)</text>
+<rect class="s-box r-bios" x="220.0" y="276" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="322">000</text>
+<rect class="s-box" x="242.0" y="276" width="43.0" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="263.5" y="297" text-anchor="middle">空 16</text>
+<rect class="s-box r-bios" x="288.0" y="276" width="20" height="32" rx="2"/>
+<text class="s-mono" x="289.0" y="322">020</text>
+<rect class="s-box r-c" x="310.0" y="276" width="59.0" height="32" rx="2"/>
+<text class="s-lbl" x="339.5" y="297" text-anchor="middle">d 64</text>
+<rect class="s-box r-bios" x="372.0" y="276" width="20" height="32" rx="2"/>
+<text class="s-mono" x="373.0" y="322">070</text>
+<rect class="s-box" x="394.0" y="276" width="279.0" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="533.5" y="297" text-anchor="middle">空 3968</text>
+<text class="s-lbl" x="20" y="356">③ kfree(d)：前後合併</text>
+<rect class="s-box r-bios" x="220.0" y="334" width="20" height="32" rx="2"/>
+<text class="s-mono" x="221.0" y="380">000</text>
+<rect class="s-box" x="242.0" y="334" width="282.5" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="383.2" y="355" text-anchor="middle">空 4080</text>
+<rect class="s-box r-bios" x="220" y="389" width="12" height="12"/>
+<text class="s-sm" x="238" y="400">標頭（16 bytes）</text>
+<rect class="s-box r-c" x="360" y="389" width="12" height="12"/>
+<text class="s-sm" x="378" y="400">用掉的資料區</text>
+<rect class="s-box" x="480" y="389" width="12" height="12" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="498" y="400">空塊</text>
+<text class="s-sm" x="560" y="400">標頭下的數字是位址的低 12 bits；寬度不照比例</text>
+</svg>
+<figcaption>圖 11.3 — 自我測試 ①②③ 時 heap 第一頁的六個狀態（寬度不照比例）。每一列都是同一頁，從 0xE0000000 排到 0xE0000FFF。</figcaption>
+</figure>
+<p>上面六列是自我測試前三項時 heap 第一頁的樣子。①：三次 kmalloc 各從尾端的大空塊切下一塊。②：還掉 b 之後，它變成兩個用掉的區塊之間的一個空洞；再要 50（湊成 64），first-fit 從頭找，第一個夠大的就是這個洞，切下 64、剩下的 112 − 64 − 16 = 32 變成新的空塊。③ 之後的合併在 <a href="#free">11.6</a>。</p>
+<figure class="listing" data-src="kernel/heap.c" data-rev="91657d5" data-lines="117-156"><figcaption>kernel/heap.c@91657d5:117–156 — split 與 kmalloc：找到夠大的就切，找不到就長大再找</figcaption><pre><span class="ln" data-n="117"><span class="t-cmt">/* split：b 夠大時切成「剛好 need」與「剩下的空塊」。剩下的連一個最小區塊都放不下就不切 */</span></span><span class="ln" data-n="118"><span class="t-kw">static</span> <span class="t-kw">void</span> split(<span class="t-kw">struct</span> block *b, <span class="t-kw">uint32_t</span> need) {</span><span class="ln hot" data-n="119">    <span class="t-kw">if</span> (b-&gt;size &lt; need + HDR + HEAP_ALIGN) {</span><span class="ln" data-n="120">        <span class="t-kw">return</span>;</span><span class="ln" data-n="121">    }</span><span class="ln hot" data-n="122">    <span class="t-kw">struct</span> block *rest = (<span class="t-kw">struct</span> block *)((<span class="t-kw">uint32_t</span>)b + HDR + need);</span><span class="ln hot" data-n="123">    rest-&gt;magic = HEAP_FREE;</span><span class="ln hot" data-n="124">    rest-&gt;size = b-&gt;size - need - HDR;</span><span class="ln hot" data-n="125">    rest-&gt;prev = b;</span><span class="ln" data-n="126">    rest-&gt;requested = <span class="t-num">0</span>;</span><span class="ln hot" data-n="127">    b-&gt;size = need;</span><span class="ln hot" data-n="128">    <span class="t-kw">struct</span> block *after = next_block(rest);</span><span class="ln" data-n="129">    <span class="t-kw">if</span> (after) {</span><span class="ln hot" data-n="130">        after-&gt;prev = rest;                         <span class="t-cmt">/* 後面那塊的「前一塊」換人了 */</span></span><span class="ln" data-n="131">    }</span><span class="ln" data-n="132">}</span><span class="ln" data-n="133"></span><span class="ln" data-n="134"><span class="t-kw">void</span> *kmalloc(<span class="t-kw">uint32_t</span> size) {</span><span class="ln" data-n="135">    <span class="t-kw">if</span> (size == <span class="t-num">0</span> || size &gt; HEAP_LIMIT - HEAP_START) {</span><span class="ln" data-n="136">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="137">    }</span><span class="ln hot" data-n="138">    <span class="t-kw">uint32_t</span> need = round_up(size, HEAP_ALIGN);</span><span class="ln" data-n="139">    <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="140">        <span class="t-kw">for</span> (<span class="t-kw">struct</span> block *b = first_block(); b; b = next_block(b)) {</span><span class="ln hot" data-n="141">            <span class="t-kw">if</span> (b-&gt;magic == HEAP_FREE &amp;&amp; b-&gt;size &gt;= need) {     <span class="t-cmt">/* first-fit */</span></span><span class="ln hot" data-n="142">                split(b, need);</span><span class="ln hot" data-n="143">                b-&gt;magic = HEAP_USED;</span><span class="ln" data-n="144">                b-&gt;requested = size;</span><span class="ln hot" data-n="145">                <span class="t-kw">return</span> (<span class="t-kw">void</span> *)((<span class="t-kw">uint32_t</span>)b + HDR);</span><span class="ln" data-n="146">            }</span><span class="ln" data-n="147">        }</span><span class="ln" data-n="148">        <span class="t-cmt">/* 沒有夠大的空塊：算還差多少，向 PMM 要頁 */</span></span><span class="ln hot" data-n="149">        <span class="t-kw">struct</span> block *last = last_block();</span><span class="ln" data-n="150">        <span class="t-kw">uint32_t</span> have = (last &amp;&amp; last-&gt;magic == HEAP_FREE) ? last-&gt;size : <span class="t-num">0</span>;</span><span class="ln hot" data-n="151">        <span class="t-kw">uint32_t</span> deficit = (last &amp;&amp; last-&gt;magic == HEAP_FREE) ? need - have : need + HDR;</span><span class="ln hot" data-n="152">        <span class="t-kw">if</span> (grow(round_up(deficit, PAGE_SIZE) / PAGE_SIZE) == <span class="t-num">0</span>) {</span><span class="ln" data-n="153">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="154">        }</span><span class="ln" data-n="155">    }</span><span class="ln" data-n="156">}</span></pre></figure>
+<p>第 119 行決定什麼時候不切：剩下的空間連「標頭 + 最小的 16 bytes」都放不下，切出來也沒人能用，乾脆整塊給出去。代價是呼叫者拿到的比要的多，這叫<strong>內部碎片</strong>（internal fragmentation）：多出來的 bytes 在區塊裡面，別人用不到。湊成 16 的倍數也是同一種浪費：要 10 給 16。<code>requested</code> 欄位就是為了看得到這個差距。</p>
+<p>第 128 到 131 行容易漏：切開之後，後面那塊的「前一塊」變成新切出來的空塊，不更新的話，之後合併會接錯人。<code>heap_walk</code>（<a href="#free">11.6</a>）會檢查每一塊的 <code>prev</code> 是不是真的前一塊，漏了這一步自我測試會失敗。</p>
+<p>first-fit 不是唯一的策略：best-fit 找「夠大裡最小的」，留下的碎塊比較少，但每次都要走完全部；next-fit 從上次停的地方繼續找。myVibeOS 選 first-fit 是因為最容易說清楚，區塊也少，走一遍不花什麼時間。</p>
+
+<h2 id="free"><span class="no">11.6</span>釋放：驗證、合併，與不合併的代價</h2>
+<h3>先跑一次：同一段程式，有合併與沒有合併</h3>
+<p>在「free all」之後多要一塊 4000 bytes；第一次照常，第二次把 <code>kfree</code> 裡兩個 <code>merge_with_next</code> 都拿掉：</p>
+<div class="cmdblock" data-run="step11/frag"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    ok &amp;= (blocks == 1 \&amp;\&amp; free_bytes == PAGE_SIZE - 16);$|&amp;  { void *q = kmalloc(4000); uint32_t bl, fb, pg; heap_report(\&amp;bl, \&amp;fb, \&amp;pg); vga_write("[frag] kmalloc 4000 -&gt; "); print_hex32((uint32_t)q); vga_write(", heap pages "); print_dec(pg); vga_putchar(10); kfree(q); }|' kernel/kernel.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a -E '^\[test\] free all|^\[frag\]|^\[test\] (PASS|FAIL): heap' build/serial.log
+sed -i 's|^        merge_with_next(b);$|        (void)0;  // 實驗：不和後面合併|; s|^        merge_with_next(b-&gt;prev);$|        (void)0;  // 實驗：不和前面合併|' kernel/heap.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a -E '^\[test\] free all|^\[frag\]|^\[test\] (PASS|FAIL): heap' build/serial.log
+git checkout kernel/kernel.c kernel/heap.c</pre></div>
+<div class="outblock" data-run="step11/frag" data-lines="1-6"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[test] free all -&gt; 1 block, 4080 bytes free (coalesced)  <span class="mk">①</span>
+[frag] kmalloc 4000 -&gt; 0xe0000010, heap pages 1  <span class="mk">②</span>
+[test] PASS: heap
+[test] free all -&gt; 5 blocks, 4016 bytes free (NOT coalesced)  <span class="mk">③</span>
+[frag] kmalloc 4000 -&gt; 0xe00000e0, heap pages 2  <span class="mk">④</span>
+[test] FAIL: heap  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 1–6 行，完整輸出共 7 行（存檔 docs/_build/runs/step11/frag.txt）。</p>
+<ol class="marks">
+<li><b>①</b>有合併：全部還回去是一塊 4080。</li>
+<li><b>②</b>4000 放得進那一塊，位址 0xe0000010，heap 還是 1 頁。</li>
+<li><b>③</b>沒有合併：同樣全部還回去，卻是 5 塊、共 4016 bytes 空著（少的 64 bytes 是多出來的 4 個標頭）。</li>
+<li><b>④</b>4016 bytes 空著，卻沒有一塊放得下 4000：最大的是尾端的 3872。heap 只好向 PMM 再要一頁，長到 2 頁。</li>
+<li><b>⑤</b><code>heap_walk</code> 發現兩個空塊相鄰，自我測試失敗。</li>
+</ol>
+<figure class="fig" id="f-frag">
+<svg viewBox="0 0 900 230" role="img" aria-label="全部釋放之後的 heap 第一頁。有合併：一個 4080 bytes 的空塊，放得下 4000。沒有合併：五個空塊 16、64、32、32、3872，加起來 4016 bytes，但每一塊都小於 4000，所以 4000 放不下，heap 要多一頁">
+<text class="s-head" x="20" y="24">全部 kfree 之後，再要 4000 bytes</text>
+<text class="s-lbl" x="20" y="64">有合併</text>
+<rect class="s-box r-bios" x="130" y="44" width="14" height="32" rx="2"/>
+<rect class="s-box" x="146" y="44" width="720" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="506" y="65" text-anchor="middle">空 4080：4000 放得下</text>
+<text class="s-lbl" x="20" y="124">沒有合併</text>
+<rect class="s-box r-bios" x="130" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="146" y="104" width="34" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="163" y="125" text-anchor="middle">16</text>
+<rect class="s-box r-bios" x="182" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="198" y="104" width="62" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="229" y="125" text-anchor="middle">64</text>
+<rect class="s-box r-bios" x="262" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="278" y="104" width="44" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="300" y="125" text-anchor="middle">32</text>
+<rect class="s-box r-bios" x="324" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="340" y="104" width="44" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-mono" x="362" y="125" text-anchor="middle">32</text>
+<rect class="s-box r-bios" x="386" y="104" width="14" height="32" rx="2"/>
+<rect class="s-box" x="402" y="104" width="464" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="634" y="125" text-anchor="middle">空 3872：最大的一塊，還是不到 4000</text>
+<path d="M146,146 H866" fill="none" stroke="var(--amber)" stroke-width="1.2"/>
+<text class="s-key" x="506" y="166" text-anchor="middle">加起來 4016 bytes 空著，卻放不下 4000</text>
+<text class="s-sm" x="20" y="200">這叫外部碎片（external fragmentation）：空間在區塊之間，被標頭與用掉的區塊切開。</text>
+<text class="s-sm" x="20" y="220">合併只能救「相鄰」的空塊；兩個空塊中間夾著一塊用掉的，合併也沒辦法（自我測試的 ② 就是這種時刻）。</text>
+</svg>
+<figcaption>圖 11.4 — 同樣的空間，切碎與沒切碎的差別（寬度不照比例）。沒合併的 heap 只好長大，PMM 少一頁。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/heap.c" data-rev="91657d5" data-lines="158-206"><figcaption>kernel/heap.c@91657d5:158–206 — merge_with_next 與 kfree：先確認是一塊、沒壞、沒還過，再合併前後</figcaption><pre><span class="ln" data-n="158"><span class="t-cmt">/* merge：b 和它後面那塊（必須是空的）併成一塊 */</span></span><span class="ln" data-n="159"><span class="t-kw">static</span> <span class="t-kw">void</span> merge_with_next(<span class="t-kw">struct</span> block *b) {</span><span class="ln" data-n="160">    <span class="t-kw">struct</span> block *n = next_block(b);</span><span class="ln hot" data-n="161">    b-&gt;size += HDR + n-&gt;size;</span><span class="ln hot" data-n="162">    n-&gt;magic = <span class="t-num">0</span>;                                   <span class="t-cmt">/* 舊標頭作廢：免得之後被誤認成一塊 */</span></span><span class="ln" data-n="163">    <span class="t-kw">struct</span> block *after = next_block(b);</span><span class="ln" data-n="164">    <span class="t-kw">if</span> (after) {</span><span class="ln hot" data-n="165">        after-&gt;prev = b;</span><span class="ln" data-n="166">    }</span><span class="ln" data-n="167">}</span><span class="ln" data-n="168"></span><span class="ln" data-n="169"><span class="t-kw">void</span> kfree(<span class="t-kw">void</span> *p) {</span><span class="ln" data-n="170">    <span class="t-kw">if</span> (!p) {</span><span class="ln" data-n="171">        <span class="t-kw">return</span>;</span><span class="ln" data-n="172">    }</span><span class="ln" data-n="173">    <span class="t-kw">struct</span> block *b = (<span class="t-kw">struct</span> block *)((<span class="t-kw">uint32_t</span>)p - HDR);</span><span class="ln" data-n="174">    <span class="t-cmt">/* 走一遍確認 p 真的是某一塊的資料區開頭：magic 可能剛好被使用者的資料寫出來，不能只看它 */</span></span><span class="ln hot" data-n="175">    <span class="t-kw">struct</span> block *x = first_block();</span><span class="ln hot" data-n="176">    <span class="t-kw">while</span> (x &amp;&amp; x != b) {</span><span class="ln" data-n="177">        x = next_block(x);</span><span class="ln" data-n="178">    }</span><span class="ln hot" data-n="179">    <span class="t-kw">if</span> (!x) {</span><span class="ln" data-n="180">        vga_write(<span class="t-str">"kfree: "</span>);</span><span class="ln" data-n="181">        print_hex32((<span class="t-kw">uint32_t</span>)p);</span><span class="ln" data-n="182">        vga_write(<span class="t-str">" is not a heap block, ignored\n"</span>);</span><span class="ln" data-n="183">        <span class="t-kw">return</span>;</span><span class="ln" data-n="184">    }</span><span class="ln hot" data-n="185">    <span class="t-kw">if</span> (b-&gt;magic != HEAP_USED &amp;&amp; b-&gt;magic != HEAP_FREE) {</span><span class="ln" data-n="186">        vga_write(<span class="t-str">"kfree: header of "</span>);        <span class="t-cmt">/* 位置對，標頭卻被蓋掉了：多半是前一塊寫超過 */</span></span><span class="ln" data-n="187">        print_hex32((<span class="t-kw">uint32_t</span>)p);</span><span class="ln" data-n="188">        vga_write(<span class="t-str">" is corrupted, ignored\n"</span>);</span><span class="ln" data-n="189">        <span class="t-kw">return</span>;</span><span class="ln" data-n="190">    }</span><span class="ln hot" data-n="191">    <span class="t-kw">if</span> (b-&gt;magic == HEAP_FREE) {</span><span class="ln" data-n="192">        vga_write(<span class="t-str">"kfree: double free of "</span>);</span><span class="ln" data-n="193">        print_hex32((<span class="t-kw">uint32_t</span>)p);</span><span class="ln" data-n="194">        vga_write(<span class="t-str">", ignored\n"</span>);</span><span class="ln" data-n="195">        <span class="t-kw">return</span>;</span><span class="ln" data-n="196">    }</span><span class="ln hot" data-n="197">    b-&gt;magic = HEAP_FREE;</span><span class="ln" data-n="198">    b-&gt;requested = <span class="t-num">0</span>;</span><span class="ln" data-n="199">    <span class="t-kw">struct</span> block *n = next_block(b);</span><span class="ln hot" data-n="200">    <span class="t-kw">if</span> (n &amp;&amp; n-&gt;magic == HEAP_FREE) {</span><span class="ln hot" data-n="201">        merge_with_next(b);</span><span class="ln" data-n="202">    }</span><span class="ln hot" data-n="203">    <span class="t-kw">if</span> (b-&gt;prev &amp;&amp; b-&gt;prev-&gt;magic == HEAP_FREE) {</span><span class="ln hot" data-n="204">        merge_with_next(b-&gt;prev);</span><span class="ln" data-n="205">    }</span><span class="ln" data-n="206">}</span></pre></figure>
+<p>合併只需要看兩個鄰居，因為每次 <code>kfree</code> 都會合併，heap 裡永遠不會有兩個相鄰的空塊。所以新還回來的這塊，後面最多一個空塊、前面最多一個空塊，各併一次就好。第 162 行把被吞掉的標頭的 magic 清成 0：它的位元組還在（上面 0xE0002720 的實驗），清掉之後就不會被誤認成一塊。</p>
+<p>第 175 到 178 行是這個 heap 最慢的地方：為了確認 <code>p</code> 真的是某一塊的開頭，從第一塊走到它。只看 <code>p − 16</code> 那裡的 magic 不夠，因為那裡可能是別人的資料，剛好長得像 magic。走一遍也順便擋掉指到中間的指標（<a href="#run">11.1</a> 的 0xe00000b8）。真正的配置器不會這樣做，它們相信呼叫者，或用額外的位元圖記錄區塊開頭；kernel 自己的錯誤 <code>kfree</code> 是很常見的 bug，在教學 OS 裡多花一點時間抓它是值得的。</p>
+<figure class="listing" data-src="kernel/heap.c" data-rev="91657d5" data-lines="208-239"><figcaption>kernel/heap.c@91657d5:208–239 — heap_walk：自我測試用來確認結構完好</figcaption><pre><span class="ln" data-n="208"><span class="t-kw">int</span> heap_walk(<span class="t-kw">uint32_t</span> *blocks, <span class="t-kw">uint32_t</span> *free_blocks, <span class="t-kw">uint32_t</span> *free_bytes, <span class="t-kw">uint32_t</span> *pages) {</span><span class="ln" data-n="209">    <span class="t-kw">int</span> ok = <span class="t-num">0</span>;</span><span class="ln" data-n="210">    <span class="t-kw">uint32_t</span> nb = <span class="t-num">0</span>, nf = <span class="t-num">0</span>, fb = <span class="t-num">0</span>;</span><span class="ln" data-n="211">    <span class="t-kw">struct</span> block *prev = <span class="t-num">0</span>;</span><span class="ln" data-n="212">    <span class="t-kw">uint32_t</span> addr = HEAP_START;</span><span class="ln" data-n="213">    <span class="t-kw">while</span> (addr &lt; heap_end) {</span><span class="ln" data-n="214">        <span class="t-kw">struct</span> block *b = (<span class="t-kw">struct</span> block *)addr;</span><span class="ln hot" data-n="215">        <span class="t-kw">if</span> ((b-&gt;magic != HEAP_USED &amp;&amp; b-&gt;magic != HEAP_FREE) || b-&gt;prev != prev ||</span><span class="ln hot" data-n="216">            b-&gt;size &gt; heap_end - addr - HDR) {     <span class="t-cmt">/* 大小被改壞：會跳出 heap */</span></span><span class="ln hot" data-n="217">            ok = -<span class="t-num">1</span>;                                <span class="t-cmt">/* 標頭壞了：後面的位置都不可信，停在這裡 */</span></span><span class="ln hot" data-n="218">            <span class="t-kw">break</span>;</span><span class="ln" data-n="219">        }</span><span class="ln hot" data-n="220">        <span class="t-kw">if</span> (b-&gt;magic == HEAP_FREE &amp;&amp; prev &amp;&amp; prev-&gt;magic == HEAP_FREE) {</span><span class="ln hot" data-n="221">            ok = -<span class="t-num">1</span>;                                <span class="t-cmt">/* 兩個空塊相鄰：該合併的沒合併（還能繼續數）*/</span></span><span class="ln" data-n="222">        }</span><span class="ln" data-n="223">        nb++;</span><span class="ln" data-n="224">        <span class="t-kw">if</span> (b-&gt;magic == HEAP_FREE) {</span><span class="ln" data-n="225">            nf++;</span><span class="ln" data-n="226">            fb += b-&gt;size;</span><span class="ln" data-n="227">        }</span><span class="ln" data-n="228">        prev = b;</span><span class="ln hot" data-n="229">        addr += HDR + b-&gt;size;</span><span class="ln" data-n="230">    }</span><span class="ln hot" data-n="231">    <span class="t-kw">if</span> (ok == <span class="t-num">0</span> &amp;&amp; addr != heap_end) {</span><span class="ln hot" data-n="232">        ok = -<span class="t-num">1</span>;                                    <span class="t-cmt">/* 最後一塊沒有剛好結束在 heap_end */</span></span><span class="ln" data-n="233">    }</span><span class="ln" data-n="234">    *blocks = nb;</span><span class="ln" data-n="235">    *free_blocks = nf;</span><span class="ln" data-n="236">    *free_bytes = fb;</span><span class="ln" data-n="237">    *pages = (heap_end - HEAP_START) / PAGE_SIZE;</span><span class="ln" data-n="238">    <span class="t-kw">return</span> ok;</span><span class="ln" data-n="239">}</span></pre></figure>
+<div class="ask"><p class="q">什麼是內部碎片與外部碎片？free 時為什麼要合併相鄰的空塊？</p>
+<p><strong>內部碎片是配給呼叫者、但他沒用到的空間（對齊、區塊大小的進位、不值得切開的尾巴）；外部碎片是空著的空間被用掉的區塊切成許多小塊，總量夠、卻沒有一塊放得下。free 時把相鄰的空塊併成一塊，是對付外部碎片最基本的方法。</strong>合併需要能找到前後鄰居：後面的用「位址 + 大小」算，前面的要另外記（prev 指標或在區塊尾端放大小的 boundary tag）。</p>
+<p>在 myVibeOS 裡實測過：拿掉合併之後，全部釋放剩 5 個空塊、共 4016 bytes，卻放不下 4000 bytes，heap 只好多要一頁；有合併時是一塊 4080，直接放得下。</p>
+<p>延伸：buddy allocator 用 2 的冪次大小讓合併只需查一個「夥伴」位址；slab 讓同一種大小的物件住在一起，從根本上避開外部碎片。</p></div>
+
+<h2 id="overflow"><span class="no">11.7</span>標頭就在資料旁邊：寫超過會發生什麼</h2>
+<h3>先跑一次：a 只要了 10 bytes，寫 20 個 bytes 進去</h3>
+<div class="cmdblock" data-run="step11/overflow"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    uint8_t \*c = kmalloc(32);$|&amp;  for (int i = 0; i &lt; 20; i++) a[i] = 0x58;  /* 實驗：a 只要了 10 bytes，寫 20 */|' kernel/kernel.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+sed -n '/^\[test\] kmalloc 10, 100/,/^\[test\] free all/p' build/serial.log
+grep -a -E '^\[test\] (PASS|FAIL): heap' build/serial.log
+git checkout kernel/kernel.c</pre></div>
+<div class="outblock" data-run="step11/overflow" data-lines="1-7"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[test] kmalloc 10, 100, 32 -&gt; 0xe0000010 0xe0000030 0xe00000b0 (16-byte aligned)
+kfree: header of 0xe0000030 is corrupted, ignored  <span class="mk">①</span>
+[test] free 0xe0000030, kmalloc 50 -&gt; 0xe00000e0 (NOT reused)  <span class="mk">②</span>
+kfree: double free of 0xe0000010, ignored
+kfree: 0xe00000b8 is not a heap block, ignored
+[test] free all -&gt; 1 block, 16 bytes free (coalesced)  <span class="mk">③</span>
+[test] FAIL: heap  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 1–7 行，完整輸出共 8 行（存檔 docs/_build/runs/step11/overflow.txt）。</p>
+<ol class="marks">
+<li><b>①</b>還 b 的時候，b 的標頭已經被蓋掉了：位置對（走一遍找得到），magic 不對，<code>kfree</code> 拒絕動它。</li>
+<li><b>②</b>再要 50 拿不回 b 的位置：b 在 heap 眼裡已經不是空塊，只好從尾端切，0xe00000e0。</li>
+<li><b>③</b>「1 block, 16 bytes」：<code>heap_walk</code> 走到 b 的壞標頭就停了，後面的區塊都數不到。字尾的 coalesced 是印字時只看「1 塊」的結果，不是真的合併了。</li>
+<li><b>④</b>自我測試失敗。</li>
+</ol>
+<figure class="fig" id="f-overflow">
+<svg viewBox="0 0 900 220" role="img" aria-label="記憶體由左到右：0xE0000000 是 a 的標頭，0xE0000010 起是 a 的資料區 16 bytes（要了 10，給了 16），0xE0000020 起是 b 的標頭，前 4 bytes 是 magic。寫 20 個 0x58：前 10 個是 a 要的，接下來 6 個還在 a 的區塊裡（內部碎片，寫了也沒事），最後 4 個蓋掉 b 標頭的 magic，變成 0x58585858">
+<text class="s-head" x="20" y="24">a = kmalloc(10)，然後寫 20 個 bytes</text>
+<rect class="s-box r-bios" x="40" y="60" width="160" height="40" rx="3"/>
+<text class="s-lbl" x="120" y="85" text-anchor="middle">a 的標頭</text>
+<rect class="s-box r-c" x="204" y="60" width="200" height="40" rx="3"/>
+<text class="s-lbl" x="304" y="85" text-anchor="middle">a 要的 10 bytes</text>
+<rect class="s-box r-c" x="408" y="60" width="120" height="40" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="468" y="85" text-anchor="middle">多給的 6</text>
+<rect class="s-box r-bios" x="532" y="60" width="80" height="40" rx="3"/>
+<text class="s-sm" x="572" y="85" text-anchor="middle">magic</text>
+<rect class="s-box r-bios" x="616" y="60" width="240" height="40" rx="3"/>
+<text class="s-sm" x="736" y="85" text-anchor="middle">b 標頭的其餘 12 bytes</text>
+<text class="s-mono" x="40" y="54">0xe0000000</text>
+<text class="s-mono" x="204" y="54">0xe0000010</text>
+<text class="s-mono" x="532" y="54">0xe0000020</text>
+<path d="M204,116 H612" fill="none" stroke="var(--amber)" stroke-width="2"/>
+<path d="M204,110 V122 M612,110 V122" fill="none" stroke="var(--amber)" stroke-width="2"/>
+<text class="s-key" x="408" y="140" text-anchor="middle">寫了 20 bytes 的 0x58</text>
+<text class="s-sm" x="304" y="162" text-anchor="middle">合法</text>
+<text class="s-sm" x="468" y="162" text-anchor="middle">越界，但剛好沒事</text>
+<text class="s-sm" x="572" y="162" text-anchor="middle">蓋掉 magic</text>
+<text class="s-sm" x="450" y="200" text-anchor="middle">一般的程式碼不知道標頭在哪：寫超過一點點，壞的是別人的標頭，出事的是下一次 kfree 或 kmalloc</text>
+</svg>
+<figcaption>圖 11.5 — 越界寫入先吃掉內部碎片（沒人發現），再吃掉下一塊的標頭（下一個碰到它的人才發現）。這正是 heap 上的 bug 難找的原因：寫壞的人和出事的人不是同一個。</figcaption>
+</figure>
+<p>標頭和資料放在一起是這種配置器的本質：省一個額外的表，代價是使用者的越界寫入直接改到配置器自己的資料。magic 是最便宜的防線，它只能在「事後」發現。更強的作法有：在資料區尾端也放一個 canary（每次 kfree 檢查），或把每塊放在獨立的頁、後面跟一個不映射的頁（越界一碰就 #PF，Step 10 的機制）。後者就是除錯用配置器（例如 Linux 的 KFENCE）的作法。</p>
+<div class="ask"><p class="q">heap 的 metadata 被覆蓋會怎樣？配置器怎麼發現或防止？</p>
+<p><strong>標頭緊鄰使用者的資料，越界寫入會改掉下一塊的大小或狀態，症狀通常延後出現在下一次 malloc / free：配錯位置、同一塊配給兩個人、或走串列時跳到垃圾位址。</strong>常見的偵測方式是 magic 或 canary 值、檢查前後鏈接是否一致，以及除錯時用守護頁讓越界立刻觸發 page fault。</p>
+<p>在 myVibeOS 裡實測過：對 10 bytes 的區塊寫 20 bytes，下一塊標頭的 magic 被蓋成 0x58585858；之後的 <code>kfree</code> 印出「header … is corrupted」拒絕處理，<code>heap_walk</code> 也報告結構壞了。</p>
+<p>延伸：glibc 在 free 時檢查相鄰區塊的大小與鏈接，偵測到就 abort（「free(): invalid next size」）；這類攻擊與防禦是 heap exploitation 的核心題目。</p></div>
+
+<h2 id="align"><span class="no">11.8</span>對齊：為什麼是 16</h2>
+<h3>先跑一次：只湊成 4 的倍數</h3>
+<div class="cmdblock" data-run="step11/align"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    uint32_t need = round_up(size, HEAP_ALIGN);$|    uint32_t need = round_up(size, 4);  /* 實驗：只對齊 4 */|' kernel/heap.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a -E '^\[test\] kmalloc 10, 100|^\[test\] (PASS|FAIL): heap' build/serial.log
+git checkout kernel/heap.c</pre></div>
+<div class="outblock" data-run="step11/align" data-lines="1-2"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[test] kmalloc 10, 100, 32 -&gt; 0xe0000010 0xe000002c 0xe00000a0 (NOT aligned)  <span class="mk">①</span>
+[test] FAIL: heap  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 1–2 行，完整輸出共 3 行（存檔 docs/_build/runs/step11/align.txt）。</p>
+<ol class="marks">
+<li><b>①</b>只湊成 4：10 → 12，下一塊在 0x10 + 12 + 16 = 0x2c，再下一塊在 0x2c + 100 + 16 = 0xa0。b 的位址不是 16 的倍數。</li>
+<li><b>②</b>自我測試因為對齊檢查失敗；heap 本身其實沒有壞，<code>kfree</code> 與合併照樣正確。</li>
+</ol>
+<figure class="fig" id="f-align">
+<svg viewBox="0 0 900 200" role="img" aria-label="兩種湊整方式下三個區塊的位址。湊成 16：0xe0000010、0xe0000030、0xe00000b0，每個都落在 16 的格線上。湊成 4：0xe0000010、0xe000002c、0xe00000a0，第二個落在格線之間">
+<text class="s-head" x="20" y="24">資料區的起點（虛線是 16 bytes 的格線，0xe0000000 起）</text>
+<g stroke="var(--hair)" stroke-dasharray="2 3">
+<line x1="140" y1="36" x2="140" y2="170"/><line x1="200" y1="36" x2="200" y2="170"/><line x1="260" y1="36" x2="260" y2="170"/><line x1="320" y1="36" x2="320" y2="170"/><line x1="380" y1="36" x2="380" y2="170"/><line x1="440" y1="36" x2="440" y2="170"/><line x1="500" y1="36" x2="500" y2="170"/><line x1="560" y1="36" x2="560" y2="170"/><line x1="620" y1="36" x2="620" y2="170"/><line x1="680" y1="36" x2="680" y2="170"/><line x1="740" y1="36" x2="740" y2="170"/><line x1="800" y1="36" x2="800" y2="170"/>
+</g>
+<text class="s-mono" x="140" y="186" text-anchor="middle">0x00</text>
+<text class="s-mono" x="260" y="186" text-anchor="middle">0x20</text>
+<text class="s-mono" x="380" y="186" text-anchor="middle">0x40</text>
+<text class="s-mono" x="500" y="186" text-anchor="middle">0x60</text>
+<text class="s-mono" x="620" y="186" text-anchor="middle">0x80</text>
+<text class="s-mono" x="740" y="186" text-anchor="middle">0xa0</text>
+<text class="s-lbl" x="20" y="72">湊成 16</text>
+<circle cx="200" cy="66" r="6" fill="var(--c-c)"/><text class="s-mono" x="200" y="54" text-anchor="middle">a</text>
+<circle cx="320" cy="66" r="6" fill="var(--c-c)"/><text class="s-mono" x="320" y="54" text-anchor="middle">b</text>
+<circle cx="800" cy="66" r="6" fill="var(--c-c)"/><text class="s-mono" x="800" y="54" text-anchor="middle">c（0xb0）</text>
+<text class="s-lbl" x="20" y="132">湊成 4</text>
+<circle cx="200" cy="126" r="6" fill="var(--c-c)"/><text class="s-mono" x="200" y="114" text-anchor="middle">a</text>
+<circle cx="305" cy="126" r="6" fill="var(--amber)"/><text class="s-mono" x="305" y="114" text-anchor="middle">b（0x2c）</text>
+<circle cx="740" cy="126" r="6" fill="var(--amber)"/><text class="s-mono" x="740" y="114" text-anchor="middle">c（0xa0）</text>
+<text class="s-sm" x="450" y="156" text-anchor="middle">c 剛好落在格線上，是巧合；b 落在兩條格線之間</text>
+</svg>
+<figcaption>圖 11.6 — 對齊不是某一塊的事：前面的區塊大小不整齊，後面每一塊的起點都跟著歪掉。</figcaption>
+</figure>
+<p>x86 對沒對齊的一般存取很寬容：讀一個跨兩個 cache line 的 <code>uint32_t</code> 只是慢一點，不會出錯，所以上面的實驗除了自我測試自己的檢查之外，什麼也沒壞。但有些指令要求對齊：SSE 的 <code>movaps</code> 要 16 bytes 對齊，否則 #GP；別的架構（早期的 ARM、SPARC）讀沒對齊的 word 直接出錯。C 標準要求 <code>malloc</code> 回傳的指標「對任何型別都對齊」，x86-64 上通常是 16。這個 kernel 目前沒用 SSE，選 16 是照慣例、也讓標頭剛好一格。</p>
+<p>做法只有兩個條件：heap 的起點對齊（0xE0000000 當然對齊），每塊的「標頭 + 資料」都是 16 的倍數。標頭 16 bytes，資料用 <code>round_up</code> 湊成 16 的倍數（<a href="#layout">11.4</a> 節錄的第 60 到 62 行）。<code>(n + a − 1) &amp; ~(a − 1)</code> 只在 a 是 2 的冪次時成立。</p>
+<div class="ask"><p class="q">malloc 回傳的指標要對齊到多少？怎麼做到？</p>
+<p><strong>要對齊到平台上最嚴格的基本型別（x86-64 上通常是 16 bytes，讓 long double 與 SSE 型別能直接放），做法是讓 heap 起點對齊、標頭大小是對齊值的倍數、每塊的大小也往上湊成對齊值的倍數。</strong>沒對齊在 x86 多半只是慢，但對齊敏感的指令或別的架構會直接出錯；需要更大對齊的（例如 4 KB 頁）另外用 aligned_alloc / posix_memalign。</p>
+<p>在 myVibeOS 裡，標頭 16 bytes、大小湊成 16，所以 kmalloc 10、100、32 拿到 0x…10、0x…30、0x…b0；實驗把湊整改成 4，第二塊就落在 0xe000002c。</p>
+<p>延伸：<code>alignof(max_align_t)</code> 告訴你平台的值；glibc 在 x86-64 上是 16，而它的區塊標頭只有 8 bytes（另 8 bytes 和前一塊共用）。</p></div>
+
+<h2 id="grow"><span class="no">11.9</span>長大：向 PMM 要頁，接在 heap 尾端</h2>
+<!--norun: 實跑結果是 11.1 的「heap grew to 3 pages」與 11.4 的 info tlb-->
+<figure class="fig" id="f-grow">
+<svg viewBox="0 0 900 330" role="img" aria-label="kmalloc(10000) 讓 heap 長到三頁。最上面是區塊：第一塊的標頭在 0xE0000000、10000 bytes 的資料區橫跨三頁，0xE0002720 起是剩下 2256 bytes 的空塊。中間是虛擬位址：0xE0000000 起連續三頁。下面是實體頁框：第一頁在 0x106000，0x107000 是 heap 那一區的 page table，第二、三頁在 0x108000 與 0x109000。虛擬上連續，實體上不連續，中間夾著一張 page table">
+<defs><marker id="s11-ar-grow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<text class="s-head" x="20" y="20">區塊：kmalloc(10000) 之後</text>
+<rect class="s-box r-bios" x="60.0" y="30" width="10" height="32" rx="2"/>
+<rect class="s-box r-c" x="63.0" y="30" width="630.8" height="32" rx="2"/>
+<text class="s-lbl" x="378" y="51" text-anchor="middle">big：資料區 10000 bytes，跨三頁</text>
+<rect class="s-box r-bios" x="695.8" y="30" width="10" height="32" rx="2"/>
+<rect class="s-box" x="698.8" y="30" width="139.2" height="32" rx="2" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="768" y="51" text-anchor="middle">空 2256</text>
+<text class="s-mono" x="696" y="74" text-anchor="middle">0xe0002720</text>
+<text class="s-head" x="20" y="98">虛擬：0xE0000000 起連續 3 頁（heap 只用這邊的位址）</text>
+<rect class="s-box r-asm" x="60" y="108" width="256" height="30" rx="3"/>
+<text class="s-mono" x="188.0" y="128" text-anchor="middle">0xe0000000</text>
+<rect class="s-box r-asm" x="320" y="108" width="256" height="30" rx="3"/>
+<text class="s-mono" x="448.0" y="128" text-anchor="middle">0xe0001000</text>
+<rect class="s-box r-asm" x="580" y="108" width="256" height="30" rx="3"/>
+<text class="s-mono" x="708.0" y="128" text-anchor="middle">0xe0002000</text>
+<rect class="s-box r-asm" x="60" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="154.5" y="224" text-anchor="middle">0x00106000</text>
+<text class="s-sm" x="154.5" y="242" text-anchor="middle">heap 第 1 頁</text>
+<rect class="s-box r-c" x="255" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="349.5" y="224" text-anchor="middle">0x00107000</text>
+<text class="s-sm" x="349.5" y="242" text-anchor="middle">heap 那一區的 page table</text>
+<rect class="s-box r-asm" x="450" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="544.5" y="224" text-anchor="middle">0x00108000</text>
+<text class="s-sm" x="544.5" y="242" text-anchor="middle">heap 第 2 頁</text>
+<rect class="s-box r-asm" x="645" y="206" width="189" height="44" rx="3"/>
+<text class="s-mono" x="739.5" y="224" text-anchor="middle">0x00109000</text>
+<text class="s-sm" x="739.5" y="242" text-anchor="middle">heap 第 3 頁</text>
+<path d="M188,138 C188,175 154,165 154,202" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s11-ar-grow)"/>
+<path d="M448,138 C448,175 544,165 544,202" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s11-ar-grow)"/>
+<path d="M708,138 C708,175 740,165 740,202" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s11-ar-grow)"/>
+<text class="s-head" x="20" y="272">實體：PMM 給什麼就是什麼（info tlb 讀到的）</text>
+<text class="s-sm" x="20" y="296">heap 只透過虛擬位址讀寫，所以頁框不必相鄰，也不必在一對一映射的 4 MB 裡；</text>
+<text class="s-sm" x="20" y="316">真正要在 4 MB 裡的只有 page table（0x107000），因為 kernel 用實體位址改它（Step 10）。</text>
+</svg>
+<figcaption>圖 11.7 — kmalloc(10000) 之後的 heap：一塊資料跨三頁，三頁的頁框不相鄰。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/heap.c" data-rev="91657d5" data-lines="64-98"><figcaption>kernel/heap.c@91657d5:64–98 — grow：一頁一頁要、一頁一頁接，新空間併進尾端的空塊</figcaption><pre><span class="ln" data-n="64"><span class="t-cmt">/* grow：再映射 pages 頁接在 heap 尾端，新空間併進最後一個空塊（或變成新的空塊）。</span></span><span class="ln" data-n="65"><span class="t-cmt"> * 回傳實際接上的頁數；PMM 沒頁或 page table 配不到就少接（可能是 0）。*/</span></span><span class="ln" data-n="66"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> grow(<span class="t-kw">uint32_t</span> pages) {</span><span class="ln hot" data-n="67">    <span class="t-kw">if</span> (pages &gt; (HEAP_LIMIT - heap_end) / PAGE_SIZE) {</span><span class="ln" data-n="68">        <span class="t-kw">return</span> <span class="t-num">0</span>;                                   <span class="t-cmt">/* 超過 heap 的上限 */</span></span><span class="ln" data-n="69">    }</span><span class="ln hot" data-n="70">    <span class="t-kw">struct</span> block *last = last_block();              <span class="t-cmt">/* 先記下來：heap_end 一動，「最後一塊」就變了 */</span></span><span class="ln" data-n="71">    <span class="t-kw">uint32_t</span> old_end = heap_end;</span><span class="ln" data-n="72">    <span class="t-kw">uint32_t</span> got = <span class="t-num">0</span>;</span><span class="ln" data-n="73">    <span class="t-kw">for</span> (; got &lt; pages; got++) {</span><span class="ln hot" data-n="74">        <span class="t-kw">uint32_t</span> frame = pmm_alloc_frame();</span><span class="ln" data-n="75">        <span class="t-kw">if</span> (frame == <span class="t-num">0</span>) {</span><span class="ln" data-n="76">            <span class="t-kw">break</span>;</span><span class="ln" data-n="77">        }</span><span class="ln hot" data-n="78">        <span class="t-kw">if</span> (map_page(heap_end, frame, PG_WRITE) != <span class="t-num">0</span>) {</span><span class="ln" data-n="79">            pmm_free_frame(frame);</span><span class="ln" data-n="80">            <span class="t-kw">break</span>;</span><span class="ln" data-n="81">        }</span><span class="ln hot" data-n="82">        heap_end += PAGE_SIZE;</span><span class="ln" data-n="83">    }</span><span class="ln" data-n="84">    <span class="t-kw">if</span> (got == <span class="t-num">0</span>) {</span><span class="ln" data-n="85">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="86">    }</span><span class="ln" data-n="87">    <span class="t-kw">uint32_t</span> added = got * PAGE_SIZE;</span><span class="ln hot" data-n="88">    <span class="t-kw">if</span> (last &amp;&amp; last-&gt;magic == HEAP_FREE) {</span><span class="ln hot" data-n="89">        last-&gt;size += added;                        <span class="t-cmt">/* 尾端本來就空著：直接變大 */</span></span><span class="ln" data-n="90">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="91">        <span class="t-kw">struct</span> block *b = (<span class="t-kw">struct</span> block *)old_end;  <span class="t-cmt">/* 新的一塊：標頭放在新頁的開頭 */</span></span><span class="ln hot" data-n="92">        b-&gt;magic = HEAP_FREE;</span><span class="ln hot" data-n="93">        b-&gt;size = added - HDR;</span><span class="ln hot" data-n="94">        b-&gt;prev = last;</span><span class="ln" data-n="95">        b-&gt;requested = <span class="t-num">0</span>;</span><span class="ln" data-n="96">    }</span><span class="ln" data-n="97">    <span class="t-kw">return</span> got;</span><span class="ln" data-n="98">}</span></pre></figure>
+<p>kmalloc 算出還差多少（<a href="#alloc">11.5</a> 節錄的第 149 到 152 行）：尾端是空塊的話，只差「要的 − 尾端已有的」；否則還要多一個標頭。10000 − 4080 = 5920，湊成 2 頁。<code>grow</code> 之後尾端的空塊變成 4080 + 8192 = 12272，kmalloc 再找一次就找到了。第 70 行要在動 <code>heap_end</code> 之前先記住最後一塊：<code>last_block</code> 是靠 <code>heap_end</code> 判斷結尾的。</p>
+<p>上一章說頁表必須在一對一映射的 4 MB 裡，因為 kernel 用實體位址改它。heap 的頁沒有這個限制：heap 永遠只透過 0xE0000000 起的虛擬位址讀寫，PMM 給 100 MB 處的頁框也一樣能用。這是第一個真正「只認虛擬位址」的使用者。仍然在 4 MB 裡的只有 0x107000 那張 page table，由 <code>map_page</code> 負責。</p>
+<figure class="listing" data-src="kernel/kernel.c" data-rev="91657d5" data-lines="186-213"><figcaption>kernel/kernel.c@91657d5:186–213 — 自我測試 ④：要 10000、跨三頁寫一遍讀一遍、還回去</figcaption><pre><span class="ln" data-n="186">    <span class="t-cmt">/* ④ 比 heap 現有的空間大：heap 向 PMM 要頁長大 */</span></span><span class="ln hot" data-n="187">    <span class="t-kw">uint8_t</span> *big = kmalloc(<span class="t-num">10000</span>);</span><span class="ln" data-n="188">    heap_report(&amp;blocks, &amp;free_bytes, &amp;pages);</span><span class="ln" data-n="189">    vga_write(<span class="t-str">"[test] kmalloc 10000 -&gt; "</span>);</span><span class="ln" data-n="190">    print_hex32((<span class="t-kw">uint32_t</span>)big);</span><span class="ln" data-n="191">    vga_write(<span class="t-str">", heap grew to "</span>);</span><span class="ln" data-n="192">    print_dec(pages);</span><span class="ln" data-n="193">    vga_write(<span class="t-str">" pages\n"</span>);</span><span class="ln hot" data-n="194">    ok &amp;= (big != <span class="t-num">0</span> &amp;&amp; pages == <span class="t-num">3</span>);</span><span class="ln" data-n="195">    <span class="t-kw">if</span> (big) {</span><span class="ln" data-n="196">        <span class="t-kw">int</span> good = <span class="t-num">1</span>;</span><span class="ln hot" data-n="197">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">10000</span>; i++) {</span><span class="ln hot" data-n="198">            big[i] = (<span class="t-kw">uint8_t</span>)(i * <span class="t-num">7</span>);</span><span class="ln" data-n="199">        }</span><span class="ln hot" data-n="200">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">10000</span>; i++) {</span><span class="ln hot" data-n="201">            good &amp;= (big[i] == (<span class="t-kw">uint8_t</span>)(i * <span class="t-num">7</span>));</span><span class="ln" data-n="202">        }</span><span class="ln" data-n="203">        vga_write(good ? <span class="t-str">"[test] wrote and checked 10000 bytes\n"</span> : <span class="t-str">"[test] data MISMATCH in 10000 bytes\n"</span>);</span><span class="ln" data-n="204">        ok &amp;= good;</span><span class="ln" data-n="205">    }</span><span class="ln hot" data-n="206">    kfree(big);</span><span class="ln" data-n="207">    ok &amp;= heap_report(&amp;blocks, &amp;free_bytes, &amp;pages);</span><span class="ln" data-n="208">    vga_write(<span class="t-str">"[test] kfree -&gt; "</span>);</span><span class="ln" data-n="209">    print_dec(blocks);</span><span class="ln" data-n="210">    vga_write(blocks == <span class="t-num">1</span> ? <span class="t-str">" block, "</span> : <span class="t-str">" blocks, "</span>);</span><span class="ln" data-n="211">    print_dec(free_bytes);</span><span class="ln" data-n="212">    vga_write(<span class="t-str">" bytes free\n"</span>);</span><span class="ln hot" data-n="213">    ok &amp;= (blocks == <span class="t-num">1</span> &amp;&amp; free_bytes == <span class="t-num">3</span> * PAGE_SIZE - <span class="t-num">16</span>);</span></pre></figure>
+<div class="ask"><p class="q">heap 空間不夠時怎麼長大？和分頁有什麼關係？</p>
+<p><strong>heap 是一段虛擬位址，結尾之後沒有映射；不夠時向頁配置器要實體頁框、在頁表裡映射到結尾之後，結尾往後推，新空間併進最後一個空塊。</strong>user space 的 malloc 透過 brk / sbrk（推 program break）或 mmap 向 kernel 要，kernel 那邊通常先只改位址範圍，真的碰到時才在 page fault 裡配頁。</p>
+<p>在 myVibeOS 裡，kmalloc(10000) 讓 heap 從 1 頁長到 3 頁；<code>info tlb</code> 看到三頁對到 0x106000、0x108000、0x109000，虛擬上連續、實體上不連續。上限是 4 MB，超過就回 0。</p>
+<p>延伸：這一章長大是「立刻配頁」；也可以只推結尾、讓 Step 10 的需求分頁在第一次碰到時才配，省下從沒用到的頁。</p></div>
+
+<h2 id="pitfalls"><span class="no">11.10</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>回傳的指標沒對齊</h3><dl><dt>症狀</dt><dd>x86 上通常沒事；用到 SSE 或換架構才 #GP / bus error</dd><dt>後果</dt><dd>一塊大小沒湊整，後面每一塊都歪（<a href="#align">11.8</a> 的實驗）</dd><dt>正解</dt><dd>起點、標頭、每塊大小都是對齊值的倍數</dd></dl></div>
+<div class="pit"><h3>使用者寫超過，蓋掉下一塊的標頭</h3><dl><dt>症狀</dt><dd>下一次 kfree 或 kmalloc 才出事，位置和寫錯的地方無關</dd><dt>後果</dt><dd>標頭就在資料旁邊（<a href="#overflow">11.7</a> 的實驗）</dd><dt>正解</dt><dd>magic 檢查、走一遍確認結構；除錯時用守護頁</dd></dl></div>
+<div class="pit"><h3>釋放時不合併</h3><dl><dt>症狀</dt><dd>空間明明夠，大一點的配置卻失敗，或 heap 一直長大</dd><dt>後果</dt><dd>外部碎片（<a href="#free">11.6</a> 的實驗：4016 bytes 空著放不下 4000）</dd><dt>正解</dt><dd>每次 kfree 都和前後的空塊合併</dd></dl></div>
+<div class="pit"><h3>切開之後沒更新後一塊的 prev</h3><dl><dt>症狀</dt><dd>合併時接錯區塊，heap 的串列斷掉</dd><dt>後果</dt><dd>往前的鏈接只存在 prev 裡（推論，這一章沒有實測；<code>heap_walk</code> 會抓到）</dd><dt>正解</dt><dd>split 與 merge 之後都修正下一塊的 prev</dd></dl></div>
+<div class="pit"><h3>heap 長大時沒有映射新頁</h3><dl><dt>症狀</dt><dd>寫到 heap 尾端之後就 #PF</dd><dt>後果</dt><dd>只推了 heap_end，頁表裡沒有那幾頁（推論）</dd><dt>正解</dt><dd>每一頁都 <code>pmm_alloc_frame</code> + <code>map_page</code>，成功才推 heap_end</dd></dl></div>
+<div class="pit"><h3>以為 kfree 會清掉資料</h3><dl><dt>症狀</dt><dd>還掉之後還讀得到舊資料（use-after-free 看起來「正常」）</dd><dt>後果</dt><dd>kfree 只改標頭（<a href="#layout">11.4</a> 的 0xE0000020）</dd><dt>正解</dt><dd>還了就不再用那個指標；敏感資料自己先清</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">11.11</span>小結與下一步</h2>
+<ul>
+<li>heap 在 0xE0000000，每塊 = 16 bytes 標頭 + 湊成 16 的倍數的資料；下一塊靠大小算、前一塊靠 prev（<a href="#layout">11.4</a>）。</li>
+<li>kmalloc 是 first-fit，大太多就切；切不出最小區塊時整塊給，多的是內部碎片（<a href="#alloc">11.5</a>）。</li>
+<li>kfree 先確認是一塊、沒壞、沒還過，再和前後的空塊合併；不合併就有外部碎片（<a href="#free">11.6</a>）。</li>
+<li>標頭在資料旁邊，越界寫入會蓋掉下一塊的 magic（<a href="#overflow">11.7</a>）；對齊靠每一塊都整齊（<a href="#align">11.8</a>）。</li>
+<li>不夠時向 PMM 要頁、map_page 接在尾端；heap 的頁框不必相鄰、也不必在 4 MB 裡（<a href="#grow">11.9</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：heap 只長不縮；最多 4 MB；kfree 要從頭走一遍，區塊多了會慢；沒有鎖，不能在中斷 handler 裡用。stage2 的 payload 已經 15612 bytes，接近 32 個磁區的上限。ROADMAP 的 Step 12 把前面全部組起來：主迴圈從鍵盤緩衝區讀字、行編輯（含 backspace）、解析指令、查指令表執行，一行輸入的緩衝區與指令的參數就從這一章的 <code>kmalloc</code> 拿。K&amp;R《The C Programming Language》第 8.7 節的儲存配置器，是這一章 first-fit 加合併的經典原型。</p>
+
+<details class="quiz"><summary>自我測驗 1：在這個 heap 裡 kmalloc(33)，實際用掉多少 bytes？內部碎片多大？</summary><p>33 湊成 48，加上 16 bytes 標頭，共用掉 64 bytes。內部碎片是 48 − 33 = 15 bytes（不算標頭）。</p></details>
+<details class="quiz"><summary>自我測驗 2：heap 是一塊 4080 的空塊時，連續 kmalloc(16) 三次，第三次拿到的位址是多少？</summary><p>每塊 16 + 16 = 32 bytes：0xe0000010、0xe0000030、0xe0000050。</p></details>
+<details class="quiz"><summary>自我測驗 3：一個 112 bytes 的空塊，kmalloc(80) 會切開嗎？kmalloc(64) 呢？</summary><p>都會。切開的條件是空塊 ≥ 要的 + 標頭 16 + 最小資料 16：112 ≥ 80 + 32 剛好成立，切成 80 與一個 16 bytes 的空塊；112 ≥ 64 + 32，切成 64 與 32，<a href="#run">11.1</a> 的 ② 就是這個。kmalloc(81) 湊成 96，112 &lt; 128，整塊給出去，多出來的 16 bytes 是內部碎片。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 kfree 只要看前後兩個鄰居，就能保證 heap 裡沒有相鄰的空塊？</summary><p>因為每一次 kfree 都會合併：在這次釋放之前，heap 已經沒有相鄰的空塊，所以新空出來的這塊兩邊最多各一個空塊，併掉就恢復原狀。只要有一次漏合併（例如拿掉合併的實驗），這個保證就不成立了。</p></details>
+<details class="quiz"><summary>自我測驗 5：heap 的頁可以在 4 MB 以外，為什麼 Step 10 的頁表不行？</summary><p>heap 只透過自己的虛擬位址（0xE0000000 起）讀寫頁框，映射在頁表裡，頁框在哪都行。頁表的內容存的是實體位址，kernel 要改頁表時，手上只有它的實體位址，只能靠一對一映射把實體位址當指標用，所以頁表必須在 4 MB 裡。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step10.html">← 前章 Step 10：分頁 Paging</a>
+  <span class="off">後章 → Step 12：互動式 Shell（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>91657d5</code>（<code>git show 91657d5:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step11/</code>，實跑日期 2026-12-19，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step11.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

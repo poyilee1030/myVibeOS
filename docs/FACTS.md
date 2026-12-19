@@ -189,6 +189,17 @@
 - 解除後讀 0xC0000000：有 invlpg → #PF err=0x0 eip=0x815E；拿掉 unmap_page 的 invlpg → 讀到 0xcafebabe（QEMU TCG）。
 - 唯讀頁（flags=0）在 CR0.WP=0 時 ring 0 照寫；開 WP 後 #PF (protection, write, kernel) err=0x3。
 
+## Step 11（2026-12-19，替身工具鏈）
+
+- payload 15612 bytes：32 磁區（16384）只剩 772 bytes，Step 12 要加磁區。bitmap 移到 0xD000。
+- 期望檔寫錯一處：中間指標原本寫 0xe0000018（a+8），程式用 c+8 → 0xe00000b8。其餘位址照算的一次就對。
+- 自我測試做完：info mem e0000000–e0003000；info tlb e0000000→0x106000、e0001000→0x108000、e0002000→0x109000（PT 在 0x107000）。
+- x /4xw 0xe0000000：f2eeb10c 00002ff0 0 0；0xe0000020：857e7770…（big 的 i*7 資料，舊 b 標頭被蓋）；
+  0xe0002720：0 000008d0 e0000000 0（合併後 magic 清 0，其餘留著）。
+- 拿掉合併：free all → 5 blocks、4016 bytes；kmalloc 4000 → 0xe00000e0、heap 長到 2 頁；FAIL。
+- 寫 20 bytes 進 kmalloc(10)：b 的 magic 被蓋，kfree 報 header corrupted；kmalloc 50 → 0xe00000e0；heap_walk 停在 b，FAIL。
+- round_up 改 4：b=0xe000002c、c=0xe00000a0，NOT aligned。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。
