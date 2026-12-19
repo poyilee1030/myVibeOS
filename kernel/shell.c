@@ -103,7 +103,8 @@ static void cmd_reboot(int argc, char **argv) {
     vga_write("rebooting...\n");
     /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線。先等它的輸入緩衝區空了（狀態 bit 1 = 0）*/
     __asm__ volatile ("cli");
-    while (inb(0x64) & 0x02) {
+    for (uint32_t tries = 0; (inb(0x64) & 0x02) && tries < 100000; tries++) {
+        /* 有上限：沒有 8042 的機器上 0x64 讀到 0xFF，bit 1 永遠是 1，不能等到天荒地老 */
     }
     outb(0x64, 0xFE);
     vga_write("reboot: the keyboard controller did not reset the CPU\n");
@@ -149,7 +150,8 @@ static void cmd_help(int argc, char **argv) {
 
 /* ---------------------------------------------------------------- 解析與分派 */
 
-/* parse：把一行就地切成參數。空白換成 '\0'，argv[i] 指向每個參數的開頭；連續的空白只算一個分隔 */
+/* parse：把一行就地切成參數。空白換成 '\0'，argv[i] 指向每個參數的開頭；連續的空白只算一個分隔。
+ * 回傳參數個數；超過 SHELL_ARGS_MAX 個回 -1（不默默丟掉後面的參數）*/
 static int parse(char *line, char **argv) {
     int argc = 0;
     char *p = line;
@@ -157,8 +159,11 @@ static int parse(char *line, char **argv) {
         while (*p == ' ') {
             *p++ = '\0';
         }
-        if (*p == '\0' || argc == SHELL_ARGS_MAX) {
+        if (*p == '\0') {
             break;
+        }
+        if (argc == SHELL_ARGS_MAX) {
+            return -1;                             /* 還有參數，argv 卻滿了 */
         }
         argv[argc++] = p;
         while (*p && *p != ' ') {
@@ -173,6 +178,10 @@ static void run_line(char *line) {
     int argc = parse(line, argv);
     if (argc == 0) {
         return;                                    /* 空行：什麼都不做，直接給下一個提示字元 */
+    }
+    if (argc < 0) {
+        vga_write("too many arguments (at most 8)\n");
+        return;
     }
     for (uint32_t i = 0; i < NCOMMANDS; i++) {
         if (str_eq(argv[0], commands[i].name)) {

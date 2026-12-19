@@ -31,8 +31,8 @@
  * ⚠️ KERNEL_SECTORS 必須涵蓋「Stage 2 trampoline + C kernel」連結後的實際大小。
  *    這個數字必須和 Makefile 的 STAGE2_SECTORS 一致（Makefile 會把映像補零到這麼多磁區）。
  *    kernel 變大、超過這個磁區數時，兩邊要一起調大。
- *    （32 磁區 = 16KB；從磁區 2 起讀到磁區 33，仍在第一條磁軌內（QEMU 每軌 63 磁區），
- *      載入範圍 0x7E00–0xBDFF 也沒有跨過 64KB 段邊界 0x10000。）
+ *    （48 磁區 = 24KB；從磁區 2 起讀到磁區 49，仍在第一條磁軌內（QEMU 每軌 63 磁區），
+ *      載入範圍 0x7E00–0xDDFF 也沒有跨過 64KB 段邊界 0x10000。）
  */
 .set KERNEL_SECTORS, 48         /* 要讀幾個磁區（Step 6：8→16；Step 9：16→32；Step 12：32→48）*/
 .set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
