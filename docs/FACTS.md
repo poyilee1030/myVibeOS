@@ -204,8 +204,8 @@
 
 ## Step 12（2026-12-19，替身工具鏈）
 
-- payload 17760 bytes → STAGE2_SECTORS / KERNEL_SECTORS 32 → 48（讀到 0xDE00，沒跨 64 KB 邊界）。
-- 期望檔先寫、一次就綠（紅：期望第 34 行 shell: type help…）。按鍵測試約 14 秒 → CI 的 -t 12 改 20。
+- payload 17760 bytes → STAGE2_SECTORS / KERNEL_SECTORS 32 → 48（讀到 0xDE00，沒跨 64 KB 邊界）；自審後 17824。
+- 期望檔先寫、一次就綠（紅：期望第 34 行 shell: type help…）。按鍵測試約 14 秒 → CI 的 -t 12 改 20；自審加一行（太多參數，紅：期望第 52 行）後約 17 秒 → 25。
 - mem：32470 free frames（32480 − 6 分頁 − 4 heap）、heap 3 pages、2 blocks、12176 bytes free（行緩衝區 65 → 80 + 16）。
 - uptime 約 950 ticks（每次不同，期望只比對開頭）。
 - 序列埠上 Backspace 是原始的 08 20 08；run.py 存檔時照終端機規矩處理，boot.txt 顯示 echo abcd。

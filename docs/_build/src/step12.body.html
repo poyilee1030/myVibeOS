@@ -1,27 +1,27 @@
 <!--LEDE-->
 <p>這是 ROADMAP 的最後一步：把前面十一章的零件組成一台可以對話的終端機。開機自我測試跑完之後，kernel 不再只是把按鍵回顯出來，而是進入一個 <strong class="k">shell</strong>：印出提示字元、讓你打一行字（可以用 Backspace 修改）、按 Enter 之後把這一行<strong class="k">切成參數</strong>、在<strong class="k">指令表</strong>裡找到對應的函式執行，再印下一個提示字元。鍵盤中斷照 Step 8 的規矩只負責把 scancode 存進環狀緩衝區，指令一律在<strong class="k">主迴圈</strong>裡跑；行緩衝區從 Step 11 的 heap 拿，<code>mem</code> 指令印的是 Step 9 的頁框與 Step 11 的 heap，<code>uptime</code> 印的是 Step 7 的 PIT tick。</p>
 <!--BRIEF-->
-<dt>一句話</dt><dd>開機最後一行是 <code>vibeOS&gt;</code>。測試用的按鍵打了六行：help 列出六個指令；<code>echo hello   world</code> 印 <code>hello world</code>（多個空白只是分隔）；打 <code>echo abcx</code>、Backspace、<code>d</code> 印 <code>abcd</code>；uptime 印 tick 數；mem 印 32470 個空頁框與 heap 的兩塊；<code>foo</code> 印 unknown command。程式變大到 17760 bytes，Stage 2 從 32 個磁區改成 48 個。</dd>
+<dt>一句話</dt><dd>開機最後一行是 <code>vibeOS&gt;</code>。測試用的按鍵打了七行：help 列出六個指令；<code>echo hello   world</code> 印 <code>hello world</code>（多個空白只是分隔）；打 <code>echo abcx</code>、Backspace、<code>d</code> 印 <code>abcd</code>；uptime 印 tick 數；mem 印 32470 個空頁框與 heap 的兩塊；<code>foo</code> 印 unknown command；<code>echo 1 2 3 4 5 6 7 8</code> 參數太多，印 too many arguments。程式變大到 17824 bytes，Stage 2 從 32 個磁區改成 48 個。</dd>
 <dt>誰和誰互動</dt><dd>按鍵 → PS/2 控制器 → IRQ1 → 環狀緩衝區（Step 8）；主迴圈用 <code>keyboard_getchar</code> 拿字元，沒有就 <code>hlt</code> 等下一個中斷。shell 只用 C：行編輯寫 VGA（同時鏡像到序列埠），指令呼叫 PIT、PMM、heap 的查詢函式；<code>reboot</code> 對 8042 鍵盤控制器下 0xFE 命令，由它拉 CPU 的 RESET 線。</dd>
 <dt>這一章不講</dt><dd>沒有方向鍵移動游標、沒有歷史紀錄（↑ 叫回上一行）、沒有 Tab 補全；不支援引號包住含空白的參數；沒有 user mode，指令就是 kernel 裡的函式；不讀磁碟、沒有檔案系統（ROADMAP 的階段五）。</dd>
 <!--FILES-->
-tests/boot.expect | 開機後必須依序出現的 50 行：前幾步的回歸，加上 shell 的六個指令與它們的輸出 | run
-tests/boot.keys | 在 shell 裡打的六行，包括多個空白與一次 Backspace | run
+tests/boot.expect | 開機後必須依序出現的 52 行：前幾步的回歸，加上 shell 的六個指令與它們的輸出 | run
+tests/boot.keys | 在 shell 裡打的七行，包括多個空白、一次 Backspace 與太多參數 | run
 kernel/shell.h | 提示字元、行長上限、參數上限 | loop
 kernel/shell.c | 主迴圈與行編輯、parse、指令表與六個指令 | loop
 kernel/kernel.c | 自我測試之後呼叫 <code>shell_run</code>；回顯模式拿掉；標題改成 Step 12 | loop
 kernel/pit.h | <code>PIT_HZ</code> 從 kernel.c 搬過來，uptime 也要用 | table
 Makefile | 加 <code>build/shell.o</code>；<code>STAGE2_SECTORS</code> 32 → 48 | run
 boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
-.github/workflows/boot.yml | 按鍵多了，開機測試的時限 12 → 20 秒 | run
+.github/workflows/boot.yml | 按鍵多了，開機測試的時限 12 → 25 秒 | run
 <!--BODY-->
 <h2 id="run">終端機：打一行、按 Enter、得到回答</h2>
-<h3>先跑一次：建置、開機、在 shell 裡打六行</h3>
+<h3>先跑一次：建置、開機、在 shell 裡打七行</h3>
 @@C run=step12/boot@@
-@@O run=step12/boot lines=23,26-45 marks=23,26,27,28,35,36,37,38,40,42,44,45@@
+@@O run=step12/boot lines=23,26-47 marks=23,26,27,28,35,36,37,38,40,42,44,46,47@@
 <ol class="marks">
-<li>payload 17760 bytes，超過 Step 9 的 32 個磁區（16384 bytes），改成 48 個（@@S:loop@@ 之後的建置說明）。</li>
-<li>50 行期望全部依序出現：Step 7 到 11 的回歸行，加上 shell 的部分。</li>
+<li>payload 17824 bytes，超過 Step 9 的 32 個磁區（16384 bytes），改成 48 個（@@S:loop@@ 之後的建置說明）。</li>
+<li>52 行期望全部依序出現：Step 7 到 11 的回歸行，加上 shell 的部分。</li>
 <li>自我測試都過了之後，kernel 進入 shell，不會再返回。</li>
 <li>提示字元 <code>vibeOS&gt; </code> 後面是 boot.keys 打的字：shell 一邊收、一邊印出來。</li>
 <li>打的時候字之間有三個空白。</li>
@@ -31,11 +31,12 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 <li>uptime：開機以來的 tick 數，PIT 每秒 100 次。每次跑都不一樣，期望檔只比對開頭。</li>
 <li>mem：空頁框 32470 = 32480 − 10（分頁用了 6 頁、heap 3 頁加它的 page table）；heap 是 2 塊，多的那塊是 shell 的行緩衝區。</li>
 <li>不在指令表裡的字：印出原本打的字與 unknown command。</li>
+<li>echo 加 8 個數字是 9 個參數，超過上限：整行不執行（@@S:parse@@）。</li>
 <li>每一行處理完都回到提示字元，等下一行。</li>
 </ol>
 <figure class="screen" id="s-vga"><img src="@@DATA:figs/step12-vga.png@@" alt="QEMU 的 VGA 畫面：上面是 heap 自我測試的最後幾行與綠色的 [test] PASS: heap，接著 shell: type help for a list of commands.，然後是 help 列出的六個指令、echo hello   world 與輸出 hello world、echo abcd 與 abcd、uptime 的 tick 數、mem 的空頁框與 heap、foo 的 unknown command，最後一行是 vibeOS> 和游標"><figcaption>@@SCR:s-vga@@ — 同一份按鍵送完之後的 VGA 畫面。這裡的 <code>echo abcd</code> 是真的畫面：x 在按下 Backspace 時就被空白蓋掉了。</figcaption></figure>
-<p>期望檔是先寫的（紅：<code>FAIL: 期望第 34 行沒有出現…'shell: type help for a list of commands.'</code>），實作之後一次就綠。mem 那一行的數字是照前幾章的配頁順序先算好的：分頁用了 0x100000 到 0x105000 六頁，heap 用了 0x106000 到 0x109000 四頁（三頁資料、一張 page table）；heap 自我測試結束時是一塊 12272 bytes 的空塊，shell 要 65 bytes（64 個字元加結尾的 0）湊成 80、加標頭 16，剩 12176。</p>
-@@L path=tests/boot.expect lines=56-77 hot=57,58,66,67,69,70,74,75,76,77 cap="期望：shell 的提示字元、六個指令與它們的輸出"@@
+<p>期望檔是先寫的（紅：<code>FAIL: 期望第 34 行沒有出現…'shell: type help for a list of commands.'</code>），實作之後一次就綠。自審時又加了一段（參數太多），一樣先加期望看它紅（<code>FAIL: 期望第 52 行沒有出現…'too many arguments (at most 8)'</code>）再改程式。mem 那一行的數字是照前幾章的配頁順序先算好的：分頁用了 0x100000 到 0x105000 六頁，heap 用了 0x106000 到 0x109000 四頁（三頁資料、一張 page table）；heap 自我測試結束時是一塊 12272 bytes 的空塊，shell 要 65 bytes（64 個字元加結尾的 0）湊成 80、加標頭 16，剩 12176。</p>
+@@L path=tests/boot.expect lines=56-80 hot=57,58,66,67,69,70,74,75,76,77,79,80 cap="期望：shell 的提示字元、六個指令與它們的輸出"@@
 
 <h2 id="why">十二章拼成一台終端機</h2>
 <p>ROADMAP 的目標是「一個可以打指令的終端機」。這一章的程式只有兩百多行，因為難的部分前面都做完了：</p>
@@ -129,10 +130,10 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 </svg>
 <figcaption>@@FIG:f-loop@@ — 兩邊之間唯一的接觸點是環狀緩衝區。中斷只寫、主迴圈只讀，Step 8 的單一生產者、單一消費者設計就是為了這一刻。方框可以點。</figcaption>
 </figure>
-@@L path=kernel/shell.c lines=27-34,189-225 hot=30,31,190,197,199,200,202,203,207,214,217,222,223 cap="wait_char 與 shell_run：等字、編輯、Enter 之後交給 run_line"@@
-<p>整個 shell 是兩層迴圈：外層一圈是一行（印提示字元、收一行、執行），內層一圈是一個字元。指令在第 223 行被呼叫，還在主迴圈裡，不在任何中斷 handler 裡。這是 ROADMAP 這一步特別點名的常見錯誤：如果在 IRQ1 裡直接執行指令，指令執行時 CPU 還在處理鍵盤中斷，同一條 IRQ 線上的下一個按鍵要等它結束（PIC 還沒收到 EOI），指令一久就掉按鍵；指令裡要是又等鍵盤（例如等使用者確認），就永遠等不到。</p>
-<p>第 190 行的行緩衝區從 heap 拿，拿一次用到底，每一行重用同一塊。<code>mem</code> 看到的「2 blocks」就是它。這也是整本書第一個在開機之後還長期存在的 heap 配置。</p>
-<p>因為 payload 長到 17760 bytes，這一步把 Stage 1 讀的磁區數從 32 改成 48（Makefile 與 boot.S 兩處，Step 9 加過一次）。讀到 0x7E00 + 48 × 512 = 0xDE00 為止，還在 BIOS 磁碟讀取不能跨越的 64 KB 邊界（0x10000）之前。按鍵也變多了，CI 的開機測試時限從 12 秒改成 20 秒。</p>
+@@L path=kernel/shell.c lines=27-34,198-234 hot=30,31,199,206,208,209,211,212,216,223,226,231,232 cap="wait_char 與 shell_run：等字、編輯、Enter 之後交給 run_line"@@
+<p>整個 shell 是兩層迴圈：外層一圈是一行（印提示字元、收一行、執行），內層一圈是一個字元。指令在第 232 行被呼叫，還在主迴圈裡，不在任何中斷 handler 裡。這是 ROADMAP 這一步特別點名的常見錯誤：如果在 IRQ1 裡直接執行指令，指令執行時 CPU 還在處理鍵盤中斷，同一條 IRQ 線上的下一個按鍵要等它結束（PIC 還沒收到 EOI），指令一久就掉按鍵；指令裡要是又等鍵盤（例如等使用者確認），就永遠等不到。</p>
+<p>第 199 行的行緩衝區從 heap 拿，拿一次用到底，每一行重用同一塊。<code>mem</code> 看到的「2 blocks」就是它。這也是整本書第一個在開機之後還長期存在的 heap 配置。</p>
+<p>因為 payload 長到 17824 bytes，這一步把 Stage 1 讀的磁區數從 32 改成 48（Makefile 與 boot.S 兩處，Step 9 加過一次）。讀到 0x7E00 + 48 × 512 = 0xDE00 為止，還在 BIOS 磁碟讀取不能跨越的 64 KB 邊界（0x10000）之前。按鍵也變多了，CI 的開機測試時限從 12 秒改成 25 秒。</p>
 <div class="ask"><p class="q">為什麼 shell 的指令不在鍵盤中斷 handler 裡執行？</p>
 <p><strong>中斷 handler 要短：它執行時同一條 IRQ（甚至更低優先的 IRQ）被擋住，時間一長就會掉按鍵、計時器少算；handler 也不能等待別的中斷（例如再等一個按鍵），否則會卡死。所以中斷只把原始資料（scancode）放進緩衝區，主迴圈再慢慢翻譯、編輯、執行。</strong>這是典型的「上半部（top half）/ 下半部（bottom half）」分工。</p>
 <p>在 myVibeOS 裡，IRQ1 只把 scancode 放進 64 格的環狀緩衝區（Step 8），<code>shell_run</code> 在主迴圈裡用 <code>keyboard_getchar</code> 取字元、沒有就 <code>hlt</code>；指令執行期間打的字會留在緩衝區，回到提示字元後依序處理。</p>
@@ -140,7 +141,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 
 <h2 id="edit">行編輯：緩衝區與畫面要一起改</h2>
 <h3>先跑一次：Backspace 只退格、不蓋掉</h3>
-<p>打 <code>echo abcx</code>、按兩次 Backspace、再打 <code>d</code>。用 monitor 把 VGA 文字記憶體整個讀出來（0xB8000 起 2000 格，每格的低 byte 是字元），印出那兩列；第一次照常，第二次把第 210 行的 <code>"\b \b"</code> 改成只印一個 <code>\b</code>：</p>
+<p>打 <code>echo abcx</code>、按兩次 Backspace、再打 <code>d</code>。用 monitor 把 VGA 文字記憶體整個讀出來（0xB8000 起 2000 格，每格的低 byte 是字元），印出那兩列；第一次照常，第二次把第 219 行的 <code>"\b \b"</code> 改成只印一個 <code>\b</code>：</p>
 @@C run=step12/bs@@
 @@O run=step12/bs lines=1-4 marks=1,2,3,4@@
 <ol class="marks">
@@ -200,11 +201,11 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 </svg>
 <figcaption>@@FIG:f-bs@@ — 行編輯的規則只有一條：每一次改緩衝區，畫面都要做「同一件事」。退一格 = 游標左移、蓋成空白、游標再左移。</figcaption>
 </figure>
-<p>第 208 行的 <code>len &gt; 0</code> 也很重要：緩衝區是空的時候按 Backspace，什麼都不做。少了這個條件，<code>len</code> 從 0 減一變成 0xFFFFFFFF（無號數往下溢位），下一個字會寫到 <code>line[0xFFFFFFFF]</code>，也就是緩衝區前面 1 byte，那裡是 heap 標頭的最後一個欄位；畫面上提示字元也會被擦掉一格（推論，這一章沒有實測）。第 214 行把 Tab、Esc 這些控制字元直接丟掉：它們在畫面上沒有固定的一格，放進緩衝區只會讓畫面與緩衝區對不上。</p>
+<p>第 217 行的 <code>len &gt; 0</code> 也很重要：緩衝區是空的時候按 Backspace，什麼都不做。少了這個條件，<code>len</code> 從 0 減一變成 0xFFFFFFFF（無號數往下溢位），下一個字會寫到 <code>line[0xFFFFFFFF]</code>，也就是緩衝區前面 1 byte，那裡是 heap 標頭的最後一個欄位；畫面上提示字元也會被擦掉一格（推論，這一章沒有實測）。第 223 行把 Tab、Esc 這些控制字元直接丟掉：它們在畫面上沒有固定的一格，放進緩衝區只會讓畫面與緩衝區對不上。</p>
 
 <h2 id="limit">行長上限：緩衝區滿了就不收</h2>
 <h3>先跑一次：打 100 個 a，再打 mem</h3>
-<p>第一次照常；第二次把第 217 行的 <code>len &lt; SHELL_LINE_MAX</code> 換成永遠成立：</p>
+<p>第一次照常；第二次把第 226 行的 <code>len &lt; SHELL_LINE_MAX</code> 換成永遠成立：</p>
 @@C run=step12/long@@
 @@O run=step12/long lines=1-6 marks=1,2,4,6@@
 <ol class="marks">
@@ -301,8 +302,8 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 </svg>
 <figcaption>@@FIG:f-parse@@ — 就地切割（in-place tokenizing）。之後 <code>echo</code> 依序印 argv[1]、argv[2]，中間補一個空白，所以三個空白變成一個。</figcaption>
 </figure>
-@@L path=kernel/shell.c lines=152-169 hot=157,158,160,163,164,165 cap="parse：空白改成 0，記下每一段的開頭"@@
-<p>這段程式的兩個 while 各管一件事：第 157 行吃掉空白（順便改成 0，替前一個參數收尾），第 164 行走過一個參數。第 160 行在兩種情況停：字串結束，或參數已經有 8 個。第 9 個以後的參數直接被丟掉，不會寫出 argv 陣列的範圍，這就是陣列大小與迴圈條件要一起寫的原因。開頭的空白、結尾的空白、整行都是空白，都自然處理掉了：空白行得到 argc = 0，<code>run_line</code> 什麼都不做。</p>
+@@L path=kernel/shell.c lines=152-174 hot=159,160,162,165,166,168,169,170 cap="parse：空白改成 0，記下每一段的開頭；太多就回 −1"@@
+<p>這段程式的兩個 while 各管一件事：第 159 行吃掉空白（順便改成 0，替前一個參數收尾），第 169 行走過一個參數。第 162 行在字串結束時停。第 165 行處理參數太多：argv 已經滿了卻還有字，回 −1，<code>run_line</code> 印 too many arguments、整行不執行（@@S:run@@ 的最後一行）。自審之前這裡是直接停下、默默丟掉第 9 個以後的參數，指令會在少了參數的情況下照跑，使用者完全不知道。不檢查就會寫出 argv 陣列的範圍，這就是陣列大小與迴圈條件要一起寫的原因。開頭的空白、結尾的空白、整行都是空白，都自然處理掉了：空白行得到 argc = 0，<code>run_line</code> 什麼都不做。</p>
 <p>這個切法不認引號：<code>echo "a b"</code> 會得到兩個參數 <code>"a</code> 與 <code>b"</code>。要支援引號、跳脫字元、變數，就是一個真正的 shell 語法分析器了。</p>
 <div class="ask"><p class="q">怎麼把一行指令切成 argc / argv？</p>
 <p><strong>掃過字串，跳過分隔字元（空白）、記下每個參數的起點、走到下一個分隔字元，就地把分隔字元換成 '\0'，讓每個參數成為獨立的 C 字串；同時檢查參數個數不超過 argv 陣列的大小。</strong>連續的分隔字元自然被合併，開頭與結尾的空白也一樣。</p>
@@ -344,8 +345,8 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 </svg>
 <figcaption>@@FIG:f-table@@ — 分派表（dispatch table）：資料決定行為。指令的名字、說明、實作綁在同一列，加指令不必動 <code>run_line</code>。</figcaption>
 </figure>
-@@L path=kernel/shell.c lines=115-129,171-185 hot=116,117,118,121,125,129,177,178,179,183,184 cap="指令表與 run_line：逐列比對名字，呼叫那一列的函式"@@
-<p>每個指令都是同一種函式：<code>void cmd_x(int argc, char **argv)</code>，和 C 的 <code>main</code> 一樣的參數。不用參數的指令寫 <code>(void)argc;</code>，只是告訴編譯器「我知道沒用到」。第 129 行用 <code>sizeof</code> 算表有幾列，加一列不必改任何數字。表是 <code>static const</code>：它在 <code>.rodata</code> 裡，執行期間不會被改。</p>
+@@L path=kernel/shell.c lines=116-130,176-194 hot=117,118,119,122,126,130,182,183,186,187,188,192,193 cap="指令表與 run_line：逐列比對名字，呼叫那一列的函式"@@
+<p>每個指令都是同一種函式：<code>void cmd_x(int argc, char **argv)</code>，和 C 的 <code>main</code> 一樣的參數。不用參數的指令寫 <code>(void)argc;</code>，只是告訴編譯器「我知道沒用到」。第 130 行用 <code>sizeof</code> 算表有幾列，加一列不必改任何數字。表是 <code>static const</code>：它在 <code>.rodata</code> 裡，執行期間不會被改。</p>
 @@L path=kernel/shell.c lines=64-98 hot=67,71,73,74,84,86,90,97 cap="uptime 與 mem：只是把前幾章的數字印出來"@@
 <p>uptime 不用浮點數：秒數是 <code>t / 100</code>，小數兩位是 <code>t % 100</code>，個位數時補一個 0（第 74 行），不然 9.05 秒會印成 9.5。kernel 這時還沒設好 FPU 的狀態（也沒有在切換時保存它），能不用浮點就不用。mem 的 MB 是頁數除以 256（256 × 4 KB = 1 MB）。<code>PIT_HZ</code> 這一步從 kernel.c 搬到 pit.h，因為 uptime 也要知道一秒有幾個 tick。</p>
 
@@ -359,7 +360,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 <li><code>rebooting...</code> 是最後一行：下一行「控制器沒有重設 CPU」沒有出現，因為在那之前 CPU 已經被重設了。</li>
 <li>兩次 CPU Reset：一次是開機，一次是 reboot。</li>
 </ol>
-@@L path=kernel/shell.c lines=100-113 hot=105,106,108,109 cap="cmd_reboot：等 8042 的輸入緩衝區空了，送 0xFE"@@
+@@L path=kernel/shell.c lines=100-114 hot=105,106,109,110 cap="cmd_reboot：等 8042 的輸入緩衝區空了（有上限），送 0xFE"@@
 <figure class="fig" id="f-reboot">
 <svg viewBox="0 0 900 200" role="img" aria-label="reboot 的路徑：cmd_reboot 先關中斷、讀 0x64 等狀態 bit 1 變成 0，再對 0x64 寫 0xFE；8042 鍵盤控制器把接到 CPU 的 RESET 線拉低一下；CPU 重設，從 0xFFFFFFF0 開始執行 BIOS，就像剛開機；QEMU 加了 -no-reboot 時，這一刻直接結束">
 <defs><marker id="s12-ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
@@ -387,7 +388,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 </svg>
 <figcaption>@@FIG:f-reboot@@ — 軟體重開機繞了一圈硬體：kernel 自己沒辦法「回到開頭」，只能請一顆接著 RESET 線的晶片幫忙。</figcaption>
 </figure>
-<p>PC 的 8042 鍵盤控制器有一個輸出腳接到 CPU 的 RESET 線，這是 IBM PC/AT 留下來的設計（當年為了讓 286 從 protected mode 回到 real mode）。命令 0xFE 讓它把那條線拉低一下，CPU 就像剛通電一樣從 BIOS 重新開始。送命令之前要等狀態暫存器的 bit 1（輸入緩衝區滿）變成 0，這和 Step 8 等輸出緩衝區是同一個控制器、同一個狀態暫存器的另一個 bit。真機上這個方法不一定有效（有些機器沒接這條線），正式的作業系統還會試 ACPI 的重設暫存器或故意觸發 triple fault（Step 10 看過它會讓 CPU 重設）。第 109 行就是留給「沒有效」的情況：至少說一聲，然後停下來。</p>
+<p>PC 的 8042 鍵盤控制器有一個輸出腳接到 CPU 的 RESET 線，這是 IBM PC/AT 留下來的設計（當年為了讓 286 從 protected mode 回到 real mode）。命令 0xFE 讓它把那條線拉低一下，CPU 就像剛通電一樣從 BIOS 重新開始。送命令之前要等狀態暫存器的 bit 1（輸入緩衝區滿）變成 0，這和 Step 8 等輸出緩衝區是同一個控制器、同一個狀態暫存器的另一個 bit。真機上這個方法不一定有效（有些機器沒接這條線），正式的作業系統還會試 ACPI 的重設暫存器或故意觸發 triple fault（Step 10 看過它會讓 CPU 重設）。第 110 行就是留給「沒有效」的情況：至少說一聲，然後停下來。第 106 行的等待也有上限（自審時加的）：沒有 8042 的機器上，讀 0x64 會得到 0xFF，bit 1 永遠是 1，不設上限就會在關著中斷的情況下永遠轉下去。</p>
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
@@ -407,9 +408,9 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 <li>parse 就地把空白換成 0、記下每段的開頭，最多 8 個參數（@@S:parse@@）。</li>
 <li>指令表把名字、說明、函式放在同一列；reboot 請 8042 拉一下 RESET 線（@@S:table@@、@@S:reboot@@）。</li>
 </ul>
-<p><strong>ROADMAP 的目標達成了</strong>：從 BIOS 讀進第一個磁區開始，經過 real mode、protected mode、C、VGA、中斷、計時器、鍵盤、記憶體地圖、頁框、分頁、heap，到一台會回答你的終端機。<strong>目前限制</strong>：只有 kernel 一個程式、只有一個執行緒；沒有方向鍵與歷史紀錄；Stage 2 已經用到 17760 bytes，再長大要繼續加磁區，或改用 BIOS 的 LBA 讀取一次讀更多。ROADMAP 的階段五是選修：檔案系統（先做 RAM disk）、多工與排程（context switch、round-robin，也就是讓 PIT 的 tick 真的去切換工作）、system call（讓 user mode 的程式用 <code>int 0x80</code> 呼叫 kernel）。每一項都會用到這一章的 shell：新的指令就是新的一列。</p>
+<p><strong>ROADMAP 的目標達成了</strong>：從 BIOS 讀進第一個磁區開始，經過 real mode、protected mode、C、VGA、中斷、計時器、鍵盤、記憶體地圖、頁框、分頁、heap，到一台會回答你的終端機。<strong>目前限制</strong>：只有 kernel 一個程式、只有一個執行緒；沒有方向鍵與歷史紀錄；Stage 2 已經用到 17824 bytes，再長大要繼續加磁區，或改用 BIOS 的 LBA 讀取一次讀更多。ROADMAP 的階段五是選修：檔案系統（先做 RAM disk）、多工與排程（context switch、round-robin，也就是讓 PIT 的 tick 真的去切換工作）、system call（讓 user mode 的程式用 <code>int 0x80</code> 呼叫 kernel）。每一項都會用到這一章的 shell：新的指令就是新的一列。</p>
 
-<details class="quiz"><summary>自我測驗 1：在空行上連按三次 Backspace 再打 help，shell 會做什麼？</summary><p>三次 Backspace 都被第 208 行擋下（len 是 0），畫面與緩衝區都不動；接著 help 照常執行。</p></details>
+<details class="quiz"><summary>自我測驗 1：在空行上連按三次 Backspace 再打 help，shell 會做什麼？</summary><p>三次 Backspace 都被第 217 行擋下（len 是 0），畫面與緩衝區都不動；接著 help 照常執行。</p></details>
 <details class="quiz"><summary>自我測驗 2：<code>   echo   a   </code>（前後都有空白）會被切成幾個參數？</summary><p>2 個：argv[0] = "echo"、argv[1] = "a"。開頭、中間、結尾的空白都只是分隔。</p></details>
 <details class="quiz"><summary>自我測驗 3：要加一個 <code>ticks</code> 指令只印 tick 數，要改哪些地方？</summary><p>寫一個 <code>cmd_ticks(int argc, char **argv)</code>，在 <code>commands[]</code> 加一列 <code>{ "ticks", "…", cmd_ticks }</code>。<code>run_line</code>、<code>help</code>、<code>NCOMMANDS</code> 都不用動。</p></details>
 <details class="quiz"><summary>自我測驗 4：uptime 為什麼不寫成 <code>t / 100.0</code>？</summary><p>那是浮點運算：kernel 沒有初始化 FPU、也沒有在中斷時保存它的狀態，用了可能得到錯的結果或例外；而且編譯器可能需要額外的函式庫。整數的除法與餘數就夠印出兩位小數。</p></details>
