@@ -1,4 +1,4 @@
-# tests/boot.expect — 目前這一步（Step 11）開機後，序列埠上必須依序出現的輸出。
+# tests/boot.expect — 目前這一步（Step 12）開機後，序列埠上必須依序出現的輸出。
 # 由 scripts/qemu-check.sh 比對（逐字子字串、依序）；按鍵由 tests/boot.keys 經 QEMU monitor 送進去。
 # 每個 step 改 kernel 的輸出時，先改這個檔（讓檢查變紅），再寫實作讓它變綠。
 [PM] 32-bit protected mode active!
@@ -53,6 +53,28 @@ kfree: 0xe00000b8 is not a heap block, ignored
 # 超過 heap 的上限（4 MB）：回 0，heap 不變
 [test] kmalloc 8 MB -> 0x00000000 (over the 4 MB heap limit)
 [test] PASS: heap
-# 鍵盤仍然能用（Step 8 的回歸）
-Echo mode: type anything
-heap ok
+# Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
+shell: type help for a list of commands.
+vibeOS> help
+  help    - list the commands
+  echo    - print the arguments
+  clear   - clear the screen
+  uptime  - time since boot (PIT ticks)
+  mem     - free frames and heap usage
+  reboot  - reset the machine
+# 多個空白只是分隔：參數之間印一個空白
+vibeOS> echo hello   world
+hello world
+# 打 echo abcX、按 Backspace、再打 d：緩衝區裡是 echo abcd（序列埠上會看到 X 與退格字元，所以只比對輸出）
+abcd
+vibeOS> uptime
+uptime: 
+# 空頁框 = Step 9 的 32480 − 分頁用掉的 6 頁 − heap 的 3 頁與它的 page table；
+# heap = 自我測試留下的 1 塊 12272，被 shell 的行緩衝區（64 + 1 → 80 bytes，加標頭 96）切掉一塊
+vibeOS> mem
+mem: 32470 free frames (126 MB); heap 3 pages, 2 blocks, 12176 bytes free
+vibeOS> foo
+foo: unknown command (try help)
+# 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
+vibeOS> echo 1 2 3 4 5 6 7 8
+too many arguments (at most 8)

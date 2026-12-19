@@ -202,6 +202,17 @@
 - 自審手動實驗：b 的 size 寫成 0xFFFFFFF0，修正前 kmalloc(10000) 讓 heap 長到 1024 頁；加 block_ok 後印 corrupted、回 0。
 - round_up 改 4：b=0xe000002c、c=0xe00000a0，NOT aligned。
 
+## Step 12（2026-12-19，替身工具鏈）
+
+- payload 17760 bytes → STAGE2_SECTORS / KERNEL_SECTORS 32 → 48（讀到 0xDE00，沒跨 64 KB 邊界）；自審後 17824。
+- 期望檔先寫、一次就綠（紅：期望第 34 行 shell: type help…）。按鍵測試約 14 秒 → CI 的 -t 12 改 20；自審加一行（太多參數，紅：期望第 52 行）後約 17 秒 → 25。
+- mem：32470 free frames（32480 − 6 分頁 − 4 heap）、heap 3 pages、2 blocks、12176 bytes free（行緩衝區 65 → 80 + 16）。
+- uptime 約 950 ticks（每次不同，期望只比對開頭）。
+- 序列埠上 Backspace 是原始的 08 20 08；run.py 存檔時照終端機規矩處理，boot.txt 顯示 echo abcd。
+- Backspace 只印 \b：VGA 第 22 列是 vibeOS> echo abdx（多一個 x），執行結果 abd；照常是 echo abd。
+- 不限行長、打 100 個 a：mem 報 1 block、0 bytes free（heap corrupted!）；照常只收 64 個。
+- reboot（-no-reboot -d cpu_reset）：QEMU 結束碼 0，CPU Reset 2 次，最後一行 rebooting...。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。

@@ -1,5 +1,5 @@
 # =============================================================================
-# Makefile — 建置 bootloader + C kernel（Step 11：heap 與 kmalloc）
+# Makefile — 建置 bootloader + C kernel（Step 12：互動式 shell）
 # =============================================================================
 #
 # 【建置流程】
@@ -56,12 +56,12 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/idt.o build/isr.o build/isr_stubs.o \
               build/pic.o build/irq.o build/pit.o \
               build/keyboard.o build/print.o build/pmm.o \
-              build/paging.o build/heap.o
+              build/paging.o build/heap.o build/shell.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
 #    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
-STAGE2_SECTORS = 32
+STAGE2_SECTORS = 48
 
 OS_IMG     = build/os.img
 

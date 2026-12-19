@@ -1,15 +1,15 @@
 /* =============================================================================
- * kernel.c — kernel 進入點（Step 11：heap 與 kmalloc）
+ * kernel.c — kernel 進入點（Step 12：互動式 shell）
  * =============================================================================
- *  這一步在分頁之上蓋 heap：kmalloc / kfree 給任意大小的記憶體，不再一次一整頁。
+ *  這一步把前面的零件組成終端機：開機自我測試之後，進入互動式 shell。
  *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
  *    pmm_init()                   Step 9：E820 地圖 → 4 KB 頁框的配置器
  *    paging_init()                Step 10：頁表、一對一映射前 4 MB、CR3、CR0.PG
- *    heap_init()                  heap 放在 0xE0000000，先映射一頁，不夠再向 PMM 要
+ *    heap_init()                  Step 11：heap 放在 0xE0000000，kmalloc / kfree
+ *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
- *  驗證方式：Step 9、10 的自我測試照跑（回歸）；heap：三塊對齊 16、還了再要拿回同一塊、
- *  錯誤的釋放被拒絕、全部還回去合併成一塊、要 10000 bytes 時長大到 3 頁、超過上限回 0。
- *  全部成立印 PASS，最後進入鍵盤回顯模式。
+ *  驗證方式：Step 9、10、11 的自我測試照跑（回歸），最後進入 shell；
+ *  tests/boot.keys 打 help、echo（含多個空白與 Backspace）、uptime、mem 與不存在的指令。
  * ========================================================================== */
 
 #include "vga.h"
@@ -22,17 +22,8 @@
 #include "print.h"
 #include "paging.h"
 #include "heap.h"
+#include "shell.h"
 
-#define PIT_HZ  100                     /* tick 頻率：100 Hz → 一個 tick = 10ms */
-
-/* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
-static char wait_char(void) {
-    int c;
-    while ((c = keyboard_getchar()) < 0) {
-        __asm__ volatile ("hlt");
-    }
-    return (char)c;
-}
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
 static void print_result(const char *name, int ok) {
@@ -229,9 +220,9 @@ void kernel_main(void) {
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
-    vga_write("vibeOS -- heap & kmalloc (Step 11)\n");
+    vga_write("vibeOS -- interactive shell (Step 12)\n");
     vga_set_color(VGA_DARK_GREY, VGA_BLACK);
-    vga_write("================================\n");
+    vga_write("=====================================\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     idt_init();
@@ -263,12 +254,5 @@ void kernel_main(void) {
 
     heap_init();                        /* heap 在 0xE0000000，先映射一頁 */
     print_result("heap", heap_selftest());
-    vga_write("Echo mode: type anything (Step 12 turns this into a shell).\n");
-
-    for (;;) {
-        char c = wait_char();
-        if (c >= ' ' || c == '\n') {   /* 只回顯可見字元與換行（Step 8 自審的修正）*/
-            vga_putchar(c);
-        }
-    }
+    shell_run();                        /* 互動式 shell：不會返回 */
 }

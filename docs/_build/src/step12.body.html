@@ -1,0 +1,417 @@
+<!--LEDE-->
+<p>這是 ROADMAP 的最後一步：把前面十一章的零件組成一台可以對話的終端機。開機自我測試跑完之後，kernel 不再只是把按鍵回顯出來，而是進入一個 <strong class="k">shell</strong>：印出提示字元、讓你打一行字（可以用 Backspace 修改）、按 Enter 之後把這一行<strong class="k">切成參數</strong>、在<strong class="k">指令表</strong>裡找到對應的函式執行，再印下一個提示字元。鍵盤中斷照 Step 8 的規矩只負責把 scancode 存進環狀緩衝區，指令一律在<strong class="k">主迴圈</strong>裡跑；行緩衝區從 Step 11 的 heap 拿，<code>mem</code> 指令印的是 Step 9 的頁框與 Step 11 的 heap，<code>uptime</code> 印的是 Step 7 的 PIT tick。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>開機最後一行是 <code>vibeOS&gt;</code>。測試用的按鍵打了七行：help 列出六個指令；<code>echo hello   world</code> 印 <code>hello world</code>（多個空白只是分隔）；打 <code>echo abcx</code>、Backspace、<code>d</code> 印 <code>abcd</code>；uptime 印 tick 數；mem 印 32470 個空頁框與 heap 的兩塊；<code>foo</code> 印 unknown command；<code>echo 1 2 3 4 5 6 7 8</code> 參數太多，印 too many arguments。程式變大到 17824 bytes，Stage 2 從 32 個磁區改成 48 個。</dd>
+<dt>誰和誰互動</dt><dd>按鍵 → PS/2 控制器 → IRQ1 → 環狀緩衝區（Step 8）；主迴圈用 <code>keyboard_getchar</code> 拿字元，沒有就 <code>hlt</code> 等下一個中斷。shell 只用 C：行編輯寫 VGA（同時鏡像到序列埠），指令呼叫 PIT、PMM、heap 的查詢函式；<code>reboot</code> 對 8042 鍵盤控制器下 0xFE 命令，由它拉 CPU 的 RESET 線。</dd>
+<dt>這一章不講</dt><dd>沒有方向鍵移動游標、沒有歷史紀錄（↑ 叫回上一行）、沒有 Tab 補全；不支援引號包住含空白的參數；沒有 user mode，指令就是 kernel 裡的函式；不讀磁碟、沒有檔案系統（ROADMAP 的階段五）。</dd>
+<!--FILES-->
+tests/boot.expect | 開機後必須依序出現的 52 行：前幾步的回歸，加上 shell 的六個指令與它們的輸出 | run
+tests/boot.keys | 在 shell 裡打的七行，包括多個空白、一次 Backspace 與太多參數 | run
+kernel/shell.h | 提示字元、行長上限、參數上限 | loop
+kernel/shell.c | 主迴圈與行編輯、parse、指令表與六個指令 | loop
+kernel/kernel.c | 自我測試之後呼叫 <code>shell_run</code>；回顯模式拿掉；標題改成 Step 12 | loop
+kernel/pit.h | <code>PIT_HZ</code> 從 kernel.c 搬過來，uptime 也要用 | table
+Makefile | 加 <code>build/shell.o</code>；<code>STAGE2_SECTORS</code> 32 → 48 | run
+boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
+.github/workflows/boot.yml | 按鍵多了，開機測試的時限 12 → 25 秒 | run
+<!--BODY-->
+<h2 id="run">終端機：打一行、按 Enter、得到回答</h2>
+<h3>先跑一次：建置、開機、在 shell 裡打七行</h3>
+@@C run=step12/boot@@
+@@O run=step12/boot lines=23,26-47 marks=23,26,27,28,35,36,37,38,40,42,44,46,47@@
+<ol class="marks">
+<li>payload 17824 bytes，超過 Step 9 的 32 個磁區（16384 bytes），改成 48 個（@@S:loop@@ 之後的建置說明）。</li>
+<li>52 行期望全部依序出現：Step 7 到 11 的回歸行，加上 shell 的部分。</li>
+<li>自我測試都過了之後，kernel 進入 shell，不會再返回。</li>
+<li>提示字元 <code>vibeOS&gt; </code> 後面是 boot.keys 打的字：shell 一邊收、一邊印出來。</li>
+<li>打的時候字之間有三個空白。</li>
+<li>印出來只有一個：參數是被空白「分開」的，空白本身不是參數（@@S:parse@@）。</li>
+<li>這一行實際打的是 <code>echo abcx</code>、Backspace、<code>d</code>。序列埠上有 x 與退格字元，存檔時照終端機的規矩處理掉退格，所以這裡看到的是畫面上的樣子（@@S:edit@@）。</li>
+<li>輸出 <code>abcd</code>：x 真的從緩衝區裡拿掉了。</li>
+<li>uptime：開機以來的 tick 數，PIT 每秒 100 次。每次跑都不一樣，期望檔只比對開頭。</li>
+<li>mem：空頁框 32470 = 32480 − 10（分頁用了 6 頁、heap 3 頁加它的 page table）；heap 是 2 塊，多的那塊是 shell 的行緩衝區。</li>
+<li>不在指令表裡的字：印出原本打的字與 unknown command。</li>
+<li>echo 加 8 個數字是 9 個參數，超過上限：整行不執行（@@S:parse@@）。</li>
+<li>每一行處理完都回到提示字元，等下一行。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="@@DATA:figs/step12-vga.png@@" alt="QEMU 的 VGA 畫面：上面是 heap 自我測試的最後幾行與綠色的 [test] PASS: heap，接著 shell: type help for a list of commands.，然後是 help 列出的六個指令、echo hello   world 與輸出 hello world、echo abcd 與 abcd、uptime 的 tick 數、mem 的空頁框與 heap、foo 的 unknown command，最後一行是 vibeOS> 和游標"><figcaption>@@SCR:s-vga@@ — 同一份按鍵送完之後的 VGA 畫面。這裡的 <code>echo abcd</code> 是真的畫面：x 在按下 Backspace 時就被空白蓋掉了。</figcaption></figure>
+<p>期望檔是先寫的（紅：<code>FAIL: 期望第 34 行沒有出現…'shell: type help for a list of commands.'</code>），實作之後一次就綠。自審時又加了一段（參數太多），一樣先加期望看它紅（<code>FAIL: 期望第 52 行沒有出現…'too many arguments (at most 8)'</code>）再改程式。mem 那一行的數字是照前幾章的配頁順序先算好的：分頁用了 0x100000 到 0x105000 六頁，heap 用了 0x106000 到 0x109000 四頁（三頁資料、一張 page table）；heap 自我測試結束時是一塊 12272 bytes 的空塊，shell 要 65 bytes（64 個字元加結尾的 0）湊成 80、加標頭 16，剩 12176。</p>
+@@L path=tests/boot.expect lines=56-80 hot=57,58,66,67,69,70,74,75,76,77,79,80 cap="期望：shell 的提示字元、六個指令與它們的輸出"@@
+
+<h2 id="why">十二章拼成一台終端機</h2>
+<p>ROADMAP 的目標是「一個可以打指令的終端機」。這一章的程式只有兩百多行，因為難的部分前面都做完了：</p>
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 380" role="img" aria-label="myVibeOS 的分層。最下面是硬體：PS/2 鍵盤、8254 PIT、VGA 文字記憶體與序列埠、RAM、8042 控制器。上一層是 Step 1 到 8：開機進 protected mode、IDT 與例外、PIC 與 PIT、PS/2 鍵盤與環狀緩衝區、VGA 驅動。再上一層是 Step 9 到 11：PMM、分頁、heap。最上面是 Step 12 的 shell：主迴圈、行編輯、parse、指令表；help、echo、clear、uptime、mem、reboot 六個指令各自往下用到哪一層">
+<defs><marker id="s12-ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="20" width="860" height="80" rx="8"/>
+<text class="s-head" x="36" y="42">Step 12：shell</text>
+<a class="figlink" href="#loop"><rect class="s-box r-c" x="40" y="52" width="150" height="38" rx="5"/><text class="s-lbl" x="115" y="76" text-anchor="middle">主迴圈</text></a>
+<a class="figlink" href="#edit"><rect class="s-box r-c" x="200" y="52" width="150" height="38" rx="5"/><text class="s-lbl" x="275" y="76" text-anchor="middle">行編輯</text></a>
+<a class="figlink" href="#parse"><rect class="s-box r-c" x="360" y="52" width="150" height="38" rx="5"/><text class="s-lbl" x="435" y="76" text-anchor="middle">parse</text></a>
+<a class="figlink" href="#table"><rect class="s-box r-c" x="520" y="52" width="340" height="38" rx="5"/><text class="s-lbl" x="690" y="76" text-anchor="middle">指令表：help echo clear uptime mem reboot</text></a>
+<rect class="s-box r-c" x="20" y="130" width="860" height="70" rx="8" fill-opacity="0.6"/>
+<text class="s-head" x="36" y="152">Step 9–11：記憶體</text>
+<rect class="s-box r-c" x="300" y="158" width="160" height="34" rx="5"/><text class="s-lbl" x="380" y="180" text-anchor="middle">PMM（Step 9）</text>
+<rect class="s-box r-c" x="480" y="158" width="160" height="34" rx="5"/><text class="s-lbl" x="560" y="180" text-anchor="middle">分頁（Step 10）</text>
+<rect class="s-box r-c" x="660" y="158" width="200" height="34" rx="5"/><text class="s-lbl" x="760" y="180" text-anchor="middle">heap（Step 11）</text>
+<rect class="s-box r-asm" x="20" y="230" width="860" height="70" rx="8"/>
+<text class="s-head" x="36" y="252">Step 1–8：開機、中斷、驅動</text>
+<rect class="s-box r-asm" x="40" y="258" width="150" height="34" rx="5"/><text class="s-lbl" x="115" y="280" text-anchor="middle">VGA + 序列埠</text>
+<rect class="s-box r-asm" x="200" y="258" width="190" height="34" rx="5"/><text class="s-lbl" x="295" y="280" text-anchor="middle">鍵盤 + 環狀緩衝區</text>
+<rect class="s-box r-asm" x="400" y="258" width="150" height="34" rx="5"/><text class="s-lbl" x="475" y="280" text-anchor="middle">PIT tick</text>
+<rect class="s-box r-asm" x="560" y="258" width="300" height="34" rx="5"/><text class="s-lbl" x="710" y="280" text-anchor="middle">IDT、PIC、protected mode、C</text>
+<rect class="s-box r-dev" x="20" y="330" width="860" height="40" rx="8"/>
+<text class="s-lbl" x="450" y="355" text-anchor="middle">硬體：PS/2 鍵盤　8254 PIT　VGA 文字記憶體　COM1　RAM　8042 控制器</text>
+<path d="M115,90 V116 H295 V254" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<path d="M600,90 V110 H380 V154" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<path d="M660,90 V118 H760 V154" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<path d="M720,90 V122 H870 V220 H475 V254" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<text class="s-sm" x="305" y="222">主迴圈：等鍵盤</text>
+<text class="s-sm" x="390" y="126">mem：PMM、heap</text>
+<text class="s-sm" x="700" y="214">uptime：PIT</text>
+</svg>
+<figcaption>@@FIG:f-stack@@ — 這本書的十二步，排成一張圖。虛線是 shell 往下用到的東西：每一條都只是呼叫一個前面寫好的函式。方框可以點。</figcaption>
+</figure>
+<div class="tablewrap"><table>
+<tr><th>shell 需要</th><th>哪一章給的</th></tr>
+<tr><td>按一下鍵就知道是哪個字</td><td>Step 8：IRQ1、scancode set 1、Shift 與 Caps Lock、環狀緩衝區</td></tr>
+<tr><td>字印在畫面上，也能被自動測試看到</td><td>Step 5 的 VGA 驅動，Step 1 起的序列埠鏡像</td></tr>
+<tr><td>沒有按鍵時不要空轉</td><td>Step 6、7：中斷進得來，<code>hlt</code> 才有人叫醒</td></tr>
+<tr><td>一塊放一行字的記憶體</td><td>Step 11 的 <code>kmalloc</code>（底下是 Step 9、10）</td></tr>
+<tr><td>uptime、mem 要報告的數字</td><td>Step 7 的 <code>pit_ticks</code>，Step 9 的 <code>pmm_free_count</code>，Step 11 的 <code>heap_walk</code></td></tr>
+</table></div>
+
+<h2 id="loop">主迴圈：中斷存按鍵，主迴圈做事</h2>
+<!--norun: 實跑結果是 12.1 的整段 shell 輸出-->
+<figure class="fig" id="f-loop">
+<svg viewBox="0 0 900 300" role="img" aria-label="左邊是中斷那一側：按鍵讓 PS/2 控制器發 IRQ1，keyboard_irq 只把 scancode 放進 64 格的環狀緩衝區就返回。右邊是主迴圈：wait_char 呼叫 keyboard_getchar 拿字元，沒有就 hlt 睡到下一個中斷；拿到字元交給行編輯，可見字元放進緩衝區並印出、Backspace 退一格、Enter 就把整行交給 run_line，run_line 切參數、查指令表、執行，然後印提示字元，回到 wait_char">
+<defs><marker id="s12-ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="20" y="20" width="250" height="260" rx="8" fill="var(--c-cpu)" fill-opacity="0.06" stroke="var(--c-cpu)" stroke-dasharray="5 4"/>
+<text class="s-head" x="34" y="42">中斷（越短越好）</text>
+<rect class="s-box r-dev" x="40" y="56" width="210" height="44" rx="6"/>
+<text class="s-lbl" x="145" y="83" text-anchor="middle">按鍵 → IRQ1</text>
+<rect class="s-box r-c" x="40" y="126" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="145" y="150" text-anchor="middle">keyboard_irq</text>
+<text class="s-sm" x="145" y="170" text-anchor="middle">讀 0x60，放進緩衝區，返回</text>
+<rect class="s-box r-c" x="40" y="208" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="145" y="232" text-anchor="middle">環狀緩衝區 64 格</text>
+<text class="s-sm" x="145" y="252" text-anchor="middle">Step 8</text>
+<line x1="145" y1="100" x2="145" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<line x1="145" y1="182" x2="145" y2="204" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<rect x="300" y="20" width="580" height="260" rx="8" fill="var(--c-c)" fill-opacity="0.06" stroke="var(--c-c)" stroke-dasharray="5 4"/>
+<text class="s-head" x="314" y="42">主迴圈（shell_run，永遠不返回）</text>
+<rect class="s-box r-c" x="320" y="56" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="405" y="80" text-anchor="middle">wait_char</text>
+<text class="s-sm" x="405" y="100" text-anchor="middle">沒有字就 hlt</text>
+<a class="figlink" href="#edit"><rect class="s-box r-c" x="520" y="56" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="605" y="80" text-anchor="middle">行編輯</text>
+<text class="s-sm" x="605" y="100" text-anchor="middle">收字、退格、Enter</text></a>
+<a class="figlink" href="#parse"><rect class="s-box r-c" x="720" y="56" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="80" text-anchor="middle">parse</text>
+<text class="s-sm" x="790" y="100" text-anchor="middle">切成 argv</text></a>
+<a class="figlink" href="#table"><rect class="s-box r-c" x="720" y="150" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="174" text-anchor="middle">查指令表</text>
+<text class="s-sm" x="790" y="194" text-anchor="middle">執行那個函式</text></a>
+<rect class="s-box r-c" x="520" y="150" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="605" y="174" text-anchor="middle">印提示字元</text>
+<text class="s-sm" x="605" y="194" text-anchor="middle">vibeOS&gt;</text>
+<line x1="490" y1="84" x2="516" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<line x1="690" y1="84" x2="716" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<text class="s-sm" x="703" y="72" text-anchor="middle">Enter</text>
+<line x1="790" y1="112" x2="790" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<line x1="720" y1="178" x2="694" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<path d="M520,178 H405 V116" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<path d="M605,112 V130 H480 V114" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#s12-ar2)"/>
+<text class="s-sm" x="470" y="142">其他字：回去等下一個</text>
+<path d="M250,236 H300 C340,236 340,96 316,96" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#s12-ar2)"/>
+<text class="s-sm" x="330" y="272">keyboard_getchar 從這裡拿</text>
+<text class="s-sm" x="660" y="236" text-anchor="middle">指令跑多久都沒關係：這段時間的按鍵</text>
+<text class="s-sm" x="660" y="254" text-anchor="middle">還是被中斷存進緩衝區，回到 wait_char 再拿</text>
+</svg>
+<figcaption>@@FIG:f-loop@@ — 兩邊之間唯一的接觸點是環狀緩衝區。中斷只寫、主迴圈只讀，Step 8 的單一生產者、單一消費者設計就是為了這一刻。方框可以點。</figcaption>
+</figure>
+@@L path=kernel/shell.c lines=27-34,198-234 hot=30,31,199,206,208,209,211,212,216,223,226,231,232 cap="wait_char 與 shell_run：等字、編輯、Enter 之後交給 run_line"@@
+<p>整個 shell 是兩層迴圈：外層一圈是一行（印提示字元、收一行、執行），內層一圈是一個字元。指令在第 232 行被呼叫，還在主迴圈裡，不在任何中斷 handler 裡。這是 ROADMAP 這一步特別點名的常見錯誤：如果在 IRQ1 裡直接執行指令，指令執行時 CPU 還在處理鍵盤中斷，同一條 IRQ 線上的下一個按鍵要等它結束（PIC 還沒收到 EOI），指令一久就掉按鍵；指令裡要是又等鍵盤（例如等使用者確認），就永遠等不到。</p>
+<p>第 199 行的行緩衝區從 heap 拿，拿一次用到底，每一行重用同一塊。<code>mem</code> 看到的「2 blocks」就是它。這也是整本書第一個在開機之後還長期存在的 heap 配置。</p>
+<p>因為 payload 長到 17824 bytes，這一步把 Stage 1 讀的磁區數從 32 改成 48（Makefile 與 boot.S 兩處，Step 9 加過一次）。讀到 0x7E00 + 48 × 512 = 0xDE00 為止，還在 BIOS 磁碟讀取不能跨越的 64 KB 邊界（0x10000）之前。按鍵也變多了，CI 的開機測試時限從 12 秒改成 25 秒。</p>
+<div class="ask"><p class="q">為什麼 shell 的指令不在鍵盤中斷 handler 裡執行？</p>
+<p><strong>中斷 handler 要短：它執行時同一條 IRQ（甚至更低優先的 IRQ）被擋住，時間一長就會掉按鍵、計時器少算；handler 也不能等待別的中斷（例如再等一個按鍵），否則會卡死。所以中斷只把原始資料（scancode）放進緩衝區，主迴圈再慢慢翻譯、編輯、執行。</strong>這是典型的「上半部（top half）/ 下半部（bottom half）」分工。</p>
+<p>在 myVibeOS 裡，IRQ1 只把 scancode 放進 64 格的環狀緩衝區（Step 8），<code>shell_run</code> 在主迴圈裡用 <code>keyboard_getchar</code> 取字元、沒有就 <code>hlt</code>；指令執行期間打的字會留在緩衝區，回到提示字元後依序處理。</p>
+<p>延伸：Linux 用 softirq、tasklet、workqueue 把工作從 hardirq 移出去；使用者空間的 shell 則是在 <code>read()</code> 上睡覺，由 tty 層負責行編輯（canonical mode）。</p></div>
+
+<h2 id="edit">行編輯：緩衝區與畫面要一起改</h2>
+<h3>先跑一次：Backspace 只退格、不蓋掉</h3>
+<p>打 <code>echo abcx</code>、按兩次 Backspace、再打 <code>d</code>。用 monitor 把 VGA 文字記憶體整個讀出來（0xB8000 起 2000 格，每格的低 byte 是字元），印出那兩列；第一次照常，第二次把第 219 行的 <code>"\b \b"</code> 改成只印一個 <code>\b</code>：</p>
+@@C run=step12/bs@@
+@@O run=step12/bs lines=1-4 marks=1,2,3,4@@
+<ol class="marks">
+<li>照常：畫面上是 <code>echo abd</code>，和緩衝區一樣。</li>
+<li>執行結果 <code>abd</code>：兩次 Backspace 拿掉了 x 與 c。</li>
+<li>只退格：畫面上多了一個 x。游標退了兩格，但字還在；d 蓋掉了 c，x 留著。</li>
+<li>執行結果還是 <code>abd</code>：緩衝區是對的，錯的是畫面。使用者看到的和電腦收到的不一樣。</li>
+</ol>
+<figure class="fig" id="f-bs">
+<svg viewBox="0 0 900 290" role="img" aria-label="打 echo abcx、兩次 Backspace、d 的過程，只看 echo 之後的部分。緩衝區：abcx，len 4；兩次 Backspace 之後 ab，len 2；打 d 之後 abd。畫面用 \b 空白 \b：abcx 變成 abc 再變成 ab，打 d 之後是 abd，和緩衝區一樣。畫面只用 \b：游標往左兩格但字還在，畫面仍是 abcx，打 d 蓋掉 c，變成 abdx，和緩衝區不一樣">
+<text class="s-head" x="20" y="22">echo 之後的部分，每一格是一個字元；▲ 是游標</text>
+<text class="s-lbl" x="200" y="50" text-anchor="middle">打 abcx</text>
+<text class="s-lbl" x="450" y="50" text-anchor="middle">兩次 Backspace</text>
+<text class="s-lbl" x="700" y="50" text-anchor="middle">打 d</text>
+<text class="s-lbl" x="20" y="92">緩衝區</text>
+<rect class="s-box r-c" x="130" y="70" width="30" height="34"/><text class="s-hex" x="145" y="94" text-anchor="middle">a</text>
+<rect class="s-box r-c" x="162" y="70" width="30" height="34"/><text class="s-hex" x="177" y="94" text-anchor="middle">b</text>
+<rect class="s-box r-c" x="194" y="70" width="30" height="34"/><text class="s-hex" x="209" y="94" text-anchor="middle">c</text>
+<rect class="s-box r-c" x="226" y="70" width="30" height="34"/><text class="s-hex" x="241" y="94" text-anchor="middle">x</text>
+<rect class="s-box r-c" x="380" y="70" width="30" height="34"/><text class="s-hex" x="395" y="94" text-anchor="middle">a</text>
+<rect class="s-box r-c" x="412" y="70" width="30" height="34"/><text class="s-hex" x="427" y="94" text-anchor="middle">b</text>
+<text class="s-sm" x="460" y="92">len = 2</text>
+<rect class="s-box r-c" x="630" y="70" width="30" height="34"/><text class="s-hex" x="645" y="94" text-anchor="middle">a</text>
+<rect class="s-box r-c" x="662" y="70" width="30" height="34"/><text class="s-hex" x="677" y="94" text-anchor="middle">b</text>
+<rect class="s-box r-c" x="694" y="70" width="30" height="34"/><text class="s-hex" x="709" y="94" text-anchor="middle">d</text>
+<text class="s-lbl" x="20" y="162">畫面：\b 空白 \b</text>
+<rect class="s-box" x="130" y="140" width="30" height="34"/><text class="s-hex" x="145" y="164" text-anchor="middle">a</text>
+<rect class="s-box" x="162" y="140" width="30" height="34"/><text class="s-hex" x="177" y="164" text-anchor="middle">b</text>
+<rect class="s-box" x="194" y="140" width="30" height="34"/><text class="s-hex" x="209" y="164" text-anchor="middle">c</text>
+<rect class="s-box" x="226" y="140" width="30" height="34"/><text class="s-hex" x="241" y="164" text-anchor="middle">x</text>
+<text class="s-key" x="273" y="186" text-anchor="middle">▲</text>
+<rect class="s-box" x="380" y="140" width="30" height="34"/><text class="s-hex" x="395" y="164" text-anchor="middle">a</text>
+<rect class="s-box" x="412" y="140" width="30" height="34"/><text class="s-hex" x="427" y="164" text-anchor="middle">b</text>
+<rect class="s-box" x="444" y="140" width="30" height="34" stroke-dasharray="3 3"/>
+<rect class="s-box" x="476" y="140" width="30" height="34" stroke-dasharray="3 3"/>
+<text class="s-key" x="459" y="186" text-anchor="middle">▲</text>
+<rect class="s-box" x="630" y="140" width="30" height="34"/><text class="s-hex" x="645" y="164" text-anchor="middle">a</text>
+<rect class="s-box" x="662" y="140" width="30" height="34"/><text class="s-hex" x="677" y="164" text-anchor="middle">b</text>
+<rect class="s-box" x="694" y="140" width="30" height="34"/><text class="s-hex" x="709" y="164" text-anchor="middle">d</text>
+<text class="s-sm" x="760" y="162">和緩衝區一樣</text>
+<text class="s-lbl" x="20" y="232">畫面：只有 \b</text>
+<rect class="s-box" x="130" y="210" width="30" height="34"/><text class="s-hex" x="145" y="234" text-anchor="middle">a</text>
+<rect class="s-box" x="162" y="210" width="30" height="34"/><text class="s-hex" x="177" y="234" text-anchor="middle">b</text>
+<rect class="s-box" x="194" y="210" width="30" height="34"/><text class="s-hex" x="209" y="234" text-anchor="middle">c</text>
+<rect class="s-box" x="226" y="210" width="30" height="34"/><text class="s-hex" x="241" y="234" text-anchor="middle">x</text>
+<rect class="s-box" x="380" y="210" width="30" height="34"/><text class="s-hex" x="395" y="234" text-anchor="middle">a</text>
+<rect class="s-box" x="412" y="210" width="30" height="34"/><text class="s-hex" x="427" y="234" text-anchor="middle">b</text>
+<rect class="s-box" x="444" y="210" width="30" height="34"/><text class="s-hex" x="459" y="234" text-anchor="middle">c</text>
+<rect class="s-box" x="476" y="210" width="30" height="34"/><text class="s-hex" x="491" y="234" text-anchor="middle">x</text>
+<text class="s-key" x="459" y="256" text-anchor="middle">▲</text>
+<rect class="s-box" x="630" y="210" width="30" height="34"/><text class="s-hex" x="645" y="234" text-anchor="middle">a</text>
+<rect class="s-box" x="662" y="210" width="30" height="34"/><text class="s-hex" x="677" y="234" text-anchor="middle">b</text>
+<rect class="s-box" x="694" y="210" width="30" height="34"/><text class="s-hex" x="709" y="234" text-anchor="middle">d</text>
+<rect class="s-box r-bios" x="726" y="210" width="30" height="34"/><text class="s-hex hl" x="741" y="234" text-anchor="middle">x</text>
+<text class="s-sm" x="770" y="232">多一個 x</text>
+<text class="s-sm" x="450" y="282" text-anchor="middle">VGA 的 \b 只把游標往左移（Step 5 的設計），字要自己用空白蓋掉，再退回來</text>
+</svg>
+<figcaption>@@FIG:f-bs@@ — 行編輯的規則只有一條：每一次改緩衝區，畫面都要做「同一件事」。退一格 = 游標左移、蓋成空白、游標再左移。</figcaption>
+</figure>
+<p>第 217 行的 <code>len &gt; 0</code> 也很重要：緩衝區是空的時候按 Backspace，什麼都不做。少了這個條件，<code>len</code> 從 0 減一變成 0xFFFFFFFF（無號數往下溢位），下一個字會寫到 <code>line[0xFFFFFFFF]</code>，也就是緩衝區前面 1 byte，那裡是 heap 標頭的最後一個欄位；畫面上提示字元也會被擦掉一格（推論，這一章沒有實測）。第 223 行把 Tab、Esc 這些控制字元直接丟掉：它們在畫面上沒有固定的一格，放進緩衝區只會讓畫面與緩衝區對不上。</p>
+
+<h2 id="limit">行長上限：緩衝區滿了就不收</h2>
+<h3>先跑一次：打 100 個 a，再打 mem</h3>
+<p>第一次照常；第二次把第 226 行的 <code>len &lt; SHELL_LINE_MAX</code> 換成永遠成立：</p>
+@@C run=step12/long@@
+@@O run=step12/long lines=1-6 marks=1,2,4,6@@
+<ol class="marks">
+<li>照常：100 個 a 只收了 64 個，畫面上也只有 64 個（多的按鍵沒有回顯）。</li>
+<li>這 64 個 a 被當成指令名字，不認得。</li>
+<li>沒檢查行長：100 個 a 全收、全印出來。</li>
+<li>100 個字加結尾的 0 寫進只有 80 bytes 的區塊，多出來的 21 bytes 蓋掉了後面空塊的標頭：<code>mem</code> 走 heap 走到那裡就斷了。</li>
+</ol>
+<figure class="fig" id="f-long">
+<svg viewBox="0 0 900 200" role="img" aria-label="heap 裡 shell 的行緩衝區：16 bytes 標頭，接著 80 bytes 的資料區（要了 65，湊成 80），後面緊接著 12176 bytes 空塊的標頭。上限 64 時最多寫 65 bytes（64 個字加結尾的 0），在區塊之內。沒有上限時打 100 個字寫 101 bytes，超出 21 bytes，蓋掉空塊標頭的 magic、size 等欄位">
+<text class="s-head" x="20" y="24">行緩衝區在 heap 裡的樣子（0xE0000000 起，自我測試做完之後）</text>
+<rect class="s-box r-bios" x="40" y="50" width="70" height="40" rx="3"/>
+<text class="s-sm" x="75" y="75" text-anchor="middle">標頭 16</text>
+<rect class="s-box r-c" x="112" y="50" width="400" height="40" rx="3"/>
+<text class="s-lbl" x="312" y="75" text-anchor="middle">line：80 bytes（要了 65）</text>
+<rect class="s-box r-bios" x="514" y="50" width="70" height="40" rx="3"/>
+<text class="s-sm" x="549" y="75" text-anchor="middle">標頭 16</text>
+<rect class="s-box" x="586" y="50" width="290" height="40" rx="3" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="731" y="75" text-anchor="middle">空 12176</text>
+<path d="M112,110 H437" fill="none" stroke="var(--ok)" stroke-width="2"/>
+<path d="M112,104 V116 M437,104 V116" fill="none" stroke="var(--ok)" stroke-width="2"/>
+<text class="s-sm" x="274" y="132" text-anchor="middle">上限 64：最多 65 bytes，在區塊裡</text>
+<path d="M112,150 H617" fill="none" stroke="var(--bad)" stroke-width="2"/>
+<path d="M112,144 V156 M617,144 V156" fill="none" stroke="var(--bad)" stroke-width="2"/>
+<text class="s-sm" x="364" y="174" text-anchor="middle">沒有上限、打 100 個字：101 bytes，多 21 bytes</text>
+<text class="s-key" x="600" y="128" text-anchor="middle">蓋掉下一塊的標頭</text>
+</svg>
+<figcaption>@@FIG:f-long@@ — 和 Step 11 的越界實驗是同一件事，只是這次寫超過的是使用者的手指。輸入的長度一定要由程式自己限制，不能相信打字的人。</figcaption>
+</figure>
+<p>上限選 64，是為了讓提示字元（8 個字元）加整行不超過 80 欄：一行永遠在畫面的同一列，Backspace 只需要往左移，不必處理跨到上一列。代價是指令不能太長；真正的終端機會處理換行、捲動，複雜得多。滿了之後多打的字不收也不印，這也是「畫面與緩衝區一致」的同一條規則。</p>
+<div class="ask"><p class="q">寫一個讀一行輸入的函式，要注意哪些邊界情況？</p>
+<p><strong>緩衝區滿了要停（留一格給結尾的 0）、在空行上按 Backspace 不能讓長度變負、控制字元要過濾、畫面上的回顯要和緩衝區同步（退格要把字蓋掉），還有長度用無號整數時要小心往下溢位。</strong>這些都是「off-by-one」與「相信輸入」兩類錯誤。</p>
+<p>在 myVibeOS 裡實測過：拿掉行長檢查、打 100 個字，行緩衝區（heap 裡 80 bytes 的區塊）被寫超過，下一塊的標頭被蓋掉，<code>mem</code> 回報 heap corrupted；Backspace 只印 <code>\b</code> 時，畫面多留一個字，和實際執行的指令不一樣。</p>
+<p>延伸：C 標準庫的 <code>gets</code> 就是因為不知道緩衝區多大而被移除；<code>fgets</code> 多了一個長度參數。</p></div>
+
+<h2 id="parse">parse：把一行就地切成參數</h2>
+<!--norun: 實跑結果是 12.1 的 echo hello   world 與 hello world-->
+<figure class="fig" id="f-parse">
+<svg viewBox="0 0 900 272" role="img" aria-label="字串 echo、三個空白、hello、三個空白、world、結尾的 0。parse 之後：每一段空白都換成 0，argv[0] 指向 echo 的 e，argv[1] 指向 hello 的 h，argv[2] 指向 world 的 w，argc 等於 3。沒有複製任何字元，只是把空白改成 0、記下三個開頭">
+<defs><marker id="s12-ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<text class="s-head" x="20" y="22">line（每格一個 byte），parse 前與 parse 後</text>
+<text class="s-lbl" x="20" y="62">之前</text>
+<text class="s-lbl" x="20" y="132">之後</text>
+<rect class="s-box" x="90" y="40" width="24" height="34"/><text class="s-hex" x="102" y="64" text-anchor="middle">e</text>
+<rect class="s-box" x="116" y="40" width="24" height="34"/><text class="s-hex" x="128" y="64" text-anchor="middle">c</text>
+<rect class="s-box" x="142" y="40" width="24" height="34"/><text class="s-hex" x="154" y="64" text-anchor="middle">h</text>
+<rect class="s-box" x="168" y="40" width="24" height="34"/><text class="s-hex" x="180" y="64" text-anchor="middle">o</text>
+<rect class="s-box" x="194" y="40" width="24" height="34"/><text class="s-sm" x="206" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="220" y="40" width="24" height="34"/><text class="s-sm" x="232" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="246" y="40" width="24" height="34"/><text class="s-sm" x="258" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="272" y="40" width="24" height="34"/><text class="s-hex" x="284" y="64" text-anchor="middle">h</text>
+<rect class="s-box" x="298" y="40" width="24" height="34"/><text class="s-hex" x="310" y="64" text-anchor="middle">e</text>
+<rect class="s-box" x="324" y="40" width="24" height="34"/><text class="s-hex" x="336" y="64" text-anchor="middle">l</text>
+<rect class="s-box" x="350" y="40" width="24" height="34"/><text class="s-hex" x="362" y="64" text-anchor="middle">l</text>
+<rect class="s-box" x="376" y="40" width="24" height="34"/><text class="s-hex" x="388" y="64" text-anchor="middle">o</text>
+<rect class="s-box" x="402" y="40" width="24" height="34"/><text class="s-sm" x="414" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="428" y="40" width="24" height="34"/><text class="s-sm" x="440" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="454" y="40" width="24" height="34"/><text class="s-sm" x="466" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="480" y="40" width="24" height="34"/><text class="s-hex" x="492" y="64" text-anchor="middle">w</text>
+<rect class="s-box" x="506" y="40" width="24" height="34"/><text class="s-hex" x="518" y="64" text-anchor="middle">o</text>
+<rect class="s-box" x="532" y="40" width="24" height="34"/><text class="s-hex" x="544" y="64" text-anchor="middle">r</text>
+<rect class="s-box" x="558" y="40" width="24" height="34"/><text class="s-hex" x="570" y="64" text-anchor="middle">l</text>
+<rect class="s-box" x="584" y="40" width="24" height="34"/><text class="s-hex" x="596" y="64" text-anchor="middle">d</text>
+<rect class="s-box r-bios" x="610" y="40" width="24" height="34"/><text class="s-mono" x="622" y="62" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="90" y="110" width="24" height="34"/><text class="s-hex" x="102" y="134" text-anchor="middle">e</text>
+<rect class="s-box" x="116" y="110" width="24" height="34"/><text class="s-hex" x="128" y="134" text-anchor="middle">c</text>
+<rect class="s-box" x="142" y="110" width="24" height="34"/><text class="s-hex" x="154" y="134" text-anchor="middle">h</text>
+<rect class="s-box" x="168" y="110" width="24" height="34"/><text class="s-hex" x="180" y="134" text-anchor="middle">o</text>
+<rect class="s-box r-bios" x="194" y="110" width="24" height="34"/><text class="s-mono" x="206" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="220" y="110" width="24" height="34"/><text class="s-mono" x="232" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="246" y="110" width="24" height="34"/><text class="s-mono" x="258" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="272" y="110" width="24" height="34"/><text class="s-hex" x="284" y="134" text-anchor="middle">h</text>
+<rect class="s-box" x="298" y="110" width="24" height="34"/><text class="s-hex" x="310" y="134" text-anchor="middle">e</text>
+<rect class="s-box" x="324" y="110" width="24" height="34"/><text class="s-hex" x="336" y="134" text-anchor="middle">l</text>
+<rect class="s-box" x="350" y="110" width="24" height="34"/><text class="s-hex" x="362" y="134" text-anchor="middle">l</text>
+<rect class="s-box" x="376" y="110" width="24" height="34"/><text class="s-hex" x="388" y="134" text-anchor="middle">o</text>
+<rect class="s-box r-bios" x="402" y="110" width="24" height="34"/><text class="s-mono" x="414" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="428" y="110" width="24" height="34"/><text class="s-mono" x="440" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="454" y="110" width="24" height="34"/><text class="s-mono" x="466" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="480" y="110" width="24" height="34"/><text class="s-hex" x="492" y="134" text-anchor="middle">w</text>
+<rect class="s-box" x="506" y="110" width="24" height="34"/><text class="s-hex" x="518" y="134" text-anchor="middle">o</text>
+<rect class="s-box" x="532" y="110" width="24" height="34"/><text class="s-hex" x="544" y="134" text-anchor="middle">r</text>
+<rect class="s-box" x="558" y="110" width="24" height="34"/><text class="s-hex" x="570" y="134" text-anchor="middle">l</text>
+<rect class="s-box" x="584" y="110" width="24" height="34"/><text class="s-hex" x="596" y="134" text-anchor="middle">d</text>
+<rect class="s-box r-bios" x="610" y="110" width="24" height="34"/><text class="s-mono" x="622" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="62" y="196" width="80" height="30" rx="3"/><text class="s-mono" x="102" y="216" text-anchor="middle">argv[0]</text>
+<rect class="s-box r-c" x="244" y="196" width="80" height="30" rx="3"/><text class="s-mono" x="284" y="216" text-anchor="middle">argv[1]</text>
+<rect class="s-box r-c" x="452" y="196" width="80" height="30" rx="3"/><text class="s-mono" x="492" y="216" text-anchor="middle">argv[2]</text>
+<text class="s-lbl" x="660" y="216">argc = 3</text>
+<path d="M102,196 V150" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar3)"/>
+<path d="M284,196 V150" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar3)"/>
+<path d="M492,196 V150" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar3)"/>
+<text class="s-sm" x="90" y="258">沒有複製任何字元：空白改成 0，每個參數就是一個以 0 結尾的 C 字串，argv 只是指向它們開頭的指標</text>
+</svg>
+<figcaption>@@FIG:f-parse@@ — 就地切割（in-place tokenizing）。之後 <code>echo</code> 依序印 argv[1]、argv[2]，中間補一個空白，所以三個空白變成一個。</figcaption>
+</figure>
+@@L path=kernel/shell.c lines=152-174 hot=159,160,162,165,166,168,169,170 cap="parse：空白改成 0，記下每一段的開頭；太多就回 −1"@@
+<p>這段程式的兩個 while 各管一件事：第 159 行吃掉空白（順便改成 0，替前一個參數收尾），第 169 行走過一個參數。第 162 行在字串結束時停。第 165 行處理參數太多：argv 已經滿了卻還有字，回 −1，<code>run_line</code> 印 too many arguments、整行不執行（@@S:run@@ 的最後一行）。自審之前這裡是直接停下、默默丟掉第 9 個以後的參數，指令會在少了參數的情況下照跑，使用者完全不知道。不檢查就會寫出 argv 陣列的範圍，這就是陣列大小與迴圈條件要一起寫的原因。開頭的空白、結尾的空白、整行都是空白，都自然處理掉了：空白行得到 argc = 0，<code>run_line</code> 什麼都不做。</p>
+<p>這個切法不認引號：<code>echo "a b"</code> 會得到兩個參數 <code>"a</code> 與 <code>b"</code>。要支援引號、跳脫字元、變數，就是一個真正的 shell 語法分析器了。</p>
+<div class="ask"><p class="q">怎麼把一行指令切成 argc / argv？</p>
+<p><strong>掃過字串，跳過分隔字元（空白）、記下每個參數的起點、走到下一個分隔字元，就地把分隔字元換成 '\0'，讓每個參數成為獨立的 C 字串；同時檢查參數個數不超過 argv 陣列的大小。</strong>連續的分隔字元自然被合併，開頭與結尾的空白也一樣。</p>
+<p>在 myVibeOS 裡，<code>parse</code> 最多切 8 個參數；QEMU 上打 <code>echo hello   world</code>，argc = 3，echo 印出 <code>hello world</code>。</p>
+<p>延伸：<code>strtok</code> 做的是同一件事但用了靜態狀態，不能重入；POSIX shell 的分詞還要處理引號、跳脫、展開，規則寫在 POSIX 的 Shell Command Language。</p></div>
+
+<h2 id="table">指令表：加一個指令只要加一列</h2>
+<!--norun: 實跑結果是 12.1 的 help、uptime、mem 與 foo-->
+<figure class="fig" id="f-table">
+<svg viewBox="0 0 900 290" role="img" aria-label="run_line 拿 argv[0] 逐列比對 commands 陣列的 name 欄位：help、echo、clear、uptime、mem、reboot；比對到 uptime 時呼叫那一列的函式指標 cmd_uptime，傳入 argc 與 argv；全部比對不到就印 unknown command。help 指令自己也是走同一張表，把每一列的 name 與 help 欄位印出來">
+<defs><marker id="s12-ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="110" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="105" y="134" text-anchor="middle">argv[0] = "uptime"</text>
+<text class="s-sm" x="105" y="154" text-anchor="middle">run_line</text>
+<text class="s-head" x="240" y="24">commands[]：name、help、run</text>
+<g>
+<rect class="s-box" x="240" y="34" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="56">"help"</text><text class="s-sm" x="340" y="56">list the commands</text><text class="s-mono" x="560" y="56">cmd_help</text>
+<rect class="s-box" x="240" y="70" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="92">"echo"</text><text class="s-sm" x="340" y="92">print the arguments</text><text class="s-mono" x="560" y="92">cmd_echo</text>
+<rect class="s-box" x="240" y="106" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="128">"clear"</text><text class="s-sm" x="340" y="128">clear the screen</text><text class="s-mono" x="560" y="128">cmd_clear</text>
+<rect class="s-box r-c" x="240" y="142" width="420" height="34" rx="3"/>
+<text class="s-key" x="252" y="164">"uptime"</text><text class="s-sm" x="340" y="164">time since boot (PIT ticks)</text><text class="s-key" x="560" y="164">cmd_uptime</text>
+<rect class="s-box" x="240" y="178" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="200">"mem"</text><text class="s-sm" x="340" y="200">free frames and heap usage</text><text class="s-mono" x="560" y="200">cmd_mem</text>
+<rect class="s-box" x="240" y="214" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="236">"reboot"</text><text class="s-sm" x="340" y="236">reset the machine</text><text class="s-mono" x="560" y="236">cmd_reboot</text>
+</g>
+<path d="M190,138 H215 V159 H236" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar4)"/>
+<text class="s-sm" x="196" y="128">逐列比</text>
+<rect class="s-box r-cpu" x="710" y="142" width="170" height="34" rx="6"/>
+<text class="s-lbl" x="795" y="164" text-anchor="middle">cmd_uptime(argc, argv)</text>
+<path d="M660,159 H706" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar4)"/>
+<text class="s-sm" x="683" y="150" text-anchor="middle">呼叫</text>
+<rect class="s-box" x="710" y="214" width="170" height="34" rx="6"/>
+<text class="s-sm" x="795" y="236" text-anchor="middle">都不中：unknown command</text>
+<text class="s-sm" x="450" y="276" text-anchor="middle">help 也是讀這張表：名字與說明放在同一列，說明就不會和指令對不上</text>
+</svg>
+<figcaption>@@FIG:f-table@@ — 分派表（dispatch table）：資料決定行為。指令的名字、說明、實作綁在同一列，加指令不必動 <code>run_line</code>。</figcaption>
+</figure>
+@@L path=kernel/shell.c lines=116-130,176-194 hot=117,118,119,122,126,130,182,183,186,187,188,192,193 cap="指令表與 run_line：逐列比對名字，呼叫那一列的函式"@@
+<p>每個指令都是同一種函式：<code>void cmd_x(int argc, char **argv)</code>，和 C 的 <code>main</code> 一樣的參數。不用參數的指令寫 <code>(void)argc;</code>，只是告訴編譯器「我知道沒用到」。第 130 行用 <code>sizeof</code> 算表有幾列，加一列不必改任何數字。表是 <code>static const</code>：它在 <code>.rodata</code> 裡，執行期間不會被改。</p>
+@@L path=kernel/shell.c lines=64-98 hot=67,71,73,74,84,86,90,97 cap="uptime 與 mem：只是把前幾章的數字印出來"@@
+<p>uptime 不用浮點數：秒數是 <code>t / 100</code>，小數兩位是 <code>t % 100</code>，個位數時補一個 0（第 74 行），不然 9.05 秒會印成 9.5。kernel 這時還沒設好 FPU 的狀態（也沒有在切換時保存它），能不用浮點就不用。mem 的 MB 是頁數除以 256（256 × 4 KB = 1 MB）。<code>PIT_HZ</code> 這一步從 kernel.c 搬到 pit.h，因為 uptime 也要知道一秒有幾個 tick。</p>
+
+<h2 id="reboot">reboot：請鍵盤控制器按一下 RESET</h2>
+<h3>先跑一次：打 reboot，讓 QEMU 在重設時結束</h3>
+<p><code>-no-reboot</code> 讓 QEMU 在 CPU 重設時直接結束，而不是重新開機；<code>-d cpu_reset</code> 把每一次重設記到檔案：</p>
+@@C run=step12/reboot@@
+@@O run=step12/reboot marks=1,3,4@@
+<ol class="marks">
+<li>QEMU 自己結束了（結束碼 0），不是被 timeout 砍掉（那會是 124）。</li>
+<li><code>rebooting...</code> 是最後一行：下一行「控制器沒有重設 CPU」沒有出現，因為在那之前 CPU 已經被重設了。</li>
+<li>兩次 CPU Reset：一次是開機，一次是 reboot。</li>
+</ol>
+@@L path=kernel/shell.c lines=100-114 hot=105,106,109,110 cap="cmd_reboot：等 8042 的輸入緩衝區空了（有上限），送 0xFE"@@
+<figure class="fig" id="f-reboot">
+<svg viewBox="0 0 900 200" role="img" aria-label="reboot 的路徑：cmd_reboot 先關中斷、讀 0x64 等狀態 bit 1 變成 0，再對 0x64 寫 0xFE；8042 鍵盤控制器把接到 CPU 的 RESET 線拉低一下；CPU 重設，從 0xFFFFFFF0 開始執行 BIOS，就像剛開機；QEMU 加了 -no-reboot 時，這一刻直接結束">
+<defs><marker id="s12-ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="120" y="64" text-anchor="middle">cmd_reboot</text>
+<text class="s-sm" x="120" y="84" text-anchor="middle">cli；等 0x64 的 bit 1 = 0</text>
+<text class="s-sm" x="120" y="101" text-anchor="middle">outb(0x64, 0xFE)</text>
+<rect class="s-box r-dev" x="260" y="40" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="350" y="64" text-anchor="middle">8042 控制器</text>
+<text class="s-sm" x="350" y="84" text-anchor="middle">和鍵盤是同一顆</text>
+<text class="s-sm" x="350" y="101" text-anchor="middle">（Step 8 的 0x60 / 0x64）</text>
+<rect class="s-box r-cpu" x="480" y="40" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="570" y="64" text-anchor="middle">CPU 的 RESET 腳</text>
+<text class="s-sm" x="570" y="84" text-anchor="middle">被拉低一下</text>
+<text class="s-sm" x="570" y="101" text-anchor="middle">所有暫存器回到初值</text>
+<rect class="s-box r-bios" x="700" y="40" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="790" y="64" text-anchor="middle">BIOS</text>
+<text class="s-sm" x="790" y="84" text-anchor="middle">從 0xFFFFFFF0 開始</text>
+<text class="s-sm" x="790" y="101" text-anchor="middle">Step 1 的開機重來一遍</text>
+<line x1="220" y1="75" x2="256" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar5)"/>
+<line x1="440" y1="75" x2="476" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar5)"/>
+<line x1="660" y1="75" x2="696" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar5)"/>
+<text class="s-sm" x="20" y="150">QEMU 加了 -no-reboot 時，CPU 重設的那一刻 QEMU 就結束（上面的結束碼 0）；</text>
+<text class="s-sm" x="20" y="172">沒加的話，畫面會從 SeaBIOS 重新開始，接著又是 Stage 1、Stage 2、自我測試、vibeOS&gt;。</text>
+</svg>
+<figcaption>@@FIG:f-reboot@@ — 軟體重開機繞了一圈硬體：kernel 自己沒辦法「回到開頭」，只能請一顆接著 RESET 線的晶片幫忙。</figcaption>
+</figure>
+<p>PC 的 8042 鍵盤控制器有一個輸出腳接到 CPU 的 RESET 線，這是 IBM PC/AT 留下來的設計（當年為了讓 286 從 protected mode 回到 real mode）。命令 0xFE 讓它把那條線拉低一下，CPU 就像剛通電一樣從 BIOS 重新開始。送命令之前要等狀態暫存器的 bit 1（輸入緩衝區滿）變成 0，這和 Step 8 等輸出緩衝區是同一個控制器、同一個狀態暫存器的另一個 bit。真機上這個方法不一定有效（有些機器沒接這條線），正式的作業系統還會試 ACPI 的重設暫存器或故意觸發 triple fault（Step 10 看過它會讓 CPU 重設）。第 110 行就是留給「沒有效」的情況：至少說一聲，然後停下來。第 106 行的等待也有上限（自審時加的）：沒有 8042 的機器上，讀 0x64 會得到 0xFF，bit 1 永遠是 1，不設上限就會在關著中斷的情況下永遠轉下去。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>在鍵盤中斷裡執行指令</h3><dl><dt>症狀</dt><dd>指令一久就掉按鍵；指令裡等鍵盤就卡死</dd><dt>後果</dt><dd>中斷沒結束、EOI 沒送，下一個 IRQ1 進不來（推論，這一章沒有實測）</dd><dt>正解</dt><dd>中斷只存 scancode，指令在主迴圈跑（@@S:loop@@）</dd></dl></div>
+<div class="pit"><h3>Backspace 只移游標</h3><dl><dt>症狀</dt><dd>畫面上留著已經刪掉的字</dd><dt>後果</dt><dd>VGA 的 \b 不抹除（@@S:edit@@ 的實驗）</dd><dt>正解</dt><dd>印 <code>"\b \b"</code>，而且只在緩衝區真的少一個字時才印</dd></dl></div>
+<div class="pit"><h3>空行上按 Backspace</h3><dl><dt>症狀</dt><dd>提示字元被擦掉；之後的字寫到緩衝區前面</dd><dt>後果</dt><dd>無號的 len 從 0 往下溢位（推論）</dd><dt>正解</dt><dd>先檢查 <code>len &gt; 0</code></dd></dl></div>
+<div class="pit"><h3>不限制一行的長度</h3><dl><dt>症狀</dt><dd>打很長的一行之後，heap 或別的資料壞掉</dd><dt>後果</dt><dd>緩衝區寫超過（@@S:limit@@ 的實驗）</dd><dt>正解</dt><dd>滿了就不收、不印；留一格給結尾的 0</dd></dl></div>
+<div class="pit"><h3>parse 沒檢查參數個數</h3><dl><dt>症狀</dt><dd>參數很多時 kernel 莫名壞掉</dd><dt>後果</dt><dd>寫出 argv 陣列的範圍，蓋到堆疊上的別的變數（推論）</dd><dt>正解</dt><dd>迴圈條件裡比 <code>argc == SHELL_ARGS_MAX</code>（@@S:parse@@）</dd></dl></div>
+<div class="pit"><h3>程式變大卻沒改磁區數</h3><dl><dt>症狀</dt><dd>建置失敗（Makefile 會擋），或只載入一半的 kernel</dd><dt>後果</dt><dd>Stage 1 只讀 <code>KERNEL_SECTORS</code> 個磁區</dd><dt>正解</dt><dd>Makefile 與 boot.S 一起改（這一步 32 → 48）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>中斷只存 scancode，shell 在主迴圈裡讀字、編輯、執行；指令跑多久都不會掉按鍵（@@S:loop@@）。</li>
+<li>行編輯的規則：緩衝區改一次，畫面就做同一件事；Backspace 是 <code>"\b \b"</code>，空行不退（@@S:edit@@）。</li>
+<li>一行最多 64 個字元，滿了不收不印；不限制就會寫超過 heap 裡的緩衝區（@@S:limit@@）。</li>
+<li>parse 就地把空白換成 0、記下每段的開頭，最多 8 個參數（@@S:parse@@）。</li>
+<li>指令表把名字、說明、函式放在同一列；reboot 請 8042 拉一下 RESET 線（@@S:table@@、@@S:reboot@@）。</li>
+</ul>
+<p><strong>ROADMAP 的目標達成了</strong>：從 BIOS 讀進第一個磁區開始，經過 real mode、protected mode、C、VGA、中斷、計時器、鍵盤、記憶體地圖、頁框、分頁、heap，到一台會回答你的終端機。<strong>目前限制</strong>：只有 kernel 一個程式、只有一個執行緒；沒有方向鍵與歷史紀錄；Stage 2 已經用到 17824 bytes，再長大要繼續加磁區，或改用 BIOS 的 LBA 讀取一次讀更多。ROADMAP 的階段五是選修：檔案系統（先做 RAM disk）、多工與排程（context switch、round-robin，也就是讓 PIT 的 tick 真的去切換工作）、system call（讓 user mode 的程式用 <code>int 0x80</code> 呼叫 kernel）。每一項都會用到這一章的 shell：新的指令就是新的一列。</p>
+
+<details class="quiz"><summary>自我測驗 1：在空行上連按三次 Backspace 再打 help，shell 會做什麼？</summary><p>三次 Backspace 都被第 217 行擋下（len 是 0），畫面與緩衝區都不動；接著 help 照常執行。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>   echo   a   </code>（前後都有空白）會被切成幾個參數？</summary><p>2 個：argv[0] = "echo"、argv[1] = "a"。開頭、中間、結尾的空白都只是分隔。</p></details>
+<details class="quiz"><summary>自我測驗 3：要加一個 <code>ticks</code> 指令只印 tick 數，要改哪些地方？</summary><p>寫一個 <code>cmd_ticks(int argc, char **argv)</code>，在 <code>commands[]</code> 加一列 <code>{ "ticks", "…", cmd_ticks }</code>。<code>run_line</code>、<code>help</code>、<code>NCOMMANDS</code> 都不用動。</p></details>
+<details class="quiz"><summary>自我測驗 4：uptime 為什麼不寫成 <code>t / 100.0</code>？</summary><p>那是浮點運算：kernel 沒有初始化 FPU、也沒有在中斷時保存它的狀態，用了可能得到錯的結果或例外；而且編譯器可能需要額外的函式庫。整數的除法與餘數就夠印出兩位小數。</p></details>
+<details class="quiz"><summary>自我測驗 5：shell 執行 uptime 的時候剛好有人按鍵，那個按鍵會怎樣？</summary><p>IRQ1 照樣進來，scancode 放進環狀緩衝區；uptime 結束、回到 <code>wait_char</code> 時，<code>keyboard_getchar</code> 把它拿出來，就像它是剛剛才按的。緩衝區 64 格，指令跑得再久，只要按鍵沒超過 64 個 scancode 就不會掉。</p></details>
