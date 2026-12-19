@@ -151,9 +151,11 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 
 ## 階段四：終端機（目標達成 🎯）
 
-- [ ] **PR #12 — 組裝成互動式 Shell / 終端機**　`M–L`
+- [x] **PR #12 — 組裝成互動式 Shell / 終端機**　`M–L`
   - **三大觀念**：①主迴圈事件模型　②行緩衝與行編輯（含 backspace）　③指令解析 + 分派表（command table）
   - **常見錯誤**：在鍵盤中斷裡直接跑指令邏輯（正解：中斷只把鍵碼丟進 ring buffer，主迴圈再處理）；backspace 時緩衝與游標沒同步；字串解析 off-by-one；忘記 echo 使用者輸入。
+  - **決策（PR #12）**：`kernel/shell.c` 的主迴圈讀 `keyboard_getchar`，行緩衝區 64 字元從 heap 拿（提示字元 8 個 + 64 < 80 欄，Backspace 不跨列）；Backspace 印 `"\b \b"`、空緩衝區不退；控制字元與滿了之後的字元不收也不印。Enter 時就地切成最多 8 個參數（連續空白只算一個分隔），查 `commands[]`（名字、說明、函式）。指令：help、echo、clear、uptime、mem、reboot（8042 的 0xFE）。`PIT_HZ` 搬到 `pit.h`。Stage 2 32 → 48 個磁區（payload 17760 bytes）。CI 的按鍵測試 timeout 12 → 20 秒。
+  - **驗收**：開機自我測試照跑之後出現 `vibeOS> `；help 列出六個指令；`echo hello   world` 印 `hello world`；打 `echo abcx`、Backspace、`d` 印 `abcd`；uptime 印 tick 數；mem 印 32470 個空頁框、heap 3 頁 2 塊 12176 bytes；不存在的指令印 unknown command。
 
 ---
 

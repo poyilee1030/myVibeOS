@@ -34,7 +34,7 @@
  *    （32 磁區 = 16KB；從磁區 2 起讀到磁區 33，仍在第一條磁軌內（QEMU 每軌 63 磁區），
  *      載入範圍 0x7E00–0xBDFF 也沒有跨過 64KB 段邊界 0x10000。）
  */
-.set KERNEL_SECTORS, 32         /* 要讀幾個磁區（Step 6：8→16；Step 9：16→32）*/
+.set KERNEL_SECTORS, 48         /* 要讀幾個磁區（Step 6：8→16；Step 9：16→32；Step 12：32→48）*/
 .set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
 .set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
 .set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */

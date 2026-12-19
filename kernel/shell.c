@@ -1,0 +1,225 @@
+/* =============================================================================
+ * shell.c — 互動式 shell（Step 12）
+ * =============================================================================
+ *
+ * 【事件模型】IRQ1 只把 scancode 丟進環狀緩衝區（Step 8），這裡的主迴圈把它們一個一個翻成字元：
+ *      wait_char → 行編輯 → Enter → parse（切成 argv）→ 查 commands[] → 執行 → 提示字元
+ *  指令在主迴圈裡跑，不在中斷裡：指令跑得再久，鍵盤中斷照樣進來、照樣把按鍵存好。
+ *
+ * 【行編輯】緩衝區 line[] 與畫面要一直一致：
+ *      可見字元：放進緩衝區、印出來（緩衝區滿了就兩邊都不動）
+ *      Backspace：緩衝區少一個字元；畫面印 "\b \b"（左移、用空白蓋掉、再左移）
+ *      Enter：換行，交給 run_line
+ *  行長上限 64：提示字元 8 個字元 + 64 < 80 欄，整行在同一列，Backspace 不用跨列。
+ *
+ * 【指令表】一個陣列：名字、說明、函式。加指令 = 加一列，help 自動列出來。
+ * ========================================================================== */
+
+#include "shell.h"
+#include "vga.h"
+#include "keyboard.h"
+#include "pit.h"
+#include "pmm.h"
+#include "heap.h"
+#include "print.h"
+#include "io.h"
+
+/* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
+static char wait_char(void) {
+    int c;
+    while ((c = keyboard_getchar()) < 0) {
+        __asm__ volatile ("hlt");
+    }
+    return (char)c;
+}
+
+static int str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* ---------------------------------------------------------------- 指令 */
+
+static void cmd_help(int argc, char **argv);
+
+static void cmd_echo(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (i > 1) {
+            vga_putchar(' ');
+        }
+        vga_write(argv[i]);
+    }
+    vga_putchar('\n');
+}
+
+static void cmd_clear(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    vga_clear();
+}
+
+static void cmd_uptime(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    uint32_t t = pit_ticks();
+    vga_write("uptime: ");
+    print_dec(t);
+    vga_write(" ticks (");
+    print_dec(t / PIT_HZ);
+    vga_putchar('.');
+    uint32_t frac = (t % PIT_HZ) * 100 / PIT_HZ;   /* 小數點後兩位 */
+    if (frac < 10) {
+        vga_putchar('0');
+    }
+    print_dec(frac);
+    vga_write(" s)\n");
+}
+
+static void cmd_mem(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    uint32_t frames = pmm_free_count();
+    uint32_t blocks, free_blocks, free_bytes, pages;
+    int walk = heap_walk(&blocks, &free_blocks, &free_bytes, &pages);
+    vga_write("mem: ");
+    print_dec(frames);
+    vga_write(" free frames (");
+    print_dec(frames / 256);                       /* 256 頁 = 1 MB */
+    vga_write(" MB); heap ");
+    print_dec(pages);
+    vga_write(" pages, ");
+    print_dec(blocks);
+    vga_write(blocks == 1 ? " block, " : " blocks, ");
+    print_dec(free_bytes);
+    vga_write(walk == 0 ? " bytes free\n" : " bytes free (heap corrupted!)\n");
+}
+
+static void cmd_reboot(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    vga_write("rebooting...\n");
+    /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線。先等它的輸入緩衝區空了（狀態 bit 1 = 0）*/
+    __asm__ volatile ("cli");
+    while (inb(0x64) & 0x02) {
+    }
+    outb(0x64, 0xFE);
+    vga_write("reboot: the keyboard controller did not reset the CPU\n");
+    for (;;) {
+        __asm__ volatile ("hlt");
+    }
+}
+
+struct command {
+    const char *name;
+    const char *help;
+    void (*run)(int argc, char **argv);
+};
+
+static const struct command commands[] = {
+    { "help",   "list the commands",               cmd_help },
+    { "echo",   "print the arguments",             cmd_echo },
+    { "clear",  "clear the screen",                cmd_clear },
+    { "uptime", "time since boot (PIT ticks)",     cmd_uptime },
+    { "mem",    "free frames and heap usage",      cmd_mem },
+    { "reboot", "reset the machine",               cmd_reboot },
+};
+#define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))
+
+static void cmd_help(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    for (uint32_t i = 0; i < NCOMMANDS; i++) {
+        vga_write("  ");
+        vga_write(commands[i].name);
+        uint32_t len = 0;                          /* 名字補空白到 8 個字元，說明才對得齊 */
+        while (commands[i].name[len]) {
+            len++;
+        }
+        for (; len < 8; len++) {
+            vga_putchar(' ');
+        }
+        vga_write("- ");
+        vga_write(commands[i].help);
+        vga_putchar('\n');
+    }
+}
+
+/* ---------------------------------------------------------------- 解析與分派 */
+
+/* parse：把一行就地切成參數。空白換成 '\0'，argv[i] 指向每個參數的開頭；連續的空白只算一個分隔 */
+static int parse(char *line, char **argv) {
+    int argc = 0;
+    char *p = line;
+    for (;;) {
+        while (*p == ' ') {
+            *p++ = '\0';
+        }
+        if (*p == '\0' || argc == SHELL_ARGS_MAX) {
+            break;
+        }
+        argv[argc++] = p;
+        while (*p && *p != ' ') {
+            p++;
+        }
+    }
+    return argc;
+}
+
+static void run_line(char *line) {
+    char *argv[SHELL_ARGS_MAX];
+    int argc = parse(line, argv);
+    if (argc == 0) {
+        return;                                    /* 空行：什麼都不做，直接給下一個提示字元 */
+    }
+    for (uint32_t i = 0; i < NCOMMANDS; i++) {
+        if (str_eq(argv[0], commands[i].name)) {
+            commands[i].run(argc, argv);
+            return;
+        }
+    }
+    vga_write(argv[0]);
+    vga_write(": unknown command (try help)\n");
+}
+
+/* ---------------------------------------------------------------- 主迴圈 */
+
+void shell_run(void) {
+    char *line = kmalloc(SHELL_LINE_MAX + 1);      /* 行緩衝區從 Step 11 的 heap 拿 */
+    if (!line) {
+        vga_write("shell: no memory for the line buffer\n");
+        for (;;) {
+            __asm__ volatile ("hlt");
+        }
+    }
+    vga_write("shell: type help for a list of commands.\n");
+    for (;;) {
+        uint32_t len = 0;
+        vga_write(SHELL_PROMPT);
+        for (;;) {
+            char c = wait_char();
+            if (c == '\n') {
+                vga_putchar('\n');
+                break;
+            }
+            if (c == '\b') {
+                if (len > 0) {                     /* 緩衝區是空的就不退：不能把提示字元也擦掉 */
+                    len--;
+                    vga_write("\b \b");
+                }
+                continue;
+            }
+            if (c < ' ' || c > '~') {
+                continue;                          /* Tab、Esc 等控制字元：不收 */
+            }
+            if (len < SHELL_LINE_MAX) {            /* 滿了：不收也不印，畫面與緩衝區保持一致 */
+                line[len++] = c;
+                vga_putchar(c);
+            }
+        }
+        line[len] = '\0';
+        run_line(line);
+    }
+}

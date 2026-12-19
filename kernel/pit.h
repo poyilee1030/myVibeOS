@@ -11,6 +11,8 @@
 
 #include "types.h"
 
+#define PIT_HZ  100               /* kernel 用的 tick 頻率：100 Hz → 一個 tick = 10 ms（Step 12 從 kernel.c 搬來，shell 的 uptime 也要用）*/
+
 void     pit_init(uint32_t hz);   /* 設定 tick 頻率並掛上 IRQ0（要先 irq_install）。
                                    * 硬體極限約 19 Hz ~ 1193182 Hz，超出會 clamp。 */
 uint32_t pit_ticks(void);         /* 開機以來累計的 tick 數 */
