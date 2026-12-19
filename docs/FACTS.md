@@ -8,6 +8,16 @@
 - i686-elf-gcc 15.2.0、GNU binutils 2.45（i686-elf-as）、NASM 2.16.01，cross toolchain 在 `$HOME/opt/cross/bin`
 - `~/.bashrc` 沒有把 cross toolchain 放進 PATH；run.py 自己加。教材在 index 與 Step 0 叫讀者加。
 
+## 環境（2026-12-19，Step 8 起）
+
+- Ubuntu 24.04.5 LTS 的雲端環境；QEMU 8.2.2（Debian 1:8.2.2+ds-0ubuntu1.20）。
+- **沒有**從原始碼編的 i686-elf-gcc：`scripts/host-toolchain.sh "$HOME/opt/cross/bin"` 放的替身
+  （系統 gcc 13.3.0 + `-m32 -march=i686 -fno-pie -fno-pic -fno-stack-protector -fcf-protection=none
+  -fno-asynchronous-unwind-tables`、`as --32`、`ld -m elf_i386 --no-warn-execstack`，binutils 2.42）。
+  章的頁尾用 book.py 的 `tools=TOOLS_SHIM` 標出來。CI（.github/workflows/boot.yml）用同一支腳本。
+- 同一份 Step 7 原始碼：替身 payload 5851 bytes，真工具鏈 5915 bytes；開機輸出逐行相同。
+- 看圖：沒有 Chrome；用 rsvg-convert 把頁面裡的 SVG 套上 CSS 變數轉 PNG 來看（寫作機器上的小腳本，不進 repo）。
+
 ## 各章釘的 commit
 
 | 章 | commit | 說明 |
@@ -21,6 +31,7 @@
 | Step 5 | c49dd25 | |
 | Step 6 | 338e072 | |
 | Step 7 | a1a3f28 | |
+| Step 8 | ee94307（PR 中；合併後改成合併 commit） | 替身工具鏈 |
 
 ## 名詞首見處（章、小節）
 
@@ -128,6 +139,20 @@
 - stub 用 ret：ticks=1、EIP=0x80e1 HLT=1、EFL=0x93（IF=0）→ Step 6 預告成立。
 - 除數 11931 → 100.0069 Hz；除數 0 = 65536 → 18.2065 Hz。
 - Step 3 原本寫「Step 6 會再看到 triple fault（建 IDT 前開中斷）」→ Step 6 沒有這個實驗，已改成指向 Step 6 的目的與 Step 7 的 noremap 實驗。
+
+## Step 8（2026-12-19，替身工具鏈）
+
+- payload 7669 bytes（16 磁區 = 8192，只剩 523 bytes）→ Step 9 要加大 STAGE2_SECTORS / KERNEL_SECTORS。
+- `sendkey shift-h` → `2a 23 a3 aa`（按下依序、放開反向）；按住約 100 ms。
+- 打完 Hello, World! + Enter：33 scancodes（17 make、16 break）——Enter 的 break 在統計印出之後才到。
+  期望檔最初寫 34/17/17，第一次跑就紅，改成 33/16（章 8.6 寫了）。
+- `info pic`：pic0 imr=fc；按一下 a：`info irq` 的 isa-i8259 IRQ1 = 2、IRQ0 = 389／390（兩次實跑，約 4 秒）。
+- IRQ1 不讀 0x60：按 a、b、c 三鍵（6 個 scancode）IRQ1 只觸發 1 次，之後沒反應。
+- 不分 make/break：`HHeelllloo,,  WWoorrlldd!!`。
+- ↑、Caps、Shift+A、A、Caps、Enter → `aA`；15 scancodes（7 make、6 break）；`e0 48 e0 c8 3a ba 2a 1e 9e aa 1e 9e 3a ba 1c`。
+- `-nographic` 打字進 COM1，kernel 沒反應；`-display curses`（tmux 實測）打 `Hi there` + Enter 有回顯，10 make / 9 break。
+- curses 模式離開：Esc、2 → monitor → quit（實測 QEMU 以結束碼 0 退出）。
+- Caps Lock 長按（typematic）的重複 make：QEMU sendkey 不模擬，沒有重現過，章裡標推論。
 
 ## 文件與程式不一致（repo 不改，寫進章）
 

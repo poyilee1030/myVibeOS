@@ -118,9 +118,11 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
   - **常見錯誤**：不 remap 導致 IRQ0 撞上 `0x08` double fault；忘記送 EOI 害之後中斷全死；IRQ 8–15 要對主＋從兩個 PIC 都送 EOI；IDT 還沒設好就 `sti`；divisor 算錯或 low/high byte 順序寫反；tick 計數器沒加 `volatile`。
   - 驗證點：螢幕上 tick 數會持續跳動 → 代表 PIC remap + EOI + PIT 全部正確。
 
-- [ ] **PR #8 — PS/2 鍵盤驅動（終端機的輸入）**　`M–L`
+- [x] **PR #8 — PS/2 鍵盤驅動（終端機的輸入）**　`M–L`
   - **三大觀念**：①port `0x60`（資料）/ `0x64`（狀態）　②scancode set 1 的 make/break code　③scancode→ASCII 對照表＋修飾鍵
   - **常見錯誤**：沒檢查 status 就讀 `0x60`；沒區分按下/放開（break code 的 `0x80` bit）造成重複輸入；沒處理 Shift/Caps；在中斷處理裡做太多事；忘記送 EOI。
+  - **決策（PR #8）**：IRQ1 只把 raw scancode 放進 64 格 SPSC 環狀緩衝區，翻譯（Shift/Caps、查表）在主迴圈的 `keyboard_getchar()` 做——Step 12 shell 的事件模型提前在這裡定型。延伸鍵（0xE0 前綴）先略過。新增 `make run-curses`：`-nographic` 的按鍵進的是 COM1，不是 PS/2 鍵盤。
+  - **驗收**：`tests/boot.keys` 用 QEMU monitor `sendkey` 打 `Hello, World!`，`tests/boot.expect` 比對回顯、scancode 統計（33 個：17 make、16 break）、前 16 個 scancode 與 PASS。
 
 ---
 
@@ -148,6 +150,10 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
   - **常見錯誤**：在鍵盤中斷裡直接跑指令邏輯（正解：中斷只把鍵碼丟進 ring buffer，主迴圈再處理）；backspace 時緩衝與游標沒同步；字串解析 off-by-one；忘記 echo 使用者輸入。
 
 ---
+
+## 待辦：做某一步時發現、但不屬於那一步的缺陷
+
+- [ ] **spurious IRQ7 / IRQ15**（PR #8 時記下）：`irq.c` 對每個 IRQ 都送 non-specific EOI。真硬體上 IRQ7/15 可能是雜訊造成的假中斷，要先讀 PIC 的 ISR（OCW3 0x0B）確認，假的就不送（IRQ15 只送主 PIC）。QEMU 不會產生，所以排在之後；開更多 IRQ 線（滑鼠、硬碟）之前要做。
 
 ## 階段五（選修，做完還想深入）
 

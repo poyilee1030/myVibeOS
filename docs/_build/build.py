@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from book import BUILD, CHAPTERS, BY_KEY, DOCS, REPO, RUNS, SRC, prev_next  # noqa: E402
+from book import BUILD, CHAPTERS, BY_KEY, DOCS, PLANNED, REPO, RUNS, SRC, TOOLS_CROSS, prev_next  # noqa: E402
 
 MARKS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 TEMPLATE = (BUILD / "template.html").read_text(encoding="utf-8")
@@ -476,7 +476,8 @@ def nav(chap, bottom=False):
     a.append(f'<a href="{prev["file"]}">← 前章 {prev["label"]}：{prev["short"]}</a>' if prev
              else '<span class="off">← 沒有前章</span>')
     a.append(f'<a href="{nxt["file"]}">後章 → {nxt["label"]}：{nxt["short"]}</a>' if nxt
-             else '<span class="off">後章 → Step 8：PS/2 鍵盤（尚未撰寫）</span>')
+             else f'<span class="off">後章 → {PLANNED[0][1]}：{PLANNED[0][2]}（尚未撰寫）</span>' if PLANNED
+             else '<span class="off">後章 → 沒有後章</span>')
     return f'<nav class="{cls}">\n  ' + "\n  ".join(a) + "\n</nav>"
 
 
@@ -522,8 +523,8 @@ def filemap(chap, ctx, files_block, secs):
             + "\n".join(rows) + "\n</table></div>")
 
 
-def toolchain_line():
-    return "QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45"
+def toolchain_line(chap):
+    return chap.get("tools", TOOLS_CROSS)
 
 
 def build_chapter(chap, srcs, secs, figs):
@@ -558,7 +559,7 @@ def build_chapter(chap, srcs, secs, figs):
     dates = sorted(set(ctx["dates"]))
     date_txt = f"實跑日期 {dates[-1]}" if dates else "本章沒有實跑輸出"
     footer = (f'本章節錄取自 commit <code>{chap["rev"]}</code>（<code>git show {chap["rev"]}:路徑</code>）；'
-              f'輸出塊是實跑的存檔（<code>docs/_build/runs/{key}/</code>，{date_txt}，{toolchain_line()}）。'
+              f'輸出塊是實跑的存檔（<code>docs/_build/runs/{key}/</code>，{date_txt}，{toolchain_line(chap)}）。'
               f'由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/{key}.body.html</code> 產生。')
     if key == "pa":
         footer = footer.replace(f'commit <code>{chap["rev"]}</code>（<code>git show {chap["rev"]}:路徑</code>）',
@@ -596,9 +597,7 @@ def toc(secs):
         items.append(f'<li><a href="{c["file"]}"><span class="tb">{c["badge"]}</span><span>'
                      f'<span class="tt">{c["title"]}</span><span class="td">{c["phase"]} · {rev}</span>'
                      f'</span></a></li>')
-    for label, title in (("STEP 08", "PS/2 鍵盤驅動"), ("STEP 09", "實體記憶體管理（PMM）"),
-                         ("STEP 10", "分頁 Paging"), ("STEP 11", "Heap 與 kmalloc"),
-                         ("STEP 12", "互動式 Shell")):
+    for label, _, title in PLANNED:
         items.append(f'<li class="later"><span>{label}</span><span>{title}（程式還沒寫，'
                      f'做完那一步時隨 PR 加一章）</span></li>')
     return '<ol class="toc">\n' + "\n".join(items) + "\n</ol>"

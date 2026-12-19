@@ -13,6 +13,14 @@ RUNS = BUILD / "runs"
 
 PHASE1 = "階段一 · 從開機到進入 C 的世界"
 PHASE2 = "階段二 · 基本輸出與輸入"
+PHASE3 = "階段三 · 記憶體管理"
+PHASE4 = "階段四 · 終端機"
+
+# 實跑輸出用的工具鏈。Step 0–7 用 Step 0 從原始碼編的 cross-compiler；
+# Step 8 起在沒有那套工具的環境寫成，改用 scripts/host-toolchain.sh 的替身（系統 gcc 包成 i686-elf-*）。
+TOOLS_CROSS = "QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45"
+TOOLS_SHIM = ("QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*"
+              "（<code>scripts/host-toolchain.sh</code>）")
 
 # key：原稿檔名（src/<key>.body.html）與 runs/<key>/ 目錄名
 # num：節號、圖號的前綴（A.1、圖 A.1；1.1、圖 1.1）
@@ -45,6 +53,17 @@ CHAPTERS = [
     dict(key="step07", file="step07.html", num="7", badge="STEP 07", phase=PHASE2,
          label="Step 7", short="PIC 與 PIT",
          title="PIC remap 與 PIT 計時器：第一個硬體中斷", rev="a1a3f28"),
+    dict(key="step08", file="step08.html", num="8", badge="STEP 08", phase=PHASE2,
+         label="Step 8", short="PS/2 鍵盤",
+         title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="ee94307", tools=TOOLS_SHIM),
+]
+
+# 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
+PLANNED = [
+    ("STEP 09", "Step 9", "實體記憶體管理（PMM）"),
+    ("STEP 10", "Step 10", "分頁 Paging"),
+    ("STEP 11", "Step 11", "Heap 與 kmalloc"),
+    ("STEP 12", "Step 12", "互動式 Shell"),
 ]
 
 BY_KEY = {c["key"]: c for c in CHAPTERS}
