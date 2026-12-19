@@ -76,7 +76,7 @@ detect_memory:
     movl    $0xE820, %eax
     movl    $SMAP, %edx
     movl    $E820_ENTRY_SIZE, %ecx
-    movl    $1, 20(%di)                 /* ACPI 3.0 擴充屬性先填 1（有效）：只回 20 bytes 的 BIOS 不會寫它 */
+    movl    $1, %es:20(%di)             /* ACPI 3.0 擴充屬性先填 1（有效）：只回 20 bytes 的 BIOS 不會寫它 */
     int     $0x15
     jc      3f                          /* CF=1：不支援 E820，或上一筆已經是最後一筆 */
     cmpl    $SMAP, %eax

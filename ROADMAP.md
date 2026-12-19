@@ -157,6 +157,8 @@ CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` �
 
 - [ ] **spurious IRQ7 / IRQ15**（PR #8 時記下）：`irq.c` 對每個 IRQ 都送 non-specific EOI。真硬體上 IRQ7/15 可能是雜訊造成的假中斷，要先讀 PIC 的 ISR（OCW3 0x0B）確認，假的就不送（IRQ15 只送主 PIC）。QEMU 不會產生，所以排在之後；開更多 IRQ 線（滑鼠、硬碟）之前要做。
 
+- [ ] **PMM 的 bitmap 放不下時改放 1 MB 以上**（PR #9 自審記下）：bitmap 固定放在 `__kernel_end` 之後、要在 0x80000（堆疊）以下。4 GB 的機器要 128 KB；kernel 長到 `__kernel_end` 超過約 0x60000 時會 PANIC。到時候改成放在第一塊夠大的 1 MB 以上 usable 區，並把它佔的頁標成用掉。
+
 - [ ] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
 
 ## 階段五（選修，做完還想深入）

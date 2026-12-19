@@ -11,11 +11,13 @@
  *      bitmap[f / 32] 的第 (f % 32) 個 bit（從最右邊、bit 0 數起）
  *  128 MiB 的機器有 32736 格，bitmap 只要 32736 / 8 ≈ 4 KB。
  *
- * 【初始化的順序：先全部當成用掉，再挖出可用的】
- *  1. bitmap 全部填 1（預設不能用：地圖上沒寫到的洞、保留區都不會被誤配）
- *  2. 照 E820 每一塊「usable」把裡面完整的頁框清成 0
- *  3. 第一個 1 MB 整塊再標回 1：BIOS 資料、VGA 的 0xB8000、kernel 自己（0x7E00 起）、
+ * 【哪些頁可以配：frame_allocatable() 一個函式說了算】
+ *  初始化時先把 bitmap 全部填 1（預設不能用），再逐頁問 frame_allocatable()，是的才清成 0；
+ *  還頁時也問同一個函式。一頁要同時滿足三條才能配：
+ *  1. 不在第一個 1 MB：BIOS 資料、VGA 的 0xB8000、kernel 自己（0x7E00 起）、
  *     堆疊（0x90000 往下長）、bitmap 本身全都在這裡面，E820 卻把 0–0x9FBFF 報成 usable
+ *  2. 整頁落在某一筆 usable 裡（不滿一頁的頭尾不要；地圖上沒寫到的洞自然不算）
+ *  3. 不碰到任何一筆不能用的：BIOS 有時會回彼此重疊的兩筆，重疊時保留的那一筆贏
  * ========================================================================== */
 
 #include "pmm.h"
@@ -29,6 +31,8 @@
 
 extern char __kernel_end[];           /* stage2.ld 定義：kernel（含 .bss）結束的位址 */
 
+static const struct e820_entry *e820;  /* 0x508 的地圖（pmm_init 設）*/
+static uint32_t  e820_n;               /* 地圖有幾筆 */
 static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pmm_init 算）*/
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
@@ -56,6 +60,30 @@ static int entry_usable(const struct e820_entry *e) {
     return e->type == E820_USABLE && (e->acpi & 1) && e->length != 0;
 }
 
+/* frame_allocatable：第 f 頁能不能交給配置器（檔頭的三條規則）。初始化與還頁都用它，
+ * 兩邊的規則才不會不一致。64-bit 只做加法、比較、位移（見 pmm_init 的 ①）。 */
+static int frame_allocatable(uint32_t f) {
+    uint64_t lo = (uint64_t)f << 12;               /* 這一頁是 [lo, hi) */
+    uint64_t hi = lo + PAGE_SIZE;
+    if (lo < LOW_RESERVED) {
+        return 0;                                  /* 規則 1 */
+    }
+    int inside_usable = 0;
+    for (uint32_t i = 0; i < e820_n; i++) {
+        const struct e820_entry *e = &e820[i];
+        if (!(e->acpi & 1) || e->length == 0) {
+            continue;                              /* ACPI 說忽略的、長度 0 的：當作沒有這一筆 */
+        }
+        uint64_t b = e->base, end = e->base + e->length;
+        if (e->type == E820_USABLE) {
+            if (b <= lo && hi <= end) inside_usable = 1;   /* 規則 2：整頁都在裡面 */
+        } else if (b < hi && lo < end) {
+            return 0;                              /* 規則 3：和不能用的一筆有交集 */
+        }
+    }
+    return inside_usable;
+}
+
 static void print_map(const struct e820_entry *map, uint32_t n) {
     vga_write("e820: ");
     print_dec(n);
@@ -78,6 +106,8 @@ static void print_map(const struct e820_entry *map, uint32_t n) {
         vga_write(type_name(map[i].type));
         if (map[i].base >= FOUR_GB) {
             vga_write(" (above 4 GB, ignored)");
+        } else if (!(map[i].acpi & 1)) {
+            vga_write(" (ACPI: ignore)");      /* BIOS 清掉了「有效」位元：這一筆不算 */
         }
         vga_putchar('\n');
     }
@@ -89,6 +119,8 @@ void pmm_init(void) {
     if (n > E820_MAX) {
         n = E820_MAX;                  /* stage2 最多存 E820_MAX 筆；超過代表 0x500 被別人寫壞了 */
     }
+    e820   = map;
+    e820_n = n;
     print_map(map, n);
 
     /* ① 最高的可用位址 → bitmap 要管幾格。64-bit 的值只做加法、比較、位移：
@@ -104,7 +136,7 @@ void pmm_init(void) {
     }
     total_frames = (uint32_t)(top >> 12);                    /* ÷ 4096，無條件捨去 */
 
-    /* ② bitmap 放在 kernel 後面的第一個 4 KB 邊界。它在第一個 1 MB 裡，⑤ 會一起保留。 */
+    /* ② bitmap 放在 kernel 後面的第一個 4 KB 邊界。它在第一個 1 MB 裡，規則 1 會一起保留。 */
     uint32_t words = (total_frames + 31) / 32;
     uint32_t start = ((uint32_t)__kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     bitmap = (uint32_t *)start;
@@ -113,35 +145,17 @@ void pmm_init(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    /* ③ 先全部當成用掉 */
+    /* ③ 先全部當成用掉：地圖上沒寫到的洞、保留區都不會被誤配 */
     for (uint32_t i = 0; i < words; i++) {
         bitmap[i] = 0xFFFFFFFFu;
     }
     free_frames = 0;
 
-    /* ④ 每一塊 usable 裡「完整」的頁框清成 0：起點往上對齊、終點往下對齊，
-     *    不滿 4 KB 的頭尾不要（半格可能和保留區共用一頁）。 */
-    for (uint32_t i = 0; i < n; i++) {
-        if (!entry_usable(&map[i]) || map[i].base >= FOUR_GB) {
-            continue;
-        }
-        uint64_t end   = map[i].base + map[i].length;
-        if (end > FOUR_GB) end = FOUR_GB;
-        uint32_t first = (uint32_t)((map[i].base + PAGE_SIZE - 1) >> 12);
-        uint32_t last  = (uint32_t)(end >> 12);               /* 不含 */
-        for (uint32_t f = first; f < last && f < total_frames; f++) {
-            if (frame_used(f)) {          /* 兩筆 usable 重疊時不要重複計數 */
-                frame_clear(f);
-                free_frames++;
-            }
-        }
-    }
-
-    /* ⑤ 第一個 1 MB 標回用掉 */
-    for (uint32_t f = 0; f < LOW_RESERVED / PAGE_SIZE && f < total_frames; f++) {
-        if (!frame_used(f)) {
-            frame_set(f);
-            free_frames--;
+    /* ④ 逐頁問 frame_allocatable：可以配的才清成 0 */
+    for (uint32_t f = 0; f < total_frames; f++) {
+        if (frame_allocatable(f)) {
+            frame_clear(f);
+            free_frames++;
         }
     }
     next_word = 0;
@@ -187,8 +201,8 @@ int pmm_free_frame(uint32_t addr) {
         return -1;                        /* 沒有對齊 4 KB：不是 alloc 給出去的位址 */
     }
     uint32_t f = addr / PAGE_SIZE;
-    if (addr < LOW_RESERVED || f >= total_frames || !frame_used(f)) {
-        return -1;                        /* 保留區、超出範圍、或本來就空著（重複釋放）*/
+    if (f >= total_frames || !frame_allocatable(f) || !frame_used(f)) {
+        return -1;                        /* 超出範圍、本來就不能配（保留區、洞）、或本來就空著（重複釋放）*/
     }
     frame_clear(f);
     free_frames++;
