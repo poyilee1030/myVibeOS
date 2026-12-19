@@ -6,7 +6,8 @@
 # 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
-#     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行略過。
+#     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
+#     （所以期望的文字本身不能以 # 開頭）。
 #     比對是逐字子字串（grep -F 的意思），不是 regex。
 #   指令檔（tests/*.keys，可省）：開機後依序送進 QEMU monitor 的指令，一行一個。
 #     最常用的是 `sendkey shift-h` 這種模擬按鍵；`sleep 秒數` 這一行由本腳本自己執行
@@ -64,21 +65,58 @@ feed() {
   sleep "$TIMEOUT"
 }
 
-# setsid：QEMU 與 feed 同在一個新的 process group，結束時整組一起收掉
-feed | setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG" \
-    -display none -serial file:"$LOG" -monitor stdio > "${LOG%.log}.monitor.log" 2>&1 &
+# feed 透過具名管線（FIFO）接到 QEMU 的標準輸入。分開啟動才拿得到兩邊各自的 PID：
+# QEMU 結束後，還在 sleep 的 feed 也要收掉，不留下背景程序。
+FIFO="$(mktemp -u)"
+mkfifo "$FIFO"
+QPID="" FPID=""
+
+# cleanup：不管怎麼結束（正常、Ctrl-C、CI 取消送 SIGTERM）都收掉自己開的程序與 FIFO。
+#   QEMU 用 setsid 開在自己的 process group（PGID = 它的 PID），
+#   kill -- -PGID 收掉整組（timeout 與它底下的 QEMU），不會誤殺別人開的 QEMU。
+cleanup() {
+  [ -n "$QPID" ] && kill -- -"$QPID" 2>/dev/null
+  if [ -n "$FPID" ]; then
+    pkill -P "$FPID" 2>/dev/null       # feed 裡正在跑的 sleep
+    kill "$FPID" 2>/dev/null
+  fi
+  rm -f "$FIFO"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+feed > "$FIFO" 2>/dev/null &     # 2>/dev/null：收掉它的 sleep 時，bash 會印 "Terminated"
+FPID=$!
+setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG" \
+    -display none -serial file:"$LOG" -monitor stdio < "$FIFO" > "${LOG%.log}.monitor.log" 2>&1 &
 QPID=$!
 wait "$QPID" 2>/dev/null
-pkill -f "file:$LOG" 2>/dev/null || true       # 保險：照序列埠檔名找 QEMU，萬一還在就收掉
+QSTATUS=$?
+# 收掉 feed：只結束它「正在跑的 sleep」，讓它自己走完（再寫管線會因 SIGPIPE 結束）
+for _ in $(seq 50); do
+  kill -0 "$FPID" 2>/dev/null || break
+  pkill -P "$FPID" 2>/dev/null || true
+  sleep 0.1
+done
+wait "$FPID" 2>/dev/null
 sleep 0.2
-if pgrep -f "file:$LOG" >/dev/null; then
-  echo "ERROR: QEMU 沒有結束乾淨" >&2; exit 2
+if pgrep -g "$QPID" >/dev/null || kill -0 "$FPID" 2>/dev/null; then
+  echo "ERROR: QEMU 或餵指令的程序沒有結束乾淨" >&2; exit 2
+fi
+QPID="" FPID=""
+
+# QEMU 的結束碼：124 = 時間到被 timeout 結束（正常）；0 = monitor 下了 quit（正常）；
+# 其他（例如 QEMU 參數錯、映像打不開、自己當掉）都算失敗——就算期望的字已經印出來了。
+if [ "$QSTATUS" -ne 124 ] && [ "$QSTATUS" -ne 0 ]; then
+  echo "FAIL: QEMU 異常結束（結束碼 $QSTATUS）。monitor 輸出："
+  cat "${LOG%.log}.monitor.log"
+  exit 1
 fi
 
 # 依序比對：每一行期望文字都要在上一行找到的位置之後出現
 python3 - "$EXPECT" "$LOG" <<'PY'
 import sys
-expect = [l.rstrip("\n") for l in open(sys.argv[1], encoding="utf-8")]
+expect = [l.rstrip("\r\n") for l in open(sys.argv[1], encoding="utf-8")]
 expect = [l for l in expect if l.strip() and not l.startswith("#")]
 log = open(sys.argv[2], encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
 pos = 0
