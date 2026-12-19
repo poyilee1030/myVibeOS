@@ -104,7 +104,7 @@ void pmm_init(void) {
     }
     total_frames = (uint32_t)(top >> 12);                    /* ÷ 4096，無條件捨去 */
 
-    /* ② bitmap 放在 kernel 後面的第一個 4 KB 邊界。它在第一個 1 MB 裡，③ 會一起保留。 */
+    /* ② bitmap 放在 kernel 後面的第一個 4 KB 邊界。它在第一個 1 MB 裡，⑤ 會一起保留。 */
     uint32_t words = (total_frames + 31) / 32;
     uint32_t start = ((uint32_t)__kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     bitmap = (uint32_t *)start;
