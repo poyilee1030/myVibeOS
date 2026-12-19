@@ -1,27 +1,39 @@
-# tests/boot.expect — 目前這一步（Step 9）開機後，序列埠上必須依序出現的輸出。
+# tests/boot.expect — 目前這一步（Step 10）開機後，序列埠上必須依序出現的輸出。
 # 由 scripts/qemu-check.sh 比對（逐字子字串、依序）；按鍵由 tests/boot.keys 經 QEMU monitor 送進去。
 # 每個 step 改 kernel 的輸出時，先改這個檔（讓檢查變紅），再寫實作讓它變綠。
-# QEMU 沒給 -m，預設 128 MiB；下面的位址與個數都是照這個大小、照規格先算出來的。
 [PM] 32-bit protected mode active!
 pic: IRQ 0..15 remapped to vectors 32..47 (all masked).
 kbd: PS/2 keyboard on IRQ1 (scancode set 1), ring buffer 64 bytes.
 sti: interrupts enabled.
-# Stage 2 在切 protected mode 之前用 int 0x15/E820 抓記憶體地圖，存在實體位址 0x500
-# （QEMU 8.2 的 SeaBIOS 回 7 筆：最後一筆是 4 GB 以上的保留區。原本照常見的 6 筆寫，第一次跑就紅了）
+# Step 9 的回歸：E820 地圖與 PMM 的自我測試照舊要過（分頁的頁表都從 PMM 拿）
 e820: 7 entries from BIOS (saved at 0x500 by stage2)
-# 1 MB 以上那一塊可用的 RAM：128 MiB 扣掉最後 128 KB（SeaBIOS 保留給 ACPI 等）
   [3] 0x00100000 - 0x07fdffff  usable
-# 4 GB 以上的那一筆：32-bit 的 PMM 不管它
 (above 4 GB, ignored)
-# 第一個 1 MB 整塊保留（BIOS、VGA、kernel、堆疊都在裡面）：
-# 可用頁框 = (0x07fe0000 - 0x00100000) / 4096 = 32480
 pmm: 32480 free frames (126 MB) of 32736
-# 第一個配出去的一定是 1 MB 之後的第一頁，之後連號
 [test] alloc 3 frames: 0x00100000 0x00101000 0x00102000
 [test] free 0x00101000, alloc again -> 0x00101000 (reused)
 [test] double free of 0x00101000 rejected
 [test] free count back to 32480
 [test] PASS: pmm
+# 分頁：page directory 與第一張 page table 都從 PMM 拿，所以是 1 MB 之後最前面的兩頁
+paging: page directory at 0x00100000
+# 前 4 MB 一對一映射（虛擬 = 實體），一張 page table 剛好 1024 頁 × 4 KB = 4 MB
+paging: identity-mapped 0x00000000 - 0x003fffff (1024 pages, page table at 0x00101000)
+# 打開 CR0.PG 之後還能印字：VGA（0xB8000）、堆疊、kernel 都在一對一映射裡
+paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
+# 把高位址 0xC0000000 映射到一個新頁框（先配資料頁 0x102000，map_page 再替 0xC0000000 那一區配 page table 0x103000），
+# 寫進去，再從那個頁框的實體位址（一對一映射）讀回來
+[test] map 0xc0000000 -> 0x00102000, write 0xcafebabe, read back via 0x00102000: 0xcafebabe
+# 同一個頁框可以同時有兩個虛擬位址
+[test] alias 0xc0001000 -> 0x00102000 reads 0xcafebabe
+# 解除映射之後查不到（並且 invlpg 清掉 TLB）
+[test] unmap 0xc0000000: lookup -> not mapped
+# 在需求分頁區（0xD0000000 起）寫一個還沒映射的位址：#PF handler 配一頁（0x104000）、映射（再配 page table 0x105000）、
+# 返回，那條寫入重新執行成功
+[test] write to unmapped 0xd0000000 ...
+#PF at 0xd0000000 (not-present, write, kernel): demand-mapped to 0x00104000
+[test] value at 0xd0000000 = 0x12345678
+[test] PASS: paging
 # 鍵盤仍然能用（Step 8 的回歸）
 Echo mode: type anything
-pmm ok
+paging ok

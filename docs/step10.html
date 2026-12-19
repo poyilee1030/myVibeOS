@@ -1,0 +1,1120 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 10：分頁 Paging</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step09.html">← 前章 Step 9：E820 與 PMM</a>
+  <span class="off">後章 → Step 11：Heap 與 kmalloc（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 10</span><span class="phase">階段三 · 記憶體管理</span></div>
+  <h1>分頁：兩層頁表、一對一映射與 page fault</h1>
+  <div class="lede"><p>到 Step 9 為止，kernel 寫的每一個位址都直接送到記憶體匯流排上：指標是 0xB8000，就真的寫到實體位址 0xB8000。這一章打開 x86 的<strong class="k">分頁（paging）</strong>：從此 CPU 發出的位址都是<strong class="k">虛擬位址</strong>，硬體先查兩層表（<strong class="k">page directory</strong> 與 <strong class="k">page table</strong>）才知道它對到哪一個 4 KB 實體頁框。我們用 Step 9 的 PMM 配出表本身，把前 4 MB <strong class="k">一對一映射</strong>（虛擬 = 實體）讓 kernel 在開分頁的那一瞬間活下來，再示範三件只有分頁做得到的事：把任意虛擬位址指到任意頁框、同一頁框有兩個名字、碰到沒映射的位址時由 <strong class="k">page fault（#PF）</strong>handler 當場補一頁。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">10.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>開機後必須依序出現的 24 行：E820 與 PMM 的回歸、頁表位置、CR3、四項自我測試</td></tr>
+<tr><td class="num"><a href="#run">10.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>回顯模式打一行，確認鍵盤沒壞</td></tr>
+<tr><td class="num"><a href="#translate">10.4</a></td><td><code class="new">kernel/paging.c</code></td><td>建表、<code>map_page</code> / <code>unmap_page</code> / <code>virt_to_phys</code>、<code>page_fault</code>、<code>paging_init</code></td></tr>
+<tr><td class="num"><a href="#entries">10.5</a></td><td><code class="new">kernel/paging.h</code></td><td>三個旗標、一對一映射範圍與需求分頁區、四個函式</td></tr>
+<tr><td class="num"><a href="#mapping">10.7</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>呼叫 <code>paging_init</code>、四項自我測試；Step 9 的 PMM 自我測試留著當回歸；標題改成 Step 10</td></tr>
+<tr><td class="num"><a href="#pagefault">10.9</a></td><td><code>kernel/isr.h</code>（修改）</td><td>新增 <code>exc_handler_t</code> 與 <code>isr_set_handler</code></td></tr>
+<tr><td class="num"><a href="#pagefault">10.9</a></td><td><code>kernel/isr.c</code>（修改）</td><td>每個例外可以註冊一個 handler；回 1 就直接返回</td></tr>
+<tr><td class="num">—</td><td><code>Makefile</code>（修改）</td><td>加 <code>build/paging.o</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>page directory 在 0x00100000、第一張 page table 在 0x00101000（都是 PMM 配的前兩頁），前 4 MB 一對一映射之後把 0x00100000 寫進 CR3、設 CR0.PG，畫面照常印字。自我測試把 0xC0000000 指到新頁框 0x00102000、再給同一頁框第二個名字 0xC0001000、解除第一個；最後寫還沒映射的 0xD0000000，#PF handler 配了 0x00104000、映射好、返回，那條寫入重新執行成功。</dd>
+<dt>誰和誰互動</dt><dd><code>paging_init</code> 向 PMM 要頁、填表、寫 CR3 與 CR0；從那條指令起，CPU 裡的 MMU 對每一次存取查表，查過的結果記在 TLB。查不到時 CPU 觸發 14 號例外，把出事的位址放進 CR2、錯誤碼推上堆疊，經 Step 6 的 <code>isr_common</code> 到 <code>isr_handler</code>；這一章讓 <code>isr_handler</code> 先問「有沒有人註冊這個例外」，<code>page_fault</code> 修好了就返回，CPU 重新執行那條指令。</dd>
+<dt>這一章不講</dt><dd>不把 kernel 搬到高位址（higher-half kernel）；不做 user mode 與每個行程一份頁表（U/S 位元定義了但沒開）；不用 4 MB 大頁、PAE、PGE；不換出到磁碟（swap）；需求分頁只在一個約定好的範圍示範，Step 11 的 heap 才是第一個真正的使用者。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>c5e5bf9</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step10 c5e5bf9
+cd ../myvibeos-step10</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step10</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">10.1</span>打開分頁，而且畫面沒有黑掉</h2>
+<h3>先跑一次：建置、開機、看頁表與四項自我測試</h3>
+<div class="cmdblock" data-run="step10/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 8 -k tests/boot.keys tests/boot.expect
+sed -n '/^paging/,$p' build/serial.log</pre></div>
+<div class="outblock" data-run="step10/boot" data-lines="21,24-36"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">Built build/stage2.bin (12410 bytes payload, padded to 16384 = 32 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+PASS: 24 行期望全部依序出現（tests/boot.expect）  <span class="mk">②</span>
+paging: page directory at 0x00100000  <span class="mk">③</span>
+paging: identity-mapped 0x00000000 - 0x003fffff (1024 pages, page table at 0x00101000)  <span class="mk">④</span>
+paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on  <span class="mk">⑤</span>
+[test] map 0xc0000000 -&gt; 0x00102000, write 0xcafebabe, read back via 0x00102000: 0xcafebabe  <span class="mk">⑥</span>
+[test] alias 0xc0001000 -&gt; 0x00102000 reads 0xcafebabe  <span class="mk">⑦</span>
+[test] unmap 0xc0000000: lookup -&gt; not mapped  <span class="mk">⑧</span>
+[test] write to unmapped 0xd0000000 ...
+#PF at 0xd0000000 (not-present, write, kernel): demand-mapped to 0x00104000  <span class="mk">⑨</span>
+[test] value at 0xd0000000 = 0x12345678  <span class="mk">⑩</span>
+[test] PASS: paging  <span class="mk">⑪</span>
+Echo mode: type anything (Step 12 turns this into a shell).
+paging ok  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：只列出第 21,24–36 行，完整輸出共 36 行（存檔 docs/_build/runs/step10/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 12410 bytes，Step 9 改成的 32 個磁區（16384 bytes）還放得下。</li>
+<li><b>②</b>24 行期望全部依序出現，包括 Step 9 的 E820 與 PMM 自我測試（回歸）。</li>
+<li><b>③</b>page directory 是 PMM 配出的第一頁：Step 9 說過第一頁一定是 1 MB 之後的 0x00100000。</li>
+<li><b>④</b>前 4 MB 一對一映射，用掉第二頁 0x00101000 當 page table。1024 項 × 4 KB = 4 MB，一張表剛好。</li>
+<li><b>⑤</b>CR3 = 0x00100000、CR0.PG = 1。這一行本身就是證據：印它的程式碼、堆疊與 VGA 記憶體，此刻都要經過頁表才找得到。</li>
+<li><b>⑥</b>① 0xC0000000 指到新頁框 0x00102000，從虛擬位址寫、從實體位址讀，讀到同一個值。</li>
+<li><b>⑦</b>② 同一個頁框的第二個虛擬位址 0xC0001000，不用寫就讀得到 0xcafebabe。</li>
+<li><b>⑧</b>③ 解除 0xC0000000，再查表就查不到。</li>
+<li><b>⑨</b>④ 寫沒映射的 0xD0000000：CPU 觸發 #PF，handler 印出原因、配了 0x00104000 並映射。</li>
+<li><b>⑩</b>handler 返回之後，那條寫入重新執行，這次成功，讀回 0x12345678。</li>
+<li><b>⑪</b>四項都成立。</li>
+<li><b>⑫</b>回顯模式還在，鍵盤中斷在分頁打開之後照樣運作。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="data:image/png;base64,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" alt="QEMU 的 VGA 畫面：上半是 Step 9 的 E820 地圖最後三筆、pmm 兩行與 PMM 自我測試（綠色的 [test] PASS: pmm），接著 paging 的三行、[test] 的五行與 #PF 那一行（長的行在第 80 欄換行），綠色的 [test] PASS: paging，最後是回顯模式與打的 paging ok"><figcaption>畫面 10.1 — 同一份按鍵送完之後的 VGA 畫面。超過 80 欄的行直接換到下一行，序列埠上則是一整行。</figcaption></figure>
+<p>期望檔是先照「PMM 由低往高、一次一頁」推算好位址才寫實作的。有一處在寫實作之前就改了：最初以為 <code>map_page</code> 會先替 0xC0000000 配 page table、再輪到資料頁，但自我測試是先向 PMM 要資料頁、再呼叫 <code>map_page</code>，所以資料頁是 0x00102000、page table 是 0x00103000。期望檔的註解把這個順序寫明了。另外，Step 9 的 E820 與 PMM 自我測試原本被拿掉了，自審時放回來當回歸：先把那幾行加回期望檔、確認變紅，再恢復 <code>pmm_selftest</code>。它配的頁全部還回去，所以之後頁表拿到的位址不變。</p>
+<figure class="listing" data-src="tests/boot.expect" data-rev="c5e5bf9" data-lines="8-39"><figcaption>tests/boot.expect@c5e5bf9:8–39 — 期望：E820 與 PMM 的回歸行、頁表位置、CR3、四項自我測試與 #PF 那一行</figcaption><pre><span class="ln" data-n="8"># Step <span class="t-num">9</span> 的回歸：E820 地圖與 PMM 的自我測試照舊要過（分頁的頁表都從 PMM 拿）</span><span class="ln hot" data-n="9">e820: <span class="t-num">7</span> entries from BIOS (saved at <span class="t-num">0x500</span> by stage2)</span><span class="ln" data-n="10">  [<span class="t-num">3</span>] <span class="t-num">0x00100000</span> - <span class="t-num">0x07fdffff</span>  usable</span><span class="ln" data-n="11">(above <span class="t-num">4</span> GB, ignored)</span><span class="ln hot" data-n="12">pmm: <span class="t-num">32480</span> free frames (<span class="t-num">126</span> MB) of <span class="t-num">32736</span></span><span class="ln" data-n="13">[test] alloc <span class="t-num">3</span> frames: <span class="t-num">0x00100000</span> <span class="t-num">0x00101000</span> <span class="t-num">0x00102000</span></span><span class="ln" data-n="14">[test] free <span class="t-num">0x00101000</span>, alloc again -&gt; <span class="t-num">0x00101000</span> (reused)</span><span class="ln" data-n="15">[test] double free of <span class="t-num">0x00101000</span> rejected</span><span class="ln" data-n="16">[test] free count back to <span class="t-num">32480</span></span><span class="ln hot" data-n="17">[test] PASS: pmm</span><span class="ln" data-n="18"># 分頁：page directory 與第一張 page table 都從 PMM 拿，所以是 <span class="t-num">1</span> MB 之後最前面的兩頁</span><span class="ln hot" data-n="19">paging: page directory at <span class="t-num">0x00100000</span></span><span class="ln" data-n="20"># 前 <span class="t-num">4</span> MB 一對一映射（虛擬 = 實體），一張 page table 剛好 <span class="t-num">1024</span> 頁 × <span class="t-num">4</span> KB = <span class="t-num">4</span> MB</span><span class="ln hot" data-n="21">paging: identity-mapped <span class="t-num">0x00000000</span> - <span class="t-num">0x003fffff</span> (<span class="t-num">1024</span> pages, page table at <span class="t-num">0x00101000</span>)</span><span class="ln" data-n="22"># 打開 CR0.PG 之後還能印字：VGA（<span class="t-num">0xB8000</span>）、堆疊、kernel 都在一對一映射裡</span><span class="ln hot" data-n="23">paging: CR3 = <span class="t-num">0x00100000</span>, CR0.PG = <span class="t-num">1</span> -- paging is on</span><span class="ln" data-n="24"># 把高位址 <span class="t-num">0xC0000000</span> 映射到一個新頁框（先配資料頁 <span class="t-num">0x102000</span>，map_page 再替 <span class="t-num">0xC0000000</span> 那一區配 page table <span class="t-num">0x103000</span>），</span><span class="ln" data-n="25"># 寫進去，再從那個頁框的實體位址（一對一映射）讀回來</span><span class="ln hot" data-n="26">[test] map <span class="t-num">0xc0000000</span> -&gt; <span class="t-num">0x00102000</span>, write <span class="t-num">0xcafebabe</span>, read back via <span class="t-num">0x00102000</span>: <span class="t-num">0xcafebabe</span></span><span class="ln" data-n="27"># 同一個頁框可以同時有兩個虛擬位址</span><span class="ln hot" data-n="28">[test] alias <span class="t-num">0xc0001000</span> -&gt; <span class="t-num">0x00102000</span> reads <span class="t-num">0xcafebabe</span></span><span class="ln" data-n="29"># 解除映射之後查不到（並且 invlpg 清掉 TLB）</span><span class="ln hot" data-n="30">[test] unmap <span class="t-num">0xc0000000</span>: lookup -&gt; not mapped</span><span class="ln" data-n="31"># 在需求分頁區（<span class="t-num">0xD0000000</span> 起）寫一個還沒映射的位址：#PF handler 配一頁（<span class="t-num">0x104000</span>）、映射（再配 page table <span class="t-num">0x105000</span>）、</span><span class="ln" data-n="32"># 返回，那條寫入重新執行成功</span><span class="ln hot" data-n="33">[test] write to unmapped <span class="t-num">0xd0000000</span> ...</span><span class="ln hot" data-n="34">#PF at <span class="t-num">0xd0000000</span> (not-present, write, kernel): demand-mapped to <span class="t-num">0x00104000</span></span><span class="ln hot" data-n="35">[test] value at <span class="t-num">0xd0000000</span> = <span class="t-num">0x12345678</span></span><span class="ln hot" data-n="36">[test] PASS: paging</span><span class="ln" data-n="37"># 鍵盤仍然能用（Step <span class="t-num">8</span> 的回歸）</span><span class="ln" data-n="38">Echo mode: type anything</span><span class="ln" data-n="39">paging ok</span></pre></figure>
+
+<h2 id="why"><span class="no">10.2</span>為什麼要多一層翻譯</h2>
+<p>沒有分頁的時候，「指標的值」就是「記憶體晶片上的位置」。這很直接，但有三個麻煩是作業系統遲早要面對的：</p>
+<div class="tablewrap"><table>
+<tr><th>問題</th><th>沒有分頁</th><th>有分頁</th></tr>
+<tr><td>兩個程式都想用位址 0x400000</td><td>只能有一個拿到，另一個要改連結位址</td><td>各自一份表，同一個虛擬位址對到不同頁框</td></tr>
+<tr><td>要 8 KB 連續的記憶體，但空頁散在各處</td><td>找不到就失敗</td><td>兩個不相鄰的頁框，映射到相鄰的兩個虛擬頁</td></tr>
+<tr><td>寫錯指標</td><td>什麼都改得到，包括 kernel 自己</td><td>沒映射的位址一碰就 #PF；有權限位元可以擋</td></tr>
+<tr><td>位址先用、頁晚點才給</td><td>做不到</td><td>第一次碰到時由 #PF handler 配一頁（<a href="#pagefault">10.9</a>）</td></tr>
+</table></div>
+<p>代價是每一次存取都多了一個查表的步驟。CPU 用專門的硬體（MMU）做這件事，再用 TLB 把查過的結果記起來（<a href="#tlb">10.8</a>），所以實際上不慢。這一章只有一份表、只有 kernel，所以前兩列的好處還看不到；它們是 Step 11 的 heap、以及更後面多工的地基。</p>
+<div class="ask"><p class="q">虛擬記憶體（分頁）解決了什麼問題？代價是什麼？</p>
+<p><strong>它在「程式用的位址」和「實體記憶體的位置」之間加一層可以由作業系統改寫的對照表，以 4 KB 為單位。</strong>於是每個行程可以有自己的位址空間、不連續的頁框可以拼成連續的虛擬範圍、沒映射的位址一碰就由 CPU 報錯（page fault），作業系統也可以等到第一次碰到才真的配記憶體。</p>
+<p>代價是每次存取要查表；x86 32-bit 是兩層，最壞多讀兩次記憶體，靠 TLB 快取查過的翻譯來抵銷，改表之後要自己清 TLB。在 myVibeOS 裡，開分頁只多了一個 166 行的 <code>paging.c</code>，表本身用掉 16 KB（一個 page directory 加三張 page table）。</p>
+<p>延伸：Linux 在 x86-64 用四層（或五層）表；行程切換時換 CR3，這也是 fork 的 copy-on-write 與 mmap 的基礎。</p></div>
+
+<h2 id="journey"><span class="no">10.3</span>全景：從建表到需求分頁</h2>
+<p class="legend"><span class="cpu">CPU 自己做的事</span><span class="cc">我們寫的 C</span></p>
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 280" role="img" aria-label="上排是 paging_init：pmm_init 之後，配 page directory 0x00100000 並清 0、一對一映射 4 MB（page table 0x00101000）、接上 #PF handler、寫 CR3。下排：設 CR0.PG 等於 1，一條虛線表示從此每個位址都要查表；接著自我測試四項：映射 0xC0000000 到頁框 0x00102000、別名 0xC0001000 指到同一頁框、解除映射並 invlpg、寫 0xD0000000 觸發 #PF 當場配一頁">
+<defs><marker id="s10-ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="38">paging_init：先把表建好，最後才開分頁</text>
+<rect class="s-box r-c" x="20" y="50" width="140" height="60" rx="6"/>
+<text class="s-lbl" x="90" y="75" text-anchor="middle">pmm_init</text>
+<text class="s-sm" x="90" y="96" text-anchor="middle">頁框從這裡拿</text>
+<a class="figlink" href="#identity"><rect class="s-box r-c" x="190" y="50" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="270" y="75" text-anchor="middle">配 page directory</text>
+<text class="s-sm" x="270" y="96" text-anchor="middle">0x00100000，先清 0</text></a>
+<a class="figlink" href="#identity"><rect class="s-box r-c" x="380" y="50" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="460" y="75" text-anchor="middle">一對一映射 4 MB</text>
+<text class="s-sm" x="460" y="96" text-anchor="middle">page table 0x00101000</text></a>
+<a class="figlink" href="#pagefault"><rect class="s-box r-c" x="570" y="50" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="645" y="75" text-anchor="middle">接上 #PF handler</text>
+<text class="s-sm" x="645" y="96" text-anchor="middle">isr_set_handler(14)</text></a>
+<a class="figlink" href="#translate"><rect class="s-box r-cpu" x="750" y="50" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="815" y="75" text-anchor="middle">寫 CR3</text>
+<text class="s-sm" x="815" y="96" text-anchor="middle">= 0x00100000</text></a>
+<line x1="160" y1="80" x2="186" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<line x1="350" y1="80" x2="376" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<line x1="540" y1="80" x2="566" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<line x1="720" y1="80" x2="746" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<path d="M815,110 V135 H90 V166" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<text class="s-head" x="200" y="160">paging_selftest：開了之後逐項驗收</text>
+<a class="figlink" href="#identity"><rect class="s-box r-cpu" x="20" y="170" width="140" height="60" rx="6"/>
+<text class="s-lbl" x="90" y="195" text-anchor="middle">設 CR0.PG = 1</text>
+<text class="s-sm" x="90" y="216" text-anchor="middle">下一條指令起查表</text></a>
+<line x1="180" y1="145" x2="180" y2="245" stroke="var(--amber)" stroke-width="1.5" stroke-dasharray="5 4"/>
+<a class="figlink" href="#mapping"><rect class="s-box r-c" x="200" y="170" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="280" y="195" text-anchor="middle">① 映射 0xC0000000</text>
+<text class="s-sm" x="280" y="216" text-anchor="middle">→ 頁框 0x00102000</text></a>
+<a class="figlink" href="#mapping"><rect class="s-box r-c" x="380" y="170" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="460" y="195" text-anchor="middle">② 別名 0xC0001000</text>
+<text class="s-sm" x="460" y="216" text-anchor="middle">→ 同一個頁框</text></a>
+<a class="figlink" href="#tlb"><rect class="s-box r-c" x="560" y="170" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="635" y="195" text-anchor="middle">③ 解除映射</text>
+<text class="s-sm" x="635" y="216" text-anchor="middle">改 PTE + invlpg</text></a>
+<a class="figlink" href="#pagefault"><rect class="s-box r-c" x="730" y="170" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="805" y="195" text-anchor="middle">④ 寫 0xD0000000</text>
+<text class="s-sm" x="805" y="216" text-anchor="middle">#PF → 當場配一頁</text></a>
+<line x1="160" y1="200" x2="196" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<line x1="360" y1="200" x2="376" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<line x1="540" y1="200" x2="556" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<line x1="710" y1="200" x2="726" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar1)"/>
+<text class="s-sm" x="450" y="268" text-anchor="middle">虛線左邊還在用實體位址；設好 CR0.PG 的下一條指令開始，CPU 發出的每一個位址都要經過頁表</text>
+</svg>
+<figcaption>圖 10.1 — 這一章的時間線。順序很要緊：表、一對一映射與 #PF handler 都要在 CR0.PG 之前準備好，開了之後才來不及補。方框可以點。</figcaption>
+</figure>
+
+<h2 id="translate"><span class="no">10.4</span>一個虛擬位址怎麼變成實體位址</h2>
+<h3>先跑一次：用 QEMU monitor 看映射、暫存器與頁表的內容</h3>
+<p>開機三秒後（自我測試早就跑完）問 monitor 四件事：<code>info mem</code> 列出所有有效的映射、<code>info registers</code> 看控制暫存器、<code>xp</code> 直接讀頁表所在的實體記憶體：</p>
+<div class="cmdblock" data-run="step10/mem"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">(sleep 3; printf 'info mem\ninfo registers\nxp /1xw 0x100000\nxp /1xw 0x100c00\nxp /1xw 0x100d00\nxp /2xw 0x103000\nxp /1xw 0x102000\nquit\n') | qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log -monitor stdio &gt; build/mon.log 2&gt;&amp;1
+grep -a -E '^[0-9a-f]{16}-' build/mon.log
+grep -a -o -E 'CR0=[0-9a-f]+ CR2=[0-9a-f]+ CR3=[0-9a-f]+' build/mon.log
+grep -a -E '^[0-9a-f]{16}: ' build/mon.log</pre></div>
+<div class="outblock" data-run="step10/mem" data-lines="1-9"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">0000000000000000-0000000000400000 0000000000400000 -rw  <span class="mk">①</span>
+00000000c0001000-00000000c0002000 0000000000001000 -rw  <span class="mk">②</span>
+00000000d0000000-00000000d0001000 0000000000001000 -rw  <span class="mk">③</span>
+CR0=80000011 CR2=d0000000 CR3=00100000  <span class="mk">④</span>
+0000000000100000: 0x00101023  <span class="mk">⑤</span>
+0000000000100c00: 0x00103023  <span class="mk">⑥</span>
+0000000000100d00: 0x00105023  <span class="mk">⑦</span>
+0000000000103000: 0x00000000 0x00102023  <span class="mk">⑧</span>
+0000000000102000: 0xcafebabe  <span class="mk">⑨</span></pre></div>
+<ol class="marks">
+<li><b>①</b>虛擬 0 到 0x400000（不含）有映射，權限 <code>-rw</code>：第一個字元是 <code>u</code> 才表示 user 可用。這是一對一映射的 1024 頁，連續的頁 QEMU 併成一行。</li>
+<li><b>②</b>0xC0001000 這一頁還在：② 的別名。0xC0000000 不在清單裡，③ 解除了。</li>
+<li><b>③</b>0xD0000000 這一頁：④ 的 #PF handler 補上的。整個 4 GB 只有這三段有映射。</li>
+<li><b>④</b>CR0 = 0x80000011：bit 31 是 PG、bit 0 是 PE（Step 3 開的）、bit 4 是 ET（CPU 自己設的）。CR2 還留著最後一次 #PF 的位址；CR3 是 page directory。</li>
+<li><b>⑤</b>page directory 第 0 項 0x00101023：page table 在 0x00101000，低 12 bits 是旗標。</li>
+<li><b>⑥</b>第 768 項（0xC00 = 768 × 4）：0xC0000000 那一區的 page table 在 0x00103000。</li>
+<li><b>⑦</b>第 832 項（0xD00 = 832 × 4）：0xD0000000 那一區的 page table 在 0x00105000，是 #PF handler 在 <code>map_page</code> 裡順手配的。</li>
+<li><b>⑧</b>0x00103000 那張表：第 0 項是 0（③ 清掉了），第 1 項指向 0x00102000。</li>
+<li><b>⑨</b>頁框 0x00102000 的開頭，就是 ① 寫進去的值。</li>
+</ol>
+<p>旗標是 0x023，不是程式寫的 0x003：多出來的 0x20 是 <strong>A（accessed）</strong>位元，CPU 第一次透過這一項查表時自己設的（<a href="#entries">10.5</a>）。</p>
+<h3>拆成三段：10 + 10 + 12</h3>
+<figure class="fig" id="f-split">
+<svg viewBox="0 0 900 330" role="img" aria-label="三個虛擬位址拆成三段：0xC0001000 是目錄索引 768、表索引 1、位移 0；0xD0000000 是目錄索引 832、表索引 0、位移 0；0x000B8000 是目錄索引 0、表索引 184、位移 0。最高 10 bits 選 page directory 的第幾項，中間 10 bits 選 page table 的第幾項，最低 12 bits 是頁裡的第幾個 byte">
+<rect class="s-box r-asm" x="110" y="12" width="228" height="22" rx="3"/>
+<text class="s-lbl" x="225" y="28" text-anchor="middle">目錄索引（10 bits）</text>
+<text class="s-mono" x="112" y="50">31</text>
+<text class="s-mono" x="336" y="50" text-anchor="end">22</text>
+<rect class="s-box r-c" x="354" y="12" width="228" height="22" rx="3"/>
+<text class="s-lbl" x="469" y="28" text-anchor="middle">表索引（10 bits）</text>
+<text class="s-mono" x="356" y="50">21</text>
+<text class="s-mono" x="580" y="50" text-anchor="end">12</text>
+<rect class="s-box r-cpu" x="598" y="12" width="274" height="22" rx="3"/>
+<text class="s-lbl" x="736" y="28" text-anchor="middle">頁內位移（12 bits）</text>
+<text class="s-mono" x="600" y="50">11</text>
+<text class="s-mono" x="870" y="50" text-anchor="end">0</text>
+<text class="s-key" x="20" y="84">0xC0001000</text>
+<text class="s-sm" x="20" y="104">② 的別名</text>
+<rect class="s-box r-asm" x="110" y="64" width="20" height="30"/>
+<text class="s-hex hl" x="120.0" y="85" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="133" y="64" width="20" height="30"/>
+<text class="s-hex hl" x="143.0" y="85" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="156" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="166.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="179" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="189.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="202" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="212.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="225" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="235.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="248" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="258.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="271" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="281.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="294" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="304.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="317" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="327.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="354" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="364.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="377" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="387.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="400" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="410.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="423" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="433.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="446" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="456.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="469" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="479.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="492" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="502.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="515" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="525.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="538" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="548.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="561" y="64" width="20" height="30"/>
+<text class="s-hex hl" x="571.0" y="85" text-anchor="middle">1</text>
+<rect class="s-box r-cpu" x="598" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="608.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="621" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="631.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="644" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="654.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="667" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="677.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="690" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="700.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="713" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="723.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="736" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="746.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="759" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="769.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="782" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="792.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="805" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="815.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="828" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="838.0" y="85" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="851" y="64" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="861.0" y="85" text-anchor="middle">0</text>
+<text class="s-mono" x="225" y="114" text-anchor="middle">= 0x300 = 768</text>
+<text class="s-mono" x="469" y="114" text-anchor="middle">= 0x001 = 1</text>
+<text class="s-mono" x="736" y="114" text-anchor="middle">= 0x000</text>
+<text class="s-key" x="20" y="172">0xD0000000</text>
+<text class="s-sm" x="20" y="192">④ 需求分頁</text>
+<rect class="s-box r-asm" x="110" y="152" width="20" height="30"/>
+<text class="s-hex hl" x="120.0" y="173" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="133" y="152" width="20" height="30"/>
+<text class="s-hex hl" x="143.0" y="173" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="156" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="166.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="179" y="152" width="20" height="30"/>
+<text class="s-hex hl" x="189.0" y="173" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="202" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="212.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="225" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="235.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="248" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="258.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="271" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="281.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="294" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="304.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="317" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="327.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="354" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="364.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="377" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="387.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="400" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="410.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="423" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="433.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="446" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="456.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="469" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="479.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="492" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="502.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="515" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="525.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="538" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="548.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="561" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="571.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="598" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="608.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="621" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="631.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="644" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="654.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="667" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="677.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="690" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="700.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="713" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="723.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="736" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="746.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="759" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="769.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="782" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="792.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="805" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="815.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="828" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="838.0" y="173" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="851" y="152" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="861.0" y="173" text-anchor="middle">0</text>
+<text class="s-mono" x="225" y="202" text-anchor="middle">= 0x340 = 832</text>
+<text class="s-mono" x="469" y="202" text-anchor="middle">= 0x000 = 0</text>
+<text class="s-mono" x="736" y="202" text-anchor="middle">= 0x000</text>
+<text class="s-key" x="20" y="260">0x000B8000</text>
+<text class="s-sm" x="20" y="280">VGA 文字畫面</text>
+<rect class="s-box r-asm" x="110" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="120.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="133" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="143.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="156" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="166.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="179" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="189.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="202" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="212.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="225" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="235.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="248" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="258.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="271" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="281.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="294" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="304.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="317" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="327.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="354" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="364.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="377" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="387.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="400" y="240" width="20" height="30"/>
+<text class="s-hex hl" x="410.0" y="261" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="423" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="433.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="446" y="240" width="20" height="30"/>
+<text class="s-hex hl" x="456.0" y="261" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="469" y="240" width="20" height="30"/>
+<text class="s-hex hl" x="479.0" y="261" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="492" y="240" width="20" height="30"/>
+<text class="s-hex hl" x="502.0" y="261" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="515" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="525.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="538" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="548.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="561" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="571.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="598" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="608.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="621" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="631.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="644" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="654.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="667" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="677.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="690" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="700.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="713" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="723.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="736" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="746.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="759" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="769.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="782" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="792.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="805" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="815.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="828" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="838.0" y="261" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="851" y="240" width="20" height="30" fill-opacity="0.3"/>
+<text class="s-hex" x="861.0" y="261" text-anchor="middle">0</text>
+<text class="s-mono" x="225" y="290" text-anchor="middle">= 0x000 = 0</text>
+<text class="s-mono" x="469" y="290" text-anchor="middle">= 0x0B8 = 184</text>
+<text class="s-mono" x="736" y="290" text-anchor="middle">= 0x000</text>
+<text class="s-sm" x="450" y="322" text-anchor="middle">每一段都是「第幾個」：目錄 1024 項 × 表 1024 項 × 頁 4096 bytes = 4 GB</text>
+</svg>
+<figcaption>圖 10.2 — 三個實際用到的虛擬位址拆成三段。0xC0001000 與 0xD0000000 落在目錄的第 768、832 項，VGA 的 0xB8000 落在第 0 項（一對一映射那張表）的第 184 項。</figcaption>
+</figure>
+<p>32-bit 的虛擬位址被硬體切成三段。最低 12 bits 是頁裡的第幾個 byte（4096 = 2<sup>12</sup>），所以「頁」一定是 4 KB、一定從 4 KB 的倍數開始；中間 10 bits 選 page table 的第幾項，最高 10 bits 選 page directory 的第幾項。程式裡用兩個巨集取出來：</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="c5e5bf9" data-lines="29-31"><figcaption>kernel/paging.c@c5e5bf9:29–31 — 三段的取法；FRAME 去掉旗標，留下實體位址</figcaption><pre><span class="ln hot" data-n="29"><span class="t-kw">#define</span> PD_INDEX(v)   ((v) &gt;&gt; <span class="t-num">22</span>)             <span class="t-cmt">/* 最高 10 bits：第幾個 PDE */</span></span><span class="ln hot" data-n="30"><span class="t-kw">#define</span> PT_INDEX(v)   (((v) &gt;&gt; <span class="t-num">12</span>) &amp; <span class="t-num">0x3FF</span>)   <span class="t-cmt">/* 中間 10 bits：第幾個 PTE */</span></span><span class="ln hot" data-n="31"><span class="t-kw">#define</span> FRAME(e)      ((e) &amp; <span class="t-num">0xFFFFF000u</span>)     <span class="t-cmt">/* 去掉低 12 bits 的旗標，剩實體位址 */</span></span></pre></figure>
+<h3>兩層查表</h3>
+<figure class="fig" id="f-walk">
+<svg viewBox="0 0 900 340" role="img" aria-label="以 0xC0001000 為例的兩層查表：目錄索引 768、表索引 1、位移 0。CR3 指向 0x00100000 的 page directory；第 768 項是 0x00103023，指向 0x00103000 的 page table；那張表的第 1 項是 0x00102023，指向 0x00102000 的頁框；頁框加上位移 0 的地方存著 0xcafebabe。表裡第 0 項（0xC0000000）已經是 0">
+<defs><marker id="s10-ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<text class="s-key" x="20" y="31">0xC0001000</text>
+<rect class="s-box r-asm" x="170" y="12" width="206" height="28" rx="4"/>
+<text class="s-lbl" x="273" y="31" text-anchor="middle">目錄索引 = 768</text>
+<rect class="s-box r-c" x="440" y="12" width="206" height="28" rx="4"/>
+<text class="s-lbl" x="543" y="31" text-anchor="middle">表索引 = 1</text>
+<rect class="s-box r-cpu" x="710" y="12" width="170" height="28" rx="4"/>
+<text class="s-lbl" x="795" y="31" text-anchor="middle">位移 = 0x000</text>
+<rect class="s-box r-cpu" x="20" y="120" width="110" height="56" rx="6"/>
+<text class="s-lbl" x="75" y="143" text-anchor="middle">CR3</text>
+<text class="s-mono" x="75" y="164" text-anchor="middle">0x00100000</text>
+<text class="s-head" x="170" y="68">page directory @0x00100000</text>
+<rect class="s-box" x="170" y="80" width="210" height="180" rx="4"/>
+<text class="s-mono" x="182" y="100">[0]</text><text class="s-mono" x="370" y="100" text-anchor="end">0x00101023</text>
+<text class="s-mono" x="182" y="130">⋮</text>
+<rect class="s-box r-asm" x="174" y="142" width="202" height="26" rx="3"/>
+<text class="s-key" x="182" y="160">[768]</text><text class="s-key" x="370" y="160" text-anchor="end">0x00103023</text>
+<text class="s-mono" x="182" y="190">⋮</text>
+<text class="s-mono" x="182" y="220">[832]</text><text class="s-mono" x="370" y="220" text-anchor="end">0x00105023</text>
+<text class="s-mono" x="182" y="250">其餘 1021 項都是 0</text>
+<text class="s-head" x="440" y="68">page table @0x00103000</text>
+<rect class="s-box" x="440" y="80" width="210" height="90" rx="4"/>
+<text class="s-mono" x="452" y="100">[0]</text><text class="s-mono" x="640" y="100" text-anchor="end">0（③ 清掉）</text>
+<rect class="s-box r-c" x="444" y="112" width="202" height="26" rx="3"/>
+<text class="s-key" x="452" y="130">[1]</text><text class="s-key" x="640" y="130" text-anchor="end">0x00102023</text>
+<text class="s-mono" x="452" y="160">[2]–[1023]</text><text class="s-mono" x="640" y="160" text-anchor="end">0</text>
+<text class="s-head" x="710" y="68">頁框 @0x00102000</text>
+<rect class="s-box" x="710" y="80" width="170" height="90" rx="4"/>
+<rect class="s-box r-cpu" x="714" y="84" width="162" height="26" rx="3"/>
+<text class="s-key" x="722" y="102">+0x000</text><text class="s-key" x="870" y="102" text-anchor="end">0xcafebabe</text>
+<text class="s-mono" x="722" y="130">+0x004</text><text class="s-mono" x="870" y="130" text-anchor="end">…</text>
+<text class="s-mono" x="722" y="160">+0xffc</text><text class="s-mono" x="870" y="160" text-anchor="end">…</text>
+<path d="M130,148 H150 V92 H166" fill="none" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#s10-ar2)"/>
+<path d="M380,155 H410 V92 H436" fill="none" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#s10-ar2)"/>
+<path d="M650,125 H680 V97 H706" fill="none" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#s10-ar2)"/>
+<text class="s-sm" x="20" y="292">① CR3 + 768 × 4 → PDE 0x00103023：page table 在 0x00103000（低 12 bits 是旗標，不是位址）</text>
+<text class="s-sm" x="20" y="312">② 0x00103000 + 1 × 4 → PTE 0x00102023：頁框在 0x00102000</text>
+<text class="s-sm" x="20" y="332">③ 0x00102000 + 0x000 → 讀到 0xcafebabe。數字都是上面 xp 讀到的</text>
+</svg>
+<figcaption>圖 10.3 — MMU 對 0xC0001000 做的事。三次「起點 + 索引 × 大小」，前兩次讀的是記憶體裡的表，所以頁表本身也是普通的記憶體，kernel 可以直接改。</figcaption>
+</figure>
+<p>注意第一步用的是 CR3 裡的<strong>實體</strong>位址，表裡存的也全是實體位址：MMU 查表的時候不能再查表，否則永遠查不完。這帶出一個 kernel 這邊的麻煩：kernel 要改表，得用指標寫，而指標是虛擬位址。myVibeOS 的解法最簡單：表全部放在一對一映射的 4 MB 裡，實體位址直接當指標用（<a href="#identity">10.6</a>）。</p>
+<h3>為什麼是兩層，不是一層</h3>
+<figure class="fig" id="f-size">
+<svg viewBox="0 0 900 220" role="img" aria-label="如果只用一層表，4 GB 要 1048576 個項目、每個 4 bytes，一張表 4 MB，而且整張都要在；兩層表只要 page directory 4 KB 加上真的有用到的 page table，這一章用到三張，總共 16 KB">
+<text class="s-head" x="20" y="24">要描述 4 GB 的虛擬位址空間，表要多大？</text>
+<text class="s-lbl" x="20" y="58">一層表：2²⁰ 項 × 4 bytes = 4 MB，整張都要在</text>
+<rect class="s-box r-bios" x="20" y="68" width="840" height="28" rx="3"/>
+<text class="s-sm" x="440" y="87" text-anchor="middle">4096 KB（每一個行程一份）</text>
+<text class="s-lbl" x="20" y="132">兩層表（這一章）：page directory 1 張 + page table 3 張 = 16 KB</text>
+<rect x="20" y="142" width="3.3" height="28" fill="var(--amber)"/>
+<text class="s-sm" x="34" y="161">← 實際比例（16 KB）</text>
+<text class="s-sm" x="210" y="161">放大來看：</text>
+<rect class="s-box r-c" x="280" y="142" width="66" height="28" rx="3"/>
+<text class="s-mono" x="313" y="161" text-anchor="middle">PD</text>
+<rect class="s-box r-c" x="350" y="142" width="66" height="28" rx="3"/>
+<text class="s-mono" x="383" y="161" text-anchor="middle">PT 0</text>
+<rect class="s-box r-c" x="420" y="142" width="66" height="28" rx="3"/>
+<text class="s-mono" x="453" y="161" text-anchor="middle">PT 768</text>
+<rect class="s-box r-c" x="490" y="142" width="66" height="28" rx="3"/>
+<text class="s-mono" x="523" y="161" text-anchor="middle">PT 832</text>
+<text class="s-sm" x="568" y="161">每格 4 KB；其他 1021 個 PDE 是 0，不用表</text>
+<text class="s-sm" x="20" y="200">代價：每次查表多讀一次記憶體（目錄 → 表 → 頁）。TLB 把查過的結果記起來，大部分存取不用真的查。</text>
+</svg>
+<figcaption>圖 10.4 — 同一個比例尺畫的兩種表。兩層的代價是多讀一次記憶體，換來的是沒用到的 4 MB 區段不需要表。</figcaption>
+</figure>
+<p>一層的話，4 GB ÷ 4 KB = 2<sup>20</sup> 項，每項 4 bytes，一張表 4 MB，而且整張都要存在，因為任何一個虛擬位址都可能被用到。兩層的話，page directory 的某一項是 0，就代表那 4 MB 的虛擬範圍整塊沒有映射，不需要那張 page table。這一章 4 GB 裡只用了三段，表加起來 16 KB。</p>
+<div class="ask"><p class="q">說明 x86 32-bit 分頁怎麼把虛擬位址翻成實體位址。為什麼用兩層？</p>
+<p><strong>位址切成 10 / 10 / 12：CR3 指向 page directory，最高 10 bits 選其中一項（PDE），PDE 指向一張 page table，中間 10 bits 選其中一項（PTE），PTE 給頁框的實體位址，再加上最低 12 bits 的位移。</strong>每一項的高 20 bits 是 4 KB 對齊的實體位址，低 12 bits 是旗標（present、可寫、user、accessed、dirty…）。</p>
+<p>兩層是為了省空間：一層要 4 MB 的連續表、而且每個位址空間一份；兩層時空著的 4 MB 區段不需要 page table。在 myVibeOS 裡用 QEMU 的 <code>xp</code> 驗證過：0xC0001000 → PDE[768] = 0x00103023 → PTE[1] = 0x00102023 → 0x00102000。</p>
+<p>延伸：PAE 與 x86-64 把每項加寬成 8 bytes，於是一張表只放 512 項、索引變成 9 bits，層數變成三到五層；4 MB（或 2 MB、1 GB）的大頁則是讓目錄那一層直接指向一大塊頁框。</p></div>
+
+<h2 id="entries"><span class="no">10.5</span>PDE 與 PTE：位址的高 20 bits 加 12 個旗標</h2>
+<!--norun: 實跑結果是 10.4 的 xp 輸出（0x00101023、0x00103023、0x00102023）-->
+<figure class="fig" id="f-entry">
+<svg viewBox="0 0 900 315" role="img" aria-label="一個 32-bit 的 PDE 或 PTE：bits 31 到 12 是 4 KB 對齊的實體位址（PDE 指向 page table，PTE 指向頁框），低 12 bits 是旗標：bit 0 P 存在、bit 1 R/W 可寫、bit 2 U/S 使用者可用、bit 3 PWT 與 bit 4 PCD 管快取、bit 5 A 被讀過、bit 6 D 被寫過、bit 7 PS 大頁、bit 8 G 全域、bits 9 到 11 給 OS 用。這一章只設 P、R/W，U/S 定義了但沒開；A 是 CPU 查表時自己設的。下面兩個從 QEMU 讀出來的例子：PDE 0x00103023 指向 0x00103000 的 page table，PTE 0x00102023 指向 0x00102000 的頁框，都是存在、可寫、被存取過">
+<rect class="s-box r-c" x="40.0" y="30" width="298.0" height="40" rx="3"/>
+<text class="s-lbl" x="190.0" y="55" text-anchor="middle">實體位址的高 20 bits</text>
+<text class="s-mono" x="190.0" y="22" text-anchor="middle">31–12</text>
+<rect class="s-box" x="340.0" y="30" width="128.0" height="40" rx="3" fill-opacity="0.5"/>
+<text class="s-sm" x="405.0" y="55" text-anchor="middle">AVL</text>
+<text class="s-mono" x="405.0" y="22" text-anchor="middle">11–9</text>
+<rect class="s-box" x="470.0" y="30" width="41.3" height="40" rx="3" fill-opacity="0.5"/>
+<text class="s-sm" x="491.7" y="55" text-anchor="middle">G</text>
+<text class="s-mono" x="491.7" y="22" text-anchor="middle">8</text>
+<rect class="s-box" x="513.3" y="30" width="41.3" height="40" rx="3" fill-opacity="0.5"/>
+<text class="s-sm" x="535.0" y="55" text-anchor="middle">PS</text>
+<text class="s-mono" x="535.0" y="22" text-anchor="middle">7</text>
+<rect class="s-box" x="556.7" y="30" width="41.3" height="40" rx="3" fill-opacity="0.5"/>
+<text class="s-sm" x="578.3" y="55" text-anchor="middle">D</text>
+<text class="s-mono" x="578.3" y="22" text-anchor="middle">6</text>
+<rect class="s-box r-cpu" x="600.0" y="30" width="41.3" height="40" rx="3"/>
+<text class="s-lbl" x="621.7" y="55" text-anchor="middle">A</text>
+<text class="s-mono" x="621.7" y="22" text-anchor="middle">5</text>
+<rect class="s-box" x="643.3" y="30" width="41.3" height="40" rx="3" fill-opacity="0.5"/>
+<text class="s-sm" x="665.0" y="55" text-anchor="middle">PCD</text>
+<text class="s-mono" x="665.0" y="22" text-anchor="middle">4</text>
+<rect class="s-box" x="686.7" y="30" width="41.3" height="40" rx="3" fill-opacity="0.5"/>
+<text class="s-sm" x="708.3" y="55" text-anchor="middle">PWT</text>
+<text class="s-mono" x="708.3" y="22" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="730.0" y="30" width="41.3" height="40" rx="3"/>
+<text class="s-lbl" x="751.7" y="55" text-anchor="middle">U/S</text>
+<text class="s-mono" x="751.7" y="22" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="773.3" y="30" width="41.3" height="40" rx="3"/>
+<text class="s-lbl" x="795.0" y="55" text-anchor="middle">R/W</text>
+<text class="s-mono" x="795.0" y="22" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="816.7" y="30" width="41.3" height="40" rx="3"/>
+<text class="s-lbl" x="838.3" y="55" text-anchor="middle">P</text>
+<text class="s-mono" x="838.3" y="22" text-anchor="middle">0</text>
+<text class="s-sm" x="190" y="90" text-anchor="middle">PDE：page table 的位址　PTE：頁框的位址</text>
+<path d="M621.7,72 V104" fill="none" stroke="var(--amber)" stroke-width="1"/>
+<text class="s-sm" x="615.7" y="108" text-anchor="end">A：CPU 查表時自己設成 1</text>
+<path d="M751.7,72 V126" fill="none" stroke="var(--amber)" stroke-width="1"/>
+<text class="s-sm" x="745.7" y="130" text-anchor="end">U/S：1 = ring 3 也能用（這一章沒開）</text>
+<path d="M795.0,72 V148" fill="none" stroke="var(--amber)" stroke-width="1"/>
+<text class="s-sm" x="789.0" y="152" text-anchor="end">R/W：1 = 可寫（CR0.WP=0 時 ring 0 不看它）</text>
+<path d="M838.3,72 V170" fill="none" stroke="var(--amber)" stroke-width="1"/>
+<text class="s-sm" x="832.3" y="174" text-anchor="end">P：1 = 這一項有效；0 = 一碰就 #PF</text>
+<text class="s-lbl" x="40" y="210">PDE[768]</text>
+<rect class="s-box r-c" x="130" y="190" width="150" height="30" rx="3"/>
+<text class="s-hex" x="205" y="211" text-anchor="middle">0x00103</text>
+<rect class="s-box r-cpu" x="284" y="190" width="90" height="30" rx="3"/>
+<text class="s-hex hl" x="329" y="211" text-anchor="middle">0x023</text>
+<text class="s-sm" x="390" y="203">= 0x00103023 → page table 在 0x00103000</text>
+<text class="s-sm" x="390" y="218">低 12 bits 0x023 = P（1）+ R/W（2）+ A（0x20）</text>
+<text class="s-lbl" x="40" y="256">PTE[1]</text>
+<rect class="s-box r-c" x="130" y="236" width="150" height="30" rx="3"/>
+<text class="s-hex" x="205" y="257" text-anchor="middle">0x00102</text>
+<rect class="s-box r-cpu" x="284" y="236" width="90" height="30" rx="3"/>
+<text class="s-hex hl" x="329" y="257" text-anchor="middle">0x023</text>
+<text class="s-sm" x="390" y="249">= 0x00102023 → 頁框在 0x00102000</text>
+<text class="s-sm" x="390" y="264">低 12 bits 0x023 = P（1）+ R/W（2）+ A（0x20）</text>
+<text class="s-sm" x="40" y="302">位址只存高 20 bits，所以 page table 與頁框都要 4 KB 對齊；沒對齊的話，真正位址的低 12 bits 會被當成旗標</text>
+</svg>
+<figcaption>圖 10.5 — PDE 與 PTE 的格式相同。綠框是這一章程式會設的，藍框的 A 是 CPU 自己設的；兩個例子是 <a href="#translate">10.4</a> 用 <code>xp</code> 讀到的真實值。</figcaption>
+</figure>
+<p>表項只存實體位址的高 20 bits，因為 page table 和頁框都保證 4 KB 對齊，低 12 bits 一定是 0，拿來放旗標剛好。這也是「page table 要 4 KB 對齊」的原因：沒對齊的話，<code>FRAME()</code> 會把真正的位址低位當成旗標砍掉。從 PMM 拿的頁天生對齊，所以這一章不用額外處理；如果改用 C 的全域陣列當頁表，就得加 <code>__attribute__((aligned(4096)))</code>（推論，這一章沒有這樣做）。</p>
+<figure class="listing" data-src="kernel/paging.h" data-rev="c5e5bf9" data-lines="14-21"><figcaption>kernel/paging.h@c5e5bf9:14–21 — 三個旗標，與兩個位址範圍的約定</figcaption><pre><span class="ln" data-n="14"><span class="t-cmt">/* PDE / PTE 低 12 bits 的旗標（兩種項目共用這三個）*/</span></span><span class="ln hot" data-n="15"><span class="t-kw">#define</span> PG_PRESENT   <span class="t-num">0x001</span>   <span class="t-cmt">/* bit 0 P：這一項有效；0 的話一碰就 #PF */</span></span><span class="ln hot" data-n="16"><span class="t-kw">#define</span> PG_WRITE     <span class="t-num">0x002</span>   <span class="t-cmt">/* bit 1 R/W：1 = 可寫 */</span></span><span class="ln hot" data-n="17"><span class="t-kw">#define</span> PG_USER      <span class="t-num">0x004</span>   <span class="t-cmt">/* bit 2 U/S：1 = ring 3 也能用（我們都在 ring 0，先不開）*/</span></span><span class="ln" data-n="18"></span><span class="ln hot" data-n="19"><span class="t-kw">#define</span> IDENTITY_LIMIT  <span class="t-num">0x400000u</span>    <span class="t-cmt">/* 一對一映射到這裡為止（4 MB = 一張 page table）*/</span></span><span class="ln hot" data-n="20"><span class="t-kw">#define</span> DEMAND_START    <span class="t-num">0xD0000000u</span>  <span class="t-cmt">/* 需求分頁區：這個範圍裡第一次碰到的頁，#PF handler 當場配一頁 */</span></span><span class="ln" data-n="21"><span class="t-kw">#define</span> DEMAND_END      <span class="t-num">0xE0000000u</span></span></pre></figure>
+<p>這一章只<strong>設</strong>兩個旗標：P 與 R/W。A 與 D 是 CPU <strong>寫</strong>的：查過表就設 A，透過這一頁寫過東西就設 D。上面 <code>xp</code> 讀到的 PTE[1] 是 0x023 而不是 0x063，因為 ② 只透過 0xC0001000 讀，沒有寫。作業系統把頁換出到磁碟時，靠 A 挑「最近沒用的頁」、靠 D 知道「這頁要不要寫回去」。</p>
+<h3>R/W 在 ring 0 其實不擋：唯讀頁照樣寫得進去</h3>
+<p>把 ① 的 <code>PG_WRITE</code> 拿掉（變成唯讀），照樣開機；再把 CR0 的 bit 16（WP，write protect）也打開，跑第二次：</p>
+<div class="cmdblock" data-run="step10/wp"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|map_page(0xC0000000u, frame, PG_WRITE) != 0|map_page(0xC0000000u, frame, 0) != 0  /* 實驗：唯讀 */|' kernel/kernel.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a -A1 '^\[test\] map' build/serial.log | head -n 1
+sed -i 's#^    cr0 |= 0x80000000u;$#    cr0 |= 0x80000000u | 0x10000u;  // 實驗：再開 CR0.WP#' kernel/paging.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a -E '^paging: CR3|^#PF|^EXC' build/serial.log
+git checkout kernel/kernel.c kernel/paging.c</pre></div>
+<div class="outblock" data-run="step10/wp" data-lines="1-4"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[test] map 0xc0000000 -&gt; 0x00102000, write 0xcafebabe, read back via 0x00102000: 0xcafebabe  <span class="mk">①</span>
+paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
+#PF at 0xc0000000 (protection, write, kernel): not handled  <span class="mk">②</span>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000003  eip=0x000082E3  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step10/wp.txt）。</p>
+<ol class="marks">
+<li><b>①</b>唯讀頁照樣寫得進去，讀回 0xcafebabe：CR0.WP = 0 時，ring 0 的寫入不看 R/W。</li>
+<li><b>②</b>打開 WP 之後，同一條寫入變成 #PF：「protection」表示頁存在但權限不對。</li>
+<li><b>③</b>錯誤碼 0x3 = 存在（bit 0）+ 寫（bit 1）+ kernel（bit 2 是 0）（<a href="#pagefault">10.9</a>）。</li>
+</ol>
+<p>所以這一章的 R/W 只是「寫好了，將來有 user mode 或打開 WP 時才生效」。開機時 CR0 = 0x80000011，WP 是 0，我們刻意保持這樣：一對一映射的 4 MB 全都設可寫，開不開都一樣，等真的有唯讀的頁（例如 kernel 的程式碼段）再決定。</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="c5e5bf9" data-lines="58-86"><figcaption>kernel/paging.c@c5e5bf9:58–86 — get_table：沒有就配一張新表；map_page：填一個 PTE</figcaption><pre><span class="ln" data-n="58"><span class="t-cmt">/* get_table：virt 所在的那一張 page table；沒有就向 PMM 要一頁新建（create=1 時）*/</span></span><span class="ln" data-n="59"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> *get_table(<span class="t-kw">uint32_t</span> virt, <span class="t-kw">int</span> create) {</span><span class="ln hot" data-n="60">    <span class="t-kw">uint32_t</span> *pde = &amp;page_directory[PD_INDEX(virt)];</span><span class="ln hot" data-n="61">    <span class="t-kw">if</span> (*pde &amp; PG_PRESENT) {</span><span class="ln hot" data-n="62">        <span class="t-kw">return</span> (<span class="t-kw">uint32_t</span> *)FRAME(*pde);</span><span class="ln" data-n="63">    }</span><span class="ln" data-n="64">    <span class="t-kw">if</span> (!create) {</span><span class="ln" data-n="65">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="66">    }</span><span class="ln hot" data-n="67">    <span class="t-kw">uint32_t</span> pt = pmm_alloc_frame();</span><span class="ln hot" data-n="68">    <span class="t-kw">if</span> (pt == <span class="t-num">0</span> || pt &gt;= IDENTITY_LIMIT) {</span><span class="ln" data-n="69">        <span class="t-kw">if</span> (pt) pmm_free_frame(pt);            <span class="t-cmt">/* 在 4 MB 以外：kernel 改不到它，不能拿來當 page table */</span></span><span class="ln" data-n="70">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="71">    }</span><span class="ln hot" data-n="72">    zero_page(pt);</span><span class="ln hot" data-n="73">    *pde = pt | PG_PRESENT | PG_WRITE;         <span class="t-cmt">/* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */</span></span><span class="ln" data-n="74">    <span class="t-kw">return</span> (<span class="t-kw">uint32_t</span> *)pt;</span><span class="ln" data-n="75">}</span><span class="ln" data-n="76"></span><span class="ln" data-n="77"><span class="t-kw">int</span> map_page(<span class="t-kw">uint32_t</span> virt, <span class="t-kw">uint32_t</span> phys, <span class="t-kw">uint32_t</span> flags) {</span><span class="ln" data-n="78">    <span class="t-kw">uint32_t</span> *table = get_table(virt, <span class="t-num">1</span>);</span><span class="ln" data-n="79">    <span class="t-kw">if</span> (!table) {</span><span class="ln" data-n="80">        <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="81">    }</span><span class="ln hot" data-n="82">    table[PT_INDEX(virt)] = FRAME(phys) | (flags &amp; <span class="t-num">0xFFF</span>) | PG_PRESENT;</span><span class="ln" data-n="83">    <span class="t-cmt">/* 這一頁之前可能映射到別的地方，TLB 裡還留著舊的翻譯：清掉它（沒映射過的頁清了也無妨）*/</span></span><span class="ln hot" data-n="84">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"invlpg (%0)"</span> : : <span class="t-str">"r"</span>(virt) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="85">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="86">}</span></pre></figure>
+<p>第 73 行把 PDE 開到最寬（present + 可寫），細的權限交給 PTE：x86 的規則是兩層取交集，PDE 不可寫的話，整張表的 1024 頁都不能寫。第 68 行是這個 kernel 的一個約定：新的 page table 一定要在一對一映射的 4 MB 裡，否則開了分頁之後 kernel 寫不到它（<a href="#identity">10.6</a>）。第 72 行先清 0：PMM 給的頁可能有上一個使用者留下的資料，殘留的 bit 0 會被 MMU 當成「這一項有效」，指到隨機的位址。</p>
+
+<h2 id="identity"><span class="no">10.6</span>開分頁的那一瞬間：一對一映射</h2>
+<h3>先跑一次：拿掉一對一映射</h3>
+<p>把 <code>paging_init</code> 裡填 1024 個 PTE 的那一行換成什麼都不做，照樣寫 CR3、設 CR0.PG。用 <code>-d int,cpu_reset</code> 讓 QEMU 記下每一次例外，<code>-no-reboot</code> 讓它重設時直接結束：</p>
+<div class="cmdblock" data-run="step10/noident"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^        if (map_page(a, a, PG_WRITE) != 0) {$|        if (0) {  // 實驗：不做一對一映射|' kernel/paging.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 5 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log -no-reboot -d int,cpu_reset -D build/qemu.log &gt; /dev/null 2&gt;&amp;1
+tail -n 2 build/serial.log
+grep -a -E 'check_exception|Triple fault' build/qemu.log
+git checkout kernel/paging.c</pre></div>
+<div class="outblock" data-run="step10/noident" data-lines="1-6"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">paging: page directory at 0x00100000
+paging: identity-mapped 0x00000000 - 0x003fffff (1024 pages, page table at 0x00000000)  <span class="mk">①</span>
+check_exception old: 0xffffffff new 0xe  <span class="mk">②</span>
+check_exception old: 0xe new 0xe  <span class="mk">③</span>
+check_exception old: 0x8 new 0xe  <span class="mk">④</span>
+Triple fault  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 1–6 行，完整輸出共 7 行（存檔 docs/_build/runs/step10/noident.txt）。</p>
+<ol class="marks">
+<li><b>①</b>page table 那裡印出 0x00000000：page directory 第 0 項還是 0，根本沒有表。</li>
+<li><b>②</b>設好 CR0.PG 的下一條指令就出事：14 號例外（#PF）。old 0xffffffff 表示在這之前沒有例外正在處理。</li>
+<li><b>③</b>處理 #PF 的過程中又一次 #PF：CPU 規定這種情況升級成 double fault（8 號）。</li>
+<li><b>④</b>處理 double fault 的過程中又 #PF。</li>
+<li><b>⑤</b>三重錯誤（triple fault）：CPU 放棄，重設。序列埠上連「CR3 =」那一行都沒有。</li>
+</ol>
+<figure class="fig" id="f-noident">
+<svg viewBox="0 0 900 300" role="img" aria-label="沒有一對一映射時的連鎖反應：mov 到 cr0 把 PG 設成 1；CPU 取下一條指令，虛擬位址 0x8xxx 的 PDE[0] 是 0；觸發 #PF，QEMU 記 old 0xffffffff new 0xe；CPU 要讀 IDT 並把返回位址推上堆疊，這些位址也沒映射，又一次 #PF，記 old 0xe new 0xe，升級成 #DF；#DF 的 handler 也在沒映射的位址，再 #PF，記 old 0x8 new 0xe；triple fault，CPU 重設">
+<defs><marker id="s10-ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="30" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="100" y="55" text-anchor="middle">mov %eax, %cr0</text>
+<text class="s-sm" x="100" y="76" text-anchor="middle">PG 設成 1</text>
+<rect class="s-box r-cpu" x="210" y="30" width="170" height="60" rx="6"/>
+<text class="s-lbl" x="295" y="55" text-anchor="middle">取下一條指令</text>
+<text class="s-sm" x="295" y="76" text-anchor="middle">虛擬 0x8xxx：PDE[0] = 0</text>
+<rect class="s-box r-cpu" x="410" y="30" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="485" y="55" text-anchor="middle">#PF（0x0E）</text>
+<text class="s-sm" x="485" y="76" text-anchor="middle">去 IDT 找 handler</text>
+<rect class="s-box r-cpu" x="590" y="30" width="290" height="60" rx="6"/>
+<text class="s-lbl" x="735" y="55" text-anchor="middle">讀 IDT、推堆疊：位址也沒映射</text>
+<text class="s-sm" x="735" y="76" text-anchor="middle">處理 #PF 時又 #PF → 升級成 #DF</text>
+<text class="s-mono" x="485" y="110" text-anchor="middle">old 0xffffffff new 0xe</text>
+<text class="s-mono" x="735" y="110" text-anchor="middle">old 0xe new 0xe</text>
+<rect class="s-box r-cpu" x="20" y="160" width="210" height="60" rx="6"/>
+<text class="s-lbl" x="125" y="185" text-anchor="middle">#DF（0x08）</text>
+<text class="s-sm" x="125" y="206" text-anchor="middle">handler 一樣在沒映射的位址</text>
+<rect class="s-box r-cpu" x="260" y="160" width="210" height="60" rx="6"/>
+<text class="s-lbl" x="365" y="185" text-anchor="middle">處理 #DF 時又 #PF</text>
+<text class="s-sm" x="365" y="206" text-anchor="middle">CPU 放棄：triple fault</text>
+<rect class="s-box r-bios" x="500" y="160" width="180" height="60" rx="6"/>
+<text class="s-lbl" x="590" y="185" text-anchor="middle">CPU 重設</text>
+<text class="s-sm" x="590" y="206" text-anchor="middle">沒有 -no-reboot 就重開機</text>
+<text class="s-mono" x="365" y="240" text-anchor="middle">old 0x8 new 0xe → Triple fault</text>
+<line x1="180" y1="60" x2="206" y2="60" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar3)"/>
+<line x1="380" y1="60" x2="406" y2="60" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar3)"/>
+<line x1="560" y1="60" x2="586" y2="60" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar3)"/>
+<path d="M735,118 V135 H125 V156" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar3)"/>
+<line x1="230" y1="190" x2="256" y2="190" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar3)"/>
+<line x1="470" y1="190" x2="496" y2="190" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar3)"/>
+<text class="s-sm" x="450" y="275" text-anchor="middle">等寬字是 QEMU -d int 的紀錄：old 是正在處理的例外，new 是剛發生的；0xffffffff 表示原本沒有</text>
+</svg>
+<figcaption>圖 10.6 — 少了一對一映射，CPU 連報錯的機會都沒有：handler、IDT、堆疊全都在沒映射的位址。這也是為什麼要先 <code>isr_set_handler</code>、先填表，最後才設 PG。</figcaption>
+</figure>
+<p>關鍵在於 CR0.PG 生效的時候，EIP 指的已經是「虛擬位址」了，CPU 不會因為你剛開分頁就幫你跳到別的地方。所以正在跑的程式碼所在的位址，必須映射到它真正所在的實體位址：虛擬 = 實體，這就是<strong>一對一映射（identity map）</strong>。前 4 MB 一張 page table 剛好蓋住 kernel 目前用到的一切：</p>
+<figure class="fig" id="f-space">
+<svg viewBox="0 0 900 445" role="img" aria-label="自我測試做完時的映射（不照比例）。左邊是 4 GB 的虛擬位址空間，右邊是實體記憶體的前 4 MB 放大。虛擬 0 到 4 MB 一對一映射到實體 0 到 4 MB，裡面有 E820 地圖、kernel、bitmap、堆疊、VGA，以及 PMM 配出的 page directory 0x100000、三張 page table 0x101000、0x103000、0x105000 和兩個資料頁。虛擬 0xC0001000 指向 0x102000；0xC0000000 原本也指向 0x102000，已解除；0xD0000000 指向 0x104000。其他虛擬位址都沒有映射">
+<defs><marker id="s10-ar-space" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<text class="s-head" x="120" y="20">虛擬位址（4 GB，不照比例）</text>
+<text class="s-head" x="560" y="20">實體位址：前 4 MB 放大</text>
+<text class="s-mono" x="112" y="40" text-anchor="end">0xffffffff</text>
+<rect class="s-box" x="120" y="30" width="290" height="34" stroke-dasharray="4 3" fill-opacity="0.4"/>
+<text class="s-sm" x="265" y="51" text-anchor="middle">0xE0000000 以上：沒有映射</text>
+<text class="s-mono" x="112" y="61" text-anchor="end">0xe0000000</text>
+<rect class="s-box r-c" x="120" y="64" width="290" height="46" stroke-dasharray="4 3" fill-opacity="0.4"/>
+<text class="s-sm" x="265" y="91" text-anchor="middle">需求分頁區（其他頁還沒映射）</text>
+<text class="s-mono" x="112" y="107" text-anchor="end">0xd0001000</text>
+<rect class="s-box r-c" x="120" y="110" width="290" height="26"/>
+<text class="s-lbl" x="265" y="127" text-anchor="middle">0xD0000000：④ 第一次寫時才配</text>
+<text class="s-mono" x="112" y="133" text-anchor="end">0xd0000000</text>
+<rect class="s-box" x="120" y="136" width="290" height="40" stroke-dasharray="4 3" fill-opacity="0.4"/>
+<text class="s-sm" x="265" y="160" text-anchor="middle">0xD0000000 以下沒有映射</text>
+<text class="s-mono" x="112" y="173" text-anchor="end">0xc0002000</text>
+<rect class="s-box r-c" x="120" y="176" width="290" height="26"/>
+<text class="s-lbl" x="265" y="193" text-anchor="middle">0xC0001000：② 別名</text>
+<text class="s-mono" x="112" y="199" text-anchor="end">0xc0001000</text>
+<rect class="s-box r-bios" x="120" y="202" width="290" height="26" stroke-dasharray="4 3"/>
+<text class="s-sm" x="265" y="219" text-anchor="middle">0xC0000000：③ 已解除</text>
+<text class="s-mono" x="112" y="225" text-anchor="end">0xc0000000</text>
+<rect class="s-box" x="120" y="228" width="290" height="56" stroke-dasharray="4 3" fill-opacity="0.4"/>
+<text class="s-sm" x="265" y="260" text-anchor="middle">0x400000 到 0xBFFFFFFF：沒有映射</text>
+<text class="s-mono" x="112" y="281" text-anchor="end">0x00400000</text>
+<rect class="s-box r-asm" x="120" y="284" width="290" height="108"/>
+<text class="s-lbl" x="265" y="342" text-anchor="middle">0 – 4 MB：一對一映射</text>
+<text class="s-mono" x="112" y="389" text-anchor="end">0x00000000</text>
+<rect class="s-box" x="640" y="30" width="240" height="26" fill-opacity="0.4" stroke-dasharray="4 3"/>
+<text class="s-mono" x="648" y="47">0x3fffff</text>
+<text class="s-sm" x="790" y="47" text-anchor="middle">還沒配出去的頁框</text>
+<rect class="s-box r-c" x="640" y="60" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="77">0x105000</text>
+<text class="s-sm" x="790" y="77" text-anchor="middle">page table（給 0xD0000000）</text>
+<rect class="s-box r-cpu" x="640" y="90" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="107">0x104000</text>
+<text class="s-sm" x="790" y="107" text-anchor="middle">④ 需求分頁配到的頁</text>
+<rect class="s-box r-c" x="640" y="120" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="137">0x103000</text>
+<text class="s-sm" x="790" y="137" text-anchor="middle">page table（給 0xC0000000）</text>
+<rect class="s-box r-cpu" x="640" y="150" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="167">0x102000</text>
+<text class="s-sm" x="790" y="167" text-anchor="middle">①② 的資料頁：0xcafebabe</text>
+<rect class="s-box r-c" x="640" y="180" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="197">0x101000</text>
+<text class="s-sm" x="790" y="197" text-anchor="middle">page table（給 0 – 4 MB）</text>
+<rect class="s-box r-c" x="640" y="210" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="227">0x100000</text>
+<text class="s-sm" x="790" y="227" text-anchor="middle">page directory（CR3 指這裡）</text>
+<rect class="s-box r-bios" x="640" y="240" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="257">0x0B8000</text>
+<text class="s-sm" x="790" y="257" text-anchor="middle">VGA 文字畫面</text>
+<rect class="s-box r-asm" x="640" y="270" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="287">0x090000</text>
+<text class="s-sm" x="790" y="287" text-anchor="middle">堆疊頂（往下長）</text>
+<rect class="s-box r-asm" x="640" y="300" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="317">0x00B000</text>
+<text class="s-sm" x="790" y="317" text-anchor="middle">PMM 的 bitmap</text>
+<rect class="s-box r-asm" x="640" y="330" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="347">0x007E00</text>
+<text class="s-sm" x="790" y="347" text-anchor="middle">kernel（程式碼與資料）</text>
+<rect class="s-box r-asm" x="640" y="360" width="240" height="26" rx="3"/>
+<text class="s-mono" x="648" y="377">0x000500</text>
+<text class="s-sm" x="790" y="377" text-anchor="middle">E820 地圖</text>
+<path d="M410,284 L636,30 L636,386 L410,392 z" fill="var(--c-asm)" fill-opacity="0.08" stroke="none"/>
+<line x1="410" y1="284" x2="636" y2="30" stroke="var(--c-asm)" stroke-dasharray="3 3"/>
+<line x1="410" y1="392" x2="636" y2="386" stroke="var(--c-asm)" stroke-dasharray="3 3"/>
+<text class="s-sm" x="430" y="378">虛擬 = 實體</text>
+<path d="M410,123 C500,123 540,103 634,103" fill="none" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#s10-ar-space)"/>
+<path d="M410,189 C500,189 540,163 634,163" fill="none" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#s10-ar-space)"/>
+<path d="M410,215 H470" fill="none" stroke="var(--bad)" stroke-width="1.6" stroke-dasharray="5 3"/>
+<text class="s-key" x="476" y="220">✕</text>
+<text class="s-sm" x="20" y="414">只有畫出來的四塊有映射；碰到其他任何位址都會 #PF。</text>
+<text class="s-sm" x="20" y="432">頁表本身也在一對一映射裡，所以 kernel 可以直接用實體位址改它們。</text>
+</svg>
+<figcaption>圖 10.7 — 自我測試做完時的映射。頁表本身（綠色）也住在一對一映射的範圍裡，這是 kernel 能直接改它們的原因。</figcaption>
+</figure>
+<p>這一章把整個前 4 MB 都映射，而不是只映射 kernel 用到的幾頁，有兩個好處：PMM 配出的頁（0x100000 起往上）自動在映射裡，頁表也是，kernel 拿到實體位址就能當指標用；而一張 page table 的成本固定是 4 KB，映射 1 頁和 1024 頁一樣貴。代價寫在檔頭的 ⚠：PMM 配到 4 MB 以上之後這個方便就沒了，Step 11 如果要大量配頁，得換成別的辦法（例如把頁表映射到固定的虛擬位址，常見的作法叫 recursive mapping）。</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="c5e5bf9" data-lines="147-188"><figcaption>kernel/paging.c@c5e5bf9:147–188 — paging_init：配目錄、映射 4 MB、接好 #PF，最後才寫 CR3 與 CR0.PG</figcaption><pre><span class="ln" data-n="147"><span class="t-kw">void</span> paging_init(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="148">    <span class="t-kw">uint32_t</span> pd = pmm_alloc_frame();</span><span class="ln hot" data-n="149">    <span class="t-kw">if</span> (pd == <span class="t-num">0</span> || pd &gt;= IDENTITY_LIMIT) {</span><span class="ln hot" data-n="150">        paging_panic(<span class="t-str">"no frame below 4 MB for the page directory"</span>);</span><span class="ln" data-n="151">    }</span><span class="ln" data-n="152">    page_directory = (<span class="t-kw">uint32_t</span> *)pd;</span><span class="ln hot" data-n="153">    zero_page(pd);</span><span class="ln" data-n="154">    vga_write(<span class="t-str">"paging: page directory at "</span>);</span><span class="ln" data-n="155">    print_hex32((<span class="t-kw">uint32_t</span>)page_directory);</span><span class="ln" data-n="156">    vga_putchar(<span class="t-str">'\n'</span>);</span><span class="ln" data-n="157"></span><span class="ln" data-n="158">    <span class="t-cmt">/* 一對一映射 0 ~ 4 MB：虛擬 = 實體，可寫 */</span></span><span class="ln hot" data-n="159">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> a = <span class="t-num">0</span>; a &lt; IDENTITY_LIMIT; a += PAGE_SIZE) {</span><span class="ln hot" data-n="160">        <span class="t-kw">if</span> (map_page(a, a, PG_WRITE) != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="161">            paging_panic(<span class="t-str">"no frame below 4 MB for the identity page table"</span>);</span><span class="ln" data-n="162">        }</span><span class="ln" data-n="163">    }</span><span class="ln" data-n="164">    vga_write(<span class="t-str">"paging: identity-mapped 0x00000000 - "</span>);</span><span class="ln" data-n="165">    print_hex32(IDENTITY_LIMIT - <span class="t-num">1</span>);</span><span class="ln" data-n="166">    vga_write(<span class="t-str">" (1024 pages, page table at "</span>);</span><span class="ln" data-n="167">    print_hex32(FRAME(page_directory[<span class="t-num">0</span>]));</span><span class="ln" data-n="168">    vga_write(<span class="t-str">")\n"</span>);</span><span class="ln" data-n="169"></span><span class="ln hot" data-n="170">    isr_set_handler(<span class="t-num">14</span>, page_fault);          <span class="t-cmt">/* 開分頁之前先接好 #PF，第一次出事才印得出原因 */</span></span><span class="ln" data-n="171"></span><span class="ln" data-n="172">    <span class="t-cmt">/* CR3 = page directory 的實體位址；再把 CR0 的 bit 31（PG）設成 1。</span></span><span class="ln" data-n="173"><span class="t-cmt">     * 寫 CR3 之後、設 PG 之前，CPU 還沒用分頁；設 PG 的下一條指令開始，位址都要查表。 */</span></span><span class="ln hot" data-n="174">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %0, %%cr3"</span> : : <span class="t-str">"r"</span>(page_directory) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="175">    <span class="t-kw">uint32_t</span> cr0;</span><span class="ln" data-n="176">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr0, %0"</span> : <span class="t-str">"=r"</span>(cr0));</span><span class="ln hot" data-n="177">    cr0 |= <span class="t-num">0x80000000u</span>;</span><span class="ln hot" data-n="178">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %0, %%cr0"</span> : : <span class="t-str">"r"</span>(cr0) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="179"></span><span class="ln" data-n="180">    <span class="t-kw">uint32_t</span> cr3;</span><span class="ln" data-n="181">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr3, %0"</span> : <span class="t-str">"=r"</span>(cr3));</span><span class="ln" data-n="182">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr0, %0"</span> : <span class="t-str">"=r"</span>(cr0));</span><span class="ln" data-n="183">    vga_write(<span class="t-str">"paging: CR3 = "</span>);</span><span class="ln" data-n="184">    print_hex32(cr3);</span><span class="ln" data-n="185">    vga_write(<span class="t-str">", CR0.PG = "</span>);</span><span class="ln" data-n="186">    print_dec(cr0 &gt;&gt; <span class="t-num">31</span>);</span><span class="ln" data-n="187">    vga_write(<span class="t-str">" -- paging is on\n"</span>);</span><span class="ln" data-n="188">}</span></pre></figure>
+<p>寫 CR3 之後、設 PG 之前，CPU 還沒在用分頁，所以順序可以是先 CR3 後 PG（反過來就是開了分頁卻沒有表）。<code>"memory"</code> clobber 告訴 gcc：這條指令之後記憶體的意義變了，不要把前後的記憶體存取調換順序。第 180 到 187 行再讀一次 CR3 與 CR0 印出來，而不是印剛剛寫的變數：讀回來的才是 CPU 真正的狀態。</p>
+<p>第 149 與 160 行是自審時補的：配不到頁時，原本的程式會把 0 當成 page directory 清掉（那是 IVT 與 0x500 的 E820 地圖），或帶著缺一塊的頁表打開分頁，結果就是上面那種什麼都印不出來的 triple fault。現在改成在開分頁之前印出原因、停機（<code>paging_panic</code>）：開之前，VGA 與序列埠都還能用。</p>
+<div class="ask"><p class="q">打開分頁之前為什麼一定要先做 identity mapping？少了會怎樣？</p>
+<p><strong>設 CR0.PG 的下一條指令，CPU 就用目前的 EIP 當虛擬位址去查表；如果正在跑的程式碼沒被映射到它真正所在的實體位址，取指令就 #PF，而 #PF 的 handler、IDT、堆疊也沒映射，接著 double fault、triple fault，CPU 重設。</strong></p>
+<p>在 myVibeOS 裡實測過：拿掉一對一映射，QEMU 的 <code>-d int</code> 記下 #PF → #PF（升級成 #DF）→ #PF → triple fault，序列埠連下一行都印不出來。保留時，把前 4 MB 映射成虛擬 = 實體，kernel、堆疊、VGA、頁表本身都在裡面。</p>
+<p>延伸：把 kernel 搬到高位址（例如 0xC0000000）的 OS 也一樣要先 identity map 開分頁的那一小段，跳到高位址之後再拆掉；Linux 的早期開機碼就是這樣做的。</p></div>
+
+<h2 id="mapping"><span class="no">10.7</span>映射、別名、解除：改一個 PTE 就好</h2>
+<!--norun: 實跑結果是 10.1 自我測試的 ①②③ 三行，與 10.4 的 info mem-->
+<p>有了表，「把虛擬位址 V 指到頁框 P」就是找到 V 的那一項 PTE，寫入 <code>P | 旗標 | PRESENT</code>。自我測試的前三項各做一件事：</p>
+<figure class="listing" data-src="kernel/kernel.c" data-rev="c5e5bf9" data-lines="87-122"><figcaption>kernel/kernel.c@c5e5bf9:87–122 — 自我測試 ①②③：映射、別名、解除</figcaption><pre><span class="ln" data-n="87"><span class="t-kw">static</span> <span class="t-kw">int</span> paging_selftest(<span class="t-kw">void</span>) {</span><span class="ln" data-n="88">    <span class="t-kw">int</span> ok = <span class="t-num">1</span>;</span><span class="ln" data-n="89"></span><span class="ln" data-n="90">    <span class="t-cmt">/* ① 高位址映射：先配資料頁，再 map（map_page 會自己替 0xC0000000 那一區配 page table）*/</span></span><span class="ln hot" data-n="91">    <span class="t-kw">uint32_t</span> frame = pmm_alloc_frame();</span><span class="ln hot" data-n="92">    <span class="t-kw">if</span> (frame == <span class="t-num">0</span> || frame &gt;= IDENTITY_LIMIT || map_page(<span class="t-num">0xC0000000u</span>, frame, PG_WRITE) != <span class="t-num">0</span>) {</span><span class="ln" data-n="93">        vga_write(<span class="t-str">"[test] no usable frame below 4 MB\n"</span>);   <span class="t-cmt">/* 下面要用實體位址讀它，必須在一對一映射裡 */</span></span><span class="ln" data-n="94">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="95">    }</span><span class="ln hot" data-n="96">    *(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)<span class="t-num">0xC0000000u</span> = <span class="t-num">0xCAFEBABEu</span>;           <span class="t-cmt">/* 透過新的虛擬位址寫 */</span></span><span class="ln hot" data-n="97">    <span class="t-kw">uint32_t</span> via_phys = *(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)frame;            <span class="t-cmt">/* 透過一對一映射（實體位址）讀 */</span></span><span class="ln" data-n="98">    vga_write(<span class="t-str">"[test] map 0xc0000000 -&gt; "</span>);</span><span class="ln" data-n="99">    print_hex32(frame);</span><span class="ln" data-n="100">    vga_write(<span class="t-str">", write 0xcafebabe, read back via "</span>);</span><span class="ln" data-n="101">    print_hex32(frame);</span><span class="ln" data-n="102">    vga_write(<span class="t-str">": "</span>);</span><span class="ln" data-n="103">    print_hex32(via_phys);</span><span class="ln" data-n="104">    vga_putchar(<span class="t-str">'\n'</span>);</span><span class="ln" data-n="105">    ok &amp;= (via_phys == <span class="t-num">0xCAFEBABEu</span>);</span><span class="ln" data-n="106"></span><span class="ln" data-n="107">    <span class="t-cmt">/* ② 同一個頁框的第二個虛擬位址（別名）*/</span></span><span class="ln hot" data-n="108">    map_page(<span class="t-num">0xC0001000u</span>, frame, PG_WRITE);</span><span class="ln hot" data-n="109">    <span class="t-kw">uint32_t</span> via_alias = *(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)<span class="t-num">0xC0001000u</span>;</span><span class="ln" data-n="110">    vga_write(<span class="t-str">"[test] alias 0xc0001000 -&gt; "</span>);</span><span class="ln" data-n="111">    print_hex32(frame);</span><span class="ln" data-n="112">    vga_write(<span class="t-str">" reads "</span>);</span><span class="ln" data-n="113">    print_hex32(via_alias);</span><span class="ln" data-n="114">    vga_putchar(<span class="t-str">'\n'</span>);</span><span class="ln" data-n="115">    ok &amp;= (via_alias == <span class="t-num">0xCAFEBABEu</span>);</span><span class="ln" data-n="116"></span><span class="ln" data-n="117">    <span class="t-cmt">/* ③ 解除映射 */</span></span><span class="ln hot" data-n="118">    unmap_page(<span class="t-num">0xC0000000u</span>);</span><span class="ln hot" data-n="119">    <span class="t-kw">uint32_t</span> after = virt_to_phys(<span class="t-num">0xC0000000u</span>);</span><span class="ln" data-n="120">    vga_write(<span class="t-str">"[test] unmap 0xc0000000: lookup -&gt; "</span>);</span><span class="ln" data-n="121">    vga_write(after == <span class="t-num">0xFFFFFFFFu</span> ? <span class="t-str">"not mapped\n"</span> : <span class="t-str">"STILL MAPPED\n"</span>);</span><span class="ln" data-n="122">    ok &amp;= (after == <span class="t-num">0xFFFFFFFFu</span>);</span></pre></figure>
+<p>① 第 92 行先確認頁框在 4 MB 以內、映射成功（下面要用它的實體位址當指標）；第 96 行透過 0xC0000000 寫、第 97 行透過 0x00102000 讀，後者是一對一映射裡的位址，等於直接讀實體記憶體。兩個不同的虛擬位址讀寫的是同一塊 RAM，這一行證明了翻譯真的發生。② 第 108 行讓 0xC0001000 也指到同一個頁框，第 109 行沒寫就讀到 0xcafebabe：一個頁框可以有任意多個虛擬名字，這是共享記憶體的基礎。③ 解除後用 <code>virt_to_phys</code> 查表確認：</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="c5e5bf9" data-lines="88-104"><figcaption>kernel/paging.c@c5e5bf9:88–104 — unmap_page 與 virt_to_phys：P = 0 就是沒有映射</figcaption><pre><span class="ln" data-n="88"><span class="t-kw">void</span> unmap_page(<span class="t-kw">uint32_t</span> virt) {</span><span class="ln" data-n="89">    <span class="t-kw">uint32_t</span> *table = get_table(virt, <span class="t-num">0</span>);</span><span class="ln" data-n="90">    <span class="t-kw">if</span> (!table) {</span><span class="ln" data-n="91">        <span class="t-kw">return</span>;</span><span class="ln" data-n="92">    }</span><span class="ln hot" data-n="93">    table[PT_INDEX(virt)] = <span class="t-num">0</span>;</span><span class="ln" data-n="94">    <span class="t-cmt">/* 不清 TLB 的話，CPU 可能繼續用快取裡的舊翻譯，「已經解除」的頁照樣讀得到 */</span></span><span class="ln hot" data-n="95">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"invlpg (%0)"</span> : : <span class="t-str">"r"</span>(virt) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="96">}</span><span class="ln" data-n="97"></span><span class="ln" data-n="98"><span class="t-kw">uint32_t</span> virt_to_phys(<span class="t-kw">uint32_t</span> virt) {</span><span class="ln" data-n="99">    <span class="t-kw">uint32_t</span> *table = get_table(virt, <span class="t-num">0</span>);</span><span class="ln hot" data-n="100">    <span class="t-kw">if</span> (!table || !(table[PT_INDEX(virt)] &amp; PG_PRESENT)) {</span><span class="ln hot" data-n="101">        <span class="t-kw">return</span> <span class="t-num">0xFFFFFFFFu</span>;</span><span class="ln" data-n="102">    }</span><span class="ln hot" data-n="103">    <span class="t-kw">return</span> FRAME(table[PT_INDEX(virt)]) | (virt &amp; <span class="t-num">0xFFF</span>);</span><span class="ln" data-n="104">}</span></pre></figure>
+<p>注意 ③ 只解除了「0xC0000000 → 0x00102000」這條路，頁框本身沒有還給 PMM：0xC0001000 還在用它（<a href="#translate">10.4</a> 的 <code>info mem</code> 看得到）。什麼時候能把頁框還回去、誰要負責記住「還有幾個虛擬位址指著它」，是之後 heap 與行程要處理的問題，這一章刻意不碰。</p>
+<p><code>virt_to_phys</code> 用 0xFFFFFFFF 表示「沒有映射」而不是 0：實體位址 0 是合法的頁（一對一映射裡的第 0 頁）。這和 Step 9 的 <code>pmm_alloc_frame</code> 用 0 表示失敗不同，那邊能用 0 是因為第 0 頁永遠不會配出去。</p>
+
+<h2 id="tlb"><span class="no">10.8</span>TLB：CPU 記得的翻譯，要自己叫它忘掉</h2>
+<h3>先跑一次：解除映射之後再讀一次，有 invlpg 與沒有 invlpg</h3>
+<p>在 ③ 之後加一行直接讀 0xC0000000，跑一次；再把 <code>unmap_page</code> 裡的 <code>invlpg</code> 拿掉，跑第二次：</p>
+<div class="cmdblock" data-run="step10/tlb"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    uint32_t after = virt_to_phys(0xC0000000u);$|&amp;  vga_write("[tlb] read 0xc0000000 after unmap: "); print_hex32(*(volatile uint32_t *)0xC0000000u); vga_putchar(10);|' kernel/kernel.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a -A1 '^\[tlb\]' build/serial.log
+sed -i '/不清 TLB 的話/{n;s|^    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");$|    // 實驗：不 invlpg|}' kernel/paging.c
+make &gt; /dev/null 2&gt;&amp;1
+timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
+grep -a '^\[tlb\]' build/serial.log
+git checkout kernel/kernel.c kernel/paging.c</pre></div>
+<div class="outblock" data-run="step10/tlb" data-lines="1-3"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[tlb] read 0xc0000000 after unmap: #PF at 0xc0000000 (not-present, read, kernel): not handled  <span class="mk">①</span>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x000083C5  <span class="mk">②</span>
+[tlb] read 0xc0000000 after unmap: 0xcafebabe  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 1–3 行，完整輸出共 4 行（存檔 docs/_build/runs/step10/tlb.txt）。</p>
+<ol class="marks">
+<li><b>①</b>有 invlpg：讀已解除的頁就 #PF。錯誤碼 0 = 不存在、讀、kernel；不在需求分頁區，所以 handler 說修不了。</li>
+<li><b>②</b>修不了就照 Step 6 的老規矩印出現場並停機；eip 是那條讀取指令。</li>
+<li><b>③</b>拿掉 invlpg：頁表裡明明已經是 0，卻照樣讀到 0xcafebabe，而且沒有任何錯誤。</li>
+</ol>
+<figure class="fig" id="f-tlb">
+<svg viewBox="0 0 900 300" role="img" aria-label="兩條路。有 invlpg：PTE 清成 0，invlpg 讓 TLB 丟掉 0xC0000000 這一頁的翻譯，讀 0xC0000000 時 TLB 沒有，MMU 查頁表看到 P 等於 0，觸發 #PF，錯誤碼 0。沒有 invlpg：PTE 清成 0，但 TLB 還記得 0xC0000000 對到 0x00102000，讀的時候 TLB 命中，直接用舊翻譯，讀到 0xcafebabe">
+<defs><marker id="s10-ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">有 invlpg（實際的程式）</text>
+<rect class="s-box r-c" x="20" y="38" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="61" text-anchor="middle">PTE[0] = 0</text>
+<text class="s-sm" x="95" y="81" text-anchor="middle">③ unmap_page</text>
+<rect class="s-box r-c" x="190" y="38" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="270" y="61" text-anchor="middle">invlpg 0xC0000000</text>
+<text class="s-sm" x="270" y="81" text-anchor="middle">TLB 丟掉這一頁</text>
+<rect class="s-box r-c" x="370" y="38" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="440" y="61" text-anchor="middle">讀 0xC0000000</text>
+<text class="s-sm" x="440" y="81" text-anchor="middle">TLB 裡沒有</text>
+<rect class="s-box r-cpu" x="530" y="38" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="605" y="61" text-anchor="middle">查頁表</text>
+<text class="s-sm" x="605" y="81" text-anchor="middle">PTE[0] 的 P = 0</text>
+<rect class="s-box r-cpu" x="700" y="38" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="61" text-anchor="middle">#PF，err = 0x0</text>
+<text class="s-sm" x="790" y="81" text-anchor="middle">正確：這頁已經沒了</text>
+<line x1="170" y1="66" x2="186" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<line x1="350" y1="66" x2="366" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<line x1="510" y1="66" x2="526" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<line x1="680" y1="66" x2="696" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<text class="s-head" x="20" y="136">拿掉 invlpg（實驗）</text>
+<rect class="s-box r-c" x="20" y="148" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="171" text-anchor="middle">PTE[0] = 0</text>
+<text class="s-sm" x="95" y="191" text-anchor="middle">③ unmap_page</text>
+<rect class="s-box" x="190" y="148" width="160" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-sm" x="270" y="171" text-anchor="middle">（沒有 invlpg）</text>
+<text class="s-sm" x="270" y="191" text-anchor="middle">TLB 還記得舊翻譯</text>
+<rect class="s-box r-c" x="370" y="148" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="440" y="171" text-anchor="middle">讀 0xC0000000</text>
+<text class="s-sm" x="440" y="191" text-anchor="middle">TLB 命中</text>
+<rect class="s-box r-cpu" x="530" y="148" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="605" y="171" text-anchor="middle">不查表</text>
+<text class="s-sm" x="605" y="191" text-anchor="middle">→ 實體 0x00102000</text>
+<rect class="s-box r-bios" x="700" y="148" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="171" text-anchor="middle">讀到 0xcafebabe</text>
+<text class="s-sm" x="790" y="191" text-anchor="middle">錯：頁表說它不存在</text>
+<line x1="170" y1="176" x2="186" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<line x1="350" y1="176" x2="366" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<line x1="510" y1="176" x2="526" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<line x1="680" y1="176" x2="696" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar4)"/>
+<rect class="s-box r-cpu" x="370" y="226" width="310" height="44" rx="6"/>
+<text class="s-lbl" x="525" y="245" text-anchor="middle">TLB：虛擬頁 → 實體頁 的小快取</text>
+<text class="s-mono" x="525" y="262" text-anchor="middle">0xC0000 → 0x00102 | 0xC0001 → 0x00102 | …</text>
+<line x1="440" y1="204" x2="440" y2="222" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="3 3"/>
+<text class="s-sm" x="450" y="292" text-anchor="middle">CPU 不會監看頁表被改；改了表，要用 invlpg 清掉那一頁，或重寫 CR3 清掉全部</text>
+</svg>
+<figcaption>圖 10.8 — 同一份頁表、兩種結果。差別只在 CPU 裡那份看不見的快取。</figcaption>
+</figure>
+<p><strong>TLB</strong>（translation lookaside buffer）是 CPU 裡的翻譯快取。每查完一次兩層表，CPU 把「這個虛擬頁對到哪個實體頁、權限是什麼」記起來，下次同一頁就不用再讀記憶體裡的表。問題是 CPU 不會監看頁表：你改了 PTE，TLB 裡的舊結果還在，直到它自己被擠掉、或你明確叫它忘掉。<code>invlpg</code> 讓一頁的翻譯失效；重寫 CR3（就算寫同一個值）讓全部失效。</p>
+<p>這個 bug 很陰險：上面的實驗沒有任何錯誤訊息，程式「看起來是對的」。真實硬體上它甚至不一定重現，因為 TLB 可能剛好已經把那一項擠掉了；QEMU 的 TCG 也有自己的軟體 TLB，這次是剛好重現。所以 <code>map_page</code> 也做 <code>invlpg</code>：那一頁之前可能映射到別處（<a href="#entries">10.5</a> 節錄的第 83 行），沒映射過的頁清了也無妨。</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="c5e5bf9" data-lines="88-96"><figcaption>kernel/paging.c@c5e5bf9:88–96 — unmap_page：改完 PTE 一定要 invlpg</figcaption><pre><span class="ln" data-n="88"><span class="t-kw">void</span> unmap_page(<span class="t-kw">uint32_t</span> virt) {</span><span class="ln" data-n="89">    <span class="t-kw">uint32_t</span> *table = get_table(virt, <span class="t-num">0</span>);</span><span class="ln" data-n="90">    <span class="t-kw">if</span> (!table) {</span><span class="ln" data-n="91">        <span class="t-kw">return</span>;</span><span class="ln" data-n="92">    }</span><span class="ln" data-n="93">    table[PT_INDEX(virt)] = <span class="t-num">0</span>;</span><span class="ln hot" data-n="94">    <span class="t-cmt">/* 不清 TLB 的話，CPU 可能繼續用快取裡的舊翻譯，「已經解除」的頁照樣讀得到 */</span></span><span class="ln hot" data-n="95">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"invlpg (%0)"</span> : : <span class="t-str">"r"</span>(virt) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="96">}</span></pre></figure>
+<div class="ask"><p class="q">TLB 是什麼？什麼時候需要 flush？</p>
+<p><strong>TLB 是 CPU 裡快取「虛擬頁 → 實體頁與權限」的小表，讓大部分存取不用真的走兩層頁表。CPU 不會自動發現頁表被改，所以只要把一個有效的映射改掉或拿掉，就要清掉那一頁（x86 的 <code>invlpg</code>），或整個重載 CR3。</strong>新增一個原本不存在的映射理論上不必清，因為 TLB 不會快取「不存在」。</p>
+<p>在 myVibeOS 裡實測過：拿掉 <code>unmap_page</code> 裡的 <code>invlpg</code>，解除映射之後讀那一頁，照樣讀到舊值 0xcafebabe、沒有 #PF；保留時則立刻 #PF。</p>
+<p>延伸：多核心時，別的 CPU 的 TLB 也有舊翻譯，要用 IPI 叫它們各自清（TLB shootdown）；切換行程時重載 CR3 會清掉全部，PCID 與 global 頁（PGE）就是為了少清一點。</p></div>
+
+<h2 id="pagefault"><span class="no">10.9</span>page fault：CPU 告訴你出事的位址，handler 可以修好再回去</h2>
+<!--norun: 實跑結果是 10.1 的 #PF 那一行，與 10.5、10.8 的兩個實驗（錯誤碼 0x3 與 0x0）-->
+<p>沒有映射（或權限不對）的存取不會默默失敗，CPU 觸發 14 號例外，並留下兩個線索：</p>
+<figure class="fig" id="f-errcode">
+<svg viewBox="0 0 900 230" role="img" aria-label="#PF 的錯誤碼只用最低三個 bits：bit 0 P，0 表示那一頁不存在、1 表示存在但權限不對；bit 1 W/R，0 讀、1 寫；bit 2 U/S，0 kernel、1 user。這一章看到的三個錯誤碼：0x2 是不存在、寫、kernel，來自 ④ 寫 0xD0000000；0x0 是不存在、讀、kernel，來自 TLB 實驗讀已解除的頁；0x3 是權限不對、寫、kernel，來自 CR0.WP 實驗寫唯讀頁。出事的位址在 CR2">
+<text class="s-head" x="20" y="26">錯誤碼（regs 的 err_code）</text>
+<rect class="s-box" x="20" y="40" width="90" height="40" rx="3"/>
+<text class="s-lbl" x="65" y="65" text-anchor="middle">bit 2 U/S</text>
+<rect class="s-box" x="112" y="40" width="90" height="40" rx="3"/>
+<text class="s-lbl" x="157" y="65" text-anchor="middle">bit 1 W/R</text>
+<rect class="s-box" x="204" y="40" width="90" height="40" rx="3"/>
+<text class="s-lbl" x="249" y="65" text-anchor="middle">bit 0 P</text>
+<text class="s-sm" x="65" y="102" text-anchor="middle">0 kernel</text>
+<text class="s-sm" x="65" y="120" text-anchor="middle">1 user</text>
+<text class="s-sm" x="157" y="102" text-anchor="middle">0 讀</text>
+<text class="s-sm" x="157" y="120" text-anchor="middle">1 寫</text>
+<text class="s-sm" x="249" y="102" text-anchor="middle">0 不存在</text>
+<text class="s-sm" x="249" y="120" text-anchor="middle">1 權限不對</text>
+<text class="s-sm" x="20" y="160">出事的「位址」不在錯誤碼裡，</text>
+<text class="s-sm" x="20" y="178">在 CR2：<tspan class="s-mono">mov %cr2, %eax</tspan></text>
+<text class="s-head" x="360" y="26">這一章實際看到的三個</text>
+<rect class="s-box r-c" x="360" y="40" width="520" height="50" rx="4"/>
+<text class="s-hex hl" x="380" y="71">0x2</text>
+<text class="s-mono" x="430" y="70">0 1 0</text>
+<text class="s-lbl" x="500" y="61">不存在、寫、kernel</text>
+<text class="s-sm" x="500" y="80">④ 寫 0xD0000000 → handler 修好</text>
+<rect class="s-box" x="360" y="100" width="520" height="50" rx="4"/>
+<text class="s-hex" x="380" y="131">0x0</text>
+<text class="s-mono" x="430" y="130">0 0 0</text>
+<text class="s-lbl" x="500" y="121">不存在、讀、kernel</text>
+<text class="s-sm" x="500" y="140">TLB 實驗：讀已解除的 0xC0000000 → 修不了</text>
+<rect class="s-box" x="360" y="160" width="520" height="50" rx="4"/>
+<text class="s-hex" x="380" y="191">0x3</text>
+<text class="s-mono" x="430" y="190">0 1 1</text>
+<text class="s-lbl" x="500" y="181">權限不對、寫、kernel</text>
+<text class="s-sm" x="500" y="200">CR0.WP 實驗：寫唯讀的 0xC0000000 → 修不了</text>
+</svg>
+<figcaption>圖 10.9 — 錯誤碼回答「哪一種存取」，CR2 回答「哪個位址」。三個 bit 的順序和 PTE 的低三個旗標一樣。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/paging.c" data-rev="c5e5bf9" data-lines="111-145"><figcaption>kernel/paging.c@c5e5bf9:111–145 — page_fault：印出原因；需求分頁區裡 kernel 的「不存在」錯誤才當場補一頁</figcaption><pre><span class="ln" data-n="111"><span class="t-kw">static</span> <span class="t-kw">int</span> page_fault(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="112">    <span class="t-kw">uint32_t</span> addr;</span><span class="ln hot" data-n="113">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr2, %0"</span> : <span class="t-str">"=r"</span>(addr));</span><span class="ln" data-n="114"></span><span class="ln" data-n="115">    vga_write(<span class="t-str">"#PF at "</span>);</span><span class="ln" data-n="116">    print_hex32(addr);</span><span class="ln hot" data-n="117">    vga_write(r-&gt;err_code &amp; PF_PRESENT ? <span class="t-str">" (protection, "</span> : <span class="t-str">" (not-present, "</span>);</span><span class="ln hot" data-n="118">    vga_write(r-&gt;err_code &amp; PF_WRITE ? <span class="t-str">"write, "</span> : <span class="t-str">"read, "</span>);</span><span class="ln hot" data-n="119">    vga_write(r-&gt;err_code &amp; PF_USER ? <span class="t-str">"user)"</span> : <span class="t-str">"kernel)"</span>);</span><span class="ln" data-n="120"></span><span class="ln" data-n="121">    <span class="t-cmt">/* 需求分頁：只在約定好的範圍、而且是 kernel 的「不存在」錯誤，才當場配一頁</span></span><span class="ln" data-n="122"><span class="t-cmt">     * （user 的存取要配 PG_USER 的頁，這一章還沒有 user mode，先不收）*/</span></span><span class="ln hot" data-n="123">    <span class="t-kw">if</span> (!(r-&gt;err_code &amp; (PF_PRESENT | PF_USER)) &amp;&amp; addr &gt;= DEMAND_START &amp;&amp; addr &lt; DEMAND_END) {</span><span class="ln hot" data-n="124">        <span class="t-kw">uint32_t</span> frame = pmm_alloc_frame();</span><span class="ln hot" data-n="125">        <span class="t-kw">if</span> (frame == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="126">            vga_write(<span class="t-str">": out of memory\n"</span>);</span><span class="ln" data-n="127">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="128">        }</span><span class="ln" data-n="129">        <span class="t-cmt">/* 要用實體位址把它清 0，所以頁框必須在一對一映射裡（檔頭的 ⚠）*/</span></span><span class="ln hot" data-n="130">        <span class="t-kw">if</span> (frame &lt; IDENTITY_LIMIT) {</span><span class="ln hot" data-n="131">            zero_page(frame);                  <span class="t-cmt">/* 新頁給出去前清成 0：不能讓上一個使用者的資料漏出去 */</span></span><span class="ln hot" data-n="132">            <span class="t-kw">if</span> (map_page(addr &amp; <span class="t-num">0xFFFFF000u</span>, frame, PG_WRITE) == <span class="t-num">0</span>) {</span><span class="ln" data-n="133">                vga_write(<span class="t-str">": demand-mapped to "</span>);</span><span class="ln" data-n="134">                print_hex32(frame);</span><span class="ln" data-n="135">                vga_putchar(<span class="t-str">'\n'</span>);</span><span class="ln hot" data-n="136">                <span class="t-kw">return</span> <span class="t-num">1</span>;                      <span class="t-cmt">/* 返回後 CPU 重新執行那條寫入，這次就成功了 */</span></span><span class="ln" data-n="137">            }</span><span class="ln" data-n="138">        }</span><span class="ln hot" data-n="139">        pmm_free_frame(frame);</span><span class="ln hot" data-n="140">        vga_write(<span class="t-str">": no frame below 4 MB for it or its page table\n"</span>);</span><span class="ln" data-n="141">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="142">    }</span><span class="ln hot" data-n="143">    vga_write(<span class="t-str">": not handled\n"</span>);</span><span class="ln" data-n="144">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="145">}</span></pre></figure>
+<p>第 123 行的條件很窄，這是刻意的：只有 kernel 的「不存在」錯誤（不是權限錯、不是 user mode 的存取）、而且位址落在約定好的 0xD0000000–0xDFFFFFFF，才補頁。user 的存取要配帶 <code>PG_USER</code> 的頁，這一章還沒有 user mode，先不收。其他任何 #PF 都是 bug（寫錯指標、讀了已釋放的頁），默默補一頁只會把 bug 藏起來。第 130 行要求新頁框在 4 MB 以內，理由和 page table 一樣：第 131 行要用實體位址把它清 0。配不到頁（第 126 行）和配到了卻在 4 MB 以外（第 140 行）印不同的訊息，後者是這個 kernel 的限制，不是真的沒記憶體。清 0 本身也是安全規則：頁框可能是別人用過還回來的，不清就把別人的資料交給新的使用者。</p>
+<h3>handler 回 1，CPU 就重新執行那條指令</h3>
+<p>Step 6 的 <code>isr_handler</code> 對所有例外一律「印出現場、停機」（除了兩個 trap）。#PF 不一樣：它是 <strong>fault</strong>，CPU 推上堆疊的返回位址指向<strong>出事的那條指令本身</strong>，不是下一條。只要 handler 把原因修好、正常返回，<code>iret</code> 就會讓那條指令再執行一次。這一章給 <code>isr_handler</code> 加了一個掛勾：</p>
+<figure class="listing" data-src="kernel/isr.h" data-rev="c5e5bf9" data-lines="28-31"><figcaption>kernel/isr.h@c5e5bf9:28–31 — 例外的個別 handler：回 1 = 修好了</figcaption><pre><span class="ln" data-n="28"><span class="t-cmt">/* 例外的個別處理程式（Step 10）：回 1 = 修好了，直接返回重新執行出事的指令；</span></span><span class="ln" data-n="29"><span class="t-cmt"> * 回 0 = 修不了，照舊印出現場並停機。目前只有 14 號（#PF）有人註冊。 */</span></span><span class="ln hot" data-n="30"><span class="t-kw">typedef</span> <span class="t-kw">int</span> (*exc_handler_t)(<span class="t-kw">struct</span> regs *r);</span><span class="ln hot" data-n="31"><span class="t-kw">void</span> isr_set_handler(<span class="t-kw">uint8_t</span> n, exc_handler_t h);</span></pre></figure>
+<figure class="listing" data-src="kernel/isr.c" data-rev="c5e5bf9" data-lines="60-66,79-85"><figcaption>kernel/isr.c@c5e5bf9:60–66,79–85 — isr_handler 先問有沒有人註冊；說修好了就直接返回</figcaption><pre><span class="ln hot" data-n="60"><span class="t-kw">static</span> exc_handler_t exc_handlers[<span class="t-num">32</span>];   <span class="t-cmt">/* .bss，開機清零 = 都沒有人註冊 */</span></span><span class="ln" data-n="61"></span><span class="ln" data-n="62"><span class="t-kw">void</span> isr_set_handler(<span class="t-kw">uint8_t</span> n, exc_handler_t h) {</span><span class="ln hot" data-n="63">    <span class="t-kw">if</span> (n &lt; <span class="t-num">32</span>) {                         <span class="t-cmt">/* 只有 CPU 例外（0–31）；IRQ 走 irq.c 自己的表 */</span></span><span class="ln hot" data-n="64">        exc_handlers[n] = h;</span><span class="ln" data-n="65">    }</span><span class="ln" data-n="66">}</span><span class="ln gap">…</span><span class="ln" data-n="79"><span class="t-kw">void</span> isr_handler(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="80">    <span class="t-cmt">/* 有人註冊了這個例外、而且說修好了（例如 #PF 把頁映射好了）：直接返回，</span></span><span class="ln" data-n="81"><span class="t-cmt">     * iret 回到出事的那條指令重新執行。這就是檔頭說的「正經 OS 會修好原因再返回」。 */</span></span><span class="ln hot" data-n="82">    exc_handler_t h = exc_handlers[r-&gt;int_no &amp; <span class="t-num">31</span>];</span><span class="ln hot" data-n="83">    <span class="t-kw">if</span> (h &amp;&amp; h(r)) {</span><span class="ln hot" data-n="84">        <span class="t-kw">return</span>;</span><span class="ln" data-n="85">    }</span></pre></figure>
+<figure class="fig" id="f-demand">
+<svg viewBox="0 0 900 410" role="img" aria-label="需求分頁的時序，四條生命線：paging_selftest、CPU 的 MMU、isr_handler、page_fault。自我測試寫 0xD0000000；MMU 發現 PDE[832] 的 P 是 0；CPU 推錯誤碼 0x2、把 0xD0000000 放進 CR2，經 isr_common 呼叫 isr_handler；isr_handler 呼叫註冊在 14 號的 page_fault；page_fault 向 PMM 配到 0x00104000 並清 0，map_page 順便配了 page table 0x00105000；回傳 1；isr_handler 返回，iret 回到同一條 mov；CPU 重新執行，這次查得到，寫入成功">
+<defs><marker id="s10-ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="16" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="100" y="36" text-anchor="middle">paging_selftest</text>
+<text class="s-sm" x="100" y="52" text-anchor="middle">④</text>
+<rect class="s-box r-cpu" x="210" y="16" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="290" y="36" text-anchor="middle">CPU（MMU）</text>
+<text class="s-sm" x="290" y="52" text-anchor="middle">查表、觸發例外</text>
+<rect class="s-box r-c" x="400" y="16" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="480" y="36" text-anchor="middle">isr_handler</text>
+<text class="s-sm" x="480" y="52" text-anchor="middle">經 isr_common</text>
+<rect class="s-box r-c" x="590" y="16" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="670" y="36" text-anchor="middle">page_fault</text>
+<text class="s-sm" x="670" y="52" text-anchor="middle">paging.c</text>
+<line x1="100" y1="60" x2="100" y2="395" stroke="var(--hair)" stroke-dasharray="4 4"/>
+<line x1="290" y1="60" x2="290" y2="395" stroke="var(--hair)" stroke-dasharray="4 4"/>
+<line x1="480" y1="60" x2="480" y2="395" stroke="var(--hair)" stroke-dasharray="4 4"/>
+<line x1="670" y1="60" x2="670" y2="395" stroke="var(--hair)" stroke-dasharray="4 4"/>
+<text class="s-sm" x="110" y="86">① 寫 0xD0000000</text>
+<line x1="100" y1="94" x2="286" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar5)"/>
+<text class="s-sm" x="300" y="124">② PDE[832] 的 P = 0：查不到</text>
+<text class="s-sm" x="300" y="152">③ 推 err = 0x2，CR2 = 0xD0000000</text>
+<line x1="290" y1="160" x2="476" y2="160" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar5)"/>
+<text class="s-sm" x="490" y="186">④ exc_handlers[14](r)</text>
+<line x1="480" y1="194" x2="666" y2="194" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s10-ar5)"/>
+<text class="s-sm" x="680" y="222">⑤ 配到 0x00104000，清 0</text>
+<text class="s-sm" x="680" y="246">⑥ map_page：再配一張</text>
+<text class="s-sm" x="680" y="262">page table 0x00105000</text>
+<text class="s-sm" x="490" y="286">⑦ return 1</text>
+<line x1="670" y1="294" x2="484" y2="294" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#s10-ar5)"/>
+<text class="s-sm" x="300" y="320">⑧ iret：回到同一條 mov</text>
+<line x1="480" y1="328" x2="294" y2="328" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#s10-ar5)"/>
+<text class="s-sm" x="110" y="356">⑨ 重新執行：這次查得到，寫入成功</text>
+<line x1="290" y1="364" x2="104" y2="364" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#s10-ar5)"/>
+<text class="s-sm" x="690" y="322">④ 到 ⑦ 之間序列埠印出：</text>
+<text class="s-mono" x="690" y="342">#PF at 0xd0000000 (…)</text>
+<text class="s-mono" x="690" y="360">: demand-mapped to</text>
+<text class="s-mono" x="690" y="378">0x00104000</text>
+</svg>
+<figcaption>圖 10.10 — 需求分頁：位址先用，頁晚點才給。自我測試那條 C 敘述根本不知道中間發生過例外；它只看到寫入成功。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/kernel.c" data-rev="c5e5bf9" data-lines="124-132"><figcaption>kernel/kernel.c@c5e5bf9:124–132 — 自我測試 ④：寫一個還沒映射的位址</figcaption><pre><span class="ln" data-n="124">    <span class="t-cmt">/* ④ 需求分頁：寫一個還沒映射的位址，#PF handler 配一頁、映射、返回，寫入重新執行 */</span></span><span class="ln" data-n="125">    vga_write(<span class="t-str">"[test] write to unmapped 0xd0000000 ...\n"</span>);</span><span class="ln hot" data-n="126">    *(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)<span class="t-num">0xD0000000u</span> = <span class="t-num">0x12345678u</span>;</span><span class="ln hot" data-n="127">    <span class="t-kw">uint32_t</span> v = *(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)<span class="t-num">0xD0000000u</span>;</span><span class="ln" data-n="128">    vga_write(<span class="t-str">"[test] value at 0xd0000000 = "</span>);</span><span class="ln" data-n="129">    print_hex32(v);</span><span class="ln" data-n="130">    vga_putchar(<span class="t-str">'\n'</span>);</span><span class="ln" data-n="131">    ok &amp;= (v == <span class="t-num">0x12345678u</span>);</span><span class="ln" data-n="132">    <span class="t-kw">return</span> ok;</span></pre></figure>
+<p>⑥ 的那張 page table 順帶說明了一件事：0xD0000000 是 page directory 的第 832 項，之前從來沒用過，所以 <code>map_page</code> 要先替它配一張表。<code>info mem</code> 只列出 0xD0000000 這一頁，這張新表的其他 1023 項仍是 0；同一個 4 MB 範圍裡下一次 #PF 就不用再配表了。</p>
+<div class="ask"><p class="q">發生 page fault 時，CPU 和作業系統各做了什麼？什麼是 demand paging？</p>
+<p><strong>CPU 把出事的虛擬位址放進 CR2、把錯誤碼（不存在或權限不對、讀或寫、kernel 或 user）推上堆疊，經 IDT 第 14 項進到 handler；因為 #PF 是 fault，返回位址指向出事的那條指令。作業系統判斷這是合法的存取（例如還沒配的 heap、換出去的頁、copy-on-write）就配頁、改表後返回，CPU 重新執行那條指令；不合法就結束那個程式（user）或 panic（kernel）。</strong>demand paging 就是前者：先給位址範圍，第一次碰到才配實體頁。</p>
+<p>在 myVibeOS 裡，<code>isr_handler</code> 多了一個掛勾，<code>page_fault</code> 回 1 就直接返回。自我測試寫 0xD0000000，錯誤碼 0x2、CR2 = 0xD0000000，handler 配了 0x00104000、映射、返回，那條寫入重新執行成功；區域外的 #PF 一律印出原因並停機。</p>
+<p>延伸：Linux 的 <code>do_page_fault</code> 先查這個位址屬於哪一段 VMA 才決定怎麼修；<code>mmap</code> 一個大檔案不會立刻讀進記憶體，也是靠這個機制。</p></div>
+
+<h2 id="pitfalls"><span class="no">10.10</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>開分頁前沒有一對一映射</h3><dl><dt>症狀</dt><dd>設 CR0.PG 之後立刻重開機，什麼都沒印</dd><dt>後果</dt><dd>取下一條指令就 #PF，handler 也沒映射，triple fault（<a href="#identity">10.6</a> 的實驗）</dd><dt>正解</dt><dd>先映射正在跑的程式碼、堆疊、IDT、handler，最後才設 PG</dd></dl></div>
+<div class="pit"><h3>新的 page table 沒清 0</h3><dl><dt>症狀</dt><dd>從沒映射過的位址讀到奇怪的值，或 #PF 指向莫名的位址</dd><dt>後果</dt><dd>殘留的 bit 0 被當成 present，指向隨機頁框（推論，這一章沒有實測）</dd><dt>正解</dt><dd>配到的頁先清成 0 再掛進目錄</dd></dl></div>
+<div class="pit"><h3>改了映射沒有 invlpg</h3><dl><dt>症狀</dt><dd>解除的頁照樣讀得到，或改指向之後讀到舊的頁</dd><dt>後果</dt><dd>TLB 用舊翻譯，沒有任何錯誤（<a href="#tlb">10.8</a> 的實驗）</dd><dt>正解</dt><dd>改或拆一個有效的 PTE 之後立刻 <code>invlpg</code> 那一頁</dd></dl></div>
+<div class="pit"><h3>以為 R/W = 0 就擋得住 kernel</h3><dl><dt>症狀</dt><dd>唯讀頁被 kernel 寫壞，沒有 #PF</dd><dt>後果</dt><dd>CR0.WP = 0 時 ring 0 不看 R/W（<a href="#entries">10.5</a> 的實驗）</dd><dt>正解</dt><dd>要保護 kernel 自己的頁就打開 CR0.WP</dd></dl></div>
+<div class="pit"><h3>把旗標和位址混在一起</h3><dl><dt>症狀</dt><dd>查表得到的位址多了 0x23 之類的尾巴</dd><dt>後果</dt><dd>表項的低 12 bits 是旗標，CPU 還會自己設 A、D（<a href="#translate">10.4</a> 的 <code>xp</code>）</dd><dt>正解</dt><dd>取位址一律 <code>&amp; 0xFFFFF000</code>（<code>FRAME()</code>）</dd></dl></div>
+<div class="pit"><h3>頁表放在 kernel 碰不到的地方</h3><dl><dt>症狀</dt><dd>開分頁之後改表就 #PF</dd><dt>後果</dt><dd>表裡存實體位址，kernel 卻只能用虛擬位址寫它</dd><dt>正解</dt><dd>這一章：表都在一對一映射的 4 MB 裡，<code>get_table</code> 拒絕 4 MB 以外的頁框</dd></dl></div>
+<div class="pit"><h3>#PF handler 什麼都補</h3><dl><dt>症狀</dt><dd>寫錯的指標「正常」運作，bug 晚很久才出現</dd><dt>後果</dt><dd>本來該停下來的錯誤被默默配了一頁</dd><dt>正解</dt><dd>只在約定好的範圍、只補「不存在」的錯誤，其餘印出 CR2 與錯誤碼後停機</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">10.11</span>小結與下一步</h2>
+<ul>
+<li>虛擬位址切成 10 / 10 / 12：CR3 → page directory → page table → 4 KB 頁框；表裡全是實體位址，低 12 bits 是旗標，CPU 會自己設 A、D（<a href="#translate">10.4</a>、<a href="#entries">10.5</a>）。</li>
+<li>設 CR0.PG 的下一條指令就開始查表，所以先一對一映射前 4 MB，再寫 CR3、設 PG；少了映射會 triple fault（<a href="#identity">10.6</a>）。</li>
+<li>映射、別名、解除都只是改一個 PTE；同一個頁框可以有多個虛擬名字（<a href="#mapping">10.7</a>）。</li>
+<li>改了有效的 PTE 要 <code>invlpg</code>，否則 TLB 繼續用舊翻譯（<a href="#tlb">10.8</a>）。</li>
+<li>#PF 給 CR2 與錯誤碼；handler 修好就返回，CPU 重新執行那條指令，這就是需求分頁（<a href="#pagefault">10.9</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：kernel 只能一次拿一頁（<code>pmm_alloc_frame</code>），要一個 40 bytes 的結構也得用掉 4 KB，而且要自己記住頁的位址。頁表都得待在前 4 MB，CR0.WP 沒開，也沒有 user mode。ROADMAP 的 Step 11 做 heap：<code>kmalloc</code> / <code>kfree</code> 管理任意大小的區塊，用 block header 記大小、用 free list 找空位、釋放時合併相鄰的空塊；heap 不夠時向這一章要新的頁映射進來。Intel SDM 第 3 卷第 4 章（Paging）是這一章所有旗標與錯誤碼的出處。</p>
+
+<details class="quiz"><summary>自我測驗 1：虛擬位址 0x00ABC123 的目錄索引、表索引與位移各是多少？</summary><p>0x00ABC123 &gt;&gt; 22 = 2；(0x00ABC123 &gt;&gt; 12) &amp; 0x3FF = 0x2BC = 700；位移 0x123。0xABC123 約 10.7 MB，不在一對一映射的 4 MB 裡，也不在另外兩段映射裡，所以在這個 kernel 裡碰它會 #PF。</p></details>
+<details class="quiz"><summary>自我測驗 2：PTE 的值是 0x00105063，它指向哪個頁框？哪些旗標是 1？</summary><p>頁框 0x00105000。0x063 = P（0x1）+ R/W（0x2）+ A（0x20）+ D（0x40）：存在、可寫、被存取過、被寫過。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 #PF 返回之後會重新執行出事的指令，而 int3（中斷點）返回之後不會？</summary><p>#PF 是 fault：CPU 推上堆疊的 EIP 指向出事的那條指令，修好後重來才有意義。int3 是 trap：推上的 EIP 已經是下一條指令，返回就繼續往下跑。Step 6 的 <code>isr_handler</code> 對 3、4 號直接返回，就是這個差別。</p></details>
+<details class="quiz"><summary>自我測驗 4：一對一映射只做 0–1 MB 夠不夠？</summary><p>不夠。kernel、堆疊、VGA 都在 1 MB 以下，但 page directory 與 page table 是 PMM 從 0x100000 起配的；開了分頁之後 kernel 要改表、要清新配的頁，都得能用它們的實體位址當指標，所以這一章映射到 4 MB。</p></details>
+<details class="quiz"><summary>自我測驗 5：解除 0xC0000000 之後，為什麼不把頁框 0x00102000 還給 PMM？</summary><p>0xC0001000 還指著它。還回去的話，PMM 可能把它再配給別人，兩個用途寫同一塊記憶體。要安全地還，得知道一個頁框還有幾個映射，這一章沒有記這件事。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step09.html">← 前章 Step 9：E820 與 PMM</a>
+  <span class="off">後章 → Step 11：Heap 與 kmalloc（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>c5e5bf9</code>（<code>git show c5e5bf9:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step10/</code>，實跑日期 2026-12-19，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step10.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

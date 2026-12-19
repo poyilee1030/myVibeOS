@@ -25,4 +25,9 @@ struct regs {
 
 void isr_install(void);   /* 把 0~31 號例外的 stub 填進 IDT（要先 idt_init）*/
 
+/* 例外的個別處理程式（Step 10）：回 1 = 修好了，直接返回重新執行出事的指令；
+ * 回 0 = 修不了，照舊印出現場並停機。目前只有 14 號（#PF）有人註冊。 */
+typedef int (*exc_handler_t)(struct regs *r);
+void isr_set_handler(uint8_t n, exc_handler_t h);
+
 #endif /* ISR_H */

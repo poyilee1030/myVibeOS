@@ -177,6 +177,17 @@
 - protected mode 下 int $0x15 → `EXC 0x15 Control Protection (#CP) eip=0x8059`（objdump：int 在 0x8057）。
 - 沒有 `--param=min-pagesize=0`：gcc 13 對 0x500 的存取報 -Warray-bounds（開發時真的遇到）。
 
+## Step 10（2026-12-19，替身工具鏈）
+
+- payload 12410 bytes（自審後；32 磁區夠）；bitmap 隨 kernel 變大移到 0xC000（VGA 截圖可見）。
+- PD 0x100000、PT(0–4MB) 0x101000、①資料頁 0x102000、PT(768) 0x103000、④需求頁 0x104000、PT(832) 0x105000。
+- `xp`：PDE[0]=0x00101023、PDE[768]=0x00103023、PDE[832]=0x00105023、PT768[0]=0、PT768[1]=0x00102023、0x102000=0xcafebabe。
+  0x20 = A 位元，CPU 自己設；PTE[1] 只讀過，D 沒設。
+- `info mem`：0–0x400000 -rw、0xc0001000 一頁、0xd0000000 一頁。CR0=0x80000011（WP=0）、CR2=0xd0000000、CR3=0x00100000。
+- 不做一對一映射：-d int 記 #PF（old 0xffffffff）→ #PF（old 0xe，升級 #DF）→ #PF（old 0x8）→ Triple fault；序列埠停在 identity-mapped 那行。
+- 解除後讀 0xC0000000：有 invlpg → #PF err=0x0 eip=0x815E；拿掉 unmap_page 的 invlpg → 讀到 0xcafebabe（QEMU TCG）。
+- 唯讀頁（flags=0）在 CR0.WP=0 時 ring 0 照寫；開 WP 後 #PF (protection, write, kernel) err=0x3。
+
 ## 文件與程式不一致（repo 不改，寫進章）
 
 1. `boot.S` 第 62–63 行附近的註解「讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200」：Step 2/3 正確（KERNEL_SECTORS=2）；Step 4（8400964）起 KERNEL_SECTORS=8、Step 6（338e072）起 16，註解沒改。→ Step 4 或 Step 6 的章寫說明框。
