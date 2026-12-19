@@ -32,6 +32,7 @@
 | Step 9 | 完成 | 中文約 4270 字；8 張 SVG（rsvg-convert 看過）；產生器 tools/svg_step09.py；替身工具鏈 |
 | Step 10 | 完成 | 中文約 5900 字；10 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step10.py；替身工具鏈 |
 | Step 11 | 完成 | 中文約 5050 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step11.py；替身工具鏈 |
+| Step 12 | 完成 | 中文約 3800 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；ROADMAP 階段一到四全部完成；替身工具鏈 |
 
 ## 新章 checklist（Step 8 起）
 

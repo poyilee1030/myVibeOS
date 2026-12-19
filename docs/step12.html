@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 12：互動式 Shell</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step11.html">← 前章 Step 11：Heap 與 kmalloc</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 12</span><span class="phase">階段四 · 終端機</span></div>
+  <h1>互動式 shell：行編輯、指令解析與指令表</h1>
+  <div class="lede"><p>這是 ROADMAP 的最後一步：把前面十一章的零件組成一台可以對話的終端機。開機自我測試跑完之後，kernel 不再只是把按鍵回顯出來，而是進入一個 <strong class="k">shell</strong>：印出提示字元、讓你打一行字（可以用 Backspace 修改）、按 Enter 之後把這一行<strong class="k">切成參數</strong>、在<strong class="k">指令表</strong>裡找到對應的函式執行，再印下一個提示字元。鍵盤中斷照 Step 8 的規矩只負責把 scancode 存進環狀緩衝區，指令一律在<strong class="k">主迴圈</strong>裡跑；行緩衝區從 Step 11 的 heap 拿，<code>mem</code> 指令印的是 Step 9 的頁框與 Step 11 的 heap，<code>uptime</code> 印的是 Step 7 的 PIT tick。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">12.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>開機後必須依序出現的 50 行：前幾步的回歸，加上 shell 的六個指令與它們的輸出</td></tr>
+<tr><td class="num"><a href="#run">12.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>在 shell 裡打的六行，包括多個空白與一次 Backspace</td></tr>
+<tr><td class="num"><a href="#run">12.1</a></td><td><code>Makefile</code>（修改）</td><td>加 <code>build/shell.o</code>；<code>STAGE2_SECTORS</code> 32 → 48</td></tr>
+<tr><td class="num"><a href="#run">12.1</a></td><td><code>boot/boot.S</code>（修改）</td><td><code>KERNEL_SECTORS</code> 32 → 48</td></tr>
+<tr><td class="num"><a href="#run">12.1</a></td><td><code>.github/workflows/boot.yml</code>（修改）</td><td>按鍵多了，開機測試的時限 12 → 20 秒</td></tr>
+<tr><td class="num"><a href="#loop">12.3</a></td><td><code class="new">kernel/shell.h</code></td><td>提示字元、行長上限、參數上限</td></tr>
+<tr><td class="num"><a href="#loop">12.3</a></td><td><code class="new">kernel/shell.c</code></td><td>主迴圈與行編輯、parse、指令表與六個指令</td></tr>
+<tr><td class="num"><a href="#loop">12.3</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>自我測試之後呼叫 <code>shell_run</code>；回顯模式拿掉；標題改成 Step 12</td></tr>
+<tr><td class="num"><a href="#table">12.7</a></td><td><code>kernel/pit.h</code>（修改）</td><td><code>PIT_HZ</code> 從 kernel.c 搬過來，uptime 也要用</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>開機最後一行是 <code>vibeOS&gt;</code>。測試用的按鍵打了六行：help 列出六個指令；<code>echo hello   world</code> 印 <code>hello world</code>（多個空白只是分隔）；打 <code>echo abcx</code>、Backspace、<code>d</code> 印 <code>abcd</code>；uptime 印 tick 數；mem 印 32470 個空頁框與 heap 的兩塊；<code>foo</code> 印 unknown command。程式變大到 17760 bytes，Stage 2 從 32 個磁區改成 48 個。</dd>
+<dt>誰和誰互動</dt><dd>按鍵 → PS/2 控制器 → IRQ1 → 環狀緩衝區（Step 8）；主迴圈用 <code>keyboard_getchar</code> 拿字元，沒有就 <code>hlt</code> 等下一個中斷。shell 只用 C：行編輯寫 VGA（同時鏡像到序列埠），指令呼叫 PIT、PMM、heap 的查詢函式；<code>reboot</code> 對 8042 鍵盤控制器下 0xFE 命令，由它拉 CPU 的 RESET 線。</dd>
+<dt>這一章不講</dt><dd>沒有方向鍵移動游標、沒有歷史紀錄（↑ 叫回上一行）、沒有 Tab 補全；不支援引號包住含空白的參數；沒有 user mode，指令就是 kernel 裡的函式；不讀磁碟、沒有檔案系統（ROADMAP 的階段五）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>67c38ff</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step12 67c38ff
+cd ../myvibeos-step12</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step12</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">12.1</span>終端機：打一行、按 Enter、得到回答</h2>
+<h3>先跑一次：建置、開機、在 shell 裡打六行</h3>
+<div class="cmdblock" data-run="step12/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 20 -k tests/boot.keys tests/boot.expect
+sed -n '/^shell:/,$p' build/serial.log</pre></div>
+<div class="outblock" data-run="step12/boot" data-lines="23,26-45"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">Built build/stage2.bin (17760 bytes payload, padded to 24576 = 48 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+PASS: 50 行期望全部依序出現（tests/boot.expect）  <span class="mk">②</span>
+shell: type help for a list of commands.  <span class="mk">③</span>
+vibeOS&gt; help  <span class="mk">④</span>
+  help    - list the commands
+  echo    - print the arguments
+  clear   - clear the screen
+  uptime  - time since boot (PIT ticks)
+  mem     - free frames and heap usage
+  reboot  - reset the machine
+vibeOS&gt; echo hello   world  <span class="mk">⑤</span>
+hello world  <span class="mk">⑥</span>
+vibeOS&gt; echo abcd  <span class="mk">⑦</span>
+abcd  <span class="mk">⑧</span>
+vibeOS&gt; uptime
+uptime: 957 ticks (9.57 s)  <span class="mk">⑨</span>
+vibeOS&gt; mem
+mem: 32470 free frames (126 MB); heap 3 pages, 2 blocks, 12176 bytes free  <span class="mk">⑩</span>
+vibeOS&gt; foo
+foo: unknown command (try help)  <span class="mk">⑪</span>
+vibeOS&gt;  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：只列出第 23,26–45 行，完整輸出共 45 行（存檔 docs/_build/runs/step12/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 17760 bytes，超過 Step 9 的 32 個磁區（16384 bytes），改成 48 個（<a href="#loop">12.3</a> 之後的建置說明）。</li>
+<li><b>②</b>50 行期望全部依序出現：Step 7 到 11 的回歸行，加上 shell 的部分。</li>
+<li><b>③</b>自我測試都過了之後，kernel 進入 shell，不會再返回。</li>
+<li><b>④</b>提示字元 <code>vibeOS&gt; </code> 後面是 boot.keys 打的字：shell 一邊收、一邊印出來。</li>
+<li><b>⑤</b>打的時候字之間有三個空白。</li>
+<li><b>⑥</b>印出來只有一個：參數是被空白「分開」的，空白本身不是參數（<a href="#parse">12.6</a>）。</li>
+<li><b>⑦</b>這一行實際打的是 <code>echo abcx</code>、Backspace、<code>d</code>。序列埠上有 x 與退格字元，存檔時照終端機的規矩處理掉退格，所以這裡看到的是畫面上的樣子（<a href="#edit">12.4</a>）。</li>
+<li><b>⑧</b>輸出 <code>abcd</code>：x 真的從緩衝區裡拿掉了。</li>
+<li><b>⑨</b>uptime：開機以來的 tick 數，PIT 每秒 100 次。每次跑都不一樣，期望檔只比對開頭。</li>
+<li><b>⑩</b>mem：空頁框 32470 = 32480 − 10（分頁用了 6 頁、heap 3 頁加它的 page table）；heap 是 2 塊，多的那塊是 shell 的行緩衝區。</li>
+<li><b>⑪</b>不在指令表裡的字：印出原本打的字與 unknown command。</li>
+<li><b>⑫</b>每一行處理完都回到提示字元，等下一行。</li>
+</ol>
+<figure class="screen" id="s-vga"><img src="data:image/png;base64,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" alt="QEMU 的 VGA 畫面：上面是 heap 自我測試的最後幾行與綠色的 [test] PASS: heap，接著 shell: type help for a list of commands.，然後是 help 列出的六個指令、echo hello   world 與輸出 hello world、echo abcd 與 abcd、uptime 的 tick 數、mem 的空頁框與 heap、foo 的 unknown command，最後一行是 vibeOS> 和游標"><figcaption>畫面 12.1 — 同一份按鍵送完之後的 VGA 畫面。這裡的 <code>echo abcd</code> 是真的畫面：x 在按下 Backspace 時就被空白蓋掉了。</figcaption></figure>
+<p>期望檔是先寫的（紅：<code>FAIL: 期望第 34 行沒有出現…'shell: type help for a list of commands.'</code>），實作之後一次就綠。mem 那一行的數字是照前幾章的配頁順序先算好的：分頁用了 0x100000 到 0x105000 六頁，heap 用了 0x106000 到 0x109000 四頁（三頁資料、一張 page table）；heap 自我測試結束時是一塊 12272 bytes 的空塊，shell 要 65 bytes（64 個字元加結尾的 0）湊成 80、加標頭 16，剩 12176。</p>
+<figure class="listing" data-src="tests/boot.expect" data-rev="67c38ff" data-lines="56-77"><figcaption>tests/boot.expect@67c38ff:56–77 — 期望：shell 的提示字元、六個指令與它們的輸出</figcaption><pre><span class="ln" data-n="56"># Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行</span><span class="ln hot" data-n="57">shell: type help for a list of commands.</span><span class="ln hot" data-n="58">vibeOS&gt; help</span><span class="ln" data-n="59">  help    - list the commands</span><span class="ln" data-n="60">  echo    - print the arguments</span><span class="ln" data-n="61">  clear   - clear the screen</span><span class="ln" data-n="62">  uptime  - time since boot (PIT ticks)</span><span class="ln" data-n="63">  mem     - free frames and heap usage</span><span class="ln" data-n="64">  reboot  - reset the machine</span><span class="ln" data-n="65"># 多個空白只是分隔：參數之間印一個空白</span><span class="ln hot" data-n="66">vibeOS&gt; echo hello   world</span><span class="ln hot" data-n="67">hello world</span><span class="ln" data-n="68"># 打 echo abcX、按 Backspace、再打 d：緩衝區裡是 echo abcd（序列埠上會看到 X 與退格字元，所以只比對輸出）</span><span class="ln hot" data-n="69">abcd</span><span class="ln hot" data-n="70">vibeOS&gt; uptime</span><span class="ln" data-n="71">uptime: </span><span class="ln" data-n="72"># 空頁框 = Step <span class="t-num">9</span> 的 <span class="t-num">32480</span> − 分頁用掉的 <span class="t-num">6</span> 頁 − heap 的 <span class="t-num">3</span> 頁與它的 page table；</span><span class="ln" data-n="73"># heap = 自我測試留下的 <span class="t-num">1</span> 塊 <span class="t-num">12272</span>，被 shell 的行緩衝區（<span class="t-num">64</span> + <span class="t-num">1</span> → <span class="t-num">80</span> bytes，加標頭 <span class="t-num">96</span>）切掉一塊</span><span class="ln hot" data-n="74">vibeOS&gt; mem</span><span class="ln hot" data-n="75">mem: <span class="t-num">32470</span> free frames (<span class="t-num">126</span> MB); heap <span class="t-num">3</span> pages, <span class="t-num">2</span> blocks, <span class="t-num">12176</span> bytes free</span><span class="ln hot" data-n="76">vibeOS&gt; foo</span><span class="ln hot" data-n="77">foo: unknown command (try help)</span></pre></figure>
+
+<h2 id="why"><span class="no">12.2</span>十二章拼成一台終端機</h2>
+<p>ROADMAP 的目標是「一個可以打指令的終端機」。這一章的程式只有兩百多行，因為難的部分前面都做完了：</p>
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 380" role="img" aria-label="myVibeOS 的分層。最下面是硬體：PS/2 鍵盤、8254 PIT、VGA 文字記憶體與序列埠、RAM、8042 控制器。上一層是 Step 1 到 8：開機進 protected mode、IDT 與例外、PIC 與 PIT、PS/2 鍵盤與環狀緩衝區、VGA 驅動。再上一層是 Step 9 到 11：PMM、分頁、heap。最上面是 Step 12 的 shell：主迴圈、行編輯、parse、指令表；help、echo、clear、uptime、mem、reboot 六個指令各自往下用到哪一層">
+<defs><marker id="s12-ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="20" width="860" height="80" rx="8"/>
+<text class="s-head" x="36" y="42">Step 12：shell</text>
+<a class="figlink" href="#loop"><rect class="s-box r-c" x="40" y="52" width="150" height="38" rx="5"/><text class="s-lbl" x="115" y="76" text-anchor="middle">主迴圈</text></a>
+<a class="figlink" href="#edit"><rect class="s-box r-c" x="200" y="52" width="150" height="38" rx="5"/><text class="s-lbl" x="275" y="76" text-anchor="middle">行編輯</text></a>
+<a class="figlink" href="#parse"><rect class="s-box r-c" x="360" y="52" width="150" height="38" rx="5"/><text class="s-lbl" x="435" y="76" text-anchor="middle">parse</text></a>
+<a class="figlink" href="#table"><rect class="s-box r-c" x="520" y="52" width="340" height="38" rx="5"/><text class="s-lbl" x="690" y="76" text-anchor="middle">指令表：help echo clear uptime mem reboot</text></a>
+<rect class="s-box r-c" x="20" y="130" width="860" height="70" rx="8" fill-opacity="0.6"/>
+<text class="s-head" x="36" y="152">Step 9–11：記憶體</text>
+<rect class="s-box r-c" x="300" y="158" width="160" height="34" rx="5"/><text class="s-lbl" x="380" y="180" text-anchor="middle">PMM（Step 9）</text>
+<rect class="s-box r-c" x="480" y="158" width="160" height="34" rx="5"/><text class="s-lbl" x="560" y="180" text-anchor="middle">分頁（Step 10）</text>
+<rect class="s-box r-c" x="660" y="158" width="200" height="34" rx="5"/><text class="s-lbl" x="760" y="180" text-anchor="middle">heap（Step 11）</text>
+<rect class="s-box r-asm" x="20" y="230" width="860" height="70" rx="8"/>
+<text class="s-head" x="36" y="252">Step 1–8：開機、中斷、驅動</text>
+<rect class="s-box r-asm" x="40" y="258" width="150" height="34" rx="5"/><text class="s-lbl" x="115" y="280" text-anchor="middle">VGA + 序列埠</text>
+<rect class="s-box r-asm" x="200" y="258" width="190" height="34" rx="5"/><text class="s-lbl" x="295" y="280" text-anchor="middle">鍵盤 + 環狀緩衝區</text>
+<rect class="s-box r-asm" x="400" y="258" width="150" height="34" rx="5"/><text class="s-lbl" x="475" y="280" text-anchor="middle">PIT tick</text>
+<rect class="s-box r-asm" x="560" y="258" width="300" height="34" rx="5"/><text class="s-lbl" x="710" y="280" text-anchor="middle">IDT、PIC、protected mode、C</text>
+<rect class="s-box r-dev" x="20" y="330" width="860" height="40" rx="8"/>
+<text class="s-lbl" x="450" y="355" text-anchor="middle">硬體：PS/2 鍵盤　8254 PIT　VGA 文字記憶體　COM1　RAM　8042 控制器</text>
+<path d="M115,90 V116 H295 V254" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<path d="M600,90 V110 H380 V154" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<path d="M660,90 V118 H760 V154" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<path d="M720,90 V122 H870 V220 H475 V254" fill="none" stroke="var(--amber)" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#s12-ar1)"/>
+<text class="s-sm" x="305" y="222">主迴圈：等鍵盤</text>
+<text class="s-sm" x="390" y="126">mem：PMM、heap</text>
+<text class="s-sm" x="700" y="214">uptime：PIT</text>
+</svg>
+<figcaption>圖 12.1 — 這本書的十二步，排成一張圖。虛線是 shell 往下用到的東西：每一條都只是呼叫一個前面寫好的函式。方框可以點。</figcaption>
+</figure>
+<div class="tablewrap"><table>
+<tr><th>shell 需要</th><th>哪一章給的</th></tr>
+<tr><td>按一下鍵就知道是哪個字</td><td>Step 8：IRQ1、scancode set 1、Shift 與 Caps Lock、環狀緩衝區</td></tr>
+<tr><td>字印在畫面上，也能被自動測試看到</td><td>Step 5 的 VGA 驅動，Step 1 起的序列埠鏡像</td></tr>
+<tr><td>沒有按鍵時不要空轉</td><td>Step 6、7：中斷進得來，<code>hlt</code> 才有人叫醒</td></tr>
+<tr><td>一塊放一行字的記憶體</td><td>Step 11 的 <code>kmalloc</code>（底下是 Step 9、10）</td></tr>
+<tr><td>uptime、mem 要報告的數字</td><td>Step 7 的 <code>pit_ticks</code>，Step 9 的 <code>pmm_free_count</code>，Step 11 的 <code>heap_walk</code></td></tr>
+</table></div>
+
+<h2 id="loop"><span class="no">12.3</span>主迴圈：中斷存按鍵，主迴圈做事</h2>
+<!--norun: 實跑結果是 12.1 的整段 shell 輸出-->
+<figure class="fig" id="f-loop">
+<svg viewBox="0 0 900 300" role="img" aria-label="左邊是中斷那一側：按鍵讓 PS/2 控制器發 IRQ1，keyboard_irq 只把 scancode 放進 64 格的環狀緩衝區就返回。右邊是主迴圈：wait_char 呼叫 keyboard_getchar 拿字元，沒有就 hlt 睡到下一個中斷；拿到字元交給行編輯，可見字元放進緩衝區並印出、Backspace 退一格、Enter 就把整行交給 run_line，run_line 切參數、查指令表、執行，然後印提示字元，回到 wait_char">
+<defs><marker id="s12-ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="20" y="20" width="250" height="260" rx="8" fill="var(--c-cpu)" fill-opacity="0.06" stroke="var(--c-cpu)" stroke-dasharray="5 4"/>
+<text class="s-head" x="34" y="42">中斷（越短越好）</text>
+<rect class="s-box r-dev" x="40" y="56" width="210" height="44" rx="6"/>
+<text class="s-lbl" x="145" y="83" text-anchor="middle">按鍵 → IRQ1</text>
+<rect class="s-box r-c" x="40" y="126" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="145" y="150" text-anchor="middle">keyboard_irq</text>
+<text class="s-sm" x="145" y="170" text-anchor="middle">讀 0x60，放進緩衝區，返回</text>
+<rect class="s-box r-c" x="40" y="208" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="145" y="232" text-anchor="middle">環狀緩衝區 64 格</text>
+<text class="s-sm" x="145" y="252" text-anchor="middle">Step 8</text>
+<line x1="145" y1="100" x2="145" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<line x1="145" y1="182" x2="145" y2="204" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<rect x="300" y="20" width="580" height="260" rx="8" fill="var(--c-c)" fill-opacity="0.06" stroke="var(--c-c)" stroke-dasharray="5 4"/>
+<text class="s-head" x="314" y="42">主迴圈（shell_run，永遠不返回）</text>
+<rect class="s-box r-c" x="320" y="56" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="405" y="80" text-anchor="middle">wait_char</text>
+<text class="s-sm" x="405" y="100" text-anchor="middle">沒有字就 hlt</text>
+<a class="figlink" href="#edit"><rect class="s-box r-c" x="520" y="56" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="605" y="80" text-anchor="middle">行編輯</text>
+<text class="s-sm" x="605" y="100" text-anchor="middle">收字、退格、Enter</text></a>
+<a class="figlink" href="#parse"><rect class="s-box r-c" x="720" y="56" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="80" text-anchor="middle">parse</text>
+<text class="s-sm" x="790" y="100" text-anchor="middle">切成 argv</text></a>
+<a class="figlink" href="#table"><rect class="s-box r-c" x="720" y="150" width="140" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="174" text-anchor="middle">查指令表</text>
+<text class="s-sm" x="790" y="194" text-anchor="middle">執行那個函式</text></a>
+<rect class="s-box r-c" x="520" y="150" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="605" y="174" text-anchor="middle">印提示字元</text>
+<text class="s-sm" x="605" y="194" text-anchor="middle">vibeOS&gt;</text>
+<line x1="490" y1="84" x2="516" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<line x1="690" y1="84" x2="716" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<text class="s-sm" x="703" y="72" text-anchor="middle">Enter</text>
+<line x1="790" y1="112" x2="790" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<line x1="720" y1="178" x2="694" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<path d="M520,178 H405 V116" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar2)"/>
+<path d="M605,112 V130 H480 V114" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#s12-ar2)"/>
+<text class="s-sm" x="470" y="142">其他字：回去等下一個</text>
+<path d="M250,236 H300 C340,236 340,96 316,96" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#s12-ar2)"/>
+<text class="s-sm" x="330" y="272">keyboard_getchar 從這裡拿</text>
+<text class="s-sm" x="660" y="236" text-anchor="middle">指令跑多久都沒關係：這段時間的按鍵</text>
+<text class="s-sm" x="660" y="254" text-anchor="middle">還是被中斷存進緩衝區，回到 wait_char 再拿</text>
+</svg>
+<figcaption>圖 12.2 — 兩邊之間唯一的接觸點是環狀緩衝區。中斷只寫、主迴圈只讀，Step 8 的單一生產者、單一消費者設計就是為了這一刻。方框可以點。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/shell.c" data-rev="67c38ff" data-lines="27-34,189-225"><figcaption>kernel/shell.c@67c38ff:27–34,189–225 — wait_char 與 shell_run：等字、編輯、Enter 之後交給 run_line</figcaption><pre><span class="ln" data-n="27"><span class="t-cmt">/* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/</span></span><span class="ln" data-n="28"><span class="t-kw">static</span> <span class="t-kw">char</span> wait_char(<span class="t-kw">void</span>) {</span><span class="ln" data-n="29">    <span class="t-kw">int</span> c;</span><span class="ln hot" data-n="30">    <span class="t-kw">while</span> ((c = keyboard_getchar()) &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="31">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"hlt"</span>);</span><span class="ln" data-n="32">    }</span><span class="ln" data-n="33">    <span class="t-kw">return</span> (<span class="t-kw">char</span>)c;</span><span class="ln" data-n="34">}</span><span class="ln gap">…</span><span class="ln" data-n="189"><span class="t-kw">void</span> shell_run(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="190">    <span class="t-kw">char</span> *line = kmalloc(SHELL_LINE_MAX + <span class="t-num">1</span>);      <span class="t-cmt">/* 行緩衝區從 Step 11 的 heap 拿 */</span></span><span class="ln" data-n="191">    <span class="t-kw">if</span> (!line) {</span><span class="ln" data-n="192">        vga_write(<span class="t-str">"shell: no memory for the line buffer\n"</span>);</span><span class="ln" data-n="193">        <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="194">            <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"hlt"</span>);</span><span class="ln" data-n="195">        }</span><span class="ln" data-n="196">    }</span><span class="ln hot" data-n="197">    vga_write(<span class="t-str">"shell: type help for a list of commands.\n"</span>);</span><span class="ln" data-n="198">    <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="199">        <span class="t-kw">uint32_t</span> len = <span class="t-num">0</span>;</span><span class="ln hot" data-n="200">        vga_write(SHELL_PROMPT);</span><span class="ln" data-n="201">        <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="202">            <span class="t-kw">char</span> c = wait_char();</span><span class="ln hot" data-n="203">            <span class="t-kw">if</span> (c == <span class="t-str">'\n'</span>) {</span><span class="ln" data-n="204">                vga_putchar(<span class="t-str">'\n'</span>);</span><span class="ln" data-n="205">                <span class="t-kw">break</span>;</span><span class="ln" data-n="206">            }</span><span class="ln hot" data-n="207">            <span class="t-kw">if</span> (c == <span class="t-str">'\b'</span>) {</span><span class="ln" data-n="208">                <span class="t-kw">if</span> (len &gt; <span class="t-num">0</span>) {                     <span class="t-cmt">/* 緩衝區是空的就不退：不能把提示字元也擦掉 */</span></span><span class="ln" data-n="209">                    len--;</span><span class="ln" data-n="210">                    vga_write(<span class="t-str">"\b \b"</span>);</span><span class="ln" data-n="211">                }</span><span class="ln" data-n="212">                <span class="t-kw">continue</span>;</span><span class="ln" data-n="213">            }</span><span class="ln hot" data-n="214">            <span class="t-kw">if</span> (c &lt; <span class="t-str">' '</span> || c &gt; <span class="t-str">'~'</span>) {</span><span class="ln" data-n="215">                <span class="t-kw">continue</span>;                          <span class="t-cmt">/* Tab、Esc 等控制字元：不收 */</span></span><span class="ln" data-n="216">            }</span><span class="ln hot" data-n="217">            <span class="t-kw">if</span> (len &lt; SHELL_LINE_MAX) {            <span class="t-cmt">/* 滿了：不收也不印，畫面與緩衝區保持一致 */</span></span><span class="ln" data-n="218">                line[len++] = c;</span><span class="ln" data-n="219">                vga_putchar(c);</span><span class="ln" data-n="220">            }</span><span class="ln" data-n="221">        }</span><span class="ln hot" data-n="222">        line[len] = <span class="t-str">'\0'</span>;</span><span class="ln hot" data-n="223">        run_line(line);</span><span class="ln" data-n="224">    }</span><span class="ln" data-n="225">}</span></pre></figure>
+<p>整個 shell 是兩層迴圈：外層一圈是一行（印提示字元、收一行、執行），內層一圈是一個字元。指令在第 223 行被呼叫，還在主迴圈裡，不在任何中斷 handler 裡。這是 ROADMAP 這一步特別點名的常見錯誤：如果在 IRQ1 裡直接執行指令，指令執行時 CPU 還在處理鍵盤中斷，同一條 IRQ 線上的下一個按鍵要等它結束（PIC 還沒收到 EOI），指令一久就掉按鍵；指令裡要是又等鍵盤（例如等使用者確認），就永遠等不到。</p>
+<p>第 190 行的行緩衝區從 heap 拿，拿一次用到底，每一行重用同一塊。<code>mem</code> 看到的「2 blocks」就是它。這也是整本書第一個在開機之後還長期存在的 heap 配置。</p>
+<p>因為 payload 長到 17760 bytes，這一步把 Stage 1 讀的磁區數從 32 改成 48（Makefile 與 boot.S 兩處，Step 9 加過一次）。讀到 0x7E00 + 48 × 512 = 0xDE00 為止，還在 BIOS 磁碟讀取不能跨越的 64 KB 邊界（0x10000）之前。按鍵也變多了，CI 的開機測試時限從 12 秒改成 20 秒。</p>
+<div class="ask"><p class="q">為什麼 shell 的指令不在鍵盤中斷 handler 裡執行？</p>
+<p><strong>中斷 handler 要短：它執行時同一條 IRQ（甚至更低優先的 IRQ）被擋住，時間一長就會掉按鍵、計時器少算；handler 也不能等待別的中斷（例如再等一個按鍵），否則會卡死。所以中斷只把原始資料（scancode）放進緩衝區，主迴圈再慢慢翻譯、編輯、執行。</strong>這是典型的「上半部（top half）/ 下半部（bottom half）」分工。</p>
+<p>在 myVibeOS 裡，IRQ1 只把 scancode 放進 64 格的環狀緩衝區（Step 8），<code>shell_run</code> 在主迴圈裡用 <code>keyboard_getchar</code> 取字元、沒有就 <code>hlt</code>；指令執行期間打的字會留在緩衝區，回到提示字元後依序處理。</p>
+<p>延伸：Linux 用 softirq、tasklet、workqueue 把工作從 hardirq 移出去；使用者空間的 shell 則是在 <code>read()</code> 上睡覺，由 tty 層負責行編輯（canonical mode）。</p></div>
+
+<h2 id="edit"><span class="no">12.4</span>行編輯：緩衝區與畫面要一起改</h2>
+<h3>先跑一次：Backspace 只退格、不蓋掉</h3>
+<p>打 <code>echo abcx</code>、按兩次 Backspace、再打 <code>d</code>。用 monitor 把 VGA 文字記憶體整個讀出來（0xB8000 起 2000 格，每格的低 byte 是字元），印出那兩列；第一次照常，第二次把第 210 行的 <code>"\b \b"</code> 改成只印一個 <code>\b</code>：</p>
+<div class="cmdblock" data-run="step12/bs"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf 'sleep 3\nsendkey e\nsendkey c\nsendkey h\nsendkey o\nsendkey spc\nsendkey a\nsendkey b\nsendkey c\nsendkey x\nsendkey backspace\nsendkey backspace\nsendkey d\nsendkey ret\nsleep 1\nxp /2000hx 0xb8000\n' &gt; build/bs.keys
+echo 'shell:' &gt; build/bs.expect
+scripts/qemu-check.sh -t 8 -k build/bs.keys -l build/bs.log build/bs.expect &gt; /dev/null
+python3 -c 'import re,sys; v=[int(x,16)&amp;255 for m in re.finditer(r"[0-9a-f]{16}: (.*)", open(sys.argv[1]).read()) for x in re.findall(r"0x([0-9a-f]{4})", m.group(1))]; rows=["".join(chr(c) for c in v[i:i+80]).rstrip() for i in range(0,2000,80)]; [print("VGA 第 %d 列：%s" % (i, r)) for i,r in enumerate(rows) if "echo ab" in r or (i and "echo ab" in rows[i-1])]' build/bs.monitor.log
+sed -i 's|^                    vga_write("\\b \\b");$|                    vga_putchar(0x08);   /* 實驗：只退格，不蓋掉 */|' kernel/shell.c
+make &gt; /dev/null 2&gt;&amp;1
+scripts/qemu-check.sh -t 8 -k build/bs.keys -l build/bs.log build/bs.expect &gt; /dev/null
+python3 -c 'import re,sys; v=[int(x,16)&amp;255 for m in re.finditer(r"[0-9a-f]{16}: (.*)", open(sys.argv[1]).read()) for x in re.findall(r"0x([0-9a-f]{4})", m.group(1))]; rows=["".join(chr(c) for c in v[i:i+80]).rstrip() for i in range(0,2000,80)]; [print("VGA 第 %d 列：%s" % (i, r)) for i,r in enumerate(rows) if "echo ab" in r or (i and "echo ab" in rows[i-1])]' build/bs.monitor.log
+git checkout kernel/shell.c</pre></div>
+<div class="outblock" data-run="step12/bs" data-lines="1-4"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">VGA 第 22 列：vibeOS&gt; echo abd  <span class="mk">①</span>
+VGA 第 23 列：abd  <span class="mk">②</span>
+VGA 第 22 列：vibeOS&gt; echo abdx  <span class="mk">③</span>
+VGA 第 23 列：abd  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step12/bs.txt）。</p>
+<ol class="marks">
+<li><b>①</b>照常：畫面上是 <code>echo abd</code>，和緩衝區一樣。</li>
+<li><b>②</b>執行結果 <code>abd</code>：兩次 Backspace 拿掉了 x 與 c。</li>
+<li><b>③</b>只退格：畫面上多了一個 x。游標退了兩格，但字還在；d 蓋掉了 c，x 留著。</li>
+<li><b>④</b>執行結果還是 <code>abd</code>：緩衝區是對的，錯的是畫面。使用者看到的和電腦收到的不一樣。</li>
+</ol>
+<figure class="fig" id="f-bs">
+<svg viewBox="0 0 900 290" role="img" aria-label="打 echo abcx、兩次 Backspace、d 的過程，只看 echo 之後的部分。緩衝區：abcx，len 4；兩次 Backspace 之後 ab，len 2；打 d 之後 abd。畫面用 \b 空白 \b：abcx 變成 abc 再變成 ab，打 d 之後是 abd，和緩衝區一樣。畫面只用 \b：游標往左兩格但字還在，畫面仍是 abcx，打 d 蓋掉 c，變成 abdx，和緩衝區不一樣">
+<text class="s-head" x="20" y="22">echo 之後的部分，每一格是一個字元；▲ 是游標</text>
+<text class="s-lbl" x="200" y="50" text-anchor="middle">打 abcx</text>
+<text class="s-lbl" x="450" y="50" text-anchor="middle">兩次 Backspace</text>
+<text class="s-lbl" x="700" y="50" text-anchor="middle">打 d</text>
+<text class="s-lbl" x="20" y="92">緩衝區</text>
+<rect class="s-box r-c" x="130" y="70" width="30" height="34"/><text class="s-hex" x="145" y="94" text-anchor="middle">a</text>
+<rect class="s-box r-c" x="162" y="70" width="30" height="34"/><text class="s-hex" x="177" y="94" text-anchor="middle">b</text>
+<rect class="s-box r-c" x="194" y="70" width="30" height="34"/><text class="s-hex" x="209" y="94" text-anchor="middle">c</text>
+<rect class="s-box r-c" x="226" y="70" width="30" height="34"/><text class="s-hex" x="241" y="94" text-anchor="middle">x</text>
+<rect class="s-box r-c" x="380" y="70" width="30" height="34"/><text class="s-hex" x="395" y="94" text-anchor="middle">a</text>
+<rect class="s-box r-c" x="412" y="70" width="30" height="34"/><text class="s-hex" x="427" y="94" text-anchor="middle">b</text>
+<text class="s-sm" x="460" y="92">len = 2</text>
+<rect class="s-box r-c" x="630" y="70" width="30" height="34"/><text class="s-hex" x="645" y="94" text-anchor="middle">a</text>
+<rect class="s-box r-c" x="662" y="70" width="30" height="34"/><text class="s-hex" x="677" y="94" text-anchor="middle">b</text>
+<rect class="s-box r-c" x="694" y="70" width="30" height="34"/><text class="s-hex" x="709" y="94" text-anchor="middle">d</text>
+<text class="s-lbl" x="20" y="162">畫面：\b 空白 \b</text>
+<rect class="s-box" x="130" y="140" width="30" height="34"/><text class="s-hex" x="145" y="164" text-anchor="middle">a</text>
+<rect class="s-box" x="162" y="140" width="30" height="34"/><text class="s-hex" x="177" y="164" text-anchor="middle">b</text>
+<rect class="s-box" x="194" y="140" width="30" height="34"/><text class="s-hex" x="209" y="164" text-anchor="middle">c</text>
+<rect class="s-box" x="226" y="140" width="30" height="34"/><text class="s-hex" x="241" y="164" text-anchor="middle">x</text>
+<text class="s-key" x="273" y="186" text-anchor="middle">▲</text>
+<rect class="s-box" x="380" y="140" width="30" height="34"/><text class="s-hex" x="395" y="164" text-anchor="middle">a</text>
+<rect class="s-box" x="412" y="140" width="30" height="34"/><text class="s-hex" x="427" y="164" text-anchor="middle">b</text>
+<rect class="s-box" x="444" y="140" width="30" height="34" stroke-dasharray="3 3"/>
+<rect class="s-box" x="476" y="140" width="30" height="34" stroke-dasharray="3 3"/>
+<text class="s-key" x="459" y="186" text-anchor="middle">▲</text>
+<rect class="s-box" x="630" y="140" width="30" height="34"/><text class="s-hex" x="645" y="164" text-anchor="middle">a</text>
+<rect class="s-box" x="662" y="140" width="30" height="34"/><text class="s-hex" x="677" y="164" text-anchor="middle">b</text>
+<rect class="s-box" x="694" y="140" width="30" height="34"/><text class="s-hex" x="709" y="164" text-anchor="middle">d</text>
+<text class="s-sm" x="760" y="162">和緩衝區一樣</text>
+<text class="s-lbl" x="20" y="232">畫面：只有 \b</text>
+<rect class="s-box" x="130" y="210" width="30" height="34"/><text class="s-hex" x="145" y="234" text-anchor="middle">a</text>
+<rect class="s-box" x="162" y="210" width="30" height="34"/><text class="s-hex" x="177" y="234" text-anchor="middle">b</text>
+<rect class="s-box" x="194" y="210" width="30" height="34"/><text class="s-hex" x="209" y="234" text-anchor="middle">c</text>
+<rect class="s-box" x="226" y="210" width="30" height="34"/><text class="s-hex" x="241" y="234" text-anchor="middle">x</text>
+<rect class="s-box" x="380" y="210" width="30" height="34"/><text class="s-hex" x="395" y="234" text-anchor="middle">a</text>
+<rect class="s-box" x="412" y="210" width="30" height="34"/><text class="s-hex" x="427" y="234" text-anchor="middle">b</text>
+<rect class="s-box" x="444" y="210" width="30" height="34"/><text class="s-hex" x="459" y="234" text-anchor="middle">c</text>
+<rect class="s-box" x="476" y="210" width="30" height="34"/><text class="s-hex" x="491" y="234" text-anchor="middle">x</text>
+<text class="s-key" x="459" y="256" text-anchor="middle">▲</text>
+<rect class="s-box" x="630" y="210" width="30" height="34"/><text class="s-hex" x="645" y="234" text-anchor="middle">a</text>
+<rect class="s-box" x="662" y="210" width="30" height="34"/><text class="s-hex" x="677" y="234" text-anchor="middle">b</text>
+<rect class="s-box" x="694" y="210" width="30" height="34"/><text class="s-hex" x="709" y="234" text-anchor="middle">d</text>
+<rect class="s-box r-bios" x="726" y="210" width="30" height="34"/><text class="s-hex hl" x="741" y="234" text-anchor="middle">x</text>
+<text class="s-sm" x="770" y="232">多一個 x</text>
+<text class="s-sm" x="450" y="282" text-anchor="middle">VGA 的 \b 只把游標往左移（Step 5 的設計），字要自己用空白蓋掉，再退回來</text>
+</svg>
+<figcaption>圖 12.3 — 行編輯的規則只有一條：每一次改緩衝區，畫面都要做「同一件事」。退一格 = 游標左移、蓋成空白、游標再左移。</figcaption>
+</figure>
+<p>第 208 行的 <code>len &gt; 0</code> 也很重要：緩衝區是空的時候按 Backspace，什麼都不做。少了這個條件，<code>len</code> 從 0 減一變成 0xFFFFFFFF（無號數往下溢位），下一個字會寫到 <code>line[0xFFFFFFFF]</code>，也就是緩衝區前面 1 byte，那裡是 heap 標頭的最後一個欄位；畫面上提示字元也會被擦掉一格（推論，這一章沒有實測）。第 214 行把 Tab、Esc 這些控制字元直接丟掉：它們在畫面上沒有固定的一格，放進緩衝區只會讓畫面與緩衝區對不上。</p>
+
+<h2 id="limit"><span class="no">12.5</span>行長上限：緩衝區滿了就不收</h2>
+<h3>先跑一次：打 100 個 a，再打 mem</h3>
+<p>第一次照常；第二次把第 217 行的 <code>len &lt; SHELL_LINE_MAX</code> 換成永遠成立：</p>
+<div class="cmdblock" data-run="step12/long"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 -c 'print("sleep 3"); [print("sendkey a") for _ in range(100)]; print("sendkey ret\nsleep 0.5"); [print("sendkey "+c) for c in "mem"]; print("sendkey ret\nsleep 1")' &gt; build/long.keys
+echo 'shell:' &gt; build/long.expect
+scripts/qemu-check.sh -t 25 -k build/long.keys -l build/long.log build/long.expect &gt; /dev/null
+python3 -c 'import re,sys; [print(re.sub(r"a{10,}", lambda m: "&lt;%d 個 a&gt;" % len(m.group()), l)) for l in open(sys.argv[1], errors="replace").read().split("\n") if re.match(r"(vibeOS&gt; a|a+: |mem: )", l)]' build/long.log
+sed -i 's|^            if (len &lt; SHELL_LINE_MAX) {            /\* 滿了：不收也不印，畫面與緩衝區保持一致 \*/$|            if (1) {  /* 實驗：不檢查行長 */|' kernel/shell.c
+make &gt; /dev/null 2&gt;&amp;1
+scripts/qemu-check.sh -t 25 -k build/long.keys -l build/long.log build/long.expect &gt; /dev/null
+python3 -c 'import re,sys; [print(re.sub(r"a{10,}", lambda m: "&lt;%d 個 a&gt;" % len(m.group()), l)) for l in open(sys.argv[1], errors="replace").read().split("\n") if re.match(r"(vibeOS&gt; a|a+: |mem: )", l)]' build/long.log
+git checkout kernel/shell.c</pre></div>
+<div class="outblock" data-run="step12/long" data-lines="1-6"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">vibeOS&gt; &lt;64 個 a&gt;  <span class="mk">①</span>
+&lt;64 個 a&gt;: unknown command (try help)  <span class="mk">②</span>
+mem: 32470 free frames (126 MB); heap 3 pages, 2 blocks, 12176 bytes free
+vibeOS&gt; &lt;100 個 a&gt;  <span class="mk">③</span>
+&lt;100 個 a&gt;: unknown command (try help)
+mem: 32470 free frames (126 MB); heap 3 pages, 1 block, 0 bytes free (heap corrupted!)  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 1–6 行，完整輸出共 7 行（存檔 docs/_build/runs/step12/long.txt）。</p>
+<ol class="marks">
+<li><b>①</b>照常：100 個 a 只收了 64 個，畫面上也只有 64 個（多的按鍵沒有回顯）。</li>
+<li><b>②</b>這 64 個 a 被當成指令名字，不認得。</li>
+<li><b>③</b>沒檢查行長：100 個 a 全收、全印出來。</li>
+<li><b>④</b>100 個字加結尾的 0 寫進只有 80 bytes 的區塊，多出來的 21 bytes 蓋掉了後面空塊的標頭：<code>mem</code> 走 heap 走到那裡就斷了。</li>
+</ol>
+<figure class="fig" id="f-long">
+<svg viewBox="0 0 900 200" role="img" aria-label="heap 裡 shell 的行緩衝區：16 bytes 標頭，接著 80 bytes 的資料區（要了 65，湊成 80），後面緊接著 12176 bytes 空塊的標頭。上限 64 時最多寫 65 bytes（64 個字加結尾的 0），在區塊之內。沒有上限時打 100 個字寫 101 bytes，超出 21 bytes，蓋掉空塊標頭的 magic、size 等欄位">
+<text class="s-head" x="20" y="24">行緩衝區在 heap 裡的樣子（0xE0000000 起，自我測試做完之後）</text>
+<rect class="s-box r-bios" x="40" y="50" width="70" height="40" rx="3"/>
+<text class="s-sm" x="75" y="75" text-anchor="middle">標頭 16</text>
+<rect class="s-box r-c" x="112" y="50" width="400" height="40" rx="3"/>
+<text class="s-lbl" x="312" y="75" text-anchor="middle">line：80 bytes（要了 65）</text>
+<rect class="s-box r-bios" x="514" y="50" width="70" height="40" rx="3"/>
+<text class="s-sm" x="549" y="75" text-anchor="middle">標頭 16</text>
+<rect class="s-box" x="586" y="50" width="290" height="40" rx="3" fill-opacity="0.35" stroke-dasharray="4 3"/>
+<text class="s-sm" x="731" y="75" text-anchor="middle">空 12176</text>
+<path d="M112,110 H437" fill="none" stroke="var(--ok)" stroke-width="2"/>
+<path d="M112,104 V116 M437,104 V116" fill="none" stroke="var(--ok)" stroke-width="2"/>
+<text class="s-sm" x="274" y="132" text-anchor="middle">上限 64：最多 65 bytes，在區塊裡</text>
+<path d="M112,150 H617" fill="none" stroke="var(--bad)" stroke-width="2"/>
+<path d="M112,144 V156 M617,144 V156" fill="none" stroke="var(--bad)" stroke-width="2"/>
+<text class="s-sm" x="364" y="174" text-anchor="middle">沒有上限、打 100 個字：101 bytes，多 21 bytes</text>
+<text class="s-key" x="600" y="128" text-anchor="middle">蓋掉下一塊的標頭</text>
+</svg>
+<figcaption>圖 12.4 — 和 Step 11 的越界實驗是同一件事，只是這次寫超過的是使用者的手指。輸入的長度一定要由程式自己限制，不能相信打字的人。</figcaption>
+</figure>
+<p>上限選 64，是為了讓提示字元（8 個字元）加整行不超過 80 欄：一行永遠在畫面的同一列，Backspace 只需要往左移，不必處理跨到上一列。代價是指令不能太長；真正的終端機會處理換行、捲動，複雜得多。滿了之後多打的字不收也不印，這也是「畫面與緩衝區一致」的同一條規則。</p>
+<div class="ask"><p class="q">寫一個讀一行輸入的函式，要注意哪些邊界情況？</p>
+<p><strong>緩衝區滿了要停（留一格給結尾的 0）、在空行上按 Backspace 不能讓長度變負、控制字元要過濾、畫面上的回顯要和緩衝區同步（退格要把字蓋掉），還有長度用無號整數時要小心往下溢位。</strong>這些都是「off-by-one」與「相信輸入」兩類錯誤。</p>
+<p>在 myVibeOS 裡實測過：拿掉行長檢查、打 100 個字，行緩衝區（heap 裡 80 bytes 的區塊）被寫超過，下一塊的標頭被蓋掉，<code>mem</code> 回報 heap corrupted；Backspace 只印 <code>\b</code> 時，畫面多留一個字，和實際執行的指令不一樣。</p>
+<p>延伸：C 標準庫的 <code>gets</code> 就是因為不知道緩衝區多大而被移除；<code>fgets</code> 多了一個長度參數。</p></div>
+
+<h2 id="parse"><span class="no">12.6</span>parse：把一行就地切成參數</h2>
+<!--norun: 實跑結果是 12.1 的 echo hello   world 與 hello world-->
+<figure class="fig" id="f-parse">
+<svg viewBox="0 0 900 272" role="img" aria-label="字串 echo、三個空白、hello、三個空白、world、結尾的 0。parse 之後：每一段空白都換成 0，argv[0] 指向 echo 的 e，argv[1] 指向 hello 的 h，argv[2] 指向 world 的 w，argc 等於 3。沒有複製任何字元，只是把空白改成 0、記下三個開頭">
+<defs><marker id="s12-ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<text class="s-head" x="20" y="22">line（每格一個 byte），parse 前與 parse 後</text>
+<text class="s-lbl" x="20" y="62">之前</text>
+<text class="s-lbl" x="20" y="132">之後</text>
+<rect class="s-box" x="90" y="40" width="24" height="34"/><text class="s-hex" x="102" y="64" text-anchor="middle">e</text>
+<rect class="s-box" x="116" y="40" width="24" height="34"/><text class="s-hex" x="128" y="64" text-anchor="middle">c</text>
+<rect class="s-box" x="142" y="40" width="24" height="34"/><text class="s-hex" x="154" y="64" text-anchor="middle">h</text>
+<rect class="s-box" x="168" y="40" width="24" height="34"/><text class="s-hex" x="180" y="64" text-anchor="middle">o</text>
+<rect class="s-box" x="194" y="40" width="24" height="34"/><text class="s-sm" x="206" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="220" y="40" width="24" height="34"/><text class="s-sm" x="232" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="246" y="40" width="24" height="34"/><text class="s-sm" x="258" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="272" y="40" width="24" height="34"/><text class="s-hex" x="284" y="64" text-anchor="middle">h</text>
+<rect class="s-box" x="298" y="40" width="24" height="34"/><text class="s-hex" x="310" y="64" text-anchor="middle">e</text>
+<rect class="s-box" x="324" y="40" width="24" height="34"/><text class="s-hex" x="336" y="64" text-anchor="middle">l</text>
+<rect class="s-box" x="350" y="40" width="24" height="34"/><text class="s-hex" x="362" y="64" text-anchor="middle">l</text>
+<rect class="s-box" x="376" y="40" width="24" height="34"/><text class="s-hex" x="388" y="64" text-anchor="middle">o</text>
+<rect class="s-box" x="402" y="40" width="24" height="34"/><text class="s-sm" x="414" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="428" y="40" width="24" height="34"/><text class="s-sm" x="440" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="454" y="40" width="24" height="34"/><text class="s-sm" x="466" y="62" text-anchor="middle">␣</text>
+<rect class="s-box" x="480" y="40" width="24" height="34"/><text class="s-hex" x="492" y="64" text-anchor="middle">w</text>
+<rect class="s-box" x="506" y="40" width="24" height="34"/><text class="s-hex" x="518" y="64" text-anchor="middle">o</text>
+<rect class="s-box" x="532" y="40" width="24" height="34"/><text class="s-hex" x="544" y="64" text-anchor="middle">r</text>
+<rect class="s-box" x="558" y="40" width="24" height="34"/><text class="s-hex" x="570" y="64" text-anchor="middle">l</text>
+<rect class="s-box" x="584" y="40" width="24" height="34"/><text class="s-hex" x="596" y="64" text-anchor="middle">d</text>
+<rect class="s-box r-bios" x="610" y="40" width="24" height="34"/><text class="s-mono" x="622" y="62" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="90" y="110" width="24" height="34"/><text class="s-hex" x="102" y="134" text-anchor="middle">e</text>
+<rect class="s-box" x="116" y="110" width="24" height="34"/><text class="s-hex" x="128" y="134" text-anchor="middle">c</text>
+<rect class="s-box" x="142" y="110" width="24" height="34"/><text class="s-hex" x="154" y="134" text-anchor="middle">h</text>
+<rect class="s-box" x="168" y="110" width="24" height="34"/><text class="s-hex" x="180" y="134" text-anchor="middle">o</text>
+<rect class="s-box r-bios" x="194" y="110" width="24" height="34"/><text class="s-mono" x="206" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="220" y="110" width="24" height="34"/><text class="s-mono" x="232" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="246" y="110" width="24" height="34"/><text class="s-mono" x="258" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="272" y="110" width="24" height="34"/><text class="s-hex" x="284" y="134" text-anchor="middle">h</text>
+<rect class="s-box" x="298" y="110" width="24" height="34"/><text class="s-hex" x="310" y="134" text-anchor="middle">e</text>
+<rect class="s-box" x="324" y="110" width="24" height="34"/><text class="s-hex" x="336" y="134" text-anchor="middle">l</text>
+<rect class="s-box" x="350" y="110" width="24" height="34"/><text class="s-hex" x="362" y="134" text-anchor="middle">l</text>
+<rect class="s-box" x="376" y="110" width="24" height="34"/><text class="s-hex" x="388" y="134" text-anchor="middle">o</text>
+<rect class="s-box r-bios" x="402" y="110" width="24" height="34"/><text class="s-mono" x="414" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="428" y="110" width="24" height="34"/><text class="s-mono" x="440" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-bios" x="454" y="110" width="24" height="34"/><text class="s-mono" x="466" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="480" y="110" width="24" height="34"/><text class="s-hex" x="492" y="134" text-anchor="middle">w</text>
+<rect class="s-box" x="506" y="110" width="24" height="34"/><text class="s-hex" x="518" y="134" text-anchor="middle">o</text>
+<rect class="s-box" x="532" y="110" width="24" height="34"/><text class="s-hex" x="544" y="134" text-anchor="middle">r</text>
+<rect class="s-box" x="558" y="110" width="24" height="34"/><text class="s-hex" x="570" y="134" text-anchor="middle">l</text>
+<rect class="s-box" x="584" y="110" width="24" height="34"/><text class="s-hex" x="596" y="134" text-anchor="middle">d</text>
+<rect class="s-box r-bios" x="610" y="110" width="24" height="34"/><text class="s-mono" x="622" y="132" text-anchor="middle">\0</text>
+<rect class="s-box r-c" x="62" y="196" width="80" height="30" rx="3"/><text class="s-mono" x="102" y="216" text-anchor="middle">argv[0]</text>
+<rect class="s-box r-c" x="244" y="196" width="80" height="30" rx="3"/><text class="s-mono" x="284" y="216" text-anchor="middle">argv[1]</text>
+<rect class="s-box r-c" x="452" y="196" width="80" height="30" rx="3"/><text class="s-mono" x="492" y="216" text-anchor="middle">argv[2]</text>
+<text class="s-lbl" x="660" y="216">argc = 3</text>
+<path d="M102,196 V150" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar3)"/>
+<path d="M284,196 V150" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar3)"/>
+<path d="M492,196 V150" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar3)"/>
+<text class="s-sm" x="90" y="258">沒有複製任何字元：空白改成 0，每個參數就是一個以 0 結尾的 C 字串，argv 只是指向它們開頭的指標</text>
+</svg>
+<figcaption>圖 12.5 — 就地切割（in-place tokenizing）。之後 <code>echo</code> 依序印 argv[1]、argv[2]，中間補一個空白，所以三個空白變成一個。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/shell.c" data-rev="67c38ff" data-lines="152-169"><figcaption>kernel/shell.c@67c38ff:152–169 — parse：空白改成 0，記下每一段的開頭</figcaption><pre><span class="ln" data-n="152"><span class="t-cmt">/* parse：把一行就地切成參數。空白換成 '\0'，argv[i] 指向每個參數的開頭；連續的空白只算一個分隔 */</span></span><span class="ln" data-n="153"><span class="t-kw">static</span> <span class="t-kw">int</span> parse(<span class="t-kw">char</span> *line, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="154">    <span class="t-kw">int</span> argc = <span class="t-num">0</span>;</span><span class="ln" data-n="155">    <span class="t-kw">char</span> *p = line;</span><span class="ln" data-n="156">    <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="157">        <span class="t-kw">while</span> (*p == <span class="t-str">' '</span>) {</span><span class="ln hot" data-n="158">            *p++ = <span class="t-str">'\0'</span>;</span><span class="ln" data-n="159">        }</span><span class="ln hot" data-n="160">        <span class="t-kw">if</span> (*p == <span class="t-str">'\0'</span> || argc == SHELL_ARGS_MAX) {</span><span class="ln" data-n="161">            <span class="t-kw">break</span>;</span><span class="ln" data-n="162">        }</span><span class="ln hot" data-n="163">        argv[argc++] = p;</span><span class="ln hot" data-n="164">        <span class="t-kw">while</span> (*p &amp;&amp; *p != <span class="t-str">' '</span>) {</span><span class="ln hot" data-n="165">            p++;</span><span class="ln" data-n="166">        }</span><span class="ln" data-n="167">    }</span><span class="ln" data-n="168">    <span class="t-kw">return</span> argc;</span><span class="ln" data-n="169">}</span></pre></figure>
+<p>這段程式的兩個 while 各管一件事：第 157 行吃掉空白（順便改成 0，替前一個參數收尾），第 164 行走過一個參數。第 160 行在兩種情況停：字串結束，或參數已經有 8 個。第 9 個以後的參數直接被丟掉，不會寫出 argv 陣列的範圍，這就是陣列大小與迴圈條件要一起寫的原因。開頭的空白、結尾的空白、整行都是空白，都自然處理掉了：空白行得到 argc = 0，<code>run_line</code> 什麼都不做。</p>
+<p>這個切法不認引號：<code>echo "a b"</code> 會得到兩個參數 <code>"a</code> 與 <code>b"</code>。要支援引號、跳脫字元、變數，就是一個真正的 shell 語法分析器了。</p>
+<div class="ask"><p class="q">怎麼把一行指令切成 argc / argv？</p>
+<p><strong>掃過字串，跳過分隔字元（空白）、記下每個參數的起點、走到下一個分隔字元，就地把分隔字元換成 '\0'，讓每個參數成為獨立的 C 字串；同時檢查參數個數不超過 argv 陣列的大小。</strong>連續的分隔字元自然被合併，開頭與結尾的空白也一樣。</p>
+<p>在 myVibeOS 裡，<code>parse</code> 最多切 8 個參數；QEMU 上打 <code>echo hello   world</code>，argc = 3，echo 印出 <code>hello world</code>。</p>
+<p>延伸：<code>strtok</code> 做的是同一件事但用了靜態狀態，不能重入；POSIX shell 的分詞還要處理引號、跳脫、展開，規則寫在 POSIX 的 Shell Command Language。</p></div>
+
+<h2 id="table"><span class="no">12.7</span>指令表：加一個指令只要加一列</h2>
+<!--norun: 實跑結果是 12.1 的 help、uptime、mem 與 foo-->
+<figure class="fig" id="f-table">
+<svg viewBox="0 0 900 290" role="img" aria-label="run_line 拿 argv[0] 逐列比對 commands 陣列的 name 欄位：help、echo、clear、uptime、mem、reboot；比對到 uptime 時呼叫那一列的函式指標 cmd_uptime，傳入 argc 與 argv；全部比對不到就印 unknown command。help 指令自己也是走同一張表，把每一列的 name 與 help 欄位印出來">
+<defs><marker id="s12-ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--amber)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="110" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="105" y="134" text-anchor="middle">argv[0] = "uptime"</text>
+<text class="s-sm" x="105" y="154" text-anchor="middle">run_line</text>
+<text class="s-head" x="240" y="24">commands[]：name、help、run</text>
+<g>
+<rect class="s-box" x="240" y="34" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="56">"help"</text><text class="s-sm" x="340" y="56">list the commands</text><text class="s-mono" x="560" y="56">cmd_help</text>
+<rect class="s-box" x="240" y="70" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="92">"echo"</text><text class="s-sm" x="340" y="92">print the arguments</text><text class="s-mono" x="560" y="92">cmd_echo</text>
+<rect class="s-box" x="240" y="106" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="128">"clear"</text><text class="s-sm" x="340" y="128">clear the screen</text><text class="s-mono" x="560" y="128">cmd_clear</text>
+<rect class="s-box r-c" x="240" y="142" width="420" height="34" rx="3"/>
+<text class="s-key" x="252" y="164">"uptime"</text><text class="s-sm" x="340" y="164">time since boot (PIT ticks)</text><text class="s-key" x="560" y="164">cmd_uptime</text>
+<rect class="s-box" x="240" y="178" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="200">"mem"</text><text class="s-sm" x="340" y="200">free frames and heap usage</text><text class="s-mono" x="560" y="200">cmd_mem</text>
+<rect class="s-box" x="240" y="214" width="420" height="34" rx="3"/>
+<text class="s-mono" x="252" y="236">"reboot"</text><text class="s-sm" x="340" y="236">reset the machine</text><text class="s-mono" x="560" y="236">cmd_reboot</text>
+</g>
+<path d="M190,138 H215 V159 H236" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar4)"/>
+<text class="s-sm" x="196" y="128">逐列比</text>
+<rect class="s-box r-cpu" x="710" y="142" width="170" height="34" rx="6"/>
+<text class="s-lbl" x="795" y="164" text-anchor="middle">cmd_uptime(argc, argv)</text>
+<path d="M660,159 H706" fill="none" stroke="var(--amber)" stroke-width="1.5" marker-end="url(#s12-ar4)"/>
+<text class="s-sm" x="683" y="150" text-anchor="middle">呼叫</text>
+<rect class="s-box" x="710" y="214" width="170" height="34" rx="6"/>
+<text class="s-sm" x="795" y="236" text-anchor="middle">都不中：unknown command</text>
+<text class="s-sm" x="450" y="276" text-anchor="middle">help 也是讀這張表：名字與說明放在同一列，說明就不會和指令對不上</text>
+</svg>
+<figcaption>圖 12.6 — 分派表（dispatch table）：資料決定行為。指令的名字、說明、實作綁在同一列，加指令不必動 <code>run_line</code>。</figcaption>
+</figure>
+<figure class="listing" data-src="kernel/shell.c" data-rev="67c38ff" data-lines="115-129,171-185"><figcaption>kernel/shell.c@67c38ff:115–129,171–185 — 指令表與 run_line：逐列比對名字，呼叫那一列的函式</figcaption><pre><span class="ln" data-n="115"><span class="t-kw">struct</span> command {</span><span class="ln hot" data-n="116">    <span class="t-kw">const</span> <span class="t-kw">char</span> *name;</span><span class="ln hot" data-n="117">    <span class="t-kw">const</span> <span class="t-kw">char</span> *help;</span><span class="ln hot" data-n="118">    <span class="t-kw">void</span> (*run)(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv);</span><span class="ln" data-n="119">};</span><span class="ln" data-n="120"></span><span class="ln hot" data-n="121"><span class="t-kw">static</span> <span class="t-kw">const</span> <span class="t-kw">struct</span> command commands[] = {</span><span class="ln" data-n="122">    { <span class="t-str">"help"</span>,   <span class="t-str">"list the commands"</span>,               cmd_help },</span><span class="ln" data-n="123">    { <span class="t-str">"echo"</span>,   <span class="t-str">"print the arguments"</span>,             cmd_echo },</span><span class="ln" data-n="124">    { <span class="t-str">"clear"</span>,  <span class="t-str">"clear the screen"</span>,                cmd_clear },</span><span class="ln hot" data-n="125">    { <span class="t-str">"uptime"</span>, <span class="t-str">"time since boot (PIT ticks)"</span>,     cmd_uptime },</span><span class="ln" data-n="126">    { <span class="t-str">"mem"</span>,    <span class="t-str">"free frames and heap usage"</span>,      cmd_mem },</span><span class="ln" data-n="127">    { <span class="t-str">"reboot"</span>, <span class="t-str">"reset the machine"</span>,               cmd_reboot },</span><span class="ln" data-n="128">};</span><span class="ln hot" data-n="129"><span class="t-kw">#define</span> NCOMMANDS (<span class="t-kw">sizeof</span>(commands) / <span class="t-kw">sizeof</span>(commands[<span class="t-num">0</span>]))</span><span class="ln gap">…</span><span class="ln" data-n="171"><span class="t-kw">static</span> <span class="t-kw">void</span> run_line(<span class="t-kw">char</span> *line) {</span><span class="ln" data-n="172">    <span class="t-kw">char</span> *argv[SHELL_ARGS_MAX];</span><span class="ln" data-n="173">    <span class="t-kw">int</span> argc = parse(line, argv);</span><span class="ln" data-n="174">    <span class="t-kw">if</span> (argc == <span class="t-num">0</span>) {</span><span class="ln" data-n="175">        <span class="t-kw">return</span>;                                    <span class="t-cmt">/* 空行：什麼都不做，直接給下一個提示字元 */</span></span><span class="ln" data-n="176">    }</span><span class="ln hot" data-n="177">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; NCOMMANDS; i++) {</span><span class="ln hot" data-n="178">        <span class="t-kw">if</span> (str_eq(argv[<span class="t-num">0</span>], commands[i].name)) {</span><span class="ln hot" data-n="179">            commands[i].run(argc, argv);</span><span class="ln" data-n="180">            <span class="t-kw">return</span>;</span><span class="ln" data-n="181">        }</span><span class="ln" data-n="182">    }</span><span class="ln hot" data-n="183">    vga_write(argv[<span class="t-num">0</span>]);</span><span class="ln hot" data-n="184">    vga_write(<span class="t-str">": unknown command (try help)\n"</span>);</span><span class="ln" data-n="185">}</span></pre></figure>
+<p>每個指令都是同一種函式：<code>void cmd_x(int argc, char **argv)</code>，和 C 的 <code>main</code> 一樣的參數。不用參數的指令寫 <code>(void)argc;</code>，只是告訴編譯器「我知道沒用到」。第 129 行用 <code>sizeof</code> 算表有幾列，加一列不必改任何數字。表是 <code>static const</code>：它在 <code>.rodata</code> 裡，執行期間不會被改。</p>
+<figure class="listing" data-src="kernel/shell.c" data-rev="67c38ff" data-lines="64-98"><figcaption>kernel/shell.c@67c38ff:64–98 — uptime 與 mem：只是把前幾章的數字印出來</figcaption><pre><span class="ln" data-n="64"><span class="t-kw">static</span> <span class="t-kw">void</span> cmd_uptime(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="65">    (<span class="t-kw">void</span>)argc;</span><span class="ln" data-n="66">    (<span class="t-kw">void</span>)argv;</span><span class="ln hot" data-n="67">    <span class="t-kw">uint32_t</span> t = pit_ticks();</span><span class="ln" data-n="68">    vga_write(<span class="t-str">"uptime: "</span>);</span><span class="ln" data-n="69">    print_dec(t);</span><span class="ln" data-n="70">    vga_write(<span class="t-str">" ticks ("</span>);</span><span class="ln hot" data-n="71">    print_dec(t / PIT_HZ);</span><span class="ln" data-n="72">    vga_putchar(<span class="t-str">'.'</span>);</span><span class="ln hot" data-n="73">    <span class="t-kw">uint32_t</span> frac = (t % PIT_HZ) * <span class="t-num">100</span> / PIT_HZ;   <span class="t-cmt">/* 小數點後兩位 */</span></span><span class="ln hot" data-n="74">    <span class="t-kw">if</span> (frac &lt; <span class="t-num">10</span>) {</span><span class="ln" data-n="75">        vga_putchar(<span class="t-str">'0'</span>);</span><span class="ln" data-n="76">    }</span><span class="ln" data-n="77">    print_dec(frac);</span><span class="ln" data-n="78">    vga_write(<span class="t-str">" s)\n"</span>);</span><span class="ln" data-n="79">}</span><span class="ln" data-n="80"></span><span class="ln" data-n="81"><span class="t-kw">static</span> <span class="t-kw">void</span> cmd_mem(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="82">    (<span class="t-kw">void</span>)argc;</span><span class="ln" data-n="83">    (<span class="t-kw">void</span>)argv;</span><span class="ln hot" data-n="84">    <span class="t-kw">uint32_t</span> frames = pmm_free_count();</span><span class="ln" data-n="85">    <span class="t-kw">uint32_t</span> blocks, free_blocks, free_bytes, pages;</span><span class="ln hot" data-n="86">    <span class="t-kw">int</span> walk = heap_walk(&amp;blocks, &amp;free_blocks, &amp;free_bytes, &amp;pages);</span><span class="ln" data-n="87">    vga_write(<span class="t-str">"mem: "</span>);</span><span class="ln" data-n="88">    print_dec(frames);</span><span class="ln" data-n="89">    vga_write(<span class="t-str">" free frames ("</span>);</span><span class="ln hot" data-n="90">    print_dec(frames / <span class="t-num">256</span>);                       <span class="t-cmt">/* 256 頁 = 1 MB */</span></span><span class="ln" data-n="91">    vga_write(<span class="t-str">" MB); heap "</span>);</span><span class="ln" data-n="92">    print_dec(pages);</span><span class="ln" data-n="93">    vga_write(<span class="t-str">" pages, "</span>);</span><span class="ln" data-n="94">    print_dec(blocks);</span><span class="ln" data-n="95">    vga_write(blocks == <span class="t-num">1</span> ? <span class="t-str">" block, "</span> : <span class="t-str">" blocks, "</span>);</span><span class="ln" data-n="96">    print_dec(free_bytes);</span><span class="ln hot" data-n="97">    vga_write(walk == <span class="t-num">0</span> ? <span class="t-str">" bytes free\n"</span> : <span class="t-str">" bytes free (heap corrupted!)\n"</span>);</span><span class="ln" data-n="98">}</span></pre></figure>
+<p>uptime 不用浮點數：秒數是 <code>t / 100</code>，小數兩位是 <code>t % 100</code>，個位數時補一個 0（第 74 行），不然 9.05 秒會印成 9.5。kernel 這時還沒設好 FPU 的狀態（也沒有在切換時保存它），能不用浮點就不用。mem 的 MB 是頁數除以 256（256 × 4 KB = 1 MB）。<code>PIT_HZ</code> 這一步從 kernel.c 搬到 pit.h，因為 uptime 也要知道一秒有幾個 tick。</p>
+
+<h2 id="reboot"><span class="no">12.8</span>reboot：請鍵盤控制器按一下 RESET</h2>
+<h3>先跑一次：打 reboot，讓 QEMU 在重設時結束</h3>
+<p><code>-no-reboot</code> 讓 QEMU 在 CPU 重設時直接結束，而不是重新開機；<code>-d cpu_reset</code> 把每一次重設記到檔案：</p>
+<div class="cmdblock" data-run="step12/reboot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">( sleep 4; for k in r e b o o t ret; do echo "sendkey $k"; sleep 0.1; done; sleep 3 ) | timeout 12 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log -monitor stdio -no-reboot -d cpu_reset -D build/reset.log &gt; /dev/null 2&gt;&amp;1; echo "qemu exit=$?"
+tail -n 2 build/serial.log
+grep -a -c 'CPU Reset' build/reset.log</pre></div>
+<div class="outblock" data-run="step12/reboot" data-lines="1-4"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">qemu exit=0  <span class="mk">①</span>
+vibeOS&gt; reboot
+rebooting...  <span class="mk">②</span>
+2  <span class="mk">③</span></pre></div>
+<ol class="marks">
+<li><b>①</b>QEMU 自己結束了（結束碼 0），不是被 timeout 砍掉（那會是 124）。</li>
+<li><b>②</b><code>rebooting...</code> 是最後一行：下一行「控制器沒有重設 CPU」沒有出現，因為在那之前 CPU 已經被重設了。</li>
+<li><b>③</b>兩次 CPU Reset：一次是開機，一次是 reboot。</li>
+</ol>
+<figure class="listing" data-src="kernel/shell.c" data-rev="67c38ff" data-lines="100-113"><figcaption>kernel/shell.c@67c38ff:100–113 — cmd_reboot：等 8042 的輸入緩衝區空了，送 0xFE</figcaption><pre><span class="ln" data-n="100"><span class="t-kw">static</span> <span class="t-kw">void</span> cmd_reboot(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="101">    (<span class="t-kw">void</span>)argc;</span><span class="ln" data-n="102">    (<span class="t-kw">void</span>)argv;</span><span class="ln" data-n="103">    vga_write(<span class="t-str">"rebooting...\n"</span>);</span><span class="ln" data-n="104">    <span class="t-cmt">/* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線。先等它的輸入緩衝區空了（狀態 bit 1 = 0）*/</span></span><span class="ln hot" data-n="105">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"cli"</span>);</span><span class="ln hot" data-n="106">    <span class="t-kw">while</span> (inb(<span class="t-num">0x64</span>) &amp; <span class="t-num">0x02</span>) {</span><span class="ln" data-n="107">    }</span><span class="ln hot" data-n="108">    outb(<span class="t-num">0x64</span>, <span class="t-num">0xFE</span>);</span><span class="ln hot" data-n="109">    vga_write(<span class="t-str">"reboot: the keyboard controller did not reset the CPU\n"</span>);</span><span class="ln" data-n="110">    <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="111">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"hlt"</span>);</span><span class="ln" data-n="112">    }</span><span class="ln" data-n="113">}</span></pre></figure>
+<figure class="fig" id="f-reboot">
+<svg viewBox="0 0 900 200" role="img" aria-label="reboot 的路徑：cmd_reboot 先關中斷、讀 0x64 等狀態 bit 1 變成 0，再對 0x64 寫 0xFE；8042 鍵盤控制器把接到 CPU 的 RESET 線拉低一下；CPU 重設，從 0xFFFFFFF0 開始執行 BIOS，就像剛開機；QEMU 加了 -no-reboot 時，這一刻直接結束">
+<defs><marker id="s12-ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="120" y="64" text-anchor="middle">cmd_reboot</text>
+<text class="s-sm" x="120" y="84" text-anchor="middle">cli；等 0x64 的 bit 1 = 0</text>
+<text class="s-sm" x="120" y="101" text-anchor="middle">outb(0x64, 0xFE)</text>
+<rect class="s-box r-dev" x="260" y="40" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="350" y="64" text-anchor="middle">8042 控制器</text>
+<text class="s-sm" x="350" y="84" text-anchor="middle">和鍵盤是同一顆</text>
+<text class="s-sm" x="350" y="101" text-anchor="middle">（Step 8 的 0x60 / 0x64）</text>
+<rect class="s-box r-cpu" x="480" y="40" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="570" y="64" text-anchor="middle">CPU 的 RESET 腳</text>
+<text class="s-sm" x="570" y="84" text-anchor="middle">被拉低一下</text>
+<text class="s-sm" x="570" y="101" text-anchor="middle">所有暫存器回到初值</text>
+<rect class="s-box r-bios" x="700" y="40" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="790" y="64" text-anchor="middle">BIOS</text>
+<text class="s-sm" x="790" y="84" text-anchor="middle">從 0xFFFFFFF0 開始</text>
+<text class="s-sm" x="790" y="101" text-anchor="middle">Step 1 的開機重來一遍</text>
+<line x1="220" y1="75" x2="256" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar5)"/>
+<line x1="440" y1="75" x2="476" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar5)"/>
+<line x1="660" y1="75" x2="696" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s12-ar5)"/>
+<text class="s-sm" x="20" y="150">QEMU 加了 -no-reboot 時，CPU 重設的那一刻 QEMU 就結束（上面的結束碼 0）；</text>
+<text class="s-sm" x="20" y="172">沒加的話，畫面會從 SeaBIOS 重新開始，接著又是 Stage 1、Stage 2、自我測試、vibeOS&gt;。</text>
+</svg>
+<figcaption>圖 12.7 — 軟體重開機繞了一圈硬體：kernel 自己沒辦法「回到開頭」，只能請一顆接著 RESET 線的晶片幫忙。</figcaption>
+</figure>
+<p>PC 的 8042 鍵盤控制器有一個輸出腳接到 CPU 的 RESET 線，這是 IBM PC/AT 留下來的設計（當年為了讓 286 從 protected mode 回到 real mode）。命令 0xFE 讓它把那條線拉低一下，CPU 就像剛通電一樣從 BIOS 重新開始。送命令之前要等狀態暫存器的 bit 1（輸入緩衝區滿）變成 0，這和 Step 8 等輸出緩衝區是同一個控制器、同一個狀態暫存器的另一個 bit。真機上這個方法不一定有效（有些機器沒接這條線），正式的作業系統還會試 ACPI 的重設暫存器或故意觸發 triple fault（Step 10 看過它會讓 CPU 重設）。第 109 行就是留給「沒有效」的情況：至少說一聲，然後停下來。</p>
+
+<h2 id="pitfalls"><span class="no">12.9</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>在鍵盤中斷裡執行指令</h3><dl><dt>症狀</dt><dd>指令一久就掉按鍵；指令裡等鍵盤就卡死</dd><dt>後果</dt><dd>中斷沒結束、EOI 沒送，下一個 IRQ1 進不來（推論，這一章沒有實測）</dd><dt>正解</dt><dd>中斷只存 scancode，指令在主迴圈跑（<a href="#loop">12.3</a>）</dd></dl></div>
+<div class="pit"><h3>Backspace 只移游標</h3><dl><dt>症狀</dt><dd>畫面上留著已經刪掉的字</dd><dt>後果</dt><dd>VGA 的 \b 不抹除（<a href="#edit">12.4</a> 的實驗）</dd><dt>正解</dt><dd>印 <code>"\b \b"</code>，而且只在緩衝區真的少一個字時才印</dd></dl></div>
+<div class="pit"><h3>空行上按 Backspace</h3><dl><dt>症狀</dt><dd>提示字元被擦掉；之後的字寫到緩衝區前面</dd><dt>後果</dt><dd>無號的 len 從 0 往下溢位（推論）</dd><dt>正解</dt><dd>先檢查 <code>len &gt; 0</code></dd></dl></div>
+<div class="pit"><h3>不限制一行的長度</h3><dl><dt>症狀</dt><dd>打很長的一行之後，heap 或別的資料壞掉</dd><dt>後果</dt><dd>緩衝區寫超過（<a href="#limit">12.5</a> 的實驗）</dd><dt>正解</dt><dd>滿了就不收、不印；留一格給結尾的 0</dd></dl></div>
+<div class="pit"><h3>parse 沒檢查參數個數</h3><dl><dt>症狀</dt><dd>參數很多時 kernel 莫名壞掉</dd><dt>後果</dt><dd>寫出 argv 陣列的範圍，蓋到堆疊上的別的變數（推論）</dd><dt>正解</dt><dd>迴圈條件裡比 <code>argc == SHELL_ARGS_MAX</code>（<a href="#parse">12.6</a>）</dd></dl></div>
+<div class="pit"><h3>程式變大卻沒改磁區數</h3><dl><dt>症狀</dt><dd>建置失敗（Makefile 會擋），或只載入一半的 kernel</dd><dt>後果</dt><dd>Stage 1 只讀 <code>KERNEL_SECTORS</code> 個磁區</dd><dt>正解</dt><dd>Makefile 與 boot.S 一起改（這一步 32 → 48）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">12.10</span>小結與下一步</h2>
+<ul>
+<li>中斷只存 scancode，shell 在主迴圈裡讀字、編輯、執行；指令跑多久都不會掉按鍵（<a href="#loop">12.3</a>）。</li>
+<li>行編輯的規則：緩衝區改一次，畫面就做同一件事；Backspace 是 <code>"\b \b"</code>，空行不退（<a href="#edit">12.4</a>）。</li>
+<li>一行最多 64 個字元，滿了不收不印；不限制就會寫超過 heap 裡的緩衝區（<a href="#limit">12.5</a>）。</li>
+<li>parse 就地把空白換成 0、記下每段的開頭，最多 8 個參數（<a href="#parse">12.6</a>）。</li>
+<li>指令表把名字、說明、函式放在同一列；reboot 請 8042 拉一下 RESET 線（<a href="#table">12.7</a>、<a href="#reboot">12.8</a>）。</li>
+</ul>
+<p><strong>ROADMAP 的目標達成了</strong>：從 BIOS 讀進第一個磁區開始，經過 real mode、protected mode、C、VGA、中斷、計時器、鍵盤、記憶體地圖、頁框、分頁、heap，到一台會回答你的終端機。<strong>目前限制</strong>：只有 kernel 一個程式、只有一個執行緒；沒有方向鍵與歷史紀錄；Stage 2 已經用到 17760 bytes，再長大要繼續加磁區，或改用 BIOS 的 LBA 讀取一次讀更多。ROADMAP 的階段五是選修：檔案系統（先做 RAM disk）、多工與排程（context switch、round-robin，也就是讓 PIT 的 tick 真的去切換工作）、system call（讓 user mode 的程式用 <code>int 0x80</code> 呼叫 kernel）。每一項都會用到這一章的 shell：新的指令就是新的一列。</p>
+
+<details class="quiz"><summary>自我測驗 1：在空行上連按三次 Backspace 再打 help，shell 會做什麼？</summary><p>三次 Backspace 都被第 208 行擋下（len 是 0），畫面與緩衝區都不動；接著 help 照常執行。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>   echo   a   </code>（前後都有空白）會被切成幾個參數？</summary><p>2 個：argv[0] = "echo"、argv[1] = "a"。開頭、中間、結尾的空白都只是分隔。</p></details>
+<details class="quiz"><summary>自我測驗 3：要加一個 <code>ticks</code> 指令只印 tick 數，要改哪些地方？</summary><p>寫一個 <code>cmd_ticks(int argc, char **argv)</code>，在 <code>commands[]</code> 加一列 <code>{ "ticks", "…", cmd_ticks }</code>。<code>run_line</code>、<code>help</code>、<code>NCOMMANDS</code> 都不用動。</p></details>
+<details class="quiz"><summary>自我測驗 4：uptime 為什麼不寫成 <code>t / 100.0</code>？</summary><p>那是浮點運算：kernel 沒有初始化 FPU、也沒有在中斷時保存它的狀態，用了可能得到錯的結果或例外；而且編譯器可能需要額外的函式庫。整數的除法與餘數就夠印出兩位小數。</p></details>
+<details class="quiz"><summary>自我測驗 5：shell 執行 uptime 的時候剛好有人按鍵，那個按鍵會怎樣？</summary><p>IRQ1 照樣進來，scancode 放進環狀緩衝區；uptime 結束、回到 <code>wait_char</code> 時，<code>keyboard_getchar</code> 把它拿出來，就像它是剛剛才按的。緩衝區 64 格，指令跑得再久，只要按鍵沒超過 64 個 scancode 就不會掉。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step11.html">← 前章 Step 11：Heap 與 kmalloc</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>67c38ff</code>（<code>git show 67c38ff:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step12/</code>，實跑日期 2026-12-19，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step12.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
