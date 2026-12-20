@@ -83,7 +83,7 @@ CHAPTERS = [
          title="檔案系統：LBA 載入、RAM disk 與唯讀的 FAT12", rev="8ff0cd4", tools=TOOLS_SHIM),
     dict(key="step17", file="step17.html", num="17", badge="STEP 17", phase=PHASE5,
          label="Step 17", short="載入 ELF",
-         title="載入 ELF：program header 與每個行程自己的位址空間", rev="ea84b89", tools=TOOLS_SHIM),
+         title="載入 ELF：program header 與每個行程自己的位址空間", rev="931c0c8", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
