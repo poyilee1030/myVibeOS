@@ -25,4 +25,17 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+/* irq_save / irq_restore（Step 13）：記下 EFLAGS（含 IF）、關中斷；之後原樣還原。
+ *  單一 CPU 上的「鎖」：被 IRQ 與一般程式碼共用的資料（排程的環、heap、鍵盤的斷點）在這兩個之間改。
+ *  呼叫前本來就關著中斷的（例如在 IRQ handler 裡），還原之後也還是關著——所以可以巢狀使用。 */
+static inline uint32_t irq_save(void) {
+    uint32_t flags;
+    __asm__ volatile ("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint32_t flags) {
+    __asm__ volatile ("push %0; popf" :: "r"(flags) : "memory", "cc");
+}
+
 #endif /* IO_H */

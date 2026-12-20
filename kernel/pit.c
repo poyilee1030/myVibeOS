@@ -20,6 +20,7 @@
  * ========================================================================== */
 
 #include "pit.h"
+#include "task.h"
 #include "irq.h"
 #include "io.h"
 
@@ -38,6 +39,7 @@ static volatile uint32_t ticks;
 static void pit_irq0(struct regs *r) {
     (void)r;
     ticks++;
+    sched_tick();                   /* Step 13：扣目前 task 的時間片（換 task 由 irq_handler 在 EOI 之後做）*/
 }
 
 uint32_t pit_ticks(void) {

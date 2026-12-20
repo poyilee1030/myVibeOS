@@ -121,8 +121,7 @@ void keyboard_init(void) {
  *  真的還按著的話，鍵盤長按會重送 make，狀態馬上又對了。Caps Lock 的開關狀態不動（它不是「按著」）。
  *  gap_at 與 gap_seen 是 IRQ1 寫的兩個變數，讀的時候關中斷，免得讀到一半被改。 */
 static void resync_if_gap(void) {
-    uint32_t flags;
-    __asm__ volatile ("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+    uint32_t flags = irq_save();
     if (gap_seen && tail == gap_at) {
         gap_seen = 0;
         lshift = rshift = 0;
@@ -130,7 +129,7 @@ static void resync_if_gap(void) {
         extended = 0;
         stats.resyncs++;
     }
-    __asm__ volatile ("push %0; popf" :: "r"(flags) : "memory", "cc");
+    irq_restore(flags);
 }
 
 /* translate：一個 scancode → 一個字元（-1 = 這個 scancode 不產生字元）。主迴圈這一半。 */

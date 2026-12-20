@@ -23,6 +23,7 @@
 #include "heap.h"
 #include "print.h"
 #include "io.h"
+#include "task.h"
 
 /* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
 static char wait_char(void) {
@@ -105,6 +106,31 @@ static void cmd_sleep(int argc, char **argv) {
     vga_write(lost == 1 ? " scancode dropped\n" : " scancodes dropped\n");
 }
 
+/* ps：沿著 task 的環走一圈，列出每個 task（Step 13）*/
+static void cmd_ps(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    vga_write("  PID  STATE    NAME\n");
+    struct task *t = task_first();
+    do {
+        uint32_t pid = t->pid;
+        for (uint32_t w = 10; w <= 1000; w *= 10) {
+            if (pid < w) vga_putchar(' ');          /* pid 靠右對齊在 5 欄裡 */
+        }
+        vga_write(" ");
+        print_dec(pid);
+        vga_write("  ");
+        const char *st = task_state_name(t->state);
+        vga_write(st);
+        uint32_t len = 0;
+        while (st[len]) len++;
+        for (; len < 9; len++) vga_putchar(' ');   /* 狀態欄寬 9 */
+        vga_write(t->name);
+        vga_putchar('\n');
+        t = t->next;
+    } while (t != task_first());
+}
+
 static void cmd_mem(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -153,6 +179,7 @@ static const struct command commands[] = {
     { "uptime", "time since boot (PIT ticks)",     cmd_uptime },
     { "mem",    "free frames and heap usage",      cmd_mem },
     { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
+    { "ps",     "list the tasks",                  cmd_ps },
     { "reboot", "reset the machine",               cmd_reboot },
 };
 #define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))

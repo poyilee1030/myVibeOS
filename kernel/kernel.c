@@ -24,6 +24,7 @@
 #include "heap.h"
 #include "shell.h"
 #include "pic.h"
+#include "task.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -278,6 +279,92 @@ static int spurious_selftest(void) {
         && irq_spurious_count(7) == 1 && irq_spurious_count(15) == 1;
 }
 
+/* -----------------------------------------------------------------------------
+ * tasks_selftest：Step 13 的驗收
+ *  ① 合作式：A、B 各迴圈 3 次，每次在 order[] 記一個字母再 task_yield()。環上的順序是
+ *     kernel → A → B → kernel …，kernel 自己什麼都不記、一直讓出，所以記錄應該是 ABABAB。
+ *  ② 搶佔式：C、D 是無窮迴圈、從不讓出。kernel 也不讓出、只盯著 tick 數 30 個 tick；
+ *     兩個計數器都前進了，就表示 IRQ0 真的把 CPU 從不肯放手的 task 手上搶走了。
+ *  ③ 回收：A、B 自己結束、C、D 被殺，都變成 zombie；kernel 讓出一次，schedule 裡的 reap 回收它們。
+ * --------------------------------------------------------------------------- */
+static char order[8];
+static volatile uint32_t order_n;
+static volatile uint32_t count_c, count_d;
+
+static void coop(char letter) {
+    for (int i = 0; i < 3; i++) {
+        if (order_n < sizeof(order) - 1) {
+            order[order_n++] = letter;
+        }
+        task_yield();
+    }
+}
+static void task_a(void) { coop('A'); }
+static void task_b(void) { coop('B'); }
+static void task_c(void) { for (;;) count_c++; }
+static void task_d(void) { for (;;) count_d++; }
+
+static int tasks_selftest(void) {
+    int ok = 1;
+    uint32_t blocks0, free0, pages0;
+    heap_report(&blocks0, &free0, &pages0);
+
+    struct task *a = task_create("A", task_a);
+    struct task *b = task_create("B", task_b);
+    if (!a || !b) {
+        vga_write("[test] task_create failed\n");
+        return 0;
+    }
+    uint32_t pa = a->pid, pb = b->pid;
+    vga_write("[test] created A (pid ");
+    print_dec(pa);
+    vga_write("), B (pid ");
+    print_dec(pb);
+    vga_write(")\n");
+    while (task_alive(pa) || task_alive(pb)) {
+        task_yield();
+    }
+    order[order_n] = 0;
+    vga_write("[test] yield order: ");
+    vga_write(order);
+    vga_putchar('\n');
+    ok &= (order_n == 6 && order[0] == 'A' && order[1] == 'B' && order[2] == 'A' &&
+           order[3] == 'B' && order[4] == 'A' && order[5] == 'B');
+
+    struct task *c = task_create("C", task_c);
+    struct task *d = task_create("D", task_d);
+    if (!c || !d) {
+        vga_write("[test] task_create failed\n");
+        return 0;
+    }
+    uint32_t pc = c->pid, pd = d->pid;
+    uint32_t t0 = pit_ticks();
+    while (pit_ticks() - t0 < 30) {
+        /* 不讓出：只有 IRQ0 的搶佔能讓 C、D 跑 */
+    }
+    uint32_t cc = count_c, cd = count_d;
+    vga_write("[test] preempt: C (pid ");
+    print_dec(pc);
+    vga_write(") and D (pid ");
+    print_dec(pd);
+    vga_write(cc && cd ? ") never yield, both counted in 30 ticks\n" : ") never yield, NOT both counted\n");
+    ok &= (cc != 0 && cd != 0);
+
+    task_kill(pc);
+    task_kill(pd);
+    task_yield();                        /* schedule → reap：回收 A、B、C、D */
+    uint32_t left = task_count();
+    vga_write("[test] killed C and D; after reaping ");
+    print_dec(left);
+    vga_write(left == 1 ? " task left\n" : " tasks left\n");
+    ok &= (left == 1);
+
+    uint32_t blocks1, free1, pages1;
+    ok &= (heap_report(&blocks1, &free1, &pages1) == 0);
+    ok &= (blocks1 == 1);               /* 4 份 PCB 與堆疊都還回去、合併成一塊 */
+    return ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -318,5 +405,11 @@ void kernel_main(void) {
 
     heap_init();                        /* heap 在 0xE0000000，先映射一頁 */
     print_result("heap", heap_selftest());
+
+    task_init();                        /* kernel_main 自己變成 pid 0 */
+    vga_write("tasks: pid 0 = kernel (boot stack), round-robin, time slice ");
+    print_dec(TASK_SLICE);
+    vga_write(" ticks\n");
+    print_result("tasks", tasks_selftest());
     shell_run();                        /* 互動式 shell：不會返回 */
 }

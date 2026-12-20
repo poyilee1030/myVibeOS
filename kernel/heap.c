@@ -26,6 +26,7 @@
 #include "pmm.h"
 #include "print.h"
 #include "vga.h"
+#include "io.h"
 
 #define HEAP_USED   0xA110CA7Eu   /* "allocate" */
 #define HEAP_FREE   0xF2EEB10Cu   /* "free block" */
@@ -143,7 +144,7 @@ static void split(struct block *b, uint32_t need) {
     }
 }
 
-void *kmalloc(uint32_t size) {
+static void *heap_alloc(uint32_t size) {
     if (size == 0 || size > HEAP_LIMIT - HEAP_START) {
         return 0;
     }
@@ -184,7 +185,7 @@ static void merge_with_next(struct block *b) {
     }
 }
 
-void kfree(void *p) {
+static void heap_free(void *p) {
     if (!p) {
         return;
     }
@@ -223,7 +224,27 @@ void kfree(void *p) {
     }
 }
 
+/* -----------------------------------------------------------------------------
+ * 對外的入口：關中斷再動 heap（Step 13）
+ *  有了多工之後，task A 可能在 heap_alloc 改串列改到一半時被 IRQ0 換走，task B 接著也呼叫 kmalloc，
+ *  兩邊看到的是一個切到一半的 heap。單一 CPU 上最簡單的鎖就是「改的時候不准被中斷」：
+ *  記下 IF、cli，做完照原樣還原（呼叫前本來就關著的，例如 schedule 裡的 reap，還原後仍然關著）。
+ * --------------------------------------------------------------------------- */
+void *kmalloc(uint32_t size) {
+    uint32_t flags = irq_save();
+    void *p = heap_alloc(size);
+    irq_restore(flags);
+    return p;
+}
+
+void kfree(void *p) {
+    uint32_t flags = irq_save();
+    heap_free(p);
+    irq_restore(flags);
+}
+
 int heap_walk(uint32_t *blocks, uint32_t *free_blocks, uint32_t *free_bytes, uint32_t *pages) {
+    uint32_t flags = irq_save();
     int ok = 0;
     uint32_t nb = 0, nf = 0, fb = 0;
     struct block *prev = 0;
@@ -253,5 +274,6 @@ int heap_walk(uint32_t *blocks, uint32_t *free_blocks, uint32_t *free_bytes, uin
     *free_blocks = nf;
     *free_bytes = fb;
     *pages = (heap_end - HEAP_START) / PAGE_SIZE;
+    irq_restore(flags);
     return ok;
 }

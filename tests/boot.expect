@@ -62,6 +62,16 @@ kfree: 0xe00000b8 is not a heap block, ignored
 # 超過 heap 的上限（4 MB）：回 0，heap 不變
 [test] kmalloc 8 MB -> 0x00000000 (over the 4 MB heap limit)
 [test] PASS: heap
+# Step 13：多工。開機以來一直在跑的 kernel_main 變成 pid 0（用開機時的堆疊），時間片 5 個 tick（50 ms）
+tasks: pid 0 = kernel (boot stack), round-robin, time slice 5 ticks
+# 兩個 task 各迴圈 3 次：記一個字母、task_yield()。輪流的順序是 kernel → A → B → kernel …
+[test] created A (pid 1), B (pid 2)
+[test] yield order: ABABAB
+# 兩個從不讓出的 task（無窮迴圈數數）：只靠 IRQ0 扣時間片、搶佔，兩個都跑得到
+[test] preempt: C (pid 3) and D (pid 4) never yield, both counted in 30 ticks
+# 結束與被殺的 task 變成 zombie，下一次排程時由別的 task 回收堆疊與 PCB
+[test] killed C and D; after reaping 1 task left
+[test] PASS: tasks
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -71,6 +81,7 @@ vibeOS> help
   uptime  - time since boot (PIT ticks)
   mem     - free frames and heap usage
   sleep   - wait N seconds, not reading keys
+  ps      - list the tasks
   reboot  - reset the machine
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
@@ -79,10 +90,11 @@ hello world
 abcd
 vibeOS> uptime
 uptime: 
-# 空頁框 = Step 9 的 32480 − 分頁用掉的 6 頁 − heap 的 3 頁與它的 page table；
-# heap = 自我測試留下的 1 塊 12272，被 shell 的行緩衝區（64 + 1 → 80 bytes，加標頭 96）切掉一塊
+# 空頁框 = Step 9 的 32480 − 分頁用掉的 6 頁 − heap 的 4 頁與它的 page table；
+# heap 原本 3 頁，Step 13 的 4 個 task 各要 PCB（40 → 48 bytes + 標頭 16）與 4096 bytes 的堆疊（+ 標頭 16），
+# 共 4 × 4176 = 16704 > 12272，長到 4 頁；全部回收後是 1 塊 16368，再被 shell 的行緩衝區（96）切掉一塊
 vibeOS> mem
-mem: 32470 free frames (126 MB); heap 3 pages, 2 blocks, 12176 bytes free
+mem: 32469 free frames (126 MB); heap 4 pages, 2 blocks, 16272 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -98,3 +110,7 @@ sleep: 5 s without reading the keyboard; 1 scancode dropped
 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA: unknown command (try help)
 vibeOS> echo ok
 ok
+# Step 13：ps 列出 task（測試跑完只剩 kernel 自己）
+vibeOS> ps
+  PID  STATE    NAME
+    0  running  kernel
