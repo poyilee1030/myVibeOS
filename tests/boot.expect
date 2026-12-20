@@ -5,6 +5,15 @@
 pic: IRQ 0..15 remapped to vectors 32..47 (all masked).
 kbd: PS/2 keyboard on IRQ1 (scancode set 1), ring buffer 64 bytes.
 sti: interrupts enabled.
+# 待辦一（spurious IRQ7/15）：在 IRQ0 的 handler 裡用 int 0x27 / 0x2f 假裝收到 IRQ7 / IRQ15。
+# PIC 的 ISR 暫存器裡第 7 位是 0，所以這是假中斷：不能送 non-specific EOI——
+# 送了就會清掉主 PIC 正在服務的 IRQ0（ISR 的 bit 0），讀回來會變 0x00
+[test] in IRQ0: master ISR = 0x01
+[test] spurious IRQ7 (int 0x27): no EOI, master ISR still 0x01
+# IRQ15 的假中斷：從 PIC 不送 EOI；主 PIC 那邊 IRQ2（cascade）是真的被接受了，只對 IRQ2 送 specific EOI
+[test] spurious IRQ15 (int 0x2f): EOI only for master IRQ2, master ISR still 0x01, slave ISR 0x00
+irq: spurious IRQ7 x1, IRQ15 x1
+[test] PASS: spurious irq
 # Step 9 的回歸：E820 地圖與 PMM 的自我測試照舊要過（分頁的頁表都從 PMM 拿）
 e820: 7 entries from BIOS (saved at 0x500 by stage2)
   [3] 0x00100000 - 0x07fdffff  usable

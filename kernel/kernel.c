@@ -23,6 +23,7 @@
 #include "paging.h"
 #include "heap.h"
 #include "shell.h"
+#include "pic.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -216,6 +217,67 @@ static int heap_selftest(void) {
     return ok;
 }
 
+/* -----------------------------------------------------------------------------
+ * spurious_selftest：ROADMAP 待辦一（假的 IRQ7 / IRQ15）的驗收
+ *  QEMU 不會產生假中斷，所以用軟體中斷 int 0x27 / 0x2f 走同一條 IRQ7 / IRQ15 的路
+ *  （CPU 照樣經過 IDT 的 39 / 47 號 gate，但 PIC 根本沒有送這個中斷，ISR 裡沒有它——
+ *  正是假中斷的樣子）。要在 IRQ0 的 handler 裡做：那時主 PIC 的 ISR bit 0 = 1，
+ *  多送一個 non-specific EOI 就會把它清掉，讀 ISR 就看得出來。
+ * --------------------------------------------------------------------------- */
+static irq_handler_t pit_handler;           /* 原本掛在 IRQ0 的 PIT handler */
+static volatile int  spur_state;            /* 0 = 還沒開始、1 = 等下一個 IRQ0、2 = 量完了 */
+static uint16_t isr_in_irq0, isr_after7, isr_after15;
+
+static void print_isr(uint8_t v) {         /* ISR 是 8 個 bit：印成 0x01 */
+    vga_write("0x");
+    print_hex8(v);
+}
+
+static void irq0_probe(struct regs *r) {
+    pit_handler(r);                         /* tick 照數 */
+    if (spur_state != 1) {
+        return;
+    }
+    isr_in_irq0 = pic_read_isr();           /* 主 PIC：IRQ0 正在服務 → 0x01 */
+    __asm__ volatile ("int $0x27");         /* 假的 IRQ7 */
+    isr_after7 = pic_read_isr();
+    __asm__ volatile ("int $0x2f");         /* 假的 IRQ15 */
+    isr_after15 = pic_read_isr();
+    spur_state = 2;
+}
+
+static int spurious_selftest(void) {
+    pit_handler = irq_get_handler(0);
+    irq_set_handler(0, irq0_probe);
+    spur_state = 1;
+    while (spur_state != 2) {
+        __asm__ volatile ("hlt");           /* 等下一個 IRQ0（10 ms 內）*/
+    }
+    irq_set_handler(0, pit_handler);
+
+    vga_write("[test] in IRQ0: master ISR = ");
+    print_isr((uint8_t)isr_in_irq0);
+    vga_putchar('\n');
+    vga_write("[test] spurious IRQ7 (int 0x27): ");
+    vga_write((uint8_t)isr_after7 == (uint8_t)isr_in_irq0 ? "no EOI, master ISR still " : "EOI sent! master ISR now ");
+    print_isr((uint8_t)isr_after7);
+    vga_putchar('\n');
+    vga_write("[test] spurious IRQ15 (int 0x2f): ");
+    vga_write((uint8_t)isr_after15 == (uint8_t)isr_in_irq0 ? "EOI only for master IRQ2, master ISR still "
+                                                           : "wrong EOI! master ISR now ");
+    print_isr((uint8_t)isr_after15);
+    vga_write(", slave ISR ");
+    print_isr((uint8_t)(isr_after15 >> 8));
+    vga_putchar('\n');
+    vga_write("irq: spurious IRQ7 x");
+    print_dec(irq_spurious_count(7));
+    vga_write(", IRQ15 x");
+    print_dec(irq_spurious_count(15));
+    vga_putchar('\n');
+    return (uint8_t)isr_in_irq0 == 0x01 && isr_after7 == isr_in_irq0 && isr_after15 == isr_in_irq0
+        && irq_spurious_count(7) == 1 && irq_spurious_count(15) == 1;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -243,7 +305,9 @@ void kernel_main(void) {
     vga_write(" bytes.\n");
 
     __asm__ volatile ("sti");
-    vga_write("sti: interrupts enabled.\n\n");
+    vga_write("sti: interrupts enabled.\n");
+    print_result("spurious irq", spurious_selftest());
+    vga_putchar('\n');
 
     pmm_init();                         /* 印出 E820 地圖、bitmap 的位置與空頁框數 */
     print_result("pmm", pmm_selftest());

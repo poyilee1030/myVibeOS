@@ -18,4 +18,7 @@ void irq_install(void);                            /* remap PIC + 填 IDT 32~47�
 void irq_set_handler(uint8_t irq, irq_handler_t h);/* 註冊第 irq 條線的 handler 並打開遮罩；
                                                     * 傳 NULL = 解除註冊並關閉該線 */
 
+irq_handler_t irq_get_handler(uint8_t irq);        /* 目前掛在第 irq 條線上的 handler（沒有回 NULL）*/
+uint32_t irq_spurious_count(uint8_t irq);          /* 第 irq 條線被判定成假中斷（spurious）的次數 */
+
 #endif /* IRQ_H */

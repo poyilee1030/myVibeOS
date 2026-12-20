@@ -36,8 +36,10 @@
 #define ICW1_INIT  0x11     /* 開始初始化 + 需要 ICW4 */
 #define ICW4_8086  0x01     /* 8086/88 模式 */
 #define PIC_EOI    0x20     /* OCW2：non-specific End Of Interrupt */
+#define PIC_SEOI   0x60     /* OCW2：specific EOI，低 3 位寫要清哪一條線 */
+#define OCW3_IRR   0x0A     /* OCW3：之後讀 command port 讀到 IRR（PIC 的預設）*/
+#define OCW3_ISR   0x0B     /* OCW3：之後讀 command port 讀到 ISR */
 
-#define IRQ_CASCADE 2       /* 從 PIC 掛在主 PIC 的 IRQ2 線上 */
 
 /* io_wait：對「除錯用」的 port 0x80 寫一個 byte，什麼事都不會發生，
  * 但耗掉約 1µs 匯流排時間。古董 8259 消化 ICW 比 CPU 發指令慢，
@@ -53,8 +55,8 @@ void pic_remap(void) {
     outb(PIC1_DATA, PIC_IRQ_BASE);     io_wait();   /* ICW2：主 → 向量 32~39 */
     outb(PIC2_DATA, PIC_IRQ_BASE + 8); io_wait();   /* ICW2：從 → 向量 40~47 */
 
-    outb(PIC1_DATA, 1 << IRQ_CASCADE); io_wait();   /* ICW3 主：bit2=1，IRQ2 接從機 */
-    outb(PIC2_DATA, IRQ_CASCADE);      io_wait();   /* ICW3 從：我在主機的第 2 腳 */
+    outb(PIC1_DATA, 1 << PIC_CASCADE_IRQ); io_wait();   /* ICW3 主：bit2=1，IRQ2 接從機 */
+    outb(PIC2_DATA, PIC_CASCADE_IRQ);      io_wait();   /* ICW3 從：我在主機的第 2 腳 */
 
     outb(PIC1_DATA, ICW4_8086);  io_wait();   /* ICW4：8086 模式 */
     outb(PIC2_DATA, ICW4_8086);  io_wait();
@@ -80,10 +82,17 @@ void pic_send_eoi(uint8_t irq) {
 /* pic_clear_mask：把某條 IRQ 的遮罩位清 0（= 打開這條線）。
  * 開從 PIC（IRQ 8~15）的線時，主 PIC 的 IRQ2（cascade 線）也得開，
  * 不然從機的訊號到不了 CPU。 */
+/* pic_send_eoi_specific：只清主 PIC 上「第 irq 條線」的 in-service 位（OCW2 = 0x60 | irq）。
+ *  non-specific EOI 清的是「ISR 裡優先權最高的那一位」，大多時候就是剛處理完的那條；
+ *  處理假的 IRQ15 時要清的是 IRQ2，指名比較保險。只用在主 PIC 的線（0~7）。 */
+void pic_send_eoi_specific(uint8_t irq) {
+    outb(PIC1_CMD, (uint8_t)(PIC_SEOI | (irq & 7)));
+}
+
 void pic_clear_mask(uint8_t irq) {
     if (irq >= 8) {
         outb(PIC2_DATA, inb(PIC2_DATA) & ~(uint8_t)(1 << (irq - 8)));
-        irq = IRQ_CASCADE;                    /* 接著把主機的 cascade 線也打開 */
+        irq = PIC_CASCADE_IRQ;                    /* 接著把主機的 cascade 線也打開 */
     }
     outb(PIC1_DATA, inb(PIC1_DATA) & ~(uint8_t)(1 << irq));
 }
@@ -94,4 +103,16 @@ void pic_set_mask(uint8_t irq) {
         return;
     }
     outb(PIC1_DATA, inb(PIC1_DATA) | (uint8_t)(1 << irq));
+}
+
+/* pic_read_isr：讀兩顆 PIC 的 ISR（In-Service Register）：哪幾條線「已經交給 CPU、還沒收到 EOI」。
+ *  command port 平常讀到的是 IRR（在排隊的線）；先寫 OCW3 0x0B，下一次讀才是 ISR。
+ *  讀完寫回 0x0A，讓 PIC 回到預設的「讀 IRR」狀態。回傳值：低 8 位 = 主、高 8 位 = 從。 */
+uint16_t pic_read_isr(void) {
+    outb(PIC1_CMD, OCW3_ISR);
+    outb(PIC2_CMD, OCW3_ISR);
+    uint16_t isr = (uint16_t)(inb(PIC1_CMD) | (inb(PIC2_CMD) << 8));
+    outb(PIC1_CMD, OCW3_IRR);
+    outb(PIC2_CMD, OCW3_IRR);
+    return isr;
 }

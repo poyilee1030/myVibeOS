@@ -161,7 +161,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 
 ## 待辦：做某一步時發現、但不屬於那一步的缺陷
 
-- [ ] **spurious IRQ7 / IRQ15**（PR #8 時記下）：`irq.c` 對每個 IRQ 都送 non-specific EOI。真硬體上 IRQ7/15 可能是雜訊造成的假中斷，要先讀 PIC 的 ISR（OCW3 0x0B）確認，假的就不送（IRQ15 只送主 PIC）。QEMU 不會產生，所以排在之後；開更多 IRQ 線（滑鼠、硬碟）之前要做。
+- [x] **spurious IRQ7 / IRQ15**（PR #8 時記下）：`irq.c` 對每個 IRQ 都送 non-specific EOI。真硬體上 IRQ7/15 可能是雜訊造成的假中斷，要先讀 PIC 的 ISR（OCW3 0x0B）確認，假的就不送（IRQ15 只送主 PIC）。QEMU 不會產生，所以排在之後；開更多 IRQ 線（滑鼠、硬碟）之前要做。
+  - **修正**：`pic_read_isr()` 用 OCW3 0x0B 讀兩顆 PIC 的 ISR；`irq_handler` 遇到 IRQ7 / IRQ15 先查 ISR，那一位是 0 就記一次 spurious、不呼叫 handler：IRQ7 什麼都不送，IRQ15 只對主 PIC 的 IRQ2 送 specific EOI（0x62）。**驗收**：開機自我測試在 IRQ0 的 handler 裡打 `int 0x27` / `int 0x2f`，主 PIC 的 ISR 維持 0x01（修正前被多送的 EOI 清成 0x00）、從 PIC 0x00、兩條線各計 1 次。
 
 - [ ] **PMM 的 bitmap 放不下時改放 1 MB 以上**（PR #9 自審記下）：bitmap 固定放在 `__kernel_end` 之後、要在 0x80000（堆疊）以下。4 GB 的機器要 128 KB；kernel 長到 `__kernel_end` 超過約 0x60000 時會 PANIC。到時候改成放在第一塊夠大的 1 MB 以上 usable 區，並把它佔的頁標成用掉。
 
