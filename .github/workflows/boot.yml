@@ -4,8 +4,10 @@
 #  這是 ROADMAP「PR 完成定義」的前兩項（make 成功、QEMU 印出預期輸出）在 GitHub 上的版本，
 #  外加教材的三支檢查器。本機的跑法完全一樣，見每一步的 run: 指令。
 #
-#  工具鏈：CI 不從原始碼編 i686-elf-gcc（要下載 gcc/binutils、編很久），而是用
-#  scripts/host-toolchain.sh 把系統的 gcc/binutils 包成 i686-elf-* 替身（差異見那支腳本的註解）。
+#  工具鏈：和讀者一樣，照 Step 0（docs/step00.html）從原始碼編 i686-elf cross-compiler：
+#  先 binutils 2.45，再 scripts/build-gcc.sh（gcc 15.2.0 + libgcc），裝在 $HOME/opt/cross。
+#  第一次要編十幾分鐘；編好的 $HOME/opt/cross 用 actions/cache 存起來，之後的 run 直接還原。
+#  版本或 build-gcc.sh 一改，快取的 key 就變，會重新編一次。
 # =============================================================================
 name: build-and-boot
 
@@ -17,24 +19,63 @@ on:
 permissions:
   contents: read
 
+env:
+  BINUTILS_VER: "2.45"
+  GCC_VER: "15.2.0"        # 要和 scripts/build-gcc.sh 的 GCC_VER 一致（下面「確認工具鏈」會擋）
+
 jobs:
   boot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # 教材檢查器要 `git show <commit>:路徑`，需要完整歷史
 
-      - name: Install QEMU and 32-bit gcc support
+      - name: Install QEMU
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 gcc-multilib
+          sudo apt-get install -y -qq qemu-system-x86
 
-      - name: Install i686-elf-* shims (host gcc/binutils)
+      # 快取 key：作業系統 + 兩個版本 + build-gcc.sh 的內容。任一個變了就重編。
+      - name: Restore i686-elf toolchain from cache
+        id: toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/opt/cross
+          key: i686-elf-${{ runner.os }}-binutils-${{ env.BINUTILS_VER }}-gcc-${{ env.GCC_VER }}-${{ hashFiles('scripts/build-gcc.sh') }}
+
+      # 快取沒中才編。指令和 docs/step00.html#binutils、#gcc 的實跑一樣。
+      - name: Build i686-elf toolchain from source (Step 0)
+        if: steps.toolchain.outputs.cache-hit != 'true'
         run: |
-          scripts/host-toolchain.sh "$HOME/opt/cross/bin"
+          sudo apt-get install -y -qq libgmp-dev libmpfr-dev libmpc-dev texinfo
+          export PREFIX="$HOME/opt/cross"
+          export TARGET=i686-elf
+          export PATH="$PREFIX/bin:$PATH"
+          mkdir -p "$HOME/src" "$PREFIX"
+          cd "$HOME/src"
+          curl -sSO "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VER.tar.xz"
+          tar xf "binutils-$BINUTILS_VER.tar.xz"
+          rm -rf build-binutils && mkdir build-binutils && cd build-binutils
+          ../binutils-$BINUTILS_VER/configure --target="$TARGET" --prefix="$PREFIX" \
+              --with-sysroot --disable-nls --disable-werror > configure.log 2>&1
+          make -j"$(nproc)" > make.log 2>&1
+          make install > install.log 2>&1
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/build-gcc.sh
+
+      - name: Put the toolchain on PATH and check its versions
+        run: |
           echo "$HOME/opt/cross/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/opt/cross/bin:$PATH"
+          i686-elf-gcc --version | head -1
+          i686-elf-ld --version | head -1
+          # 擋住「PATH 上其實是別的 gcc／ld」：版本要和 Step 0 一致
+          i686-elf-gcc -dumpversion | grep -qx "$GCC_VER"
+          grep -q "^GCC_VER=$GCC_VER\b" scripts/build-gcc.sh
+          i686-elf-ld --version | head -1 | grep -q " $BINUTILS_VER\$"
+          i686-elf-gcc -dumpmachine | grep -qx i686-elf
 
       - name: make
         run: make
@@ -73,3 +114,64 @@ jobs:
           python3 docs/_build/check.py
           python3 docs/_build/check_book.py docs
           python3 docs/_build/test_check.py
+
+  # TEMPORARY (removed before merge): rerun every chapter's experiments with the real toolchain
+  # and push the outputs to the side branch ci-regen-out, so they can be compared with the pinned ones.
+  regen-runs:
+    needs: boot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      TERM: xterm-256color
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install tools the experiments use
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 tmux nasm xxd
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/opt/cross
+          key: i686-elf-${{ runner.os }}-binutils-${{ env.BINUTILS_VER }}-gcc-${{ env.GCC_VER }}-${{ hashFiles('scripts/build-gcc.sh') }}
+          fail-on-cache-miss: true
+      - name: Boot every pinned step commit that has tests
+        run: |
+          export PATH="$HOME/opt/cross/bin:$PATH"
+          : > verify-steps.txt
+          for rev in 5610584 af1e44d e4cfd88 073909c 9ee6b97; do
+            wt=/tmp/v-$rev; git worktree add -q --detach "$wt" "$rev"
+            ( cd "$wt"
+              if make > /tmp/make-$rev.log 2>&1; then
+                p=$(grep -o 'Built build/stage2.bin.*' /tmp/make-$rev.log)
+                if [ -f tests/boot.keys ]; then t=(-t 25 -k tests/boot.keys); else t=(-t 10); fi
+                if scripts/qemu-check.sh "${t[@]}" tests/boot.expect > /tmp/q-$rev.log 2>&1; then r=PASS; else r=FAIL; fi
+                echo "$rev make=ok $r $p"
+              else
+                echo "$rev make=FAIL"; tail -20 /tmp/make-$rev.log
+              fi ) >> verify-steps.txt
+            git worktree remove --force "$wt"
+          done
+          cat verify-steps.txt
+      - name: Rerun the experiments
+        run: |
+          for c in pa step00 step01 step02 step03 step04 step05 step06 step07 step08 step09 step10 step11 step12; do
+            for f in docs/_build/runs/$c/*.sh; do
+              n=$(basename "$f" .sh)
+              grep -q '^# path: system' "$f" && continue     # Step 0 的「還沒有工具鏈」實跑不重跑
+              timeout 900 python3 docs/_build/run.py "$c/$n" >> regen.log 2>&1 || echo "ERR $c/$n" >> regen.log
+            done
+          done
+          cat regen.log
+      - name: Push the outputs to ci-regen-out
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ci-regen-out
+          git add -A docs/_build/runs verify-steps.txt regen.log || true
+          git commit -q -m "regen runs with real toolchain" || true
+          git push -f origin ci-regen-out
