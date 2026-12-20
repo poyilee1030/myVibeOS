@@ -95,7 +95,7 @@ static int32_t sys_open(struct regs *r) {
 /* Step 20：fd 0 是鍵盤。沒有按鍵就等：開中斷、hlt，下一個中斷（IRQ1 的按鍵、IRQ0 的計時器）叫醒它再看一次。
  *  system call 進來時中斷是關的（interrupt gate），如果在這裡關著中斷空轉，IRQ1 永遠進不來，按鍵永遠等不到。
  *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，所以「檢查完沒有按鍵」和「睡下去」之間不會漏掉中斷。
- *  有按鍵之後，把緩衝區裡現有的都拿走（最多 len 個），不等湊滿 len：使用者要的是「有什麼就先給我」。 */
+ *  有按鍵之後，把緩衝區裡現有的都拿走（最多 len 個、到 Enter 為止），不等湊滿 len：使用者要的是「有什麼就先給我」。 */
 static int32_t read_console(uint32_t ubuf, uint32_t len) {
     uint32_t most = len < 64 ? len : 64;   /* 這一次最多交出去的字數 */
     if (!user_range_ok(ubuf, most, 1)) {
