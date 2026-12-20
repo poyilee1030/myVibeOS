@@ -24,7 +24,7 @@
 | Step 2 | 完成 | 中文約 3010 字；9 張 SVG（2026-12-20 補 8 張，產生器 tools/svg_step02.py，rsvg-convert 看過） |
 | Step 3 | 完成 | 中文約 3340 字；10 張 SVG＋VGA 截圖（2026-12-20 補 8 張，產生器 tools/svg_step03.py）。**寫到一半的停頓點：在這裡問了使用者** |
 | Step 4 | 完成 | 中文約 3150 字；9 張 SVG（2026-12-20 補 7 張，產生器 tools/svg_step04.py） |
-| Step 5 | 完成 | 中文 3316 字；2 張 SVG＋VGA 截圖看過 |
+| Step 5 | 完成 | 中文約 3080 字；9 張 SVG＋VGA 截圖（2026-12-20 補 7 張，產生器 tools/svg_step05.py） |
 | Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
 | 收尾 | 完成 | CLAUDE.md、ROADMAP、退役 check-docs.py、test_check.py、全書驗收、PR |
