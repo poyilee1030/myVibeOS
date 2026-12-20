@@ -89,6 +89,7 @@ void tss_set_kernel_stack(uint32_t esp0) {
  *      ss（user data 0x23）  esp（使用者堆疊）  eflags（IF=1）  cs（user code 0x1B）  eip（程式進入點）
  *  資料段暫存器 iret 不管，先自己換成 user data。 */
 __asm__ (
+    ".text\n"                        /* 明講放在 .text：檔案層級的 asm 會落在 gcc 當時所在的 section */
     ".global enter_user\n"
     "enter_user:\n\t"
     "mov 4(%esp), %ecx\n\t"          /* eip */
@@ -105,4 +106,5 @@ __asm__ (
     "pushl $0x1B\n\t"                /* cs */
     "pushl %ecx\n\t"                 /* eip */
     "iret\n"
+    ".previous\n"
 );

@@ -98,9 +98,12 @@ void isr_handler(struct regs *r) {
         return;
     }
 
-    /* Step 14：出事的是 ring 3 的程式（被打斷時的 CS 低 2 位 = 3）。錯的是它，不是 kernel：
-     * 只結束這個 task，kernel 照常跑。task_exit 不會返回，這個中斷框架連同堆疊之後由 reap 回收。 */
-    if ((r->cs & 3) == 3) {
+    /* Step 14：出事的是 ring 3 的程式（被打斷時的 CS 低 2 位 = 3），而且是它自己的錯（fault）：
+     * 只結束這個 task，kernel 照常跑。task_exit 不會返回，這個中斷框架連同堆疊之後由 reap 回收。
+     * NMI、machine check、double fault 是硬體或 kernel 的事，剛好發生在 ring 3 也不能怪它：照舊走下面的路。 */
+    uint32_t n = r->int_no & 31;
+    int fault = !(n == 1 || n == 2 || n == 3 || n == 4 || n == 8 || n == 18);  /* 除錯、NMI、trap、#DF、#MC 不算程式的錯 */
+    if ((r->cs & 3) == 3 && fault) {
         vga_write("ring 3 fault in pid ");
         print_udec(task_current()->pid);
         vga_write(": ");

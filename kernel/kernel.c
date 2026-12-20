@@ -416,13 +416,14 @@ static int run_until_killed(uint32_t pid, uint32_t mode) {
 }
 
 static int usermode_selftest(void) {
-    int ok = 1;
+    int ok = 0;
+    struct task *t = 0;
     uint32_t code = pmm_alloc_frame();
     uint32_t stack = pmm_alloc_frame();
     if (!code || !stack || map_page(USER_BASE, code, PG_WRITE | PG_USER) != 0 ||
         map_page(USER_STACK, stack, PG_WRITE | PG_USER) != 0) {
         vga_write("[test] cannot map the user pages\n");
-        return 0;
+        goto out;
     }
     vga_write("[test] user program at ");
     print_hex32(USER_BASE);
@@ -433,9 +434,9 @@ static int usermode_selftest(void) {
 
     /* ①② 進 ring 3、被搶佔 */
     load_ring3();
-    struct task *t = task_create("ring3", user_task);
+    t = task_create("ring3", user_task);
     if (!t) {
-        return 0;
+        goto out;
     }
     uint32_t pid = t->pid;
     uint32_t t0 = pit_ticks();
@@ -449,7 +450,7 @@ static int usermode_selftest(void) {
     vga_write(", ss = ");
     print_0x8((uint8_t)sh->ss_seen);
     vga_write((sh->cs_seen & 3) == 3 ? " (CPL 3)\n" : " (NOT ring 3)\n");
-    ok &= (sh->cs_seen == USER_CS && sh->ss_seen == USER_DS);
+    ok = (sh->cs_seen == USER_CS && sh->ss_seen == USER_DS);
     uint32_t count = sh->counter;
     vga_write(count ? "[test] ring 3 loop was preempted: counter > 0, kernel got the CPU back\n"
                     : "[test] ring 3 loop never ran\n");
@@ -461,12 +462,16 @@ static int usermode_selftest(void) {
     print_dec(pid);
     vga_write(killed ? " killed\n" : " still alive\n");
     ok &= killed;
+    if (!killed) {
+        goto out;                           /* 還活著：不要在它腳下重新載入程式、還頁 */
+    }
 
     /* ④ 讀 kernel 的頁 → #PF */
     load_ring3();
     t = task_create("ring3", user_task);
     if (!t) {
-        return 0;
+        ok = 0;
+        goto out;
     }
     pid = t->pid;
     killed = run_until_killed(pid, 2);
@@ -475,11 +480,15 @@ static int usermode_selftest(void) {
     vga_write(killed ? " killed\n" : " still alive\n");
     ok &= killed;
 
-    task_yield();                           /* reap：回收兩個 task 的 PCB 與 kernel 堆疊 */
+out:
+    if (t && task_alive(t->pid)) {
+        task_kill(t->pid);                  /* 測試失敗時也不要留一個還在 ring 3 跑的 task */
+    }
+    task_yield();                           /* reap：回收 task 的 PCB 與 kernel 堆疊 */
     unmap_page(USER_BASE);
     unmap_page(USER_STACK);
-    pmm_free_frame(code);
-    pmm_free_frame(stack);
+    if (code) pmm_free_frame(code);
+    if (stack) pmm_free_frame(stack);
     return ok;
 }
 

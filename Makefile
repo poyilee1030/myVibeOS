@@ -65,7 +65,7 @@ HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
 #    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
-STAGE2_SECTORS = 64
+STAGE2_SECTORS = 62
 
 OS_IMG     = build/os.img
 

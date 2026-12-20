@@ -3,7 +3,8 @@
  * =============================================================================
  *  連結在 0x40000000（user/user.ld），做成平面二進位，kernel 用 .incbin 把它包進映像，
  *  執行前複製到一個帶 PG_USER 的頁。它還不能呼叫 kernel（system call 是 Step 15），
- *  所以和 kernel 溝通的方式是「共用的資料區」：開頭 20 bytes 是固定的格式（kernel/usertest.h）。
+ *  所以和 kernel 溝通的方式是「共用的資料區」：開頭 20 bytes 是固定的格式
+ *  （kernel/kernel.c 的 struct ring3_shared，兩邊要一起改）。
  *
  *  做的事：把自己讀到的 CS、SS 寫進資料區，然後無窮迴圈數數。kernel 把 mode 改成 1，它就執行 cli；
  *  改成 2，就去讀 kernel 的頁 0x100000。兩個都是 ring 3 不准做的事。

@@ -72,11 +72,13 @@ CHAPTERS = [
     dict(key="step13", file="step13.html", num="13", badge="STEP 13", phase=PHASE5,
          label="Step 13", short="多工與排程",
          title="多工：PCB、context switch 與 round-robin 排程", rev="8de5666", tools=TOOLS_SHIM),
+    dict(key="step14", file="step14.html", num="14", badge="STEP 14", phase=PHASE5,
+         label="Step 14", short="User mode 與 TSS",
+         title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="6996432", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 14", "Step 14", "User mode：ring 3 與 TSS"),
     ("STEP 15", "Step 15", "System call（int 0x80）"),
     ("STEP 16", "Step 16", "RAM disk 與簡易 FAT 檔案系統"),
     ("STEP 17", "Step 17", "載入 ELF 執行使用者程式"),

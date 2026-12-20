@@ -31,11 +31,11 @@
  * ⚠️ KERNEL_SECTORS 必須涵蓋「Stage 2 trampoline + C kernel」連結後的實際大小。
  *    這個數字必須和 Makefile 的 STAGE2_SECTORS 一致（Makefile 會把映像補零到這麼多磁區）。
  *    kernel 變大、超過這個磁區數時，兩邊要一起調大。
- *    （64 磁區 = 32KB；從磁區 2 起讀到磁區 65——QEMU 的硬碟每軌 63 磁區，讀到第二條磁軌，
- *      QEMU 的 BIOS 照讀；載入範圍 0x7E00–0xFDFF，剛好停在 64KB 段邊界 0x10000 之前：
- *      這是一次 int 0x13 能讀的上限，再大就要分好幾次讀或改用 LBA 擴充讀取。）
+ *    （62 磁區 = 31KB；從磁區 2 起讀到磁區 63，剛好是第一條磁軌的最後一個（QEMU 的硬碟每軌 63 磁區）：
+ *      有些 BIOS 不接受一次讀跨過磁軌，所以不再多讀。載入範圍 0x7E00–0xF9FF，也在 64KB 段邊界
+ *      0x10000 之前。這是這種讀法的上限，再大就要分好幾次讀或改用 LBA 擴充讀取（AH=42h）。）
  */
-.set KERNEL_SECTORS, 64         /* 要讀幾個磁區（Step 6：8→16；Step 9：16→32；Step 12：32→48；Step 14：48→64）*/
+.set KERNEL_SECTORS, 62         /* 要讀幾個磁區（Step 6：8→16；Step 9：16→32；Step 12：32→48；Step 14：48→62）*/
 .set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
 .set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
 .set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */
