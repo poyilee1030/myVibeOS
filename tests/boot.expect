@@ -70,6 +70,7 @@ vibeOS> help
   clear   - clear the screen
   uptime  - time since boot (PIT ticks)
   mem     - free frames and heap usage
+  sleep   - wait N seconds, not reading keys
   reboot  - reset the machine
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
@@ -87,3 +88,13 @@ foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
 vibeOS> echo 1 2 3 4 5 6 7 8
 too many arguments (at most 8)
+# 待辦三：sleep 5 秒不讀鍵盤，這段時間打 30 個 a 再按 Shift+a。
+# 環狀緩衝區 64 格：Enter 的放開碼 1 + 30 個 a 各一按一放 60 + Shift 按下 2a、A 按下 1e、A 放開 9e = 64，
+# 最後一個 byte——Shift 的放開碼 aa——被丟掉
+vibeOS> sleep 5
+sleep: 5 s without reading the keyboard; 1 scancode dropped
+# 醒來之後 shell 讀到 30 個 a 和一個 A。Shift 的放開碼沒收到：沒修正的話 Shift 一直「按著」，
+# 下一行會變成 ECHO OK；偵測到丟過 byte 就把修飾鍵重設，下一行照常是小寫
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA: unknown command (try help)
+vibeOS> echo ok
+ok
