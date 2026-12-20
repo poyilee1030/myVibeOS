@@ -31,6 +31,7 @@
 static char wait_char(void) {
     int c;
     while ((c = keyboard_getchar()) < 0) {
+        process_reap_orphans();        /* Step 20：等按鍵的空檔，pid 0 順便收孤兒 */
         __asm__ volatile ("hlt");
     }
     return (char)c;

@@ -95,7 +95,7 @@ ramdisk: 256 sectors (128 KB) at 0x00060000
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -108,7 +108,7 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] PASS: fat
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
@@ -179,6 +179,25 @@ files: read(3, kernel address, 0) = -14
 # 程式結束時沒關的 fd（3 到 7）由 kernel 關掉：heap 回到原本的區塊數與空著的 bytes
 [test] FILES.ELF (pid 10) exited with code 0; heap blocks and free bytes as before
 [test] PASS: files
+# Step 20：行程的 system call。SPAWN.ELF（user/spawn.c）自己啟動別的程式、等它們結束；spawn: 開頭的都是它印的
+# 同時 spawn 兩份 COUNTER，各自 wait：拿到的結束碼就是各自的 pid（Step 17 的 counter 回傳自己的 pid）
+spawn: spawn("COUNTER.ELF") twice = 12 13
+spawn: wait(12) = 0, code 12
+spawn: wait(13) = 0, code 13
+# spawn 的錯誤：沒有這個檔案 -2（ENOENT）、不是能執行的 ELF -8（ENOEXEC；loader 自己先印出原因）
+spawn: spawn("nosuch.elf") = -2
+elf: BAD.ELF: not an ELF file (bad magic)
+spawn: spawn("BAD.ELF") = -8
+# 只能等自己的子行程：已經收走的 12、pid 0、自己都 -10（ECHILD）；失敗的 wait 不動使用者放結束碼的變數
+spawn: wait(12) again = -10 (code left as 42), wait(0) = -10, wait(myself) = -10
+# 結束碼的指標先檢查：給 kernel 的位址 -14，子行程還在，可以再等一次
+spawn: wait(14, kernel address) = -14, then wait(14) = 0, code 14
+# 最後 spawn 一個子行程、不等它就結束（把它的 pid 當結束碼）：父行程不在了，沒有人會 wait 它。
+# kernel 把它變成孤兒、交給 pid 0；pid 0 定期收孤兒（Unix 的 init 做的事），它的 PCB、堆疊與頁才還得回來
+spawn: spawned 15 and exits without waiting for it
+[test] SPAWN.ELF (pid 11) exited with code 15; its orphan 15 was adopted and reaped by pid 0
+[test] free frames after SPAWN.ELF and its children: all returned
+[test] PASS: spawn
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -227,7 +246,7 @@ vibeOS> ps
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 11
+my pid is 16
 hello exited with code 7
 # Step 16：ls 與 cat。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -240,7 +259,9 @@ vibeOS> ls
   BAD.ELF
   EVIL.ELF
   FILES.ELF
-8 files, 
+  SPAWN.ELF
+  ECHOLINE.ELF
+10 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -249,3 +270,9 @@ vibeOS> cat notes.txt
 30 end of notes
 vibeOS> cat nosuch.txt
 cat: nosuch.txt: no such file
+# Step 20：read(0, …) 讀鍵盤。ECHOLINE.ELF 一次讀到有幾個字元就拿幾個，邊讀邊印，Enter 結束；結束碼是字數
+vibeOS> run echoline
+echoline: type a line and press Enter
+hi there
+echoline: read "hi there" (8 chars)
+echoline exited with code 8

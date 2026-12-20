@@ -18,11 +18,15 @@
 #define SYS_OPEN    4     /* open(name)              回傳 fd（Step 19）*/
 #define SYS_READ    5     /* read(fd, buf, len)      回傳讀了幾個 byte，檔尾 0（Step 19）*/
 #define SYS_CLOSE   6     /* close(fd)               回傳 0（Step 19）*/
-#define SYS_COUNT   7
+#define SYS_SPAWN   7     /* spawn(name)             回傳子行程的 pid（Step 20）*/
+#define SYS_WAIT    8     /* wait(pid, &code)        等子行程結束、收結束碼，回傳 0（Step 20）*/
+#define SYS_COUNT   9
 
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
 #define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
+#define ENOEXEC     8     /* 不是能執行的檔案（Step 20）*/
 #define EBADF       9     /* 沒有這個 fd */
+#define ECHILD      10    /* 不是自己的子行程（Step 20）*/
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EINVAL      22    /* 參數不合理 */

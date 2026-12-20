@@ -293,3 +293,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 42336 bytes（替身），比 Step 18 多 1652 bytes。FILES.ELF 6480 bytes，cluster 138 起（13 個）；fs.img 仍是 256 個磁區。
 - pid：hello 7、COUNTER 8 與 9、FILES 10、shell 的 run hello 11。FILES.ELF 的結果：fd 3；16 次 read、1600 bytes、第 17 次 0；-2、-36、-14、-9；readme 是 4、讀進 text -14；5 6 7 然後 -24；close 0 然後 -9；再開拿到 3；write(2) 回 39；read(3, kernel, 0) -14。`mem` 仍是 32468、heap 16272。
 - 實驗：結束時不關檔 → `heap is NOT as before`；close 不清表格 → 第二次 close 回 0、heap 印 `double free of 0xe0001090`，open 回 -24，`read(3, kernel, 0)` 回 -14（用到已釋放的物件），結束時 task_exit 與 reap 各再釋放一次（4–7 已合併、`is not a heap block`）；sys_open 直接用使用者指標 → 太長的名字與 kernel 位址都回 -2。
+
+## Step 20（2026-12-20，替身工具鏈）
+
+- payload 43924 bytes（替身），比 Step 19 多 1588 bytes。fs.img 多 SPAWN.ELF、ECHOLINE.ELF，`ls` 列出 10 個檔案。
+- pid：hello 7、COUNTER 8 與 9、FILES 10、SPAWN 11（子行程 12、13、14、15，BAD.ELF 被拒、不佔 pid）、shell 的 run hello 16。開機測試 182 行期望；本地用 `-t 55`，CI 的 timeout 改成 60 秒。
+- 實驗：`process_wait` 拿掉 `parent == me` → SPAWN 卡在 wait(自己)，最後一行是 `spawn("BAD.ELF") = -8`；開機測試不呼叫 `process_reap_orphans` → `orphan 15 is still in the process table (leaked)`、`5 missing`；`read_console` 拿掉 `sti; hlt; cli` → `run echoline` 之後整台機器停住。
+- 兩個讀者同時搶鍵盤在 QEMU 測不出來（只修、沒有測試），章裡用圖說明。

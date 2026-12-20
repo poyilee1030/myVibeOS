@@ -25,6 +25,7 @@
 #include "vga.h"
 #include "gdt.h"
 #include "file.h"
+#include "process.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -199,6 +200,7 @@ int task_wait(uint32_t pid, int32_t *code) {
 void task_exit(void) {
     irq_save();                          /* 不還原：這個 task 不會再回來 */
     file_close_all(current);             /* Step 19：開著的檔案現在就還，不等結束碼被收走 */
+    process_exited(current->pid);        /* Step 20：還沒結束的子行程交給 pid 0 */
     current->state = TASK_ZOMBIE;
     schedule();
     /* 走到這裡表示 schedule 找不到任何 READY 的 task（pid 0 不會 exit，正常不會發生）：
@@ -222,6 +224,7 @@ int task_kill(uint32_t pid) {
         if (t->pid == pid && t->state != TASK_ZOMBIE) {
             t->state = TASK_ZOMBIE;      /* 它沒在跑（只有一顆 CPU，在跑的是我）：直接標成 zombie */
             t->exit_code = -1;           /* 被殺的結束碼（Step 15）*/
+            process_exited(pid);         /* Step 20：它的子行程交給 pid 0 */
             found = 0;
         }
     }

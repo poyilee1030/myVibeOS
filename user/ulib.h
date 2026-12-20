@@ -21,6 +21,8 @@ static inline int yield(void)                             { return syscall3(SYS_
 static inline int open(const char *name)                  { return syscall3(SYS_OPEN, (int)name, 0, 0); }   /* Step 19 */
 static inline int read(int fd, char *buf, int len)        { return syscall3(SYS_READ, fd, (int)buf, len); }
 static inline int close(int fd)                           { return syscall3(SYS_CLOSE, fd, 0, 0); }
+static inline int spawn(const char *name)                 { return syscall3(SYS_SPAWN, (int)name, 0, 0); }   /* Step 20 */
+static inline int wait(int pid, int *code)                { return syscall3(SYS_WAIT, pid, (int)code, 0); }
 
 static inline int strlen(const char *s) {
     int n = 0;

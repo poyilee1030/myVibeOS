@@ -21,6 +21,9 @@
 #include "uaccess.h"
 #include "pmm.h"
 #include "file.h"
+#include "process.h"
+#include "keyboard.h"
+#include "paging.h"
 #include "vga.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
@@ -85,8 +88,68 @@ static int32_t sys_open(struct regs *r) {
     return file_open(task_current(), name);
 }
 
+/* Step 20：fd 0 是鍵盤。沒有按鍵就等：開中斷、hlt，下一個中斷（IRQ1 的按鍵、IRQ0 的計時器）叫醒它再看一次。
+ *  system call 進來時中斷是關的（interrupt gate），如果在這裡關著中斷空轉，IRQ1 永遠進不來，按鍵永遠等不到。
+ *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，所以「檢查完沒有按鍵」和「睡下去」之間不會漏掉中斷。
+ *  有按鍵之後，把緩衝區裡現有的都拿走（最多 len 個），不等湊滿 len：使用者要的是「有什麼就先給我」。 */
+static int32_t read_console(uint32_t ubuf, uint32_t len) {
+    uint32_t most = len < 64 ? len : 64;   /* 這一次最多交出去的字數 */
+    if (!user_range_ok(ubuf, most, 1)) {
+        return -EFAULT;                /* 先確定放得下，才從鍵盤緩衝區拿：拿了就放不回去 */
+    }
+    if (len == 0) {
+        return 0;
+    }
+    int c;
+    while ((c = keyboard_getchar()) < 0) {
+        __asm__ volatile ("sti; hlt; cli");   /* 睡到下一個中斷；IRQ0 也可能在這裡把 CPU 換給別的 task */
+    }
+    char buf[64];
+    uint32_t n = 0;
+    buf[n++] = (char)c;
+    while (n < len && n < sizeof buf && (c = keyboard_getchar()) >= 0) {
+        buf[n++] = (char)c;
+    }
+    return copy_to_user(ubuf, buf, n) == 0 ? (int32_t)n : -EFAULT;
+}
+
 static int32_t sys_read(struct regs *r) {
+    if (r->ebx == 0) {
+        return read_console(r->ecx, r->edx);
+    }
     return file_read(task_current(), (int)r->ebx, r->ecx, r->edx);
+}
+
+/* Step 20：行程。spawn 回傳子行程的 pid；它和呼叫者同時存在、輪流跑，呼叫者用 wait 收它的結束碼 */
+static int32_t sys_spawn(struct regs *r) {
+    char name[NAME_MAX + 1];
+    int n = copy_str_from_user(name, r->ebx, sizeof name);
+    if (n < 0) {
+        return n;
+    }
+    uint32_t pid;
+    int e = process_spawn(name, &pid);
+    if (e == PROC_NOT_FOUND) return -ENOENT;
+    if (e == PROC_BAD_ELF)   return -ENOEXEC;
+    if (e != 0)              return -ENOMEM;
+    return (int32_t)pid;
+}
+
+static int32_t sys_wait(struct regs *r) {
+    uint32_t pid = r->ebx, ucode = r->ecx;
+    int32_t code = 0;
+    /* 先檢查放結束碼的地方：等完才發現指標是壞的，結束碼就交不出去、也收不回來了（子行程已經回收）。
+     * 只檢查、不寫：失敗的 system call 不該改到使用者的記憶體。ucode = 0 表示不要結束碼。 */
+    if (ucode && !user_range_ok(ucode, sizeof code, 1)) {
+        return -EFAULT;
+    }
+    if (process_wait(pid, &code) != 0) {
+        return -ECHILD;
+    }
+    if (ucode) {
+        copy_to_user(ucode, &code, sizeof code);   /* 上面檢查過、等的期間頁表沒人會動：不會失敗 */
+    }
+    return 0;
 }
 
 static int32_t sys_close(struct regs *r) {
@@ -101,6 +164,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_OPEN]   = sys_open,
     [SYS_READ]   = sys_read,
     [SYS_CLOSE]  = sys_close,
+    [SYS_SPAWN]  = sys_spawn,
+    [SYS_WAIT]   = sys_wait,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */
