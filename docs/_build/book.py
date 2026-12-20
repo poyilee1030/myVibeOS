@@ -93,7 +93,7 @@ CHAPTERS = [
          title="檔案的 system call：open、read、close 與每個行程的 fd 表", rev="feb17c0", tools=TOOLS_SHIM),
     dict(key="step20", file="step20.html", num="20", badge="STEP 20", phase=PHASE6,
          label="Step 20", short="spawn、wait、讀鍵盤",
-         title="行程的 system call：spawn、wait、孤兒與從鍵盤讀", rev="abf3f5d", tools=TOOLS_SHIM),
+         title="行程的 system call：spawn、wait、孤兒與從鍵盤讀", rev="792329a", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
