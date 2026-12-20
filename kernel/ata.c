@@ -45,7 +45,8 @@
 #define CMD_FLUSH    0xE7       /* CACHE FLUSH */
 #define CMD_IDENTIFY 0xEC
 
-#define SPIN_LIMIT   10000000u  /* 輪詢的上限：壞掉的硬碟不能讓 kernel 永遠卡住 */
+#define SPIN_LIMIT   1000000u   /* 輪詢的上限（約 1 秒）：壞掉的硬碟不能讓 kernel 永遠卡住。
+                                  * 注意 system call 裡的磁碟存取是關著中斷做的：等的這段時間計時器也停 */
 
 static uint32_t total_sectors;
 static int present;
@@ -89,6 +90,7 @@ static int issue(uint8_t cmd, uint32_t lba, uint8_t count) {
     outb(ATA_LBA1, (uint8_t)(lba >> 8));
     outb(ATA_LBA2, (uint8_t)(lba >> 16));
     outb(ATA_COMMAND, cmd);
+    delay400();                                                /* 硬碟要一點時間才把 BSY 舉起來：太早讀狀態會讀到舊的 */
     return 0;
 }
 
@@ -111,6 +113,7 @@ int ata_read(uint32_t lba, uint32_t count, void *buf) {
                 return -1;
             }
             insw(ATA_DATA, p, ATA_SECTOR_SIZE / 2);
+            delay400();                            /* 搬完一個磁區，狀態要過一下才是下一個磁區的 */
             p += ATA_SECTOR_SIZE;
         }
         lba += n;
@@ -134,14 +137,21 @@ int ata_write(uint32_t lba, uint32_t count, const void *buf) {
                 return -1;
             }
             outsw(ATA_DATA, p, ATA_SECTOR_SIZE / 2);
+            delay400();
             p += ATA_SECTOR_SIZE;
         }
         lba += n;
         count -= n;
     }
+    /* 最後一個磁區送出去之後，硬碟還在處理（BSY）：這時送的命令會被忽略。先等它、看它有沒有出錯 */
+    uint8_t st = wait_not_busy();
+    if (st == 0xFF || (st & (ST_ERR | ST_DF))) {
+        return -1;
+    }
     /* ⑤ 硬碟收下資料就回報完成，資料可能還在它自己的快取裡；斷電就沒了。flush 之後才算寫進去 */
     outb(ATA_COMMAND, CMD_FLUSH);
-    uint8_t st = wait_not_busy();
+    delay400();
+    st = wait_not_busy();
     return (st == 0xFF || (st & (ST_ERR | ST_DF))) ? -1 : 0;
 }
 
@@ -172,6 +182,10 @@ int ata_init(void) {
     }
     if (issue(CMD_IDENTIFY, 0, 0) != 0 || inb(ATA_STATUS) == 0) {   /* 狀態 0：這個位置沒有硬碟 */
         vga_write("ata: no primary master\n");
+        return -1;
+    }
+    if (wait_not_busy() == 0xFF) {                 /* BSY 還在的時候其他暫存器都不可信 */
+        vga_write("ata: primary master does not answer\n");
         return -1;
     }
     if (inb(ATA_LBA1) || inb(ATA_LBA2)) {          /* 不是 0：ATAPI（光碟機）或 SATA，不是 ATA 硬碟 */

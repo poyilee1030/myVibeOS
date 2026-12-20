@@ -25,13 +25,7 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
-/* Step 22：ATA 的資料暫存器是 16 位元：一次搬一個 word。insw / outsw 用 rep 一次搬 n 個 */
-static inline uint16_t inw(uint16_t port) {
-    uint16_t ret;
-    __asm__ volatile ("inw %1, %0" : "=a"(ret) : "Nd"(port));
-    return ret;
-}
-
+/* Step 22：ATA 的資料暫存器是 16 位元。insw / outsw 用 rep 一次搬 n 個 word */
 static inline void insw(uint16_t port, void *buf, uint32_t n) {
     __asm__ volatile ("rep insw" : "+D"(buf), "+c"(n) : "d"(port) : "memory");
 }

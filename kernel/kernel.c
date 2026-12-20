@@ -532,6 +532,7 @@ static int syscall_selftest(void) {
 }
 
 /* ata_selftest：Step 22 的驗收。① 讀 FS_LBA：FAT 的 boot sector，結尾 55 aa（讀得到、位置也對）
+ *  兩樣都對、而且 OEM 名稱是 VIBEOS，才確定這是我們的映像；不然一個 byte 都不寫。
  *  ② 寫 SCRATCH_LBA（os.img 的最後一個磁區，make 做出來是 0）：固定的內容，flush，再讀回來比對。
  *  QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img，確認那些 bytes 真的到了檔案裡 */
 static uint8_t ata_buf[ATA_SECTOR_SIZE], ata_back[ATA_SECTOR_SIZE];
@@ -549,8 +550,15 @@ static int ata_selftest(void) {
     print_hex8(ata_buf[510]);
     vga_putchar(' ');
     print_hex8(ata_buf[511]);
-    vga_putchar('\n');
-    int sig = ata_buf[510] == 0x55 && ata_buf[511] == 0xAA;
+    const char *oem = "VIBEOS  ";             /* scripts/mkfat.py 寫在 boot sector 第 3–10 byte 的名稱 */
+    int ours = ata_buf[510] == 0x55 && ata_buf[511] == 0xAA;
+    for (uint32_t i = 0; i < 8; i++) {
+        ours &= ata_buf[3 + i] == (uint8_t)oem[i];
+    }
+    vga_write(ours ? ", OEM name VIBEOS\n" : ", not a vibeOS disk: skipping the write test\n");
+    if (!ours) {
+        return 0;                              /* 不是我們的硬碟：一個 byte 都不寫 */
+    }
 
     for (uint32_t i = 0; i < ATA_SECTOR_SIZE; i++) {
         ata_buf[i] = (uint8_t)i;
@@ -561,9 +569,13 @@ static int ata_selftest(void) {
     for (; head[n]; n++) {
         ata_buf[n] = (uint8_t)head[n];
     }
-    uint32_t v = SCRATCH_LBA, div = 100;           /* 三位數的 LBA（385）*/
-    for (; div; div /= 10) {
-        ata_buf[n++] = (uint8_t)('0' + v / div % 10);
+    char digits[10];
+    uint32_t nd = 0;
+    for (uint32_t v = SCRATCH_LBA; nd == 0 || v; v /= 10) {
+        digits[nd++] = (char)('0' + v % 10);
+    }
+    while (nd) {
+        ata_buf[n++] = (uint8_t)digits[--nd];
     }
     ata_buf[n] = '\n';
     int w = ata_write(SCRATCH_LBA, 1, ata_buf);
@@ -580,7 +592,7 @@ static int ata_selftest(void) {
         vga_write(r ? " (read failed)" : " bytes match");
     }
     vga_putchar('\n');
-    return sig && w == 0 && r == 0 && same == ATA_SECTOR_SIZE;
+    return w == 0 && r == 0 && same == ATA_SECTOR_SIZE;
 }
 
 /* fat_selftest：Step 16 的驗收。列根目錄、看 NOTES.TXT 的 cluster 鏈、整檔讀、從中間讀、讀空檔、找不存在的檔 */
