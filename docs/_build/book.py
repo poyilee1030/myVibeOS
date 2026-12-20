@@ -99,7 +99,7 @@ CHAPTERS = [
          title="Shell 搬到 ring 3：init、system call 是唯一的門", rev="0fde07f", tools=TOOLS_SHIM),
     dict(key="step22", file="step22.html", num="22", badge="STEP 22", phase=PHASE6,
          label="Step 22", short="ATA 硬碟驅動",
-         title="ATA PIO 硬碟驅動：用 I/O port 讀寫磁區", rev="1e4ed86", tools=TOOLS_SHIM),
+         title="ATA PIO 硬碟驅動：用 I/O port 讀寫磁區", rev="5f6fd9b", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
