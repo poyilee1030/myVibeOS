@@ -260,3 +260,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - monitor：`CS =001b 00000000 ffffffff 00cffa00`、`SS =0023 ... 00cff300`、`TR =0028 0000e6a0 00000067 00008900`、CPL=3、EIP=0x40000022。
 - 空頁框 32468（比 Step 13 少 1：0x40000000 那一區的 page table）。
 - 實驗：esp0 不更新 → #GP eip=0x0008FF2D（之前一次跑出 #PF at 0x02000000、eip 0x8FF2F：結果會變，章裡只說「跳進堆疊」）；cs 推 0x18 → #GP err=0x18。
+
+## Step 15（2026-12-20，替身工具鏈）
+
+- payload 27908 bytes（替身），62 個磁區（31744）以內。`build/hello.bin` 645 bytes：`_start` 在 0x40000000、`main` 在 0x40000080、字串常數從 0x400001ff 起。
+- 開機自我測試裡 hello 是 pid 7，shell 的 `run hello` 是 pid 8；結束碼都是 7。
+- 實驗：0x80 設成 DPL 0 → `#GP`、eip 0x400000A6、error code 0x402（(0x80 << 3) | 2）、結束碼 -1；sys_write 不檢查 → 印出 `#^P^P^@`（page directory[0] = 0x00101023），接著 kernel 讀 0x40300000 → #PF 停機；忘了寫 regs->eax → `my pid is 2`、write 回 1、syscall 99 回 99，結束碼仍是 7（exit 用 ebx）。
+
