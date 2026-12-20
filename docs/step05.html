@@ -267,16 +267,46 @@ qemu-system-x86_64: terminating on signal 15 from pid 3511236 (timeout)</pre></d
 <p>畫面上能對照的四件事：最上面是 <code>line 22</code>（kernel 一共印了 47 列，加上游標所在的空白列是 48 列，畫面只留最後 25 列）；黃色的 <code>WRAP demo</code> 在第 80 欄折行，第二列開頭的空白是原本句子裡的空格；<code>tab:</code> 之後跳到第 8 欄；游標是綠色的，因為捲動時新的一列用當時的顏色（綠色）填空白，而硬體游標用那一格的前景色畫。Step 3、Step 4 留在左上角的 <code>[PM]</code>、<code>[C]</code> 不見了：<code>vga_init</code> 一開始就清了畫面。</p>
 
 <h2 id="why"><span class="no">5.2</span>為什麼要一個驅動</h2>
-<p>Step 4 的寫法是「算好位址、直接寫」。kernel 只要想多印一行，就得自己算列號、處理換行與畫面寫滿。把這些集中到一個模組，其他程式只看到「印一個字」：</p>
-<div class="tablewrap"><table>
-<tr><th>問題</th><th>Step 4（直接寫 0xB8000）</th><th>Step 5（<code>vga.c</code>）</th></tr>
-<tr><td>下一個字寫在哪</td><td>呼叫者自己算</td><td>驅動記住 <code>cursor_row</code> / <code>cursor_col</code></td></tr>
-<tr><td>換行、Tab、退格</td><td>沒有</td><td><code>vga_putchar</code> 的 <code>switch</code> 處理</td></tr>
-<tr><td>寫滿 25 列</td><td>寫出畫面外，蓋掉別的記憶體</td><td>整個畫面往上捲一列</td></tr>
-<tr><td>閃爍的游標</td><td>停在 BIOS 留下的位置</td><td>每印一個字就移到新位置</td></tr>
-<tr><td>headless 看得到嗎</td><td>另外手動寫 COM1</td><td>每個字自動鏡像到 serial</td></tr>
-</table></div>
-<p>模組的分工：<code>types.h</code> 定義型別、<code>io.h</code> 提供 port I/O、<code>serial.c</code> 只管 UART、<code>vga.c</code> 只管畫面（外加鏡像到 serial）。<code>kernel.c</code> 只 <code>#include "vga.h"</code>，看不到 0xB8000 或任何 port 號碼。</p>
+<p>Step 4 的寫法是「算好位址、直接寫」：kernel 想多印一行，就得自己算列號、處理換行與畫面寫滿。這一步把這些集中到驅動裡，其他程式只看到「印一個字」：</p>
+<!--gen:f-modules-->
+<figure class="fig" id="f-modules">
+<svg viewBox="0 0 900 300" role="img" aria-label="kernel.c 只 include vga.h，呼叫 vga_init、vga_write、vga_putchar。vga.c 記住游標與顏色，寫 0xB8000 的顯示記憶體，透過 io.h 的 outb 寫 CRTC 的 0x3D4、0x3D5 移動游標，每個字再交給 serial.c；serial.c 透過 io.h 寫 16550 UART 的 0x3F8 起的暫存器。types.h 給所有檔案用">
+<defs><marker id="f-modules-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="20" width="200" height="50" rx="6"/>
+<text class="s-key" x="120" y="42" text-anchor="middle">kernel.c</text>
+<text class="s-sm" x="120" y="59" text-anchor="middle">只 #include "vga.h"</text>
+<line x1="220" y1="45" x2="278" y2="45" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modules-ar)"/>
+<text class="s-sm" x="249" y="36" text-anchor="middle">呼叫</text>
+<rect class="s-box r-c" x="280" y="20" width="280" height="50" rx="6"/>
+<text class="s-key" x="420" y="42" text-anchor="middle">vga.c</text>
+<text class="s-sm" x="420" y="59" text-anchor="middle">cursor_row、cursor_col、cur_color</text>
+<line x1="420" y1="70" x2="420" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modules-ar)"/>
+<text class="s-sm" x="470" y="100" text-anchor="middle">每個字</text>
+<rect class="s-box r-c" x="280" y="120" width="280" height="50" rx="6"/>
+<text class="s-key" x="420" y="142" text-anchor="middle">serial.c</text>
+<text class="s-sm" x="420" y="159" text-anchor="middle">等 THR 空、\n 補成 \r\n</text>
+<rect class="s-box r-dev" x="620" y="20" width="260" height="50" rx="6"/>
+<text class="s-lbl" x="750" y="42" text-anchor="middle">顯示記憶體 0xB8000</text>
+<text class="s-sm" x="750" y="59" text-anchor="middle">80 × 25 × 2 bytes</text>
+<line x1="560" y1="38" x2="618" y2="38" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modules-ar)"/>
+<text class="s-sm" x="589" y="30" text-anchor="middle">寫記憶體</text>
+<rect class="s-box r-dev" x="620" y="80" width="260" height="40" rx="6"/>
+<text class="s-lbl" x="750" y="104.5" text-anchor="middle">CRTC 0x3D4 / 0x3D5（游標）</text>
+<path d="M560,58 H590 V100 H618" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modules-ar)"/>
+<rect class="s-box r-dev" x="620" y="140" width="260" height="40" rx="6"/>
+<text class="s-lbl" x="750" y="164.5" text-anchor="middle">16550 UART：COM1 0x3F8 起</text>
+<line x1="560" y1="152" x2="618" y2="160" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modules-ar)"/>
+<rect class="s-box r-c" x="280" y="216" width="280" height="40" rx="6"/>
+<text class="s-sm" x="420" y="240.5" text-anchor="middle">io.h：inb / outb（inline asm）</text>
+<rect class="s-box r-c" x="20" y="216" width="200" height="40" rx="6"/>
+<text class="s-sm" x="120" y="240.5" text-anchor="middle">types.h：uint8_t…size_t</text>
+<text class="s-sm" x="580" y="230">所有 port I/O 都經過 io.h</text>
+<text class="s-sm" x="20" y="290">kernel.c 看不到 0xB8000，也看不到任何 port 號碼：換顯示方式只要改 vga.c。</text>
+</svg>
+<figcaption>圖 5.1 — Step 4 是「算好位址直接寫」；這一步把畫面的事集中到 <code>vga.c</code>，硬體的細節全部藏在模組後面。</figcaption>
+</figure>
+<!--/gen:f-modules-->
+
 <p><code>types.h</code> 的開頭註解回答了 <a href="step00.html#pipeline">Step 0 的 0.2</a> 留下的問題：「freestanding 環境其實有提供 <code>&lt;stdint.h&gt;</code>，但我們自己定義一份」，理由是名稱一目了然、全 kernel 用同一組寬度明確的型別。Step 4 那句「不保證有 stdint.h」的錯誤說法（<a href="step04.html#kernel">Step 4 的 4.7</a>）在這裡被改正了。</p>
 
 <h2 id="cells"><span class="no">5.3</span>VGA 文字緩衝區：80 × 25 格，每格 2 bytes</h2>
@@ -322,7 +352,7 @@ grep -a ': 0x' build/mon.log</pre></div>
 <text class="s-mono" x="600" y="232" text-anchor="middle">make_entry(c, color) = c | (color &lt;&lt; 8)</text>
 <text class="s-sm" x="600" y="252" text-anchor="middle">16-bit 的值寫進記憶體時低 byte 在前，所以字元在偶數位址、顏色在奇數位址</text>
 </svg>
-<figcaption>圖 5.1 — 座標、格號、位址與一格的兩個 bytes。屬性的 bit 7 在預設設定下是「閃爍」而不是背景色的亮度，所以背景只用得到 8 種顏色。</figcaption>
+<figcaption>圖 5.2 — 座標、格號、位址與一格的兩個 bytes。屬性的 bit 7 在預設設定下是「閃爍」而不是背景色的亮度，所以背景只用得到 8 種顏色。</figcaption>
 </figure>
 <figure class="listing" data-src="kernel/vga.c" data-rev="c49dd25" data-lines="25-27,46-58"><figcaption>kernel/vga.c@c49dd25:25–27,46–58 — 文字緩衝區的位址與大小、驅動的三個狀態、組合屬性與一格內容</figcaption><pre><span class="ln hot" data-n="25"><span class="t-kw">#define</span> VGA_MEM   ((<span class="t-kw">volatile</span> <span class="t-kw">uint16_t</span> *)<span class="t-num">0xB8000</span>)  <span class="t-cmt">/* 文字緩衝區起點 */</span></span><span class="ln" data-n="26"><span class="t-kw">#define</span> VGA_COLS  <span class="t-num">80</span></span><span class="ln" data-n="27"><span class="t-kw">#define</span> VGA_ROWS  <span class="t-num">25</span></span><span class="ln gap">…</span><span class="ln" data-n="46"><span class="t-kw">static</span> <span class="t-kw">size_t</span>  cursor_row = <span class="t-num">0</span>;</span><span class="ln" data-n="47"><span class="t-kw">static</span> <span class="t-kw">size_t</span>  cursor_col = <span class="t-num">0</span>;</span><span class="ln" data-n="48"><span class="t-kw">static</span> <span class="t-kw">uint8_t</span> cur_color  = <span class="t-num">0</span>;</span><span class="ln" data-n="49"></span><span class="ln" data-n="50"><span class="t-cmt">/* 把「前景/背景色」組成屬性 byte（高 4 bits 背景、低 4 bits 前景）*/</span></span><span class="ln" data-n="51"><span class="t-kw">static</span> <span class="t-kw">uint8_t</span> make_color(<span class="t-kw">uint8_t</span> fg, <span class="t-kw">uint8_t</span> bg) {</span><span class="ln" data-n="52">    <span class="t-kw">return</span> (<span class="t-kw">uint8_t</span>)(fg | (bg &lt;&lt; <span class="t-num">4</span>));</span><span class="ln" data-n="53">}</span><span class="ln" data-n="54"></span><span class="ln" data-n="55"><span class="t-cmt">/* 把「字元 + 屬性」組成一格 16-bit 的內容（高 byte 屬性、低 byte 字元）*/</span></span><span class="ln hot" data-n="56"><span class="t-kw">static</span> <span class="t-kw">uint16_t</span> make_entry(<span class="t-kw">char</span> c, <span class="t-kw">uint8_t</span> color) {</span><span class="ln hot" data-n="57">    <span class="t-kw">return</span> (<span class="t-kw">uint16_t</span>)((<span class="t-kw">uint8_t</span>)c) | ((<span class="t-kw">uint16_t</span>)color &lt;&lt; <span class="t-num">8</span>);</span><span class="ln" data-n="58">}</span></pre></figure>
 <figure class="listing" data-src="kernel/vga.h" data-rev="c49dd25" data-lines="12-18"><figcaption>kernel/vga.h@c49dd25:12–18 — 16 種顏色：屬性的 4 bits 可以表示的值</figcaption><pre><span class="ln" data-n="12"><span class="t-cmt">/* VGA 文字模式的 16 種顏色（屬性 byte 的前景/背景各佔 4 bits）*/</span></span><span class="ln" data-n="13"><span class="t-kw">enum</span> vga_color {</span><span class="ln hot" data-n="14">    VGA_BLACK = <span class="t-num">0</span>, VGA_BLUE,        VGA_GREEN,       VGA_CYAN,</span><span class="ln" data-n="15">    VGA_RED,       VGA_MAGENTA,     VGA_BROWN,       VGA_LIGHT_GREY,</span><span class="ln" data-n="16">    VGA_DARK_GREY, VGA_LIGHT_BLUE,  VGA_LIGHT_GREEN, VGA_LIGHT_CYAN,</span><span class="ln" data-n="17">    VGA_LIGHT_RED, VGA_LIGHT_MAGENTA, VGA_YELLOW,    VGA_WHITE,</span><span class="ln" data-n="18">};</span></pre></figure>
@@ -368,18 +398,175 @@ grep -a ': 0x' build/mon.log</pre></div>
 <line x1="580" y1="238" x2="616" y2="238" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#s5-ar)"/>
 <text class="s-sm" x="450" y="290" text-anchor="middle">行號是 vga.c@c49dd25；五條路最後都匯到 ③，每印一個字元都會走完 ③④⑤</text>
 </svg>
-<figcaption>圖 5.2 — <code>vga_putchar</code> 一個字元的流程。只有「其他字元」那條路會寫顯示記憶體，控制字元只移動游標。</figcaption>
+<figcaption>圖 5.3 — <code>vga_putchar</code> 一個字元的流程。只有「其他字元」那條路會寫顯示記憶體，控制字元只移動游標。</figcaption>
 </figure>
 <figure class="listing" data-src="kernel/vga.c" data-rev="c49dd25" data-lines="123-154"><figcaption>kernel/vga.c@c49dd25:123–154 — vga_putchar：鏡像、五種字元、自動換行、捲動、更新游標</figcaption><pre><span class="ln" data-n="123"><span class="t-kw">void</span> vga_putchar(<span class="t-kw">char</span> c) {</span><span class="ln hot" data-n="124">    serial_putchar(c);                          <span class="t-cmt">/* 鏡像到序列埠，讓 -nographic/headless 也看得到 */</span></span><span class="ln" data-n="125"></span><span class="ln" data-n="126">    <span class="t-kw">switch</span> (c) {</span><span class="ln" data-n="127">    <span class="t-kw">case</span> <span class="t-str">'\n'</span>:                                  <span class="t-cmt">/* 換行：到下一列開頭 */</span></span><span class="ln hot" data-n="128">        cursor_col = <span class="t-num">0</span>;</span><span class="ln hot" data-n="129">        cursor_row++;</span><span class="ln" data-n="130">        <span class="t-kw">break</span>;</span><span class="ln" data-n="131">    <span class="t-kw">case</span> <span class="t-str">'\r'</span>:                                  <span class="t-cmt">/* 歸位：回到本列開頭 */</span></span><span class="ln hot" data-n="132">        cursor_col = <span class="t-num">0</span>;</span><span class="ln" data-n="133">        <span class="t-kw">break</span>;</span><span class="ln" data-n="134">    <span class="t-kw">case</span> <span class="t-str">'\b'</span>:                                  <span class="t-cmt">/* 退格：游標左移一格（不抹除字元）*/</span></span><span class="ln hot" data-n="135">        <span class="t-kw">if</span> (cursor_col &gt; <span class="t-num">0</span>) cursor_col--;</span><span class="ln" data-n="136">        <span class="t-kw">break</span>;</span><span class="ln" data-n="137">    <span class="t-kw">case</span> <span class="t-str">'\t'</span>:                                  <span class="t-cmt">/* Tab：跳到下一個 8 的倍數欄位 */</span></span><span class="ln hot" data-n="138">        cursor_col = (cursor_col + <span class="t-num">8</span>) &amp; ~((<span class="t-kw">size_t</span>)<span class="t-num">7</span>);</span><span class="ln" data-n="139">        <span class="t-kw">break</span>;</span><span class="ln" data-n="140">    <span class="t-kw">default</span>:                                    <span class="t-cmt">/* 一般字元：寫進目前格子，游標右移 */</span></span><span class="ln hot" data-n="141">        VGA_MEM[cursor_row * VGA_COLS + cursor_col] = make_entry(c, cur_color);</span><span class="ln" data-n="142">        cursor_col++;</span><span class="ln" data-n="143">        <span class="t-kw">break</span>;</span><span class="ln" data-n="144">    }</span><span class="ln" data-n="145"></span><span class="ln hot" data-n="146">    <span class="t-kw">if</span> (cursor_col &gt;= VGA_COLS) {               <span class="t-cmt">/* 超出右邊界 → 自動換行 */</span></span><span class="ln" data-n="147">        cursor_col = <span class="t-num">0</span>;</span><span class="ln" data-n="148">        cursor_row++;</span><span class="ln" data-n="149">    }</span><span class="ln hot" data-n="150">    <span class="t-kw">if</span> (cursor_row &gt;= VGA_ROWS) {               <span class="t-cmt">/* 超出最後一列 → 捲動 */</span></span><span class="ln hot" data-n="151">        scroll();</span><span class="ln" data-n="152">    }</span><span class="ln hot" data-n="153">    update_hw_cursor();                         <span class="t-cmt">/* 每次都把硬體游標同步到新位置 */</span></span><span class="ln" data-n="154">}</span></pre></figure>
 <figure class="listing" data-src="kernel/vga.c" data-rev="c49dd25" data-lines="86-98"><figcaption>kernel/vga.c@c49dd25:86–98 — scroll：第 1–24 列往上搬一列，最後一列填空白</figcaption><pre><span class="ln" data-n="86"><span class="t-kw">static</span> <span class="t-kw">void</span> scroll(<span class="t-kw">void</span>) {</span><span class="ln" data-n="87">    <span class="t-cmt">/* 把第 1~24 列各往上搬到第 0~23 列 */</span></span><span class="ln" data-n="88">    <span class="t-kw">for</span> (<span class="t-kw">size_t</span> y = <span class="t-num">1</span>; y &lt; VGA_ROWS; y++) {</span><span class="ln" data-n="89">        <span class="t-kw">for</span> (<span class="t-kw">size_t</span> x = <span class="t-num">0</span>; x &lt; VGA_COLS; x++) {</span><span class="ln hot" data-n="90">            VGA_MEM[(y - <span class="t-num">1</span>) * VGA_COLS + x] = VGA_MEM[y * VGA_COLS + x];</span><span class="ln" data-n="91">        }</span><span class="ln" data-n="92">    }</span><span class="ln" data-n="93">    <span class="t-cmt">/* 把最後一列(第 24 列)填成空白 */</span></span><span class="ln" data-n="94">    <span class="t-kw">for</span> (<span class="t-kw">size_t</span> x = <span class="t-num">0</span>; x &lt; VGA_COLS; x++) {</span><span class="ln hot" data-n="95">        VGA_MEM[(VGA_ROWS - <span class="t-num">1</span>) * VGA_COLS + x] = make_entry(<span class="t-str">' '</span>, cur_color);</span><span class="ln" data-n="96">    }</span><span class="ln hot" data-n="97">    cursor_row = VGA_ROWS - <span class="t-num">1</span>;                  <span class="t-cmt">/* 游標停在最後一列 */</span></span><span class="ln" data-n="98">}</span></pre></figure>
-<p>幾個細節：</p>
-<div class="tablewrap"><table>
-<tr><th>寫法</th><th>為什麼</th></tr>
-<tr><td>Tab：<code>(cursor_col + 8) &amp; ~7</code></td><td>先加 8 再把低 3 bits 清掉，結果是下一個 8 的倍數。在第 0 欄是 8，在第 5 欄也是 8（畫面上 <code>tab:</code> 之後的 <code>after-tab</code> 從第 8 欄開始）</td></tr>
-<tr><td>退格不擦字</td><td>只把游標左移；後面印的字蓋掉原本的。<code>backspaceXX\b\b!!</code> 因此變成 <code>backspace!!</code>。Step 12 做 shell 的行編輯時，要自己印一個空白把字擦掉</td></tr>
-<tr><td>捲動逐格複製</td><td>把第 y 列搬到 y − 1，共 24 × 80 = 1920 格，再把最後一列填成目前顏色的空白。這也是 <a href="#run">5.1</a> 游標變綠色的原因</td></tr>
-<tr><td>先換行、再判斷捲動</td><td>③ 讓 row 可能變成 25，④ 立刻捲回 24；所以任何時候游標都在畫面內，寫入不會超出 4000 bytes</td></tr>
-</table></div>
+<p>兩個控制字元的行為：</p>
+<!--gen:f-tabbs-->
+<figure class="fig" id="f-tabbs">
+<svg viewBox="0 0 900 250" role="img" aria-label="Tab 的算法 cursor_col 加 8 再把低 3 位清掉：第 0 欄到 8、第 5 欄到 8、第 8 欄到 16。退格只把游標左移一格，不擦字：印 backspaceXX 之後兩個退格，游標回到第一個 X，接著印的兩個驚嘆號蓋掉 XX，畫面上是 backspace!!">
+<defs><marker id="f-tabbs-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">Tab：(cursor_col + 8) &amp; ~7</text>
+<rect class="s-box r-dev" x="20" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="31" y="54" text-anchor="middle">0</text>
+<rect class="s-box" x="44" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="55" y="54" text-anchor="middle">1</text>
+<rect class="s-box" x="68" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="79" y="54" text-anchor="middle">2</text>
+<rect class="s-box" x="92" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="103" y="54" text-anchor="middle">3</text>
+<rect class="s-box" x="116" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="127" y="54" text-anchor="middle">4</text>
+<rect class="s-box" x="140" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="151" y="54" text-anchor="middle">5</text>
+<rect class="s-box" x="164" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="175" y="54" text-anchor="middle">6</text>
+<rect class="s-box" x="188" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="199" y="54" text-anchor="middle">7</text>
+<rect class="s-box r-dev" x="212" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="223" y="54" text-anchor="middle">8</text>
+<rect class="s-box" x="236" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="247" y="54" text-anchor="middle">9</text>
+<rect class="s-box" x="260" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="271" y="54" text-anchor="middle">10</text>
+<rect class="s-box" x="284" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="295" y="54" text-anchor="middle">11</text>
+<rect class="s-box" x="308" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="319" y="54" text-anchor="middle">12</text>
+<rect class="s-box" x="332" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="343" y="54" text-anchor="middle">13</text>
+<rect class="s-box" x="356" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="367" y="54" text-anchor="middle">14</text>
+<rect class="s-box" x="380" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="391" y="54" text-anchor="middle">15</text>
+<rect class="s-box r-dev" x="404" y="36" width="22" height="26" rx="2"/>
+<text class="s-mono" x="415" y="54" text-anchor="middle">16</text>
+<path d="M31,66 V84 H223 V68" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tabbs-ar)"/>
+<text class="s-sm" x="35" y="98">0 → 8</text>
+<path d="M151,66 V102 H223 V68" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tabbs-ar)"/>
+<text class="s-sm" x="155" y="116">5 → 8</text>
+<path d="M223,66 V120 H415 V68" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tabbs-ar)"/>
+<text class="s-sm" x="227" y="134">8 → 16</text>
+<text class="s-sm" x="20" y="160">加 8 再清掉低 3 位元 = 下一個 8 的倍數</text>
+<text class="s-head" x="470" y="24">退格只移游標：backspaceXX\b\b!!</text>
+<text class="s-sm" x="470" y="48">印完 backspaceXX</text>
+<rect class="s-box" x="470" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="485" y="72" text-anchor="middle">b</text>
+<rect class="s-box" x="502" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="517" y="72" text-anchor="middle">a</text>
+<rect class="s-box" x="534" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="549" y="72" text-anchor="middle">c</text>
+<rect class="s-box" x="566" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="581" y="72" text-anchor="middle">k</text>
+<rect class="s-box" x="598" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="613" y="72" text-anchor="middle">s</text>
+<rect class="s-box" x="630" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="645" y="72" text-anchor="middle">p</text>
+<rect class="s-box" x="662" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="677" y="72" text-anchor="middle">a</text>
+<rect class="s-box" x="694" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="709" y="72" text-anchor="middle">c</text>
+<rect class="s-box" x="726" y="54" width="30" height="26" rx="2"/>
+<text class="s-mono" x="741" y="72" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="758" y="54" width="30" height="26" rx="2"/>
+<text class="s-key" x="773" y="72" text-anchor="middle">X</text>
+<rect class="s-box r-dev" x="790" y="54" width="30" height="26" rx="2"/>
+<text class="s-key" x="805" y="72" text-anchor="middle">X</text>
+<line x1="825" y1="84" x2="849" y2="84" stroke="var(--c-dev)" stroke-width="3"/>
+<text class="s-sm" x="470" y="112">兩個 \b：游標回到第 9 欄</text>
+<rect class="s-box" x="470" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="485" y="136" text-anchor="middle">b</text>
+<rect class="s-box" x="502" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="517" y="136" text-anchor="middle">a</text>
+<rect class="s-box" x="534" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="549" y="136" text-anchor="middle">c</text>
+<rect class="s-box" x="566" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="581" y="136" text-anchor="middle">k</text>
+<rect class="s-box" x="598" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="613" y="136" text-anchor="middle">s</text>
+<rect class="s-box" x="630" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="645" y="136" text-anchor="middle">p</text>
+<rect class="s-box" x="662" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="677" y="136" text-anchor="middle">a</text>
+<rect class="s-box" x="694" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="709" y="136" text-anchor="middle">c</text>
+<rect class="s-box" x="726" y="118" width="30" height="26" rx="2"/>
+<text class="s-mono" x="741" y="136" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="758" y="118" width="30" height="26" rx="2"/>
+<text class="s-key" x="773" y="136" text-anchor="middle">X</text>
+<rect class="s-box r-dev" x="790" y="118" width="30" height="26" rx="2"/>
+<text class="s-key" x="805" y="136" text-anchor="middle">X</text>
+<line x1="761" y1="148" x2="785" y2="148" stroke="var(--c-dev)" stroke-width="3"/>
+<text class="s-sm" x="470" y="176">印 !!：蓋掉 XX</text>
+<rect class="s-box" x="470" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="485" y="200" text-anchor="middle">b</text>
+<rect class="s-box" x="502" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="517" y="200" text-anchor="middle">a</text>
+<rect class="s-box" x="534" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="549" y="200" text-anchor="middle">c</text>
+<rect class="s-box" x="566" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="581" y="200" text-anchor="middle">k</text>
+<rect class="s-box" x="598" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="613" y="200" text-anchor="middle">s</text>
+<rect class="s-box" x="630" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="645" y="200" text-anchor="middle">p</text>
+<rect class="s-box" x="662" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="677" y="200" text-anchor="middle">a</text>
+<rect class="s-box" x="694" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="709" y="200" text-anchor="middle">c</text>
+<rect class="s-box" x="726" y="182" width="30" height="26" rx="2"/>
+<text class="s-mono" x="741" y="200" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="758" y="182" width="30" height="26" rx="2"/>
+<text class="s-key" x="773" y="200" text-anchor="middle">!</text>
+<rect class="s-box r-dev" x="790" y="182" width="30" height="26" rx="2"/>
+<text class="s-key" x="805" y="200" text-anchor="middle">!</text>
+<line x1="825" y1="212" x2="849" y2="212" stroke="var(--c-dev)" stroke-width="3"/>
+<text class="s-sm" x="470" y="238">綠色底線是游標。Step 12 的 shell 要真的擦字，就得印 \b 空白 \b。</text>
+</svg>
+<figcaption>圖 5.4 — 兩個控制字元都只動游標：Tab 跳到下一個 8 的倍數，退格往左一格。真正寫進顯示記憶體的只有一般字元。</figcaption>
+</figure>
+<!--/gen:f-tabbs-->
+<p>捲動逐格複製，最後一列用目前的顏色填空白（這也是 <a href="#run">5.1</a> 游標變綠色的原因）：</p>
+<!--gen:f-scroll-->
+<figure class="fig" id="f-scroll">
+<svg viewBox="0 0 900 260" role="img" aria-label="捲動之前畫面 25 列寫滿、游標在第 25 列之後；scroll 把第 1 到 24 列各往上搬一列，共 1920 格，原本的第 0 列被擠掉；第 24 列填成目前顏色的空白，游標停在第 24 列。印了 47 列之後，畫面最上面剩 line 22">
+<defs><marker id="f-scroll-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">捲動前</text>
+<rect class="s-box" x="20" y="36" width="300" height="26" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="28" y="54">第 0 列：line 0</text>
+<rect class="s-box r-dev" x="20" y="66" width="300" height="26" rx="2"/>
+<text class="s-mono" x="28" y="84">第 1 列：line 1</text>
+<rect class="s-box" x="20" y="96" width="300" height="26" rx="2"/>
+<text class="s-mono" x="28" y="114">…</text>
+<rect class="s-box r-dev" x="20" y="126" width="300" height="26" rx="2"/>
+<text class="s-mono" x="28" y="144">第 24 列：line 23</text>
+<rect class="s-box" x="20" y="156" width="300" height="26" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="28" y="174">要寫第 25 列 → row = 25</text>
+<rect class="s-box r-c" x="350" y="90" width="190" height="60" rx="6"/>
+<text class="s-key" x="445" y="117" text-anchor="middle">scroll()</text>
+<text class="s-sm" x="445" y="134" text-anchor="middle">第 1–24 列往上搬一列</text>
+<line x1="322" y1="120" x2="348" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-scroll-ar)"/>
+<line x1="540" y1="120" x2="566" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-scroll-ar)"/>
+<text class="s-head" x="570" y="24">捲動後</text>
+<rect class="s-box r-dev" x="570" y="36" width="300" height="26" rx="2"/>
+<text class="s-mono" x="578" y="54">第 0 列：line 1</text>
+<rect class="s-box" x="570" y="66" width="300" height="26" rx="2"/>
+<text class="s-mono" x="578" y="84">…</text>
+<rect class="s-box r-dev" x="570" y="96" width="300" height="26" rx="2"/>
+<text class="s-mono" x="578" y="114">第 23 列：line 23</text>
+<rect class="s-box r-c" x="570" y="126" width="300" height="26" rx="2"/>
+<text class="s-mono" x="578" y="144">第 24 列：空白（目前顏色）</text>
+<rect class="s-box" x="570" y="156" width="300" height="26" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="578" y="174">游標停在第 24 列</text>
+<text class="s-sm" x="20" y="200">24 列 × 80 格 = 1920 次 16-bit 的複製（第 88–92 行），再把最後一列填空白（第 94–96 行）。</text>
+<text class="s-sm" x="20" y="220">空白用目前的顏色：最後設的是綠色，所以畫面截圖裡的游標列是綠的。</text>
+<text class="s-sm" x="20" y="246">kernel 印了 47 列：前 22 列被擠掉了，畫面最上面是 line 22。捲出去的內容沒有保留。</text>
+</svg>
+<figcaption>圖 5.5 — 捲動就是記憶體搬移：第 1–24 列往上搬一格，最後一列清空。之前的內容沒有地方存，捲出去就沒了。</figcaption>
+</figure>
+<!--/gen:f-scroll-->
+<p>順序也重要：③ 先換行讓 row 可能變成 25，④ 立刻捲回 24，所以任何時候游標都在畫面內，寫入不會超出 4000 bytes。</p>
 
 <div class="ask"><p class="q">文字模式的終端機怎麼做到「印滿就往上捲」？</p>
 <p><strong>把第 1–24 列整個往上搬一列，最後一列填成空白，游標停在最後一列。</strong>VGA 文字緩衝區就是記憶體，搬移就是 1920 次 16-bit 的複製（24 列 × 80 格）。myVibeOS 的 <code>vga_putchar</code> 每印一個字元都先處理換行（超過第 80 欄就換到下一列），再檢查列數是否到 25，到了就呼叫 <code>scroll</code>，所以游標永遠在畫面內。</p>
@@ -391,7 +578,71 @@ grep -a ': 0x' build/mon.log</pre></div>
 <p>畫面上閃爍的游標不在顯示記憶體裡，而是顯示卡的 CRT 控制器（CRTC）照它的暫存器畫出來的。CRTC 有幾十個暫存器，只用兩個 I/O port 存取：先把「暫存器編號」寫到 0x3D4，再從 0x3D5 讀寫那個暫存器。</p>
 <figure class="listing" data-src="kernel/vga.c" data-rev="c49dd25" data-lines="31-43"><figcaption>kernel/vga.c@c49dd25:31–43 — CRTC 的 index / data port，與四個暫存器編號</figcaption><pre><span class="ln hot" data-n="31"><span class="t-kw">#define</span> CRTC_INDEX <span class="t-num">0x3D4</span></span><span class="ln hot" data-n="32"><span class="t-kw">#define</span> CRTC_DATA  <span class="t-num">0x3D5</span></span><span class="ln" data-n="33"></span><span class="ln" data-n="34"><span class="t-cmt">/* CRTC 內部暫存器編號。注意 14/15 在這裡是「暫存器編號」，</span></span><span class="ln" data-n="35"><span class="t-cmt"> * 跟下面游標形狀用的「掃描線 14/15」是兩回事，所以都取個名字以免混淆。*/</span></span><span class="ln" data-n="36"><span class="t-kw">#define</span> CRTC_CURSOR_START <span class="t-num">0x0A</span>      <span class="t-cmt">/* 游標起始掃描線（bit5=1 代表關閉游標）*/</span></span><span class="ln" data-n="37"><span class="t-kw">#define</span> CRTC_CURSOR_END   <span class="t-num">0x0B</span>      <span class="t-cmt">/* 游標結束掃描線 */</span></span><span class="ln hot" data-n="38"><span class="t-kw">#define</span> CRTC_CURSOR_HIGH  <span class="t-num">14</span>        <span class="t-cmt">/* 游標位置：高 byte */</span></span><span class="ln hot" data-n="39"><span class="t-kw">#define</span> CRTC_CURSOR_LOW   <span class="t-num">15</span>        <span class="t-cmt">/* 游標位置：低 byte */</span></span><span class="ln" data-n="40"></span><span class="ln" data-n="41"><span class="t-cmt">/* 硬體游標的形狀：掃描線 14~15＝底部一條橫線 */</span></span><span class="ln" data-n="42"><span class="t-kw">#define</span> CURSOR_SCANLINE_START <span class="t-num">14</span></span><span class="ln" data-n="43"><span class="t-kw">#define</span> CURSOR_SCANLINE_END   <span class="t-num">15</span></span></pre></figure>
 <figure class="listing" data-src="kernel/vga.c" data-rev="c49dd25" data-lines="64-81"><figcaption>kernel/vga.c@c49dd25:64–81 — update_hw_cursor：格號拆成高低兩個 byte；enable_hw_cursor：設定游標形狀</figcaption><pre><span class="ln" data-n="64"><span class="t-kw">static</span> <span class="t-kw">void</span> update_hw_cursor(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="65">    <span class="t-kw">uint16_t</span> pos = (<span class="t-kw">uint16_t</span>)(cursor_row * VGA_COLS + cursor_col);</span><span class="ln hot" data-n="66">    outb(CRTC_INDEX, CRTC_CURSOR_HIGH);         <span class="t-cmt">/* 選游標位置高 byte 暫存器 */</span></span><span class="ln hot" data-n="67">    outb(CRTC_DATA,  (<span class="t-kw">uint8_t</span>)(pos &gt;&gt; <span class="t-num">8</span>));</span><span class="ln hot" data-n="68">    outb(CRTC_INDEX, CRTC_CURSOR_LOW);          <span class="t-cmt">/* 選游標位置低 byte 暫存器 */</span></span><span class="ln hot" data-n="69">    outb(CRTC_DATA,  (<span class="t-kw">uint8_t</span>)(pos &amp; <span class="t-num">0xFF</span>));</span><span class="ln" data-n="70">}</span><span class="ln" data-n="71"></span><span class="ln" data-n="72"><span class="t-cmt">/* -----------------------------------------------------------------------------</span></span><span class="ln" data-n="73"><span class="t-cmt"> * enable_hw_cursor：開啟硬體游標，並設定它的形狀（掃描線 14~15＝底部一條橫線）</span></span><span class="ln" data-n="74"><span class="t-cmt"> *   CRTC 暫存器 0x0A 的 bit5=1 代表「關閉游標」，所以要把它清掉。</span></span><span class="ln" data-n="75"><span class="t-cmt"> * --------------------------------------------------------------------------- */</span></span><span class="ln" data-n="76"><span class="t-kw">static</span> <span class="t-kw">void</span> enable_hw_cursor(<span class="t-kw">void</span>) {</span><span class="ln" data-n="77">    outb(CRTC_INDEX, CRTC_CURSOR_START);</span><span class="ln hot" data-n="78">    outb(CRTC_DATA, (inb(CRTC_DATA) &amp; <span class="t-num">0xC0</span>) | CURSOR_SCANLINE_START);  <span class="t-cmt">/* 設起始掃描線，且清掉「關閉」位元 */</span></span><span class="ln" data-n="79">    outb(CRTC_INDEX, CRTC_CURSOR_END);</span><span class="ln hot" data-n="80">    outb(CRTC_DATA, (inb(CRTC_DATA) &amp; <span class="t-num">0xE0</span>) | CURSOR_SCANLINE_END);    <span class="t-cmt">/* 設結束掃描線 */</span></span><span class="ln" data-n="81">}</span></pre></figure>
-<p>游標位置用格號表示（和 <a href="#f-cell">圖 5.1</a> 一樣是 <code>row × 80 + col</code>），16 bits 分兩次寫進暫存器 14（高 byte）與 15（低 byte）。<code>enable_hw_cursor</code> 設定游標從第 14 條掃描線畫到第 15 條，也就是格子底部的一條橫線；暫存器 0x0A 的 bit 5 是「關閉游標」，所以第 78 行要把它清掉。這些暫存器編號 14、15 和掃描線 14、15 剛好是同樣的數字，repo 在 review 之後把它們各自取了名字（第 36–43 行），避免混在一起。</p>
+<!--gen:f-crtc-->
+<figure class="fig" id="f-crtc">
+<svg viewBox="0 0 900 290" role="img" aria-label="CRTC 有幾十個暫存器，只用兩個 port：先寫暫存器編號到 0x3D4，再從 0x3D5 讀寫內容。游標位置是格號 row 乘 80 加 col，16 bits 拆成兩半：暫存器 14 放高 byte、暫存器 15 放低 byte。游標形狀：暫存器 0x0A 設起始掃描線 14、bit 5 清掉才會顯示；暫存器 0x0B 設結束掃描線 15，畫成格子底部的一條橫線">
+<defs><marker id="f-crtc-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">update_hw_cursor（第 64–70 行）：游標在第 24 列第 0 欄</text>
+<text class="s-key" x="20" y="50">pos = 24 × 80 + 0 = 1920 = 0x0780</text>
+<rect class="s-box r-c" x="20" y="64" width="270" height="50" rx="6"/>
+<text class="s-key" x="155" y="86" text-anchor="middle">outb 0x3D4 ← 14</text>
+<text class="s-sm" x="155" y="103" text-anchor="middle">選「位置高 byte」</text>
+<line x1="290" y1="89" x2="308" y2="89" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-crtc-ar)"/>
+<rect class="s-box r-c" x="310" y="64" width="270" height="50" rx="6"/>
+<text class="s-key" x="445" y="86" text-anchor="middle">outb 0x3D5 ← 0x07</text>
+<text class="s-sm" x="445" y="103" text-anchor="middle">pos &gt;&gt; 8</text>
+<rect class="s-box r-c" x="20" y="126" width="270" height="50" rx="6"/>
+<text class="s-key" x="155" y="148" text-anchor="middle">outb 0x3D4 ← 15</text>
+<text class="s-sm" x="155" y="165" text-anchor="middle">選「位置低 byte」</text>
+<line x1="290" y1="151" x2="308" y2="151" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-crtc-ar)"/>
+<rect class="s-box r-c" x="310" y="126" width="270" height="50" rx="6"/>
+<text class="s-key" x="445" y="148" text-anchor="middle">outb 0x3D5 ← 0x80</text>
+<text class="s-sm" x="445" y="165" text-anchor="middle">pos &amp; 0xFF</text>
+<text class="s-sm" x="20" y="206">index port 0x3D4 選暫存器、data port 0x3D5 讀寫它：一個暫存器要兩次 outb。</text>
+<text class="s-head" x="640" y="24">游標形狀（enable_hw_cursor）</text>
+<rect class="s-box" x="640" y="40" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="49">0</text>
+<rect class="s-box" x="640" y="52" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="61">1</text>
+<rect class="s-box" x="640" y="64" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="73">2</text>
+<rect class="s-box" x="640" y="76" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="85">3</text>
+<rect class="s-box" x="640" y="88" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="97">4</text>
+<rect class="s-box" x="640" y="100" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="109">5</text>
+<rect class="s-box" x="640" y="112" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="121">6</text>
+<rect class="s-box" x="640" y="124" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="133">7</text>
+<rect class="s-box" x="640" y="136" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="145">8</text>
+<rect class="s-box" x="640" y="148" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="157">9</text>
+<rect class="s-box" x="640" y="160" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="169">10</text>
+<rect class="s-box" x="640" y="172" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="181">11</text>
+<rect class="s-box" x="640" y="184" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="193">12</text>
+<rect class="s-box" x="640" y="196" width="120" height="11" rx="1" fill-opacity="0.35"/>
+<text class="s-mono" x="768" y="205">13</text>
+<rect class="s-box r-dev" x="640" y="208" width="120" height="11" rx="1"/>
+<text class="s-mono" x="768" y="217">14</text>
+<rect class="s-box r-dev" x="640" y="220" width="120" height="11" rx="1"/>
+<text class="s-mono" x="768" y="229">15</text>
+<text class="s-sm" x="790" y="214">← 0x0A：起始 14</text>
+<text class="s-sm" x="790" y="232">← 0x0B：結束 15</text>
+<text class="s-sm" x="640" y="254">一格 16 條掃描線，游標畫第 14–15 條；</text>
+<text class="s-sm" x="640" y="272">0x0A 的 bit 5 要清成 0 才會顯示</text>
+<text class="s-sm" x="20" y="244">游標不在顯示記憶體裡：是顯示卡照暫存器 14、15 的值，自己在那一格畫出來的。</text>
+<text class="s-sm" x="20" y="264">所以 vga_putchar 每印一個字，最後都要呼叫一次 update_hw_cursor。</text>
+</svg>
+<figcaption>圖 5.6 — 閃爍的游標是顯示卡自己畫的，位置和形狀都放在 CRTC 的暫存器裡；兩個 port 一個選暫存器、一個寫值。</figcaption>
+</figure>
+<!--/gen:f-crtc-->
+<p>游標位置的格號和 <a href="#f-cell">圖 5.2</a> 一樣是 <code>row × 80 + col</code>。暫存器編號 14、15 和掃描線 14、15 剛好是同樣的數字，repo 在 review 之後把它們各自取了名字（第 36–43 行），避免混在一起。</p>
 
 <h2 id="inline"><span class="no">5.6</span>io.h：用 inline asm 寫 inb / outb</h2>
 <h3>先跑一次：看 outb 被編成什麼</h3>
@@ -414,15 +665,45 @@ i686-elf-objdump -d build/serial.o | grep -m3 -E 'mov +\$0x3f[89a-f],%e?dx|out '
 <li><b>③</b><code>serial.o</code> 裡的 0x3F9（COM1 + 1）也一樣經過 EDX。這兩個 port 都大於 255，只能用 DX 傳；<a href="step07.html">Step 7</a> 的 PIC port 0x20、0x21 小於 256，會直接編成立即數。</li>
 </ol>
 <figure class="listing" data-src="kernel/io.h" data-rev="c49dd25" data-lines="12-26"><figcaption>kernel/io.h@c49dd25:12–26 — outb、inb：gcc 的 extended asm</figcaption><pre><span class="ln" data-n="12"><span class="t-cmt">/* outb：把一個 byte 寫到指定 I/O 埠。</span></span><span class="ln" data-n="13"><span class="t-cmt"> *   "a"(val)   → 放進 AL（out 規定來源是 AL）</span></span><span class="ln" data-n="14"><span class="t-cmt"> *   "Nd"(port) → 放進 DX，或當成 0~255 的立即數 */</span></span><span class="ln" data-n="15"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">void</span> outb(<span class="t-kw">uint16_t</span> port, <span class="t-kw">uint8_t</span> val) {</span><span class="ln hot" data-n="16">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"outb %0, %1"</span> : : <span class="t-str">"a"</span>(val), <span class="t-str">"Nd"</span>(port));</span><span class="ln" data-n="17">}</span><span class="ln" data-n="18"></span><span class="ln" data-n="19"><span class="t-cmt">/* inb：從指定 I/O 埠讀回一個 byte。</span></span><span class="ln" data-n="20"><span class="t-cmt"> *   "=a"(ret)  → 結果從 AL 取出</span></span><span class="ln" data-n="21"><span class="t-cmt"> *   "Nd"(port) → DX 或立即數 */</span></span><span class="ln" data-n="22"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">uint8_t</span> inb(<span class="t-kw">uint16_t</span> port) {</span><span class="ln" data-n="23">    <span class="t-kw">uint8_t</span> ret;</span><span class="ln hot" data-n="24">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"inb %1, %0"</span> : <span class="t-str">"=a"</span>(ret) : <span class="t-str">"Nd"</span>(port));</span><span class="ln" data-n="25">    <span class="t-kw">return</span> ret;</span><span class="ln" data-n="26">}</span></pre></figure>
-<p>gcc 的 extended asm 寫成 <code>__asm__ volatile ("指令樣板" : 輸出 : 輸入)</code>，<code>%0</code>、<code>%1</code> 依序代表後面列出的運算元：</p>
-<div class="tablewrap"><table>
-<tr><th>寫法</th><th>意思</th></tr>
-<tr><td><code>"a"(val)</code></td><td>輸入：把 <code>val</code> 放進 EAX 家族（這裡是 8-bit，所以是 AL）。<code>out</code> 指令規定資料一定從 AL 出去</td></tr>
-<tr><td><code>"Nd"(port)</code></td><td>輸入：<code>N</code> 是 0–255 的常數，<code>d</code> 是 EDX 家族。port 是小常數時編成 <code>out %al, $0x21</code>，否則放 DX</td></tr>
-<tr><td><code>"=a"(ret)</code></td><td>輸出：指令執行完，從 AL 取出結果放進 <code>ret</code></td></tr>
-<tr><td><code>volatile</code></td><td><code>outb</code> 沒有輸出，編譯器會以為這段沒有作用而刪掉；<code>volatile</code> 要求它照寫的次數與順序留著</td></tr>
-<tr><td>樣板裡的 <code>outb %0, %1</code></td><td>AT&amp;T 語法，來源在前（<a href="pa.html#att">預備 A 的 A.3</a>）</td></tr>
-</table></div>
+<p>gcc 的 extended asm 寫成 <code>__asm__ volatile ("指令樣板" : 輸出 : 輸入)</code>，<code>%0</code>、<code>%1</code> 依序代表後面列出的運算元，樣板是 AT&amp;T 語法、來源在前（<a href="pa.html#att">預備 A 的 A.3</a>）：</p>
+<!--gen:f-asm-->
+<figure class="fig" id="f-asm">
+<svg viewBox="0 0 900 270" role="img" aria-label="io.h 的 outb：樣板 outb %0, %1，%0 是第一個運算元 val，限制字 a 讓它放 AL；%1 是 port，限制字 Nd 讓它是 0 到 255 的常數或放 DX。編出來的機器碼：mov $0x3d4,%edx 再 out %al,(%dx)，port 大於 255 所以走 DX；inb 的輸出用 =a，從 AL 取回結果">
+<defs><marker id="f-asm-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">static inline void outb(uint16_t port, uint8_t val)（io.h 第 16 行）</text>
+<rect class="s-box r-c" x="20" y="36" width="140" height="34" rx="3"/>
+<text class="s-mono" x="90" y="58" text-anchor="middle">__asm__ volatile (</text>
+<rect class="s-box r-c" x="166" y="36" width="140" height="34" rx="3"/>
+<text class="s-mono" x="236" y="58" text-anchor="middle">"outb %0, %1"</text>
+<rect class="s-box" x="312" y="36" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="335" y="58" text-anchor="middle">: :</text>
+<rect class="s-box r-c" x="364" y="36" width="110" height="34" rx="3"/>
+<text class="s-mono" x="419" y="58" text-anchor="middle">"a"(val),</text>
+<rect class="s-box r-c" x="480" y="36" width="110" height="34" rx="3"/>
+<text class="s-mono" x="535" y="58" text-anchor="middle">"Nd"(port)</text>
+<rect class="s-box" x="596" y="36" width="30" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="611" y="58" text-anchor="middle">);</text>
+<path d="M419.0,70 V100" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-asm-ar)"/>
+<rect class="s-box r-cpu" x="329" y="102" width="180" height="46" rx="6"/>
+<text class="s-key" x="419" y="122" text-anchor="middle">val → AL</text>
+<text class="s-sm" x="419" y="139" text-anchor="middle">out 規定資料從 AL 出去</text>
+<path d="M535.0,70 V160" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-asm-ar)"/>
+<rect class="s-box r-cpu" x="515" y="162" width="230" height="46" rx="6"/>
+<text class="s-key" x="630" y="182" text-anchor="middle">port → 立即數或 DX</text>
+<text class="s-sm" x="630" y="199" text-anchor="middle">N：0–255 的常數；d：EDX 家族</text>
+<path d="M90.0,70 V100" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-asm-ar)"/>
+<rect class="s-box r-c" x="20" y="102" width="240" height="46" rx="6"/>
+<text class="s-key" x="140" y="122" text-anchor="middle">volatile</text>
+<text class="s-sm" x="140" y="139" text-anchor="middle">沒有輸出也不能刪、不能搬動</text>
+<text class="s-sm" x="20" y="236">objdump 看到的（vga.c 呼叫 outb(0x3D4, …)）：</text>
+<text class="s-key" x="20" y="256">mov $0x3d4,%edx　out %al,(%dx)　── static inline 直接展開，沒有 call</text>
+<text class="s-sm" x="720" y="120">inb 反過來：</text>
+<text class="s-sm" x="720" y="138">"=a"(ret) 是輸出，</text>
+<text class="s-sm" x="720" y="156">指令做完從 AL 取回</text>
+</svg>
+<figcaption>圖 5.7 — 限制字就是在告訴 gcc「這條指令的運算元只能放哪裡」。<code>out</code> 只接受 AL 加上立即數或 DX，<code>"a"</code>、<code>"Nd"</code> 正好對應。</figcaption>
+</figure>
+<!--/gen:f-asm-->
 <div class="ask"><p class="q">C 程式怎麼存取 x86 的 I/O port？<code>volatile</code> 在這裡做什麼？</p>
 <p><strong>C 沒有 I/O 指令，要用 inline asm 包成 <code>inb</code> / <code>outb</code>。</strong>gcc 的寫法是 <code>__asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port))</code>：<code>"a"</code> 把資料放進 AL，<code>"Nd"</code> 讓 port 是小常數時直接編成立即數、否則放進 DX，這正好是 <code>out</code> 指令的兩種格式。</p>
 <p><code>volatile</code> 是必要的：<code>outb</code> 沒有輸出值，編譯器會以為它沒效果而刪掉或搬動。我用 <code>objdump</code> 看過，<code>static inline</code> 的 <code>outb</code> 直接展開成 <code>mov $0x3d4,%edx; out %al,(%dx)</code>，沒有函式呼叫的成本。</p>
@@ -432,15 +713,61 @@ i686-elf-objdump -d build/serial.o | grep -m3 -E 'mov +\$0x3f[89a-f],%e?dx|out '
 <!--norun: 實跑結果是 5.1 的 serial 輸出-->
 <p>結果就是 <a href="#run">5.1</a> 那串 serial 輸出。<code>vga_init</code> 第一件事呼叫 <code>serial_init</code>，<code>vga_putchar</code> 第一件事呼叫 <code>serial_putchar</code>：</p>
 <figure class="listing" data-src="kernel/serial.c" data-rev="c49dd25" data-lines="17-40"><figcaption>kernel/serial.c@c49dd25:17–40 — serial_init：設鮑率除數與資料格式；送一個 byte 前等 THR 空；\n 補成 \r\n</figcaption><pre><span class="ln" data-n="17"><span class="t-kw">void</span> serial_init(<span class="t-kw">void</span>) {</span><span class="ln" data-n="18">    outb(COM1 + <span class="t-num">1</span>, <span class="t-num">0x00</span>);   <span class="t-cmt">/* 關掉中斷 */</span></span><span class="ln hot" data-n="19">    outb(COM1 + <span class="t-num">3</span>, <span class="t-num">0x80</span>);   <span class="t-cmt">/* 開 DLAB，準備設鮑率除數 */</span></span><span class="ln hot" data-n="20">    outb(COM1 + <span class="t-num">0</span>, <span class="t-num">0x03</span>);   <span class="t-cmt">/* 除數低 byte = 3 → 38400 bps */</span></span><span class="ln" data-n="21">    outb(COM1 + <span class="t-num">1</span>, <span class="t-num">0x00</span>);   <span class="t-cmt">/* 除數高 byte = 0 */</span></span><span class="ln hot" data-n="22">    outb(COM1 + <span class="t-num">3</span>, <span class="t-num">0x03</span>);   <span class="t-cmt">/* 8 bits、無同位、1 stop bit；同時關掉 DLAB */</span></span><span class="ln hot" data-n="23">    outb(COM1 + <span class="t-num">2</span>, <span class="t-num">0xC7</span>);   <span class="t-cmt">/* 開 FIFO、清空收發、觸發門檻 14 bytes */</span></span><span class="ln hot" data-n="24">    outb(COM1 + <span class="t-num">4</span>, <span class="t-num">0x0B</span>);   <span class="t-cmt">/* 拉起 RTS/DSR、開 OUT2 */</span></span><span class="ln" data-n="25">}</span><span class="ln" data-n="26"></span><span class="ln" data-n="27"><span class="t-cmt">/* 等發送保持暫存器(THR)空了再寫，免得覆蓋掉還沒送出的 byte。</span></span><span class="ln" data-n="28"><span class="t-cmt"> *   LSR(COM1+5) 的 bit5 = 1 代表 THR 已空、可以再塞一個 byte。 */</span></span><span class="ln" data-n="29"><span class="t-kw">static</span> <span class="t-kw">void</span> serial_write_byte(<span class="t-kw">uint8_t</span> b) {</span><span class="ln hot" data-n="30">    <span class="t-kw">while</span> ((inb(COM1 + <span class="t-num">5</span>) &amp; <span class="t-num">0x20</span>) == <span class="t-num">0</span>) { }</span><span class="ln" data-n="31">    outb(COM1, b);</span><span class="ln" data-n="32">}</span><span class="ln" data-n="33"></span><span class="ln" data-n="34"><span class="t-cmt">/* 送一個字元：把 '\n' 補成 "\r\n"，終端機才會正確換行並回到行首。 */</span></span><span class="ln" data-n="35"><span class="t-kw">void</span> serial_putchar(<span class="t-kw">char</span> c) {</span><span class="ln hot" data-n="36">    <span class="t-kw">if</span> (c == <span class="t-str">'\n'</span>) {</span><span class="ln hot" data-n="37">        serial_write_byte(<span class="t-str">'\r'</span>);</span><span class="ln" data-n="38">    }</span><span class="ln" data-n="39">    serial_write_byte((<span class="t-kw">uint8_t</span>)c);</span><span class="ln" data-n="40">}</span></pre></figure>
-<div class="tablewrap"><table>
-<tr><th>行</th><th>寫什麼</th><th>意思</th></tr>
-<tr><td class="num">19–21</td><td>LCR = 0x80，再寫除數 3</td><td>LCR 的 bit 7（DLAB）打開時，+0、+1 兩個位址變成「鮑率除數」。UART 的基頻是 115200，除以 3 是 38400 bps</td></tr>
-<tr><td class="num">22</td><td>LCR = 0x03</td><td>8 個資料位元、無同位、1 個停止位元（常說的 8N1），同時關掉 DLAB</td></tr>
-<tr><td class="num">23</td><td>FCR = 0xC7</td><td>打開 FIFO、清空收發緩衝區</td></tr>
-<tr><td class="num">30</td><td>等 LSR 的 bit 5</td><td>bit 5 = 1 表示發送保持暫存器（THR）空了；不等就寫，會蓋掉還沒送出的 byte</td></tr>
-<tr><td class="num">36–38</td><td><code>\n</code> 前補 <code>\r</code></td><td>終端機需要 CR 回到行首、LF 換行；VGA 驅動把 <code>\n</code> 解釋成兩件事一起做</td></tr>
-</table></div>
-<p>QEMU 的模擬 UART 不在乎鮑率，Step 3 不初始化也能輸出；但實體機器上這些設定都要對，接收端的終端機也要設成 38400 8N1。</p>
+<!--gen:f-uart-->
+<figure class="fig" id="f-uart">
+<svg viewBox="0 0 900 330" role="img" aria-label="16550 UART 從 0x3F8 起的 6 個暫存器：+0 是資料（DLAB 為 1 時是除數低 byte），+1 是中斷致能（DLAB 為 1 時是除數高 byte），+2 是 FIFO 控制，+3 是線路控制 LCR、bit 7 是 DLAB，+4 是數據機控制，+5 是線路狀態 LSR。serial_init 的順序：關中斷、開 DLAB、除數 3 也就是 115200 除以 3 等於 38400 bps、LCR 0x03 是 8N1 並關掉 DLAB、FCR 0xC7 開 FIFO、MCR 0x0B。送一個 byte 之前要等 LSR 的 bit 5">
+<defs><marker id="f-uart-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">COM1 的暫存器（0x3F8 + 位移）</text>
+<rect class="s-box r-dev" x="20" y="36" width="50" height="34" rx="6"/>
+<text class="s-key" x="45" y="57.5" text-anchor="middle">+0</text>
+<text class="s-lbl" x="80" y="51">資料 THR / RBR</text>
+<text class="s-sm" x="80" y="67">DLAB=1：除數低 byte</text>
+<rect class="s-box r-dev" x="20" y="76" width="50" height="34" rx="6"/>
+<text class="s-key" x="45" y="97.5" text-anchor="middle">+1</text>
+<text class="s-lbl" x="80" y="91">中斷致能 IER</text>
+<text class="s-sm" x="80" y="107">DLAB=1：除數高 byte</text>
+<rect class="s-box r-dev" x="20" y="116" width="50" height="34" rx="6"/>
+<text class="s-key" x="45" y="137.5" text-anchor="middle">+2</text>
+<text class="s-lbl" x="80" y="131">FIFO 控制 FCR</text>
+<text class="s-sm" x="80" y="147"></text>
+<rect class="s-box r-dev" x="20" y="156" width="50" height="34" rx="6"/>
+<text class="s-key" x="45" y="177.5" text-anchor="middle">+3</text>
+<text class="s-lbl" x="80" y="171">線路控制 LCR</text>
+<text class="s-sm" x="80" y="187">bit 7 = DLAB</text>
+<rect class="s-box r-dev" x="20" y="196" width="50" height="34" rx="6"/>
+<text class="s-key" x="45" y="217.5" text-anchor="middle">+4</text>
+<text class="s-lbl" x="80" y="211">數據機控制 MCR</text>
+<text class="s-sm" x="80" y="227"></text>
+<rect class="s-box r-dev" x="20" y="236" width="50" height="34" rx="6"/>
+<text class="s-key" x="45" y="257.5" text-anchor="middle">+5</text>
+<text class="s-lbl" x="80" y="251">線路狀態 LSR</text>
+<text class="s-sm" x="80" y="267">bit 5 = THR 空了</text>
+<text class="s-head" x="330" y="24">serial_init（serial.c 第 18–24 行）</text>
+<rect class="s-box r-c" x="330" y="36" width="150" height="34" rx="6"/>
+<text class="s-key" x="405" y="57.5" text-anchor="middle">+1 ← 0x00</text>
+<text class="s-sm" x="490" y="58">關掉中斷</text>
+<rect class="s-box r-c" x="330" y="76" width="150" height="34" rx="6"/>
+<text class="s-key" x="405" y="97.5" text-anchor="middle">+3 ← 0x80</text>
+<text class="s-sm" x="490" y="98">打開 DLAB：+0、+1 變成除數</text>
+<rect class="s-box r-c" x="330" y="116" width="150" height="34" rx="6"/>
+<text class="s-key" x="405" y="137.5" text-anchor="middle">+0 ← 3、+1 ← 0</text>
+<text class="s-sm" x="490" y="138">115200 ÷ 3 = 38400 bps</text>
+<rect class="s-box r-c" x="330" y="156" width="150" height="34" rx="6"/>
+<text class="s-key" x="405" y="177.5" text-anchor="middle">+3 ← 0x03</text>
+<text class="s-sm" x="490" y="178">8 資料位元、無同位、1 停止（8N1），關 DLAB</text>
+<rect class="s-box r-c" x="330" y="196" width="150" height="34" rx="6"/>
+<text class="s-key" x="405" y="217.5" text-anchor="middle">+2 ← 0xC7</text>
+<text class="s-sm" x="490" y="218">開 FIFO、清空收發</text>
+<rect class="s-box r-c" x="330" y="236" width="150" height="34" rx="6"/>
+<text class="s-key" x="405" y="257.5" text-anchor="middle">+4 ← 0x0B</text>
+<text class="s-sm" x="490" y="258">DTR、RTS、OUT2</text>
+<text class="s-sm" x="20" y="290">serial_write_byte：while ((inb(0x3FD) &amp; 0x20) == 0) {}，再 outb(0x3F8, b)。不等就寫，會蓋掉還沒送出的 byte。</text>
+<text class="s-sm" x="20" y="312">QEMU 的模擬 UART 不在乎鮑率；實體機器上這些都要對，接收端也要設成 38400 8N1。</text>
+</svg>
+<figcaption>圖 5.8 — 同一個位址在 DLAB 開關時代表不同的暫存器：先開 DLAB 寫除數，再關掉它，+0 才變回資料暫存器。</figcaption>
+</figure>
+<!--/gen:f-uart-->
+<p>VGA 驅動把 <code>\n</code> 解釋成「回到行首加換行」兩件事；終端機則要 CR、LF 兩個字元，所以 serial 這邊在 <code>\n</code> 前補 <code>\r</code>（第 36–38 行）。</p>
 <div class="note warn"><span class="label">讀 code 不盡信文件</span>第 24 行寫 <code>0x0B</code>，註解說「拉起 RTS/DSR、開 OUT2」。0x0B 是 bit 0（DTR）、bit 1（RTS）、bit 3（OUT2）；DSR 是對方送過來的狀態訊號，在另一個暫存器裡唸得到，不能由這裡「拉起」。註解把 DTR 寫成了 DSR，程式本身沒有問題。</div>
 <p>這個模組是 review 之後才加的：repo 的 commit 訊息記錄，Step 5 的第一版把 Step 4 寫 COM1 的程式拿掉、只寫 VGA，結果 <code>-nographic</code> 與自動驗證都看不到輸出（「regressed when Step 5 dropped COM1 output」），review 才補上 <code>serial.c</code> 與鏡像。這也是為什麼「VGA 驅動順便初始化 serial」：鏡像的需求來自 VGA 驅動，放在一起最不會漏。</p>
 
@@ -453,13 +780,77 @@ i686-elf-objdump -d build/serial.o | grep -m3 -E 'mov +\$0x3f[89a-f],%e?dx|out '
 <!--norun: 建置輸出與執行結果在 5.1-->
 <p><code>kernel_main</code> 先 <code>vga_init</code>，再用不同顏色印 banner、40 行文字、超過 80 欄的一行、Tab 與退格的示範。沒有 <code>printf</code>，數字用自己寫的 <code>print_dec</code> 印：</p>
 <figure class="listing" data-src="kernel/kernel.c" data-rev="c49dd25" data-lines="13-29"><figcaption>kernel/kernel.c@c49dd25:13–29 — print_dec：從低位數往高位數存進 buf，再反過來印</figcaption><pre><span class="ln" data-n="13"><span class="t-cmt">/* print_dec：把一個無號整數以十進位印出（freestanding 沒有 printf，自己來）。</span></span><span class="ln" data-n="14"><span class="t-cmt"> *   先把每一位數從低到高存進 buf，再反過來印。 */</span></span><span class="ln" data-n="15"><span class="t-kw">static</span> <span class="t-kw">void</span> print_dec(<span class="t-kw">uint32_t</span> n) {</span><span class="ln hot" data-n="16">    <span class="t-kw">char</span> buf[<span class="t-num">10</span>];           <span class="t-cmt">/* 32-bit 無號數最多 10 位（4294967295），剛好夠 */</span></span><span class="ln" data-n="17">    <span class="t-kw">int</span> i = <span class="t-num">0</span>;</span><span class="ln" data-n="18">    <span class="t-kw">if</span> (n == <span class="t-num">0</span>) {</span><span class="ln" data-n="19">        vga_putchar(<span class="t-str">'0'</span>);</span><span class="ln" data-n="20">        <span class="t-kw">return</span>;</span><span class="ln" data-n="21">    }</span><span class="ln hot" data-n="22">    <span class="t-kw">while</span> (n &gt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="23">        buf[i++] = (<span class="t-kw">char</span>)(<span class="t-str">'0'</span> + (n % <span class="t-num">10</span>));</span><span class="ln hot" data-n="24">        n /= <span class="t-num">10</span>;</span><span class="ln" data-n="25">    }</span><span class="ln hot" data-n="26">    <span class="t-kw">while</span> (i &gt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="27">        vga_putchar(buf[--i]);</span><span class="ln" data-n="28">    }</span><span class="ln" data-n="29">}</span></pre></figure>
-<p><code>buf[10]</code> 剛好放得下 32-bit 無號數的最大值 4294967295（10 位）；<code>% 10</code>、<code>/ 10</code> 是 32-bit 的除法，不需要 libgcc（<a href="step00.html#libgcc">Step 0 的 0.6</a>）。Makefile 改成 pattern rule，之後每加一個 <code>.c</code> 只要在 <code>KERNEL_OBJS</code> 多寫一個名字：</p>
+<!--gen:f-printdec-->
+<figure class="fig" id="f-printdec">
+<svg viewBox="0 0 900 220" role="img" aria-label="print_dec(4294967295)：迴圈每次取 n 除以 10 的餘數，從個位數開始存進 buf，buf[0] 是 5、buf[9] 是 4；再從 buf[9] 往回印，畫面上是 4294967295。buf 有 10 格，剛好放得下 32-bit 無號數的最大值">
+<defs><marker id="f-printdec-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">存進 buf：每次 buf[i++] = '0' + n % 10；n /= 10</text>
+<rect class="s-box r-c" x="20" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="45" y="58" text-anchor="middle">5</text>
+<text class="s-mono" x="45" y="86" text-anchor="middle">buf[0]</text>
+<rect class="s-box r-c" x="74" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="99" y="58" text-anchor="middle">9</text>
+<text class="s-mono" x="99" y="86" text-anchor="middle">buf[1]</text>
+<rect class="s-box r-c" x="128" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="153" y="58" text-anchor="middle">2</text>
+<text class="s-mono" x="153" y="86" text-anchor="middle">buf[2]</text>
+<rect class="s-box r-c" x="182" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="207" y="58" text-anchor="middle">7</text>
+<text class="s-mono" x="207" y="86" text-anchor="middle">buf[3]</text>
+<rect class="s-box r-c" x="236" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="261" y="58" text-anchor="middle">6</text>
+<text class="s-mono" x="261" y="86" text-anchor="middle">buf[4]</text>
+<rect class="s-box r-c" x="290" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="315" y="58" text-anchor="middle">9</text>
+<text class="s-mono" x="315" y="86" text-anchor="middle">buf[5]</text>
+<rect class="s-box r-c" x="344" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="369" y="58" text-anchor="middle">4</text>
+<text class="s-mono" x="369" y="86" text-anchor="middle">buf[6]</text>
+<rect class="s-box r-c" x="398" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="423" y="58" text-anchor="middle">9</text>
+<text class="s-mono" x="423" y="86" text-anchor="middle">buf[7]</text>
+<rect class="s-box r-c" x="452" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="477" y="58" text-anchor="middle">2</text>
+<text class="s-mono" x="477" y="86" text-anchor="middle">buf[8]</text>
+<rect class="s-box r-c" x="506" y="36" width="50" height="34" rx="3"/>
+<text class="s-key" x="531" y="58" text-anchor="middle">4</text>
+<text class="s-mono" x="531" y="86" text-anchor="middle">buf[9]</text>
+<text class="s-sm" x="570" y="58">← 個位數先進來</text>
+<path d="M560,96 V112 H45 V128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-printdec-ar)"/>
+<text class="s-sm" x="300" y="108" text-anchor="middle">再從 buf[9] 往回印：buf[--i]</text>
+<rect class="s-box r-dev" x="20" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="45" y="154" text-anchor="middle">4</text>
+<rect class="s-box r-dev" x="74" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="99" y="154" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="128" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="153" y="154" text-anchor="middle">9</text>
+<rect class="s-box r-dev" x="182" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="207" y="154" text-anchor="middle">4</text>
+<rect class="s-box r-dev" x="236" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="261" y="154" text-anchor="middle">9</text>
+<rect class="s-box r-dev" x="290" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="315" y="154" text-anchor="middle">6</text>
+<rect class="s-box r-dev" x="344" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="369" y="154" text-anchor="middle">7</text>
+<rect class="s-box r-dev" x="398" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="423" y="154" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="452" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="477" y="154" text-anchor="middle">9</text>
+<rect class="s-box r-dev" x="506" y="132" width="50" height="34" rx="3"/>
+<text class="s-key" x="531" y="154" text-anchor="middle">5</text>
+<text class="s-sm" x="570" y="154">畫面上的順序</text>
+<text class="s-sm" x="20" y="200">% 10 與 / 10 都是 32-bit 的運算，不需要 libgcc；n = 0 時迴圈一次都不跑，所以要特別印一個 '0'。</text>
+</svg>
+<figcaption>圖 5.9 — 除法一次只能拆出最低位，所以數字是倒著拆出來的；先存起來再反過來印，就是沒有 <code>printf</code> 時的十進位輸出。</figcaption>
+</figure>
+<!--/gen:f-printdec-->
+<p>Makefile 改成 pattern rule，之後每加一個 <code>.c</code> 只要在 <code>KERNEL_OBJS</code> 多寫一個名字：</p>
 <figure class="listing" data-src="Makefile" data-rev="c49dd25" data-lines="35-38,52-55,89-92"><figcaption>Makefile@c49dd25:35–38,52–55,89–92 — LDFLAGS 關掉 RWX 警告；KERNEL_OBJS 與 HEADERS；一條規則編所有 kernel/*.c</figcaption><pre><span class="ln" data-n="35"><span class="t-cmt"># 我們的開機映像是「程式碼+資料同在一塊、整塊載入」的扁平二進位，</span></span><span class="ln" data-n="36"><span class="t-cmt"># 一個 LOAD segment 同時可讀寫可執行(RWX)是必然且正確的，</span></span><span class="ln" data-n="37"><span class="t-cmt"># 用這個旗標關掉新版 ld 對 RWX segment 的（對我們無意義的）警告。</span></span><span class="ln hot" data-n="38">LDFLAGS = --no-warn-rwx-segments</span><span class="ln gap">…</span><span class="ln" data-n="52"><span class="t-cmt"># C kernel：每多一個 .c 就在這行加一個對應的 build/*.o</span></span><span class="ln hot" data-n="53">KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o</span><span class="ln hot" data-n="54">HEADERS     = $(wildcard kernel/*.h)</span><span class="ln" data-n="55"></span><span class="ln gap">…</span><span class="ln" data-n="89"><span class="t-cmt"># 每個 kernel/*.c 都用這條 pattern rule 編成 build/*.o（任何標頭改了就全部重編）</span></span><span class="ln hot" data-n="90">build/%.o: kernel/%.c $(HEADERS)</span><span class="ln" data-n="91">	@mkdir -p build</span><span class="ln" data-n="92">	$(CC) $(CFLAGS) -c -o $@ $&lt;</span></pre></figure>
 <p><code>build/%.o: kernel/%.c $(HEADERS)</code> 讓每個目的檔都相依所有標頭：改了任何一個 <code>.h</code>，所有 C 檔都重編。粗糙但不會漏；精細的做法是用 <code>-MMD</code> 讓 gcc 產生每個檔案真正的相依清單。</p>
 
 <h2 id="pitfalls"><span class="no">5.9</span>常見錯誤</h2>
 <div class="pitfalls">
-<div class="pit"><h3>座標換算成 byte 位移時算錯</h3><dl><dt>症狀</dt><dd>字出現在錯的位置，或每隔一格才有字</dd><dt>後果</dt><dd>用 <code>uint8_t*</code> 卻沒乘 2，或用 <code>uint16_t*</code> 又乘了 2</dd><dt>正解</dt><dd>用 <code>uint16_t*</code>，索引就是 <code>y * 80 + x</code>（<a href="#f-cell">圖 5.1</a>）</dd></dl></div>
+<div class="pit"><h3>座標換算成 byte 位移時算錯</h3><dl><dt>症狀</dt><dd>字出現在錯的位置，或每隔一格才有字</dd><dt>後果</dt><dd>用 <code>uint8_t*</code> 卻沒乘 2，或用 <code>uint16_t*</code> 又乘了 2</dd><dt>正解</dt><dd>用 <code>uint16_t*</code>，索引就是 <code>y * 80 + x</code>（<a href="#f-cell">圖 5.2</a>）</dd></dl></div>
 <div class="pit"><h3>屬性 byte 是 0</h3><dl><dt>症狀</dt><dd>程式有跑，畫面一片黑</dd><dt>後果</dt><dd>0 是黑底黑字</dd><dt>正解</dt><dd><code>vga_init</code> 先設預設顏色；<code>cur_color</code> 的初值不要依賴 <code>.bss</code> 的 0</dd></dl></div>
 <div class="pit"><h3>寫超出畫面</h3><dl><dt>症狀</dt><dd>印多了以後，別的資料或程式莫名被改掉</dd><dt>後果</dt><dd>0xB8FA0 之後寫到顯示記憶體的其他頁或別的地方</dd><dt>正解</dt><dd>換行後立刻檢查 row，滿了就捲動（<a href="#putchar">5.4</a> 的 ③④）</dd></dl></div>
 <div class="pit"><h3>游標停在原地</h3><dl><dt>症狀</dt><dd>字照常出現，閃爍的游標卻停在左上角或 BIOS 留下的位置</dd><dt>後果</dt><dd>只寫了顯示記憶體，沒寫 CRTC</dd><dt>正解</dt><dd>每次移動後寫暫存器 14、15（<a href="#cursor">5.5</a>）</dd></dl></div>
