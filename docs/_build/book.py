@@ -96,7 +96,7 @@ CHAPTERS = [
          title="行程的 system call：spawn、wait、孤兒與從鍵盤讀", rev="792329a", tools=TOOLS_SHIM),
     dict(key="step21", file="step21.html", num="21", badge="STEP 21", phase=PHASE6,
          label="Step 21", short="shell 進 ring 3",
-         title="Shell 搬到 ring 3：init、system call 是唯一的門", rev="1f2e5d3", tools=TOOLS_SHIM),
+         title="Shell 搬到 ring 3：init、system call 是唯一的門", rev="0fde07f", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
