@@ -74,7 +74,7 @@ class Fig:
             self.out.append(s)
 
     def svg(self):
-        head = (f'<svg viewBox="0 0 {self.w} {self.h}" role="img" aria-label="{esc(self.label)}">\n'
+        head = (f'<svg viewBox="0 0 {self.w} {self.h}" role="img" aria-label="{esc(self.label).replace(chr(34), "&quot;")}">\n'
                 f'<defs><marker id="{self.marker}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
                 f'markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>')
         return head + "\n" + "\n".join(self.out) + "\n</svg>"
