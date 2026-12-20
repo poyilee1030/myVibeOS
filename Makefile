@@ -82,7 +82,7 @@ FS_FILES   = $(wildcard fs/*)
 
 OS_IMG     = build/os.img
 
-.PHONY: all run run-curses clean
+.PHONY: all run run-again run-curses clean
 
 all: $(OS_IMG)
 
@@ -136,7 +136,7 @@ build/ring3.bin: build/ring3.elf
 # Step 15：C 寫的使用者程式；-Ikernel 拿 syscall_nr.h
 # Step 17：改連結成 ELF（user/elf.ld：text 與 data 兩個 PT_LOAD），放進檔案系統，不再編進 kernel
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
-USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf
+USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -181,7 +181,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 	python3 scripts/mkfat.py fs $@ $(FS_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
 		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
 		SPAWN.ELF=build/spawn.elf ECHOLINE.ELF=build/echoline.elf \
-		SHELL.ELF=build/shell.elf
+		SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
@@ -192,15 +192,22 @@ $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 #   -nographic：輸出（含序列埠）直接進 terminal；離開：先按 Ctrl-A，再按 X
 #   註：進 protected mode 後寫到 VGA(0xB8000) 的字在 -nographic 下看不到，
 #       要看 VGA 畫面請改用有顯示的方式跑 QEMU；序列埠輸出則照常可見。
+# Step 23 起 kernel 會寫硬碟：開的是 os.img 的複本 build/disk.img，os.img 一直是 make 做出來的樣子
+# （scripts/qemu-check.sh 也從它複製）。要接著上一次寫的內容再開，用 make run-again
 run: $(OS_IMG)
-	$(QEMU) -drive format=raw,file=$(OS_IMG) -nographic
+	cp $(OS_IMG) build/disk.img
+	$(QEMU) -drive format=raw,file=build/disk.img -nographic
+
+run-again:
+	$(QEMU) -drive format=raw,file=build/disk.img -nographic
 
 # 要打字給 kernel 時用這個（Step 8 起）
 #   -nographic 把終端機接到「序列埠」：你打的字進的是 COM1，不是 PS/2 鍵盤，kernel 收不到。
 #   -display curses 用終端機畫出 VGA 文字畫面，你按的鍵會變成 PS/2 鍵盤的 scancode 送進去。
 #   離開：先按 Esc 再按 2 切到 QEMU monitor，打 quit 按 Enter。
 run-curses: $(OS_IMG)
-	$(QEMU) -drive format=raw,file=$(OS_IMG) -display curses
+	cp $(OS_IMG) build/disk.img
+	$(QEMU) -drive format=raw,file=build/disk.img -display curses
 
 clean:
 	rm -rf build

@@ -1,5 +1,5 @@
 /* =============================================================================
- * fat.h — 唯讀的 FAT12 驅動（Step 16）
+ * fat.h — FAT12 驅動（Step 16 唯讀；Step 23 起可以寫）
  * =============================================================================
  *  只看根目錄。Step 23 起可以寫：建檔、寫入、刪檔。下面一層是 disk_read（以磁區為單位；Step 22 起是 ATA 硬碟），上面一層是 readdir 與 open / read
  *  （Step 17 也會用它把 ELF 檔讀進來）。
@@ -29,7 +29,10 @@ uint16_t fat_next(uint16_t cluster);                       /* FAT 裡這個 clus
 int      fat_create(const char *name, struct fat_file *f);  /* 建檔；已經有就清成 0 bytes。0；名字不合 8.3 -2；目錄滿 -3；寫失敗 -1 */
 int      fat_write(struct fat_file *f, uint32_t off, const void *buf, uint32_t len);
                                                            /* 從 off（≤ 大小）起寫 len bytes，需要就配 cluster。回傳寫了幾個；一個都沒寫成 -1 */
-int      fat_unlink(const char *name);                     /* 刪檔：目錄項標成刪除、cluster 還回去。0；沒有這個檔 -1 */
+int      fat_unlink(const char *name);                     /* 刪檔：目錄項標成刪除、cluster 還回去。0；沒有這個檔 -1；寫失敗 -2 */
+int      fat_refresh(struct fat_file *f);                  /* 從目錄項重新讀大小與第一個 cluster（別的 fd 可能改過）*/
+uint32_t fat_cluster_bytes(void);                          /* 一個 cluster 幾個 bytes */
+int      fat_copies_agree(void);                           /* 硬碟上每一份 FAT 都和記憶體裡的一樣：1 */
 uint32_t fat_free_clusters(void);                          /* FAT 裡值是 0 的 cluster 有幾個 */
 
 #endif /* FAT_H */

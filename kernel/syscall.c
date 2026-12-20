@@ -242,7 +242,7 @@ static int32_t sys_unlink(struct regs *r) {
     if (n < 0) {
         return n;
     }
-    return fat_unlink(name) == 0 ? 0 : -ENOENT;
+    return file_unlink(name);
 }
 
 /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。

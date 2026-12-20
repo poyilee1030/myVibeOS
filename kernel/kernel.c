@@ -1002,7 +1002,7 @@ static int abi_selftest(void) {
  *  ② 硬碟上的兩份 FAT 讀出來比對：都寫了才會一樣。
  *  ③ 刪掉：找不到它了，空的 cluster 數回到開始的數字。
  * --------------------------------------------------------------------------- */
-static uint8_t fw_data[1300], fw_back[1300], fw_fat[2][512];
+static uint8_t fw_data[1300], fw_back[1300];
 
 static int fatw_selftest(void) {
     uint32_t free0 = fat_free_clusters();
@@ -1014,24 +1014,23 @@ static int fatw_selftest(void) {
     ok = ok && fat_write(&f, 0, fw_data, 1000) == 1000;
     ok = ok && fat_write(&f, 1000, fw_data + 1000, 300) == 300;
     uint32_t used = free0 - fat_free_clusters();
+    uint32_t want = (sizeof fw_data + fat_cluster_bytes() - 1) / fat_cluster_bytes();   /* 一個 cluster 512 bytes 時是 3 */
     struct fat_file g;
-    int same = ok && fat_open("BIG.TXT", &g) == 0 && g.size == sizeof fw_data &&
+    g.size = 0;
+    int found = ok && fat_open("BIG.TXT", &g) == 0;
+    int same = found && g.size == sizeof fw_data &&
                fat_read(&g, 0, fw_back, sizeof fw_back) == (int)sizeof fw_back;
     for (uint32_t i = 0; same && i < sizeof fw_data; i++) {
         same = fw_back[i] == fw_data[i];
     }
     vga_write("[test] fat write: BIG.TXT ");
-    print_dec(ok ? g.size : 0);
+    print_dec(found ? g.size : 0);
     vga_write(" bytes in ");
     print_dec(used);
     vga_write(used == 1 ? " cluster, read back: " : " clusters, read back: ");
     vga_write(same ? "same\n" : "DIFFERENT\n");
 
-    /* BPB：FAT 從磁區 1 起、每份 1 個磁區（fat_selftest 印過）。直接讀硬碟上的兩份 */
-    int agree = disk_read(1, 1, fw_fat[0]) == 0 && disk_read(2, 1, fw_fat[1]) == 0;
-    for (uint32_t i = 0; agree && i < 512; i++) {
-        agree = fw_fat[0][i] == fw_fat[1][i];
-    }
+    int agree = fat_copies_agree();             /* 硬碟上每一份 FAT 的每一個磁區都和記憶體裡的一樣 */
     vga_write(agree ? "[test] fat write: the two FAT copies on the disk agree\n"
                     : "[test] fat write: the two FAT copies on the disk DIFFER\n");
 
@@ -1040,7 +1039,26 @@ static int fatw_selftest(void) {
     vga_write(gone ? "[test] fat unlink: BIG.TXT is gone, free clusters back to " : "[test] fat unlink: BIG.TXT is still there, free clusters ");
     print_dec(free1);
     vga_write(free1 == free0 ? "\n" : " (leaked)\n");
-    return ok && same && used == 3 && agree && gone && free1 == free0;
+    return ok && same && used == want && agree && gone && free1 == free0;
+}
+
+/* wfile_selftest：Step 23 的 ring 3 那一半。WFILE.ELF（user/wfile.c）建檔、兩個 fd 寫同一個檔、
+ *  開著的時候刪不掉、名字不合不准建（輸出是它印的）；它最後把 T.TXT 刪了，空的 cluster 數要和開始一樣 */
+static int wfile_selftest(void) {
+    uint32_t free0 = fat_free_clusters();
+    uint32_t pid;
+    int32_t code;
+    if (process_run("WFILE.ELF", &pid, &code) != 0) {
+        vga_write("[test] cannot run WFILE.ELF\n");
+        return 0;
+    }
+    uint32_t free1 = fat_free_clusters();
+    vga_write("[test] WFILE.ELF (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    print_code(code);
+    vga_write(free1 == free0 ? "; free clusters as before\n" : "; free clusters changed (leaked)\n");
+    return code == 0 && free1 == free0;
 }
 
 void kernel_main(void) {
@@ -1109,5 +1127,6 @@ void kernel_main(void) {
     print_result("files", files_selftest());       /* Step 19：open、read、close、fd 表 */
     print_result("spawn", spawn_selftest());       /* Step 20：spawn、wait、孤兒交給 pid 0 */
     print_result("abi", abi_selftest());           /* Step 21：readdir、sysinfo、ps 不信任指標與個數 */
+    print_result("wfile", wfile_selftest());       /* Step 23：ring 3 寫檔、兩個 fd、開著不准刪 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

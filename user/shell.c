@@ -71,15 +71,24 @@ static void cmd_echo(int argc, char **argv) {
         }
         argc -= 2;
     }
+    int bad = 0;                           /* 寫檔案可能失敗（磁碟滿了）：記下第一個錯誤 */
     for (int i = 1; i < argc; i++) {
         if (i > 1) {
-            write(fd, " ", 1);
+            int w = write(fd, " ", 1);
+            if (w < 0 && !bad) bad = w;
         }
-        write(fd, argv[i], strlen(argv[i]));
+        int w = write(fd, argv[i], strlen(argv[i]));
+        if (w < 0 && !bad) bad = w;
     }
-    write(fd, "\n", 1);
+    int w = write(fd, "\n", 1);
+    if (w < 0 && !bad) bad = w;
     if (fd != 1) {
         close(fd);
+        if (bad) {
+            puts("echo: write failed (");
+            putd(bad);
+            puts(")\n");
+        }
     }
 }
 
@@ -89,10 +98,11 @@ static void cmd_rm(int argc, char **argv) {
         puts("usage: rm <file>\n");
         return;
     }
-    if (unlink(argv[1]) < 0) {
+    int r = unlink(argv[1]);
+    if (r < 0) {
         puts("rm: ");
         puts(argv[1]);
-        puts(": no such file\n");
+        puts(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" : ": cannot delete\n");
     }
 }
 

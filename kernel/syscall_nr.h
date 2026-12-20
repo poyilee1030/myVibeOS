@@ -35,6 +35,7 @@
 #define EBADF       9     /* 沒有這個 fd */
 #define ECHILD      10    /* 不是自己的子行程（Step 20）*/
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
+#define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EINVAL      22    /* 參數不合理 */
 #define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/

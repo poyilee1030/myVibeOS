@@ -104,7 +104,7 @@ disk: file system at LBA 129, 256 sectors (128 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -217,9 +217,18 @@ spawn: spawned 15 and exits without waiting for it
 # ps 的個數是負的 -22（不當成很大的無號數）
 [test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22
 [test] PASS: abi
+# Step 23：WFILE.ELF（user/wfile.c）在 ring 3 建檔、兩個 fd 寫同一個檔、開著的時候刪不掉、名字不合不准建
+wfile: creat("t.txt") = 3, open("t.txt") = 4
+wfile: write(3, "0123456789") = 10, then write(4, "abcde") = 5
+wfile: T.TXT now reads "abcde56789" (10 bytes)
+wfile: while it is open: unlink = -16, creat = -16
+wfile: after closing it: unlink = 0, open = -2
+wfile: creat("vibeos") = -22 (the volume label), creat("bad*.txt") = -22
+[test] WFILE.ELF (pid 16) exited with code 0; free clusters as before
+[test] PASS: wfile
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 16)
+init: started SHELL.ELF (pid 17)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -243,11 +252,12 @@ abcd
 vibeOS> uptime
 uptime: 
 # Step 21：shell 在 ring 3，資料都經過 sysinfo 拿。空頁框比 Step 20 的 32468 少了 SHELL.ELF 用的頁
-# 6 頁：page directory、page table、text 2 頁、data、堆疊。
+# Step 21 是 6 頁：page directory、page table、text 2 頁、data、堆疊。Step 23 的 shell 多了 echo > 與 rm，
+# 替身工具鏈的 text 剛好超過 2 頁（0x203c）、變成 7 頁；text 有幾頁依工具鏈而不同，所以頁框數不比對
 # heap：Step 12 的 kernel shell 的行緩衝區（96 bytes）不在了；多了 shell 這個 task 的 PCB（96 + 標頭 16）
 # 與 kernel 堆疊（4096 + 標頭 16）：16368 − 4224 = 12144 bytes、3 塊（兩塊用了、一塊空的）
 vibeOS> mem
-mem: 32462 free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free
+ free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -270,11 +280,11 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
-   16  running  SHELL.ELF
+   17  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 17
+my pid is 18
 hello exited with code 7
 # Step 16：ls 與 cat。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -290,7 +300,8 @@ vibeOS> ls
   SPAWN.ELF
   ECHOLINE.ELF
   SHELL.ELF
-11 files, 
+  WFILE.ELF
+12 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -320,12 +331,13 @@ vibeOS> echo x > bad*name.txt
 echo: cannot create bad*name.txt (-22)
 vibeOS> ls
   SHELL.ELF
+  WFILE.ELF
   KEEP.TXT        11
-12 files, 
+13 files, 
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> exit
-init: SHELL.ELF (pid 16) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 19)
+init: SHELL.ELF (pid 17) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 20)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

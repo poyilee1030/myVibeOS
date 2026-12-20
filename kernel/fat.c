@@ -266,6 +266,40 @@ static int sector_write_back(uint32_t lba) {
     return 0;
 }
 
+/* 根目錄第 i 項 → struct fat_file（不管它是不是第幾個「檔案」）。是一般檔案 1，不是 0 */
+static int fat_dir_entry(uint32_t i, struct fat_file *f) {
+    if (i >= root_entries) return 0;
+    const uint8_t *s = read_sector(root_start + i / (SECTOR_SIZE / 32));
+    if (!s) return 0;
+    const uint8_t *e = s + (i % (SECTOR_SIZE / 32)) * 32;
+    if (e[0] == 0x00 || e[0] == 0xE5 || (e[11] & 0x18)) return 0;
+    entry_to_file(e, f);
+    f->entry = (uint16_t)i;
+    return 1;
+}
+
+int fat_refresh(struct fat_file *f) {
+    return fat_dir_entry(f->entry, f) ? 0 : -1;
+}
+
+uint32_t fat_cluster_bytes(void) {
+    return spc * SECTOR_SIZE;
+}
+
+/* 硬碟上每一份 FAT 都讀出來，和記憶體裡的比：全部一樣 1 */
+int fat_copies_agree(void) {
+    static uint8_t buf[SECTOR_SIZE];
+    for (uint32_t k = 0; k < fat_count; k++) {
+        for (uint32_t j = 0; j < fat_sectors; j++) {
+            if (disk_read(fat_start + k * fat_sectors + j, 1, buf) != 0) return 0;
+            for (uint32_t i = 0; i < SECTOR_SIZE; i++) {
+                if (buf[i] != fat_buf[j * SECTOR_SIZE + i]) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 /* 目錄項的大小與第一個 cluster 寫回去 */
 static int update_entry(const struct fat_file *f) {
     uint32_t lba = root_start + f->entry / (SECTOR_SIZE / 32);
@@ -302,12 +336,34 @@ static int to_83(const char *name, uint8_t out[11]) {
     return 0;
 }
 
+/* 根目錄裡找 11 個 byte 完全一樣的名字，不管屬性（fat_dir 會跳過卷標與子目錄，這裡不能跳）。
+ * 找到回它的位置，沒有回 -1 */
+static int find_raw(const uint8_t raw[11], uint8_t *attr) {
+    for (uint32_t i = 0; i < root_entries; i++) {
+        const uint8_t *s = read_sector(root_start + i / (SECTOR_SIZE / 32));
+        if (!s) return -1;
+        const uint8_t *e = s + (i % (SECTOR_SIZE / 32)) * 32;
+        if (e[0] == 0x00) return -1;
+        if (e[0] == 0xE5) continue;
+        int k = 0;
+        while (k < 11 && (e[k] == raw[k] || (k == 0 && e[0] == 0x05 && raw[0] == 0xE5))) k++;
+        if (k == 11) {
+            *attr = e[11];
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
 int fat_create(const char *name, struct fat_file *f) {
     if (!mounted) return -1;
-    uint8_t raw[11];
+    uint8_t raw[11], attr;
     if (to_83(name, raw) != 0) return -2;
-    if (fat_open(name, f) == 0) {                      /* 已經有了：清成 0 bytes（像 creat）*/
-        uint16_t first = f->cluster;
+    int at = find_raw(raw, &attr);
+    if (at >= 0) {
+        if (attr & 0x19) return -2;                    /* 唯讀、卷標、子目錄：不能當成檔案清空，也不能再建一個同名的 */
+        if (!fat_dir_entry((uint32_t)at, f)) return -1;
+        uint16_t first = f->cluster;                   /* 已經有了：清成 0 bytes（像 creat）*/
         f->cluster = 0;
         f->size = 0;
         if (update_entry(f) != 0) return -1;           /* 先讓目錄項不再指向那些 cluster…… */
@@ -389,10 +445,9 @@ int fat_unlink(const char *name) {
     if (!mounted || fat_open(name, &f) != 0) return -1;
     uint32_t lba = root_start + f.entry / (SECTOR_SIZE / 32);
     uint8_t *s = sector_for_update(lba);
-    if (!s) return -1;
+    if (!s) return -2;
     s[(f.entry % (SECTOR_SIZE / 32)) * 32] = 0xE5;     /* ① 目錄項標成刪除 */
-    if (sector_write_back(lba) != 0) return -1;
+    if (sector_write_back(lba) != 0) return -2;
     free_chain(f.cluster);                             /* ② cluster 還回去 */
-    return fat_flush();
+    return fat_flush() == 0 ? 0 : -2;
 }
-

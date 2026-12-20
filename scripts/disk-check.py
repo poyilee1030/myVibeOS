@@ -7,7 +7,7 @@ make 做出來的 os.img 那個磁區全是 0，所以這裡看到內容，就�
 檢查通過之後把那個磁區清回 0：同一個映像再開機、再檢查，要 kernel 再寫一次才會通過，
 不會被上一次留下的內容騙過。
 
-用法：python3 scripts/disk-check.py build/os.img
+用法：python3 scripts/disk-check.py build/disk.img（Step 23 起 qemu-check.sh 開的是 os.img 的複本）
 """
 import sys
 
@@ -22,7 +22,7 @@ def expected(lba):
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "build/os.img"
+    path = sys.argv[1] if len(sys.argv) > 1 else "build/disk.img"
     with open(path, "rb") as f:
         img = f.read()
     if len(img) % SECTOR:

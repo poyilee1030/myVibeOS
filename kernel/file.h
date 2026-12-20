@@ -25,6 +25,7 @@ struct task;
 int  file_open(struct task *t, const char *name, uint32_t flags); /* name 已經在 kernel 裡；Step 23：flags 可以是 O_CREATE */
 int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf 是使用者的位址 */
 int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
+int  file_unlink(const char *name);                                     /* Step 23：開著的不准刪（-EBUSY）*/
 int  file_close(struct task *t, int fd);
 void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
 uint32_t file_count(const struct task *t);                        /* 開著幾個（觀察用）*/
