@@ -88,6 +88,14 @@ jobs:
             scripts/qemu-check.sh -t 10 tests/boot.expect
           fi
 
+      # ROADMAP 待辦二：bitmap 放不下堆疊以下時改放 1 MB 以上。正常的映像走不到那條路，
+      # 把「堆疊底」往下拉到 0x8000 重新建一次（見 tests/pmm-high.expect 的說明）。
+      - name: Boot a kernel whose PMM bitmap must go above 1 MB
+        run: |
+          make clean
+          make EXTRA_CFLAGS=-DPMM_LOW_LIMIT=0x8000
+          scripts/qemu-check.sh -t 10 -l build/serial-pmm-high.log tests/pmm-high.expect
+
       - name: Upload serial log
         if: always()
         uses: actions/upload-artifact@v4

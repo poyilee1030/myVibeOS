@@ -164,7 +164,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 - [x] **spurious IRQ7 / IRQ15**（PR #8 時記下）：`irq.c` 對每個 IRQ 都送 non-specific EOI。真硬體上 IRQ7/15 可能是雜訊造成的假中斷，要先讀 PIC 的 ISR（OCW3 0x0B）確認，假的就不送（IRQ15 只送主 PIC）。QEMU 不會產生，所以排在之後；開更多 IRQ 線（滑鼠、硬碟）之前要做。
   - **修正**：`pic_read_isr()` 用 OCW3 0x0B 讀兩顆 PIC 的 ISR；`irq_handler` 遇到 IRQ7 / IRQ15 先查 ISR，那一位是 0 就記一次 spurious、不呼叫 handler：IRQ7 什麼都不送，IRQ15 只對主 PIC 的 IRQ2 送 specific EOI（0x62）。**驗收**：開機自我測試在 IRQ0 的 handler 裡打 `int 0x27` / `int 0x2f`，主 PIC 的 ISR 維持 0x01（修正前被多送的 EOI 清成 0x00）、從 PIC 0x00、兩條線各計 1 次。
 
-- [ ] **PMM 的 bitmap 放不下時改放 1 MB 以上**（PR #9 自審記下）：bitmap 固定放在 `__kernel_end` 之後、要在 0x80000（堆疊）以下。4 GB 的機器要 128 KB；kernel 長到 `__kernel_end` 超過約 0x60000 時會 PANIC。到時候改成放在第一塊夠大的 1 MB 以上 usable 區，並把它佔的頁標成用掉。
+- [x] **PMM 的 bitmap 放不下時改放 1 MB 以上**（PR #9 自審記下）：bitmap 固定放在 `__kernel_end` 之後、要在 0x80000（堆疊）以下。4 GB 的機器要 128 KB；kernel 長到 `__kernel_end` 超過約 0x60000 時會 PANIC。到時候改成放在第一塊夠大的 1 MB 以上 usable 區，並把它佔的頁標成用掉。
+  - **修正**：`PMM_LOW_LIMIT`（預設 0x80000，可用 `-D` 覆寫）以下放不下時，從 1 MB 起找第一段連續 n 頁都能配、而且在一對一映射的 4 MB 以內的頁框放 bitmap；`frame_allocatable` 把那幾頁當成不能配（初始化時不會清成 0、還頁時被拒絕）。都找不到才 PANIC。Makefile 加 `EXTRA_CFLAGS`。**驗收**：`make EXTRA_CFLAGS=-DPMM_LOW_LIMIT=0x8000` 的映像比對 `tests/pmm-high.expect`（CI 在正常開機測試之後跑）：bitmap 4092 bytes 在 0x100000、保留 1 頁、空頁框 32479、第一個配出去的是 0x101000，分頁與 heap 的自我測試照過。修正前印 `pmm: PANIC: bitmap would overlap the stack`。手動用 `-m 3584` 跑：bitmap 98300 bytes、保留 24 頁。
 
 - [ ] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
 
