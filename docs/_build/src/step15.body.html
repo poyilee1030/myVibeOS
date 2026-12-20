@@ -1,0 +1,474 @@
+<!--LEDE-->
+<p>Step 14 的 ring 3 程式被關在籠子裡：它不能印字、不能結束自己，連讓出 CPU 都做不到，只能和 kernel 在一塊共用記憶體上打暗號。這一章替它開一扇門：<strong class="k">system call</strong>。IDT 的第 0x80 格設成 <strong class="k">DPL 3</strong>，ring 3 的程式就能用 <code>int 0x80</code> 主動走進 kernel；號碼放在 eax、參數放在 ebx、ecx、edx，kernel 做完之後把回傳值寫回 eax。門一開，第一個問題就來了：使用者給的參數是任何數字，指標可能指向 kernel 的記憶體、也可能指向空氣。kernel 必須<strong class="k">不信任使用者</strong>，先檢查再動手。這一章也寫了第一個 C 語言的使用者程式，和 shell 的 <code>run</code> 指令。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>C 寫的 <code>hello</code> 在 ring 3 用 <code>write</code> 印出六行：自己的 pid、四個被 kernel 擋下的壞呼叫（kernel 位址、沒映射的位址都回 -14，號碼 99 回 -38，fd 2 回 -9）；<code>main</code> 回傳 7，kernel 收到結束碼 7。shell 的 <code>run hello</code> 再跑一次，pid 是 8。</dd>
+<dt>誰和誰互動</dt><dd>使用者程式的包裝函式執行 <code>int 0x80</code> → IDT 第 0x80 格（DPL 3）→ TSS 的 esp0 → <code>syscall_stub</code> → <code>syscall_common</code> 存暫存器 → <code>syscall_handler</code> 用 eax 查表 → <code>sys_write</code> 先用 <code>user_range_ok</code> 查頁表再讀。<code>process_run</code> 替程式配頁、複製、建一個 joinable 的 task，再用 <code>task_wait</code> 等它的結束碼。</dd>
+<dt>這一章不講</dt><dd>檔案與 fd 表（只有 fd 1）；<code>sysenter</code> / <code>syscall</code> 這類快速指令；把使用者的資料複製進 kernel 的緩衝區（這裡驗證完直接讀）；每個程式自己的位址空間（Step 17）；fork / exec。</dd>
+<!--FILES-->
+tests/boot.expect | 新增 10 行 system call 的期望與 <code>run hello</code> 的輸出 | run
+tests/boot.keys | 最後多打 <code>run hello</code> | run
+kernel/syscall_nr.h | 號碼與錯誤碼：kernel 與使用者程式共用 | abi
+user/ulib.h | 使用者端的包裝：<code>syscall3</code>（一條 <code>int 0x80</code>）、write、getpid、yield、印數字 | abi
+user/crt0.S | 使用者程式的進入點：呼叫 main，回傳值交給 exit | abi
+kernel/idt.h | 新增 <code>idt_set_gate_user</code> | gate
+kernel/idt.c | DPL 3 的門（type_attr 0xEE） | gate
+kernel/isr_stubs.S | <code>syscall_stub</code> 與 <code>syscall_common</code> | gate
+kernel/syscall.h | <code>syscall_init</code> | gate
+kernel/syscall.c | 分派表與四個 system call；回傳值寫進 <code>regs-&gt;eax</code> | dispatch
+kernel/types.h | 新增 <code>int32_t</code>（負數 = 錯誤） | dispatch
+kernel/paging.h | 新增 <code>user_range_ok</code> | trust
+kernel/paging.c | <code>user_range_ok</code>：每一頁的 PDE、PTE 都要存在、都要 U/S | trust
+kernel/task.h | PCB 多 <code>exit_code</code>、<code>joinable</code>；<code>task_spawn</code>、<code>task_wait</code>、<code>task_exit_with</code> | process
+kernel/task.c | joinable 的 zombie 等結束碼被收走才回收；被殺的結束碼 -1 | process
+kernel/isr.c | ring 3 的錯結束時，結束碼 -1 | process
+kernel/process.h | 使用者區的位址、內建程式表、<code>process_run</code> | process
+kernel/process.c | 配頁、複製、建 task、等它、收拾 | process
+user/hello.c | 第一個 C 寫的使用者程式 | process
+user/user.ld | crt0 的 <code>.text.start</code> 排最前面；C 的各種段都收進來 | process
+kernel/user_blob.S | 多包一個 <code>build/hello.bin</code> | process
+kernel/kernel.c | <code>syscall_init</code> 與 <code>syscall_selftest</code> | run
+kernel/shell.c | 新指令 <code>run</code> | process
+Makefile | 建 <code>build/hello.bin</code>（使用者程式的編譯旗標多 <code>-Ikernel</code>）；加 <code>syscall.o</code>、<code>process.o</code> | run
+<!--BODY-->
+<h2 id="run">hello 自己印字了</h2>
+<h3>先跑一次：建置、開機、看 hello 的輸出與 run hello</h3>
+@@C run=step15/boot@@
+@@O run=step15/boot lines=27-30,36,40-48,50-58 marks=28,29,36,40,42,43,44,45,46,47,52,57@@
+<ol class="marks">
+<li>使用者程式第一次用 C 寫：編譯旗標多了 <code>-Ikernel</code>，為了拿到和 kernel 共用的號碼表（@@S:abi@@）。</li>
+<li>crt0 排在最前面，連結在 0x40000000，再做成平面二進位（@@S:process@@）。</li>
+<li>payload 27908 bytes，離 62 個磁區（31744）只剩不到 4 KB。</li>
+<li>IDT 的 0x80 號門裝好了，DPL 3（@@S:gate@@）。</li>
+<li>這一行和下面五行都是 hello 用 <code>write</code> 印的。<code>getpid</code> 回 7：Step 13、14 的測試用掉了 pid 1 到 6。</li>
+<li>給 kernel 的位址：-14（EFAULT）。kernel 查了頁表，一個 byte 都沒讀（@@S:trust@@）。</li>
+<li>給使用者區裡沒映射的位址：一樣 -14。</li>
+<li>沒有 99 號：-38（ENOSYS）（@@S:dispatch@@）。</li>
+<li>只有 fd 1：-9（EBADF）。</li>
+<li><code>main</code> 回傳 7，crt0 交給 <code>exit</code>，kernel 的 <code>task_wait</code> 收到 7（@@S:process@@）。</li>
+<li>shell 的 <code>run hello</code> 再跑一次：新的 task，pid 8。</li>
+<li>shell 印出結束碼，回到提示字元。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 54 行沒有出現…'syscall: int 0x80 gate (DPL 3): exit write getpid yield'</code>）。第一次綠之前，<code>mem</code> 那一行先紅了一次：heap 多了一塊。原因是 hello 結束之後還沒被回收，shell 的行緩衝區就配在它的堆疊後面；回收之後 heap 中間留了一個洞。<code>process_run</code> 收完結束碼之後讓出一次、讓 <code>reap</code> 當場回收，<code>mem</code> 就回到原本的數字。</p>
+@@L path=tests/boot.expect lines=91-104 hot=92,94,95,97,98,100,101,103 cap="期望：這一行起的輸出大多是 hello 自己用 write 印的"@@
+
+<h2 id="why">system call：使用者自己觸發的中斷</h2>
+<!--norun: 實跑結果是 15.1 的 hello 輸出-->
+<!--gen:f-door-->
+<figure class="fig" id="f-door">
+<svg viewBox="0 0 900 340" role="img" aria-label="一次 write 的路。左邊 ring 3：hello 呼叫 write，包裝函式把號碼與參數放進 eax、ebx、ecx、edx，執行 int 0x80。中間：CPU 查 IDT 第 0x80 格（DPL 3，准），從 TSS 拿 esp0 換到 kernel 堆疊，推框架，跳到 syscall_stub。右邊 ring 0：syscall_common 存暫存器，syscall_handler 用 eax 查表，呼叫 sys_write，檢查指標、印字，回傳值寫進 regs-&gt;eax；原路返回，iret 回到 int 0x80 的下一條指令，eax 是回傳值">
+<defs><marker id="f-door-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="250" height="290" rx="8" fill-opacity="0.35"/>
+<text class="s-head" x="34" y="52">ring 3：hello</text>
+<rect class="s-box r-dev" x="36" y="66" width="218" height="38" rx="6"/>
+<text class="s-lbl" x="145" y="89.5" text-anchor="middle">write(1, msg, 18)</text>
+<rect class="s-box r-dev" x="36" y="128" width="218" height="38" rx="6"/>
+<text class="s-mono" x="145" y="151.5" text-anchor="middle">eax=1 ebx=1 ecx=msg edx=18</text>
+<line x1="145" y1="106" x2="145" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-dev" x="36" y="190" width="218" height="38" rx="6"/>
+<text class="s-mono" x="145" y="213.5" text-anchor="middle">int $0x80</text>
+<line x1="145" y1="168" x2="145" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-dev" x="36" y="252" width="218" height="38" rx="6"/>
+<text class="s-lbl" x="145" y="275.5" text-anchor="middle">eax = 18（或 -14）</text>
+<rect class="s-box" x="300" y="30" width="270" height="290" rx="8" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-head" x="314" y="52">CPU</text>
+<rect class="s-box r-asm" x="316" y="66" width="238" height="38" rx="6"/>
+<text class="s-lbl" x="435" y="89.5" text-anchor="middle">IDT[0x80]：DPL 3，准</text>
+<rect class="s-box r-bios" x="316" y="128" width="238" height="38" rx="6"/>
+<text class="s-lbl" x="435" y="151.5" text-anchor="middle">TSS.esp0 → kernel 堆疊</text>
+<line x1="435" y1="106" x2="435" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-asm" x="316" y="190" width="238" height="38" rx="6"/>
+<text class="s-lbl" x="435" y="213.5" text-anchor="middle">推 ss esp eflags cs eip</text>
+<line x1="435" y1="168" x2="435" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-asm" x="316" y="252" width="238" height="38" rx="6"/>
+<text class="s-lbl" x="435" y="275.5" text-anchor="middle">iret：彈回去、回到 ring 3</text>
+<rect class="s-box r-c" x="600" y="30" width="280" height="290" rx="8" fill-opacity="0.35"/>
+<text class="s-head" x="614" y="52">ring 0：kernel</text>
+<rect class="s-box r-asm" x="616" y="66" width="248" height="38" rx="6"/>
+<text class="s-lbl" x="740" y="89.5" text-anchor="middle">syscall_stub → syscall_common</text>
+<rect class="s-box r-c" x="616" y="128" width="248" height="38" rx="6"/>
+<text class="s-lbl" x="740" y="151.5" text-anchor="middle">syscall_handler：table[eax]</text>
+<line x1="740" y1="106" x2="740" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-c" x="616" y="190" width="248" height="38" rx="6"/>
+<text class="s-lbl" x="740" y="213.5" text-anchor="middle">sys_write：檢查、印字</text>
+<line x1="740" y1="168" x2="740" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-c" x="616" y="252" width="248" height="38" rx="6"/>
+<text class="s-lbl" x="740" y="275.5" text-anchor="middle">regs-&gt;eax = 回傳值</text>
+<line x1="740" y1="230" x2="740" y2="250" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<line x1="254" y1="209" x2="312" y2="85" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<line x1="554" y1="209" x2="612" y2="85" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<path d="M616,271 C590,271 580,271 558,271" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<path d="M316,271 C290,271 280,271 258,271" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+</svg>
+<figcaption>@@FIG:f-door@@ — system call 就是「使用者自己觸發的中斷」：走的是 Step 6 的 IDT、Step 14 的 TSS，差別只在這一格門准 ring 3 進來，而且 kernel 回來時帶著答案。</figcaption>
+</figure>
+<!--/gen:f-door-->
+<p>system call 沒有新的硬體機制：它是一次<strong>使用者自己觸發的中斷</strong>。<code>int 0x80</code> 讓 CPU 去查 IDT 的第 0x80 格，接下來的事和 IRQ 一模一樣：從 TSS 拿 esp0、換到 kernel 堆疊、推框架、跳進 stub、存暫存器、呼叫 C。差別只有兩個：這一格門准 ring 3 主動敲（@@S:gate@@），而且 kernel 回來時要帶答案（@@S:dispatch@@）。</p>
+<p>為什麼要繞這一圈，不讓使用者程式直接呼叫 kernel 的函式？因為那需要 ring 3 能跳到 ring 0 的程式碼、能讀 kernel 的頁，正是 Step 14 費心擋掉的事。門只有一扇、入口只有一個（<code>syscall_handler</code>），kernel 就能在這裡檢查每一個要求。</p>
+<div class="ask"><p class="q">一次 system call（例如 write）從使用者程式到 kernel 再回來，經過哪些步驟？</p>
+<p><strong>libc 的包裝函式把號碼與參數放進約定的暫存器，執行陷入指令（i386 的 <code>int 0x80</code>、x86-64 的 <code>syscall</code>）；CPU 切到 kernel mode、換到 kernel 堆疊、保存使用者的 ip 與旗標；kernel 的入口保存其餘暫存器，用號碼查 system call 表，呼叫實作；實作檢查參數（特別是使用者指標），做事，把回傳值放回約定的暫存器；入口還原暫存器，用 <code>iret</code> / <code>sysret</code> 回到使用者模式的下一條指令。</strong></p>
+<p>在 myVibeOS 裡：<code>write</code> → <code>syscall3</code> 的 <code>int $0x80</code> → IDT[0x80]（DPL 3）→ TSS.esp0 → <code>syscall_stub</code> → <code>syscall_common</code> → <code>syscall_handler</code> 查 <code>table[eax]</code> → <code>sys_write</code> 先 <code>user_range_ok</code> 再印 → 回傳值寫進 <code>regs-&gt;eax</code> → popa、iret。</p>
+<p>延伸：Linux x86-64 用 <code>syscall</code>/<code>sysret</code>（不查 IDT，比 <code>int</code> 快）；<code>int 0x80</code> 仍然保留給 32-bit 程式。</p></div>
+
+<h2 id="abi">呼叫慣例：號碼在 eax，參數在 ebx、ecx、edx</h2>
+<h3>先跑一次：反組譯 hello，看 int 0x80 前後</h3>
+@@C run=step15/abi@@
+@@O run=step15/abi lines=1-6,8-14 marks=2,4,5,10,11,12,13@@
+<ol class="marks">
+<li><code>_start</code> 在 0x40000000：先呼叫 <code>main</code>（在 0x40000080）。</li>
+<li><code>main</code> 回來，eax 是回傳值，搬到 ebx 當 <code>exit</code> 的參數；eax 放 0（SYS_EXIT）。</li>
+<li><code>exit</code> 就是這一條 <code>int $0x80</code>，不會返回。</li>
+<li><code>main</code> 裡第一個 <code>write</code>（被 inline 進來）：eax = 1（SYS_WRITE）。</li>
+<li>ecx = 0x400001ff：字串的位址，在使用者區裡。</li>
+<li>ebx = 1：fd。edx（長度）在這段之前就算好了：前面那個迴圈是 inline 進來的 <code>strlen</code>。</li>
+<li>進 kernel。下一條指令會在 kernel 做完之後才執行，那時 eax 已經是回傳值。</li>
+</ol>
+<!--gen:f-abi-->
+<figure class="fig" id="f-abi">
+<svg viewBox="0 0 900 300" role="img" aria-label="呼叫慣例：eax 放號碼、ebx、ecx、edx 放第 1 到 3 個參數，回傳值放回 eax，負數是 -errno。例子 write(1, msg, 18)：eax = 1（SYS_WRITE）、ebx = 1（fd）、ecx = 0x400001ff（msg 的位址）、edx = 18；回來時 eax = 18。號碼表：0 exit、1 write、2 getpid、3 yield；錯誤碼 9 EBADF、14 EFAULT、22 EINVAL、38 ENOSYS">
+<defs><marker id="f-abi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">int 0x80 之前</text>
+<text class="s-key" x="40" y="60">eax</text>
+<rect class="s-box r-dev" x="84" y="36" width="140" height="34" rx="3"/>
+<text class="s-mono" x="154" y="58" text-anchor="middle">1</text>
+<text class="s-sm" x="236" y="58">號碼：SYS_WRITE</text>
+<text class="s-key" x="40" y="100">ebx</text>
+<rect class="s-box r-dev" x="84" y="76" width="140" height="34" rx="3"/>
+<text class="s-mono" x="154" y="98" text-anchor="middle">1</text>
+<text class="s-sm" x="236" y="98">參數 1：fd</text>
+<text class="s-key" x="40" y="140">ecx</text>
+<rect class="s-box r-dev" x="84" y="116" width="140" height="34" rx="3"/>
+<text class="s-mono" x="154" y="138" text-anchor="middle">0x400001ff</text>
+<text class="s-sm" x="236" y="138">參數 2：buf</text>
+<text class="s-key" x="40" y="180">edx</text>
+<rect class="s-box r-dev" x="84" y="156" width="140" height="34" rx="3"/>
+<text class="s-mono" x="154" y="178" text-anchor="middle">18</text>
+<text class="s-sm" x="236" y="178">參數 3：len</text>
+<text class="s-head" x="40" y="228">iret 之後</text>
+<text class="s-key" x="40" y="262">eax</text>
+<rect class="s-box r-c" x="84" y="238" width="140" height="34" rx="3"/>
+<text class="s-mono" x="154" y="260" text-anchor="middle">18 或 -14</text>
+<text class="s-sm" x="236" y="260">寫了幾個 byte；負數 = 錯誤</text>
+<text class="s-head" x="520" y="24">kernel/syscall_nr.h（兩邊共用）</text>
+<text class="s-key" x="520" y="50">0</text>
+<text class="s-mono" x="550" y="50">exit(code)</text>
+<text class="s-key" x="520" y="76">1</text>
+<text class="s-mono" x="550" y="76">write(fd, buf, len)</text>
+<text class="s-key" x="520" y="102">2</text>
+<text class="s-mono" x="550" y="102">getpid()</text>
+<text class="s-key" x="520" y="128">3</text>
+<text class="s-mono" x="550" y="128">yield()</text>
+<text class="s-key" x="520" y="176">-9</text>
+<text class="s-sm" x="560" y="176">EBADF：沒有這個 fd</text>
+<text class="s-key" x="520" y="202">-14</text>
+<text class="s-sm" x="560" y="202">EFAULT：指標不能用</text>
+<text class="s-key" x="520" y="228">-22</text>
+<text class="s-sm" x="560" y="228">EINVAL：參數不合理</text>
+<text class="s-key" x="520" y="254">-38</text>
+<text class="s-sm" x="560" y="254">ENOSYS：沒有這個號碼</text>
+</svg>
+<figcaption>@@FIG:f-abi@@ — 照 Linux i386 的 <code>int 0x80</code> 慣例：號碼與參數都在暫存器，不碰使用者的堆疊。號碼與錯誤碼寫在一個 kernel 與使用者程式都 include 的標頭裡。</figcaption>
+</figure>
+<!--/gen:f-abi-->
+@@L path=user/ulib.h lines=12-20 hot=14,18,19,20 cap="使用者端的包裝：一條 int 0x80，暫存器的分配交給 inline 組語的限制條件"@@
+@@L path=user/crt0.S lines=4-11 hot=7,8,9,10 cap="crt0：main 回來就 exit"@@
+@@L path=kernel/syscall_nr.h lines=14-23 hot=14,15,16,17,21,23 cap="號碼與錯誤碼：只有數字，kernel 與使用者程式都 include"@@
+<p>呼叫慣例照 Linux i386：號碼與最多三個參數都放在暫存器裡，不碰使用者的堆疊（kernel 要讀使用者的堆疊，又得先檢查那個位址）。<code>syscall3</code> 的 inline 組語用限制條件 <code>"a"(n), "b"(a), "c"(b), "d"(c)</code> 告訴 gcc 該放哪個暫存器，輸出 <code>"=a"(ret)</code> 表示回傳值從 eax 拿；<code>"memory"</code> 告訴 gcc：kernel 可能讀寫任何記憶體，不要把變數暫存在暫存器裡跨過這條指令。</p>
+<p>號碼表只寫在一個地方：<code>kernel/syscall_nr.h</code> 只有 <code>#define</code>、沒有任何 kernel 的型別，使用者程式編譯時加 <code>-Ikernel</code> 就能 include。兩邊各寫一份的話，有一天 kernel 把 write 改成 2 號、使用者這邊沒改，呼叫 write 卻跑進 getpid，這種錯誤很難查。Step 9 的 E820 常數就是「兩邊各一份、註解提醒要一致」，這一步選擇共用標頭。</p>
+
+<h2 id="gate">DPL 3 的門</h2>
+<h3>先跑一次：0x80 號門也設成 DPL 0</h3>
+<p>把 <code>syscall_init</code> 改成用一般的 <code>idt_set_gate</code>（DPL 0）：</p>
+@@C run=step15/dpl0@@
+@@O run=step15/dpl0 lines=2-4 marks=2,3@@
+<ol class="marks">
+<li>hello 的第一個 <code>int 0x80</code>（eip 0x400000a6，正是 @@S:abi@@ 反組譯的那一條）就 #GP，error code 0x402。這是 ring 3 的錯，Step 14 的規則只結束它。</li>
+<li>被結束的結束碼是 -1（自審時補上的，原本被殺的 task 結束碼是 0，看起來像成功）。</li>
+</ol>
+<!--gen:f-gate-->
+<figure class="fig" id="f-gate">
+<svg viewBox="0 0 900 300" role="img" aria-label="IDT 的 256 格：0 到 31 是例外、32 到 47 是 IRQ，DPL 都是 0；0x80 這一格 DPL 3。ring 3 執行 int n 時，CPU 檢查 CPL 3 小於等於門的 DPL：只有 0x80 過得了，其他格 #GP。硬體中斷與例外不做這個檢查。實驗把 0x80 也設成 DPL 0：#GP，error code 0x402 = 向量 0x80 左移 3 位、加上 bit 1（IDT）">
+<defs><marker id="f-gate-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">IDT</text>
+<rect class="s-box r-asm" x="40" y="36" width="144" height="56" rx="4"/>
+<text class="s-mono" x="112" y="58" text-anchor="middle">0–31</text>
+<text class="s-sm" x="112" y="78" text-anchor="middle">例外　DPL 0</text>
+<rect class="s-box r-asm" x="190" y="36" width="144" height="56" rx="4"/>
+<text class="s-mono" x="262" y="58" text-anchor="middle">32–47</text>
+<text class="s-sm" x="262" y="78" text-anchor="middle">IRQ　DPL 0</text>
+<rect class="s-box" x="340" y="36" width="134" height="56" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="407" y="58" text-anchor="middle">48–127</text>
+<text class="s-sm" x="407" y="78" text-anchor="middle">（空）</text>
+<rect class="s-box r-dev" x="480" y="36" width="154" height="56" rx="4"/>
+<text class="s-mono" x="557" y="58" text-anchor="middle">0x80</text>
+<text class="s-sm" x="557" y="78" text-anchor="middle">system call　DPL 3</text>
+<rect class="s-box" x="640" y="36" width="134" height="56" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="707" y="58" text-anchor="middle">129–255</text>
+<text class="s-sm" x="707" y="78" text-anchor="middle">（空）</text>
+<text class="s-lbl" x="40" y="126">int n 來自 ring 3：CPU 檢查 CPL（3）≤ 門的 DPL</text>
+<text class="s-sm" x="40" y="150">DPL 0 的門 → #GP；只有 0x80 准。硬體中斷、例外不檢查（不然 ring 3 一被中斷就 #GP）。</text>
+<text class="s-head" x="40" y="190">實驗：0x80 也設成 DPL 0 → #GP，error code 0x402</text>
+<rect class="s-box r-c" x="40" y="202" width="390" height="32" rx="0"/>
+<text class="s-mono" x="235" y="223" text-anchor="middle">0000010000000</text>
+<text class="s-sm" x="235" y="252" text-anchor="middle">index = 0x80（第幾格）</text>
+<rect class="s-box r-bios" x="430" y="202" width="30" height="32" rx="0"/>
+<text class="s-mono" x="445" y="223" text-anchor="middle">1</text>
+<text class="s-sm" x="445" y="252" text-anchor="middle">IDT</text>
+<rect class="s-box" x="460" y="202" width="30" height="32" rx="0"/>
+<text class="s-mono" x="475" y="223" text-anchor="middle">0</text>
+<text class="s-sm" x="475" y="252" text-anchor="middle">TI</text>
+<rect class="s-box" x="490" y="202" width="30" height="32" rx="0"/>
+<text class="s-mono" x="505" y="223" text-anchor="middle">0</text>
+<text class="s-sm" x="505" y="252" text-anchor="middle">EXT</text>
+<text class="s-key" x="560" y="223">= 0x0402</text>
+<text class="s-sm" x="40" y="286">error code 指出是哪一格門擋人：(0x80 &lt;&lt; 3) | 2，bit 1 表示「索引指的是 IDT」。</text>
+</svg>
+<figcaption>@@FIG:f-gate@@ — 門的 DPL 是「誰能主動敲這扇門」。Step 6 的每一格都是 DPL 0，所以 Step 14 的程式什麼都敲不進來；這一步只開一扇。</figcaption>
+</figure>
+<!--/gen:f-gate-->
+@@L path=kernel/idt.c lines=29-30,52-69 hot=30,56,60,67,68 cap="idt_set_gate_user：只差 type_attr 的 DPL 兩位"@@
+@@L path=kernel/isr_stubs.S lines=162-174 hot=164,171,172,173,174 cap="syscall_stub：和 IRQ 的 stub 同一個模子"@@
+<p>門的 type_attr 從 0x8E 變成 0xEE：1 11 0 1110，只有 DPL 那兩位從 00 變成 11（Step 14 的 code 描述符也是這樣）。CPU 只在「軟體中斷」（<code>int n</code>、<code>int3</code>、<code>into</code>）時檢查 CPL ≤ 門的 DPL；硬體中斷與例外不檢查，不然 ring 3 的程式一被計時器打斷就 #GP。所以 Step 6 的 32 個例外與 Step 7 的 16 個 IRQ 都維持 DPL 0：使用者程式不能自己打 <code>int 0x0E</code> 假裝發生 page fault。</p>
+<p>stub 是 IRQ 的翻版：補 0 當 error code、推向量 0x80、跳到 <code>syscall_common</code>。<code>syscall_common</code> 由同一個 <code>INT_COMMON</code> 巨集產生，只是呼叫的 C 函式換成 <code>syscall_handler</code>。這裡用的是 interrupt gate：進來時 CPU 自動關中斷，整個 system call 執行期間不會被計時器打斷。代價是 <code>sys_write</code> 印很長的字串時，其他中斷都要等；正式的作業系統通常進來之後再開中斷。</p>
+
+<h2 id="dispatch">分派與回傳值：寫回 regs-&gt;eax</h2>
+<h3>先跑一次：回傳值沒寫回 eax</h3>
+<p>把 <code>syscall_handler</code> 改成只呼叫、不把結果寫回 <code>r-&gt;eax</code>：</p>
+@@C run=step15/noret@@
+@@O run=step15/noret lines=2-9 marks=3,4,6,8@@
+<ol class="marks">
+<li><code>getpid</code> 拿到 2：那是它自己放進 eax 的號碼（SYS_GETPID）。kernel 做了事，答案卻沒送回去。</li>
+<li><code>write</code> 拿到 1（SYS_WRITE），看起來像「寫了 1 個 byte」，而且 kernel 位址那一次也沒被擋下的跡象。</li>
+<li>99 號回 99：連「沒有這個號碼」都沒說。</li>
+<li>結束碼還是 7：<code>exit</code> 用的是 ebx，不靠回傳值。</li>
+</ol>
+<!--gen:f-ret-->
+<figure class="fig" id="f-ret">
+<svg viewBox="0 0 900 320" role="img" aria-label="回傳值怎麼回到使用者手上。kernel 堆疊上的 struct regs 裡，pusha 存的 eax 那一格原本是號碼；syscall_handler 把回傳值寫進 regs-&gt;eax，覆蓋那一格。syscall_common 的 popa 把它還原進 eax，iret 之後使用者看到的 eax 就是回傳值。實驗：不寫 regs-&gt;eax，使用者拿回的是原來的號碼：getpid 回 2、write 回 1、syscall 99 回 99">
+<defs><marker id="f-ret-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">kernel 堆疊上的 struct regs</text>
+<rect class="s-box r-dev" x="40" y="36" width="300" height="38" rx="0"/>
+<text class="s-mono" x="190" y="60" text-anchor="middle">ss  useresp  eflags  cs  eip</text>
+<rect class="s-box r-asm" x="40" y="74" width="300" height="38" rx="0"/>
+<text class="s-mono" x="190" y="98" text-anchor="middle">err_code = 0  int_no = 0x80</text>
+<rect class="s-box r-c" x="40" y="112" width="300" height="38" rx="0"/>
+<text class="s-key" x="190" y="136" text-anchor="middle">eax</text>
+<rect class="s-box r-asm" x="40" y="150" width="300" height="38" rx="0"/>
+<text class="s-mono" x="190" y="174" text-anchor="middle">ecx  edx  ebx  esp  ebp  esi  edi</text>
+<rect class="s-box r-asm" x="40" y="188" width="300" height="38" rx="0"/>
+<text class="s-mono" x="190" y="212" text-anchor="middle">ds  es  fs  gs</text>
+<text class="s-sm" x="352" y="128">進來時 = 號碼（2）</text>
+<text class="s-key" x="352" y="146">出去前 = 回傳值（pid）</text>
+<text class="s-head" x="560" y="24">三步</text>
+<rect class="s-box r-c" x="560" y="40" width="320" height="38" rx="6"/>
+<text class="s-lbl" x="720" y="63.5" text-anchor="middle">① syscall_handler：r-&gt;eax = sys_getpid(r)</text>
+<rect class="s-box r-asm" x="560" y="98" width="320" height="38" rx="6"/>
+<text class="s-lbl" x="720" y="121.5" text-anchor="middle">② syscall_common：popa</text>
+<line x1="720" y1="78" x2="720" y2="96" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ret-ar)"/>
+<rect class="s-box r-dev" x="560" y="156" width="320" height="38" rx="6"/>
+<text class="s-lbl" x="720" y="179.5" text-anchor="middle">③ iret：使用者的 eax = 7</text>
+<line x1="720" y1="136" x2="720" y2="154" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ret-ar)"/>
+<text class="s-head" x="40" y="262">實驗：忘了寫 r-&gt;eax → eax 還是號碼</text>
+<text class="s-mono" x="40" y="288">my pid is 2　　write(1, kernel address, 4) = 1　　syscall 99 = 99</text>
+</svg>
+<figcaption>@@FIG:f-ret@@ — 中斷框架是 kernel 與被打斷的程式之間的「信箱」：stub 存進去的，iret 之前會原樣拿出來。改了 regs 裡的哪一格，回去之後那個暫存器就變成什麼。</figcaption>
+</figure>
+<!--/gen:f-ret-->
+@@L path=kernel/syscall.c lines=48-75 hot=50,55,59,60,61,62,63,69,70,74 cap="分派表與 syscall_handler：號碼查表，結果寫回 regs-&gt;eax"@@
+<p>分派表用 C99 的指定初始化（<code>[SYS_WRITE] = sys_write</code>），號碼與函式寫在同一行，不會對錯格。第 70 行先檢查號碼的範圍：使用者給的 eax 是任何數字，不檢查就直接 <code>table[n]</code>，99 號會讀到陣列後面的東西、當成函式指標跳過去。每個實作拿到整份 <code>struct regs</code>，自己取 ebx、ecx、edx；回傳值是 <code>int32_t</code>，負數表示錯誤，最後轉成 <code>uint32_t</code> 寫進 eax 那一格。</p>
+<div class="ask"><p class="q">system call 的回傳值與錯誤是怎麼傳回使用者程式的？errno 是什麼？</p>
+<p><strong>kernel 把結果放進約定的暫存器（i386 是 eax），錯誤用負數表示（-errno）。kernel 進來時把使用者的暫存器存在堆疊上，返回前改掉存著的 eax、再還原，使用者看到的 eax 就是結果。libc 的包裝函式看到負數，就把它的相反數存進每個執行緒自己的 errno，函式本身回傳 -1。</strong></p>
+<p>myVibeOS 沒有 libc：<code>syscall_handler</code> 把結果寫進 <code>regs-&gt;eax</code>，<code>syscall_common</code> 的 popa 把它還原進 eax；使用者端的 <code>write</code> 直接回傳負數（hello 印出的 -14、-38、-9）。</p>
+<p>延伸：Linux 的回傳值落在 -4095 到 -1 之間才算錯誤（其他負數可能是合法的位址，例如 <code>mmap</code>）。</p></div>
+
+<h2 id="trust">不信任使用者的指標</h2>
+<h3>先跑一次：sys_write 不檢查指標</h3>
+<p>把 <code>user_range_ok</code> 那一行換成永遠不成立的條件：</p>
+@@C run=step15/nocheck@@
+@@O run=step15/nocheck lines=2-7 marks=4,5,6@@
+<ol class="marks">
+<li>kernel 照讀 0x100000，印出 4 個 byte：<code>#</code>、<code>^P</code>、<code>^P</code>、<code>^@</code>，也就是 0x23、0x10、0x10、0x00。最後的 4 是 hello 印的回傳值。</li>
+<li>沒映射的位址：kernel 在 ring 0 讀它，#PF。error code 說 <code>kernel</code>：在 CPU 看來，出錯的是 kernel 自己。</li>
+<li>於是 kernel 印出暫存器、停機：一個使用者程式讓整台機器停下來。ebx、ecx 都是 0x40300000：使用者給的指標。</li>
+</ol>
+<!--gen:f-leak-->
+<figure class="fig" id="f-leak">
+<svg viewBox="0 0 900 300" role="img" aria-label="實驗：sys_write 不檢查指標。第一個呼叫給 kernel 的位址 0x00100000：kernel 照讀，印出 4 個 byte 23 10 10 00，就是 page directory 第 0 格 0x00101023（第一張 page table 的實體位址與旗標），kernel 的資料洩漏給使用者。第二個呼叫給沒映射的 0x40300000：kernel 在 ring 0 讀它，#PF，這是 kernel 自己的錯，整台機器停機">
+<defs><marker id="f-leak-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">① write(1, 0x00100000, 4)：洩漏</text>
+<rect class="s-box r-bios" x="40" y="40" width="56" height="40" rx="3"/>
+<text class="s-mono" x="68" y="58" text-anchor="middle">23</text>
+<text class="s-sm" x="68" y="74" text-anchor="middle">#</text>
+<rect class="s-box r-bios" x="102" y="40" width="56" height="40" rx="3"/>
+<text class="s-mono" x="130" y="58" text-anchor="middle">10</text>
+<text class="s-sm" x="130" y="74" text-anchor="middle">^P</text>
+<rect class="s-box r-bios" x="164" y="40" width="56" height="40" rx="3"/>
+<text class="s-mono" x="192" y="58" text-anchor="middle">10</text>
+<text class="s-sm" x="192" y="74" text-anchor="middle">^P</text>
+<rect class="s-box r-bios" x="226" y="40" width="56" height="40" rx="3"/>
+<text class="s-mono" x="254" y="58" text-anchor="middle">00</text>
+<text class="s-sm" x="254" y="74" text-anchor="middle">^@</text>
+<text class="s-key" x="310" y="58">= 0x00101023（小端序）</text>
+<text class="s-sm" x="310" y="80">page directory[0]：第一張 page table 在 0x101000，旗標 0x23</text>
+<text class="s-head" x="40" y="130">② write(1, 0x40300000, 4)：kernel 自己 #PF</text>
+<rect class="s-box r-c" x="40" y="146" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="165" y="170.5" text-anchor="middle">sys_write 在 ring 0 讀</text>
+<rect class="s-box r-bios" x="320" y="146" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="445" y="170.5" text-anchor="middle">#PF（kernel）</text>
+<line x1="294" y1="166" x2="316" y2="166" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<rect class="s-box r-bios" x="600" y="146" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="725" y="170.5" text-anchor="middle">不是 ring 3 的錯：停機</text>
+<line x1="574" y1="166" x2="596" y2="166" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<text class="s-sm" x="40" y="222">#PF at 0x40300000 (not-present, read, kernel)：error code 的 U 位是 0，CPU 認為出事的是 kernel。</text>
+<text class="s-sm" x="40" y="246">Step 14 的規則（ring 3 的錯只殺 task）幫不上忙：一個使用者程式就能讓整台機器停下來。</text>
+<text class="s-lbl" x="40" y="280">正解：先 user_range_ok，不合格就回 -14，一個 byte 都不讀。</text>
+</svg>
+<figcaption>@@FIG:f-leak@@ — 不檢查使用者的指標，就等於把 kernel 的讀寫權借給使用者：輕則洩漏 kernel 的資料，重則讓 kernel 自己出錯停機。</figcaption>
+</figure>
+<!--/gen:f-leak-->
+<!--gen:f-trust-->
+<figure class="fig" id="f-trust">
+<svg viewBox="0 0 900 330" role="img" aria-label="user_range_ok 對 [addr, addr+len) 的每一頁檢查 PDE 與 PTE：都要存在、都要有 U/S。四個例子：0x400001ff 長度 18，在程式那一頁裡，通過；0x00100000 是 kernel 的頁，PDE 沒有 U/S，拒絕，回 -14；0x40300000 在使用者區但沒有映射，PTE 不存在，拒絕；0xFFFFFFF0 長度 32，加起來溢位，拒絕">
+<defs><marker id="f-trust-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="28">buf</text>
+<text class="s-head" x="180" y="28">len</text>
+<text class="s-head" x="260" y="28">檢查到哪裡</text>
+<text class="s-head" x="670" y="28">結果</text>
+<rect class="s-box r-dev" x="24" y="44" width="860" height="42" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="70">0x400001ff</text>
+<text class="s-mono" x="180" y="70">18</text>
+<text class="s-sm" x="260" y="70">PDE U ✓ → PTE U ✓（0x40000000 那一頁）</text>
+<text class="s-lbl" x="670" y="70">OK：印 18 個字</text>
+<rect class="s-box r-bios" x="24" y="96" width="860" height="42" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="122">0x00100000</text>
+<text class="s-mono" x="180" y="122">4</text>
+<text class="s-sm" x="260" y="122">PDE 存在但沒有 U/S（kernel 的頁）</text>
+<text class="s-key" x="670" y="122">-14 EFAULT</text>
+<rect class="s-box r-bios" x="24" y="148" width="860" height="42" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="174">0x40300000</text>
+<text class="s-mono" x="180" y="174">4</text>
+<text class="s-sm" x="260" y="174">PDE U ✓ → PTE 不存在（沒映射）</text>
+<text class="s-key" x="670" y="174">-14 EFAULT</text>
+<rect class="s-box r-bios" x="24" y="200" width="860" height="42" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="226">0xFFFFFFF0</text>
+<text class="s-mono" x="180" y="226">32</text>
+<text class="s-sm" x="260" y="226">addr + len 溢位，繞回 0x10</text>
+<text class="s-key" x="670" y="226">-14 EFAULT</text>
+<text class="s-sm" x="30" y="270">和 CPU 的規則一樣（Step 14）：兩層都要 U/S。kernel 用的是「查頁表」，不是「試試看」：</text>
+<text class="s-sm" x="30" y="292">kernel 在 ring 0，直接讀這些位址不會被 CPU 擋：擋不住的事，只能自己先檢查。</text>
+<text class="s-sm" x="30" y="314">（第 4 列是推論，hello 沒有測。）</text>
+</svg>
+<figcaption>@@FIG:f-trust@@ — CPU 只保護 ring 3 不碰 kernel；kernel 替使用者讀東西時是 ring 0，CPU 不會擋。所以 kernel 要自己代替 CPU 做一次同樣的檢查。</figcaption>
+</figure>
+<!--/gen:f-trust-->
+@@L path=kernel/syscall.c lines=30-46 hot=32,33,35,38,39,41,42,43 cap="sys_write：fd、長度、指標都檢查過，才開始讀"@@
+@@L path=kernel/paging.c lines=91-114 hot=96,97,100,102,103,106,107,110 cap="user_range_ok：和 CPU 一樣，兩層都要存在、都要 U/S"@@
+<p>Step 14 的保護是 CPU 做的：ring 3 碰 kernel 的頁，CPU 擋。可是 <code>sys_write</code> 在 ring 0 執行，它替使用者讀記憶體時，CPU 只看到「kernel 在讀 kernel 看得到的東西」，不會擋。所以 kernel 必須自己做一次 CPU 原本會做的檢查：<code>user_range_ok</code> 逐頁查頁表，PDE、PTE 都要存在、都要 U/S；第 97 行先擋掉加法溢位（<code>0xFFFFFFF0 + 32</code> 會繞回 0x10，看起來很小、很安全）。<code>sys_write</code> 另外限制長度最多 4096，fd 只接受 1。</p>
+<p>這裡驗證完就直接讀使用者的記憶體：只有一顆 CPU、而且 system call 期間中斷是關的，檢查與讀取之間沒有人能把頁拿走。多工、多 CPU 的作業系統做不到這個保證，所以會用 <code>copy_from_user</code> 這類函式，在複製途中出錯時能安全地回 -EFAULT。</p>
+<div class="ask"><p class="q">kernel 為什麼要檢查使用者傳進來的指標？Linux 的 copy_from_user 在做什麼？</p>
+<p><strong>使用者可以傳任何位址：指向 kernel 的記憶體，kernel 會替它讀出祕密或寫壞 kernel 的資料；指向沒映射的位址，kernel 會自己 page fault。kernel 在 kernel mode 存取這些位址時，硬體的使用者／kernel 保護不會阻止它，所以要自己檢查。<code>copy_from_user</code> 先檢查位址在使用者範圍（<code>access_ok</code>），再複製；複製時若 page fault，靠 exception table 跳到修正碼回 -EFAULT，而不是讓 kernel oops。</strong></p>
+<p>myVibeOS 的 <code>user_range_ok</code> 逐頁查 PDE 與 PTE 的 present 與 U/S，<code>sys_write</code> 不合格就回 -14；實驗拿掉檢查，kernel 洩漏了 page directory 的第 0 格，接著自己 #PF 停機。</p>
+<p>延伸：x86 的 SMAP 讓 kernel 平常連「讀使用者的頁」都會 fault，只有在 <code>stac</code>/<code>clac</code> 包住的複製函式裡才准，避免 kernel 不小心直接解參考使用者指標。</p></div>
+
+<h2 id="process">執行與等待：process_run 與結束碼</h2>
+<!--norun: 實跑結果是 15.1 的 exited with code 7 與 run hello-->
+<!--gen:f-layout-->
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 320" role="img" aria-label="hello 在使用者區的樣子。0x40000000 起是平面二進位 645 bytes：crt0 的 _start 在最前面（呼叫 main、把回傳值交給 exit），main 在 0x40000080，字串常數在 0x400001ff 附近；整頁其餘清 0。使用者區最後一頁 0x403FF000 當堆疊，esp 從 0x40400000 往下長。中間的 4 MB 沒映射，碰到就 #PF">
+<defs><marker id="f-layout-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="150" y="30" width="320" height="44" rx="2"/>
+<text class="s-sm" x="310" y="56" text-anchor="middle">堆疊頁（esp 從 0x40400000 往下）</text>
+<text class="s-mono" x="20" y="56">0x403FF000</text>
+<rect class="s-box" x="150" y="78" width="320" height="60" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="310" y="112" text-anchor="middle">沒有映射（碰到就 #PF）</text>
+<text class="s-mono" x="20" y="112">0x40001000</text>
+<rect class="s-box r-dev" x="150" y="142" width="320" height="34" rx="2"/>
+<text class="s-sm" x="310" y="163" text-anchor="middle">其餘清 0（.bss 也在這裡）</text>
+<text class="s-mono" x="20" y="163">0x40000200</text>
+<rect class="s-box r-dev" x="150" y="180" width="320" height="34" rx="2"/>
+<text class="s-sm" x="310" y="201" text-anchor="middle">字串常數 "hello from ring 3\n"…</text>
+<text class="s-mono" x="20" y="201">0x400001ff</text>
+<rect class="s-box r-c" x="150" y="218" width="320" height="34" rx="2"/>
+<text class="s-sm" x="310" y="239" text-anchor="middle">main</text>
+<text class="s-mono" x="20" y="239">0x40000080</text>
+<rect class="s-box r-asm" x="150" y="256" width="320" height="34" rx="2"/>
+<text class="s-sm" x="310" y="277" text-anchor="middle">crt0：call main → exit(eax)</text>
+<text class="s-mono" x="20" y="277">0x40000000</text>
+<text class="s-lbl" x="520" y="60">平面二進位：</text>
+<text class="s-sm" x="520" y="84">objcopy 把所有段排成一塊，</text>
+<text class="s-sm" x="520" y="104">第 0 個 byte 就是 _start。</text>
+<text class="s-sm" x="520" y="140">kernel 只要整塊複製到 0x40000000，</text>
+<text class="s-sm" x="520" y="160">不用知道哪裡是程式、哪裡是資料。</text>
+<text class="s-sm" x="520" y="206">代價：沒有「.bss 有多大」這種資訊，</text>
+<text class="s-sm" x="520" y="226">程式碼與資料的權限也分不開。</text>
+<text class="s-sm" x="520" y="246">Step 17 改用 ELF 解決。</text>
+<text class="s-sm" x="20" y="310">位址取自 objdump（替身工具鏈）；圖不照比例。</text>
+</svg>
+<figcaption>@@FIG:f-layout@@ — 使用者程式連結在 0x40000000，kernel 照原樣放回那裡；crt0 讓「main 回來」等於「exit」。</figcaption>
+</figure>
+<!--/gen:f-layout-->
+@@L path=user/hello.c lines=9-30 hot=10,12,16,19,22,25,28,29 cap="hello.c：所有輸出都經過 write"@@
+@@L path=kernel/process.c lines=49-97 hot=55,61,63,70,74,79,83,84,87,91,92 cap="process_run：配頁、複製、清堆疊、建 joinable 的 task、等、收拾"@@
+@@L path=kernel/task.c lines=156-184 hot=158,166,175,176,177,182 cap="task_exit_with 與 task_wait：zombie 留到結束碼被收走"@@
+<!--gen:f-life-->
+<figure class="fig" id="f-life">
+<svg viewBox="0 0 900 330" role="img" aria-label="process_run 的時間線。上面一列是 shell（kernel task）：配頁、複製 645 bytes、task_spawn 一個 joinable 的 task、task_wait 讓出 CPU。下面一列是 hello：iret 進 ring 3、write、getpid、yield、main 回傳 7、crt0 呼叫 exit(7)，變成 zombie 但先不回收。shell 的 task_wait 看到 zombie，收走結束碼 7、清掉 joinable，再讓出一次讓 reap 回收，最後解除映射、還頁框">
+<defs><marker id="f-life-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="70">shell</text>
+<text class="s-lbl" x="20" y="190">hello</text>
+<rect class="s-box r-asm" x="150" y="52" width="110" height="32" rx="3"/>
+<text class="s-sm" x="205" y="73" text-anchor="middle">配頁、複製</text>
+<rect class="s-box r-asm" x="266" y="52" width="170" height="32" rx="3"/>
+<text class="s-sm" x="351" y="73" text-anchor="middle">task_spawn（joinable）</text>
+<rect class="s-box" x="442" y="52" width="120" height="32" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="502" y="73" text-anchor="middle">task_wait：讓出</text>
+<rect class="s-box r-asm" x="568" y="52" width="60" height="32" rx="3"/>
+<text class="s-sm" x="598" y="73" text-anchor="middle">收 7</text>
+<rect class="s-box r-asm" x="634" y="52" width="110" height="32" rx="3"/>
+<text class="s-sm" x="689" y="73" text-anchor="middle">reap、還頁</text>
+<rect class="s-box r-dev" x="442" y="172" width="110" height="32" rx="3"/>
+<text class="s-sm" x="497" y="193" text-anchor="middle">ring 3：main()</text>
+<rect class="s-box r-dev" x="558" y="172" width="70" height="32" rx="3"/>
+<text class="s-sm" x="593" y="193" text-anchor="middle">exit(7)</text>
+<rect class="s-box r-bios" x="634" y="172" width="110" height="32" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="689" y="193" text-anchor="middle">zombie（留著）</text>
+<line x1="442" y1="84" x2="446" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<line x1="744" y1="172" x2="598" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-sm" x="150" y="250">joinable：結束之後 reap 先跳過它，PCB 裡的 exit_code 才拿得到；task_wait 拿走之後才准回收。</text>
+<text class="s-sm" x="150" y="272">這就是 Unix 的 zombie：程式結束了，但「結束碼」還沒被父行程用 wait() 收走。</text>
+<text class="s-sm" x="150" y="304">自審修正：joinable 要在 task 上環「之前」設好，不然它可能在設之前就跑完、被回收。</text>
+</svg>
+<figcaption>@@FIG:f-life@@ — 執行一個程式 = 準備記憶體、建 task、等它結束、收拾。等待的那一方用的是 Step 13 的 <code>task_yield</code>：沒有睡眠佇列，就讓出 CPU 再回來看。</figcaption>
+</figure>
+<!--/gen:f-life-->
+<p>只有一份頁表，所以使用者區同一時間只能放一個程式，<code>process_run</code> 用 <code>busy</code> 擋住第二個。程式的頁照二進位的大小配，多配一頁當堆疊（使用者區的最後一頁 0x403FF000）；兩種頁都清成 0，堆疊頁是自審時補的：PMM 給的頁框可能還留著 kernel 或上一個程式的資料，不清的話使用者程式往堆疊下面讀，就讀得到它們。</p>
+<p>結束碼需要一個地方放：PCB 多了 <code>exit_code</code>。但 Step 13 的 <code>reap</code> 會在下一次排程時把 zombie 回收，等的人可能來不及看。所以加了 <code>joinable</code>：joinable 的 zombie 先留著，<code>task_wait</code> 拿走結束碼、清掉旗標之後，才准回收。這就是 Unix 的 zombie 原本的意思（Step 13 的面試框提過）。自審抓到一個競爭：原本 <code>task_create</code> 之後才設 joinable，但 task 一上環就可能被換進去、跑完、被回收，設旗標時寫的是已經釋放的記憶體。改成 <code>task_spawn</code> 在上環之前就設好。</p>
+<div class="ask"><p class="q">行程的結束碼是怎麼交給父行程的？為什麼會有 zombie？</p>
+<p><strong>行程呼叫 exit(code) 後，kernel 釋放它大部分的資源（記憶體、檔案），但保留 PCB 裡的結束碼與統計資訊，狀態設成 zombie，並通知父行程（SIGCHLD）。父行程呼叫 wait()/waitpid() 時拿走結束碼，kernel 才釋放 PCB。父行程不 wait，zombie 就一直留在行程表裡；父行程先結束，子行程被 init 收養，由 init 負責 wait。</strong></p>
+<p>myVibeOS 的簡化版：<code>sys_exit</code> → <code>task_exit_with(code)</code> 把結束碼放進 PCB、變成 zombie；<code>joinable</code> 讓 <code>reap</code> 先跳過它；<code>task_wait</code> 用讓出 CPU 的方式等，拿到結束碼後清掉 joinable。被 ring 3 例外或 <code>task_kill</code> 結束的，結束碼是 -1。</p>
+<p>延伸：Linux 的 <code>wait4</code> 還能拿到資源使用量（rusage）；<code>SIGCHLD</code> 設成忽略時，kernel 會自動回收子行程，不留 zombie。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>門的 DPL 沒設 3</h3><dl><dt>症狀</dt><dd>第一個 <code>int 0x80</code> 就 #GP，error code 0x402</dd><dt>後果</dt><dd>軟體中斷要 CPL ≤ 門的 DPL（@@S:gate@@ 的實驗）</dd><dt>正解</dt><dd>type_attr 0xEE；其他門維持 DPL 0</dd></dl></div>
+<div class="pit"><h3>直接解參考使用者的指標</h3><dl><dt>症狀</dt><dd>洩漏 kernel 的資料；kernel 自己 #PF 停機</dd><dt>後果</dt><dd>kernel 在 ring 0，CPU 不會擋（@@S:trust@@ 的實驗）</dd><dt>正解</dt><dd>先 <code>user_range_ok</code>，不合格回 -EFAULT</dd></dl></div>
+<div class="pit"><h3>回傳值沒寫回 regs-&gt;eax</h3><dl><dt>症狀</dt><dd>每個呼叫都「回傳」自己的號碼</dd><dt>後果</dt><dd>popa 還原的是進來時的 eax（@@S:dispatch@@ 的實驗）</dd><dt>正解</dt><dd><code>r-&gt;eax = table[n](r)</code></dd></dl></div>
+<div class="pit"><h3>號碼沒檢查範圍</h3><dl><dt>症狀</dt><dd>不存在的號碼讓 kernel 跳到亂七八糟的地方</dd><dt>後果</dt><dd><code>table[n]</code> 讀到陣列外面（推論）</dd><dt>正解</dt><dd><code>n &lt; SYS_COUNT &amp;&amp; table[n]</code>，否則 -ENOSYS</dd></dl></div>
+<div class="pit"><h3>exit 之後還回到使用者程式</h3><dl><dt>症狀</dt><dd>main 回來之後執行到程式碼後面的資料</dd><dt>後果</dt><dd>沒有 crt0、或 <code>sys_exit</code> 會返回（推論）</dd><dt>正解</dt><dd>crt0 呼叫 exit；<code>task_exit_with</code> 不返回</dd></dl></div>
+<div class="pit"><h3>先上環、後設 joinable</h3><dl><dt>症狀</dt><dd>偶爾印出亂七八糟的結束碼</dd><dt>後果</dt><dd>task 在設旗標之前就跑完、被回收（自審抓到，推論）</dd><dt>正解</dt><dd><code>task_spawn(..., 1)</code> 在上環之前設好（@@S:process@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>system call 是使用者自己觸發的中斷：IDT → TSS.esp0 → stub → C，和 IRQ 走同一條路（@@S:why@@）。</li>
+<li>號碼在 eax、參數在 ebx、ecx、edx，回傳值寫回 eax，負數是 -errno；號碼表兩邊共用一個標頭（@@S:abi@@）。</li>
+<li>只有 0x80 這一格門是 DPL 3；硬體中斷與例外不檢查 DPL（@@S:gate@@）。</li>
+<li>回傳值的路：<code>regs-&gt;eax</code> → popa → iret（@@S:dispatch@@）。</li>
+<li>使用者給的指標一定先查頁表；kernel 在 ring 0，CPU 不會替它擋（@@S:trust@@）。</li>
+<li><code>process_run</code> 配頁、複製、建 joinable 的 task、<code>task_wait</code> 收結束碼（@@S:process@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：使用者程式是編進 kernel 映像的平面二進位，加一個程式就要重編 kernel；只有 fd 1，沒有檔案可讀。payload 已經 27908 bytes，Stage 1 一次讀 62 個磁區的讀法只剩不到 4 KB。下一步是 <strong>RAM disk 與 FAT 檔案系統</strong>：把一個 FAT12 映像接在開機映像後面，stage2 用 BIOS 的 LBA 擴充讀取把它讀進記憶體，kernel 從裡面列出檔案、讀出內容；shell 會多出 <code>ls</code> 與 <code>cat</code>。</p>
+
+<details class="quiz"><summary>自我測驗 1：使用者程式執行 <code>int 0x0E</code>（page fault 的向量）會發生什麼事？</summary><p>#GP：第 0x0E 格門的 DPL 是 0，軟體中斷要 CPL ≤ DPL。ring 3 的錯，kernel 結束這個 task，結束碼 -1。它不能假裝發生了 page fault。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>write(1, buf, 0)</code> 會回什麼？buf 是 0 呢？</summary><p>長度 0 時 <code>user_range_ok</code> 只檢查 buf 本身那一頁：buf 在使用者的頁裡就回 0（寫了 0 個 byte）；buf 是 0，那一頁沒有 U/S，回 -14。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 <code>syscall3</code> 的 inline 組語要寫 <code>"memory"</code>？</summary><p>告訴 gcc 這條指令可能讀寫任何記憶體：write 會讀 buf 指的字串，gcc 不能把字串的內容留在暫存器、晚一點才寫回記憶體，也不能把 int 0x80 之後的讀取挪到它前面。</p></details>
+<details class="quiz"><summary>自我測驗 4：hello 的 pid 為什麼是 7，shell 裡跑的那一次是 8？</summary><p><code>next_pid</code> 只會增加：Step 13 的測試用了 1 到 4，Step 14 的兩個 ring 3 task 是 5、6，開機自我測試的 hello 是 7，shell 的 <code>run hello</code> 建的新 task 是 8。</p></details>

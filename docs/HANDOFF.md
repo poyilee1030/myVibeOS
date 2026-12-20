@@ -35,6 +35,7 @@
 | Step 12 | 完成 | 中文約 3950 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；ROADMAP 階段一到四全部完成；輸出已用真工具鏈重跑（2026-12-20） |
 | Step 13 | 完成 | 中文約 4430 字；9 張 SVG（產生器 tools/svg_step13.py，rsvg-convert 看過）；替身工具鏈寫成（TOOLS_SHIM），還沒用真工具鏈重跑 |
 | Step 14 | 完成 | 中文約 3530 字；9 張 SVG（產生器 tools/svg_step14.py，rsvg-convert 看過）；TOOLS_SHIM |
+| Step 15 | 完成 | 中文約 3640 字；8 張 SVG（產生器 tools/svg_step15.py，rsvg-convert 看過，深色底）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 

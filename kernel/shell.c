@@ -24,6 +24,7 @@
 #include "print.h"
 #include "io.h"
 #include "task.h"
+#include "process.h"
 
 /* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
 static char wait_char(void) {
@@ -144,6 +145,36 @@ static void cmd_ps(int argc, char **argv) {
     }
 }
 
+/* run NAME：執行內建的使用者程式、等它結束、印出結束碼（Step 15）*/
+static void cmd_run(int argc, char **argv) {
+    if (argc != 2) {
+        vga_write("usage: run <program>   (programs: hello)\n");
+        return;
+    }
+    const struct user_prog *p = user_prog_find(argv[1]);
+    if (!p) {
+        vga_write(argv[1]);
+        vga_write(": no such program\n");
+        return;
+    }
+    uint32_t pid;
+    int32_t code;
+    if (process_run(p, &pid, &code) != 0) {
+        vga_write("run: cannot start ");
+        vga_write(argv[1]);
+        vga_putchar('\n');
+        return;
+    }
+    vga_write(argv[1]);
+    vga_write(" exited with code ");
+    if (code < 0) {
+        vga_putchar('-');
+        code = -code;
+    }
+    print_dec((uint32_t)code);
+    vga_putchar('\n');
+}
+
 static void cmd_mem(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -193,6 +224,7 @@ static const struct command commands[] = {
     { "mem",    "free frames and heap usage",      cmd_mem },
     { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
     { "ps",     "list the tasks",                  cmd_ps },
+    { "run",    "run a user program (run hello)",  cmd_run },
     { "reboot", "reset the machine",               cmd_reboot },
 };
 #define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))

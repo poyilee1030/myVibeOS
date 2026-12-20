@@ -28,6 +28,8 @@
 #include "pic.h"
 #include "task.h"
 #include "gdt.h"
+#include "syscall.h"
+#include "process.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -492,6 +494,26 @@ out:
     return ok;
 }
 
+/* syscall_selftest：Step 15 的驗收。hello 自己印出它的測試結果（都經過 write），
+ * kernel 這邊只看它跑完了沒、結束碼對不對 */
+static int syscall_selftest(void) {
+    uint32_t pid;
+    int32_t code;
+    if (process_run(user_prog_find("hello"), &pid, &code) != 0) {
+        vga_write("[test] cannot run hello\n");
+        return 0;
+    }
+    vga_write("[test] hello (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    if (code < 0) {
+        vga_putchar('-');              /* 被殺的是 -1 */
+    }
+    print_dec((uint32_t)(code < 0 ? -code : code));
+    vga_putchar('\n');
+    return code == 7;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -542,5 +564,9 @@ void kernel_main(void) {
     gdt_init();                         /* Step 14：新的 GDT（加上 ring 3 的段與 TSS）、ltr */
     vga_write("gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded\n");
     print_result("user mode", usermode_selftest());
+
+    syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield\n");
+    print_result("syscall", syscall_selftest());
     shell_run();                        /* 互動式 shell：不會返回 */
 }

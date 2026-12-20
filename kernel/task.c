@@ -62,6 +62,10 @@ static void task_trampoline(void) {
 }
 
 struct task *task_create(const char *name, void (*fn)(void)) {
+    return task_spawn(name, fn, 0);
+}
+
+struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
     struct task *t = kmalloc(sizeof(struct task));
     uint8_t *stack = kmalloc(TASK_STACK_SIZE);
     if (!t || !stack) {
@@ -74,6 +78,8 @@ struct task *task_create(const char *name, void (*fn)(void)) {
     t->stack = stack;
     t->kstack_top = (uint32_t)(stack + TASK_STACK_SIZE);
     t->runs  = 0;
+    t->exit_code = 0;
+    t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
 
     /* 假造「剛被 task_switch 換下來」的堆疊（由高往低）：返回位址、ebp、ebx、esi、edi */
     uint32_t *sp = (uint32_t *)(stack + TASK_STACK_SIZE);
@@ -103,7 +109,7 @@ static void reap(void) {
     struct task *prev = &task0;
     struct task *t = task0.next;
     while (t != &task0) {
-        if (t->state == TASK_ZOMBIE && t != current) {
+        if (t->state == TASK_ZOMBIE && t != current && !t->joinable) {   /* joinable：結束碼還沒被收走 */
             prev->next = t->next;
             kfree(t->stack);
             kfree(t);
@@ -147,6 +153,36 @@ void task_yield(void) {
     schedule();
 }
 
+void task_exit_with(int32_t code) {
+    irq_save();
+    current->exit_code = code;
+    task_exit();
+}
+
+/* task_wait：Unix 的 wait() 的簡化版。zombie 這時才真正名副其實：結束了，但 PCB 還留著，
+ *  因為有人要來拿結束碼。拿走之後清掉 joinable，下一次 schedule 的 reap 就會回收它。 */
+int task_wait(uint32_t pid, int32_t *code) {
+    for (;;) {
+        uint32_t flags = irq_save();
+        struct task *t = task0.next;
+        while (t != &task0 && t->pid != pid) {
+            t = t->next;
+        }
+        if (t == &task0) {
+            irq_restore(flags);
+            return -1;                   /* 沒有這個 pid（或已經被回收了）*/
+        }
+        if (t->state == TASK_ZOMBIE) {
+            *code = t->exit_code;
+            t->joinable = 0;
+            irq_restore(flags);
+            return 0;
+        }
+        irq_restore(flags);
+        task_yield();                    /* 還在跑：讓它跑，等一下再來看 */
+    }
+}
+
 void task_exit(void) {
     irq_save();                          /* 不還原：這個 task 不會再回來 */
     current->state = TASK_ZOMBIE;
@@ -164,13 +200,14 @@ int task_kill(uint32_t pid) {
         return -1;                       /* kernel 自己不能殺 */
     }
     if (pid == current->pid) {
-        task_exit();
+        task_exit_with(-1);
     }
     uint32_t flags = irq_save();
     int found = -1;
     for (struct task *t = task0.next; t != &task0; t = t->next) {
         if (t->pid == pid && t->state != TASK_ZOMBIE) {
             t->state = TASK_ZOMBIE;      /* 它沒在跑（只有一顆 CPU，在跑的是我）：直接標成 zombie */
+            t->exit_code = -1;           /* 被殺的結束碼（Step 15）*/
             found = 0;
         }
     }

@@ -27,6 +27,7 @@
 #define IDT_ENTRIES  256
 #define CODE_SEL     0x08     /* GDT 裡的 kernel code 段（見 boot/stage2.S）*/
 #define GATE_INT32   0x8E     /* P=1, DPL=0, 32-bit interrupt gate */
+#define GATE_INT32_U 0xEE     /* P=1, DPL=3, 32-bit interrupt gate：ring 3 可以用 int n 進來（Step 15）*/
 
 /* 一格 gate descriptor。__attribute__((packed)) 禁止編譯器為了對齊而在
  * 欄位之間塞 padding——這是「照硬體規格擺 bytes」的結構，一個 byte 都不能歪。 */
@@ -49,12 +50,22 @@ struct idt_ptr {
 static struct idt_entry idt[IDT_ENTRIES];
 static struct idt_ptr   idtp;
 
-void idt_set_gate(uint8_t n, uint32_t handler) {
+static void set_gate(uint8_t n, uint32_t handler, uint8_t type_attr) {
     idt[n].offset_low  = (uint16_t)(handler & 0xFFFF);
     idt[n].selector    = CODE_SEL;
     idt[n].zero        = 0;
-    idt[n].type_attr   = GATE_INT32;
+    idt[n].type_attr   = type_attr;
     idt[n].offset_high = (uint16_t)((handler >> 16) & 0xFFFF);
+}
+
+void idt_set_gate(uint8_t n, uint32_t handler) {
+    set_gate(n, handler, GATE_INT32);
+}
+
+/* idt_set_gate_user：DPL 3 的門。軟體中斷（int n）時 CPU 檢查 CPL ≤ 門的 DPL；
+ * 硬體中斷與例外不檢查。所以只有這種門，ring 3 才能主動打進來。 */
+void idt_set_gate_user(uint8_t n, uint32_t handler) {
+    set_gate(n, handler, GATE_INT32_U);
 }
 
 void idt_init(void) {

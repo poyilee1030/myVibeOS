@@ -25,4 +25,6 @@ int      map_page(uint32_t virt, uint32_t phys, uint32_t flags);  /* 0 = 成功�
 void     unmap_page(uint32_t virt);                         /* 清掉 PTE 並 invlpg */
 uint32_t virt_to_phys(uint32_t virt);                       /* 查兩層表；沒映射回 0xFFFFFFFF */
 
+int  user_range_ok(uint32_t addr, uint32_t len);   /* [addr, addr+len) 每一頁都存在且有 PG_USER（Step 15）*/
+
 #endif /* PAGING_H */

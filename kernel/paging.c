@@ -88,6 +88,31 @@ int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
     return 0;
 }
 
+/* user_range_ok（Step 15）：[addr, addr + len) 是不是每一頁都存在、而且 ring 3 可以用。
+ *  system call 拿到使用者的指標，先問這個函式再去讀。要擋的有三種：
+ *    加法溢位（addr + len 繞回 0 附近）、kernel 的頁（沒有 PG_USER）、沒映射的頁。
+ *  PDE 與 PTE 的 U/S 都要是 1（和 CPU 的檢查一樣，Step 14）。len = 0 也要求 addr 本身合理。 */
+int user_range_ok(uint32_t addr, uint32_t len) {
+    uint32_t end = addr + len;
+    if (end < addr) {
+        return 0;                                   /* 溢位 */
+    }
+    uint32_t last = len ? end - 1 : addr;
+    for (uint32_t v = addr & 0xFFFFF000u; ; v += PAGE_SIZE) {
+        uint32_t pde = page_directory[PD_INDEX(v)];
+        if ((pde & (PG_PRESENT | PG_USER)) != (PG_PRESENT | PG_USER)) {
+            return 0;
+        }
+        uint32_t pte = ((uint32_t *)FRAME(pde))[PT_INDEX(v)];
+        if ((pte & (PG_PRESENT | PG_USER)) != (PG_PRESENT | PG_USER)) {
+            return 0;
+        }
+        if (v >= (last & 0xFFFFF000u)) {
+            return 1;
+        }
+    }
+}
+
 void unmap_page(uint32_t virt) {
     uint32_t *table = get_table(virt, 0);
     if (!table) {

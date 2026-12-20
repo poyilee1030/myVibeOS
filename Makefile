@@ -60,7 +60,8 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/pic.o build/irq.o build/pit.o \
               build/keyboard.o build/print.o build/pmm.o \
               build/paging.o build/heap.o build/shell.o \
-              build/task.o build/switch.o build/gdt.o build/user_blob.o
+              build/task.o build/switch.o build/gdt.o build/user_blob.o \
+              build/syscall.o build/process.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
@@ -119,7 +120,24 @@ build/ring3.elf: build/ring3.o user/user.ld
 build/ring3.bin: build/ring3.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/user_blob.o: build/ring3.bin
+# Step 15：C 寫的使用者程式。crt0 + hello，同一個 user.ld；-Ikernel 拿 syscall_nr.h
+UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
+
+build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
+	@mkdir -p build
+	$(CC) $(UCFLAGS) -c -o $@ $<
+
+build/crt0.o: user/crt0.S
+	@mkdir -p build
+	$(AS) -o $@ $<
+
+build/hello.elf: build/crt0.o build/user_hello.o user/user.ld
+	$(LD) $(LDFLAGS) -T user/user.ld -o $@ build/crt0.o build/user_hello.o
+
+build/hello.bin: build/hello.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/user_blob.o: build/ring3.bin build/hello.bin
 
 $(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJS) boot/stage2.ld
 	$(LD) $(LDFLAGS) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJS)
