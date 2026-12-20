@@ -66,7 +66,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 | **#14** | User mode（ring 3、TSS）| M–L | 階段五 | 原本沒有這一步：system call 的前提，獨立成步 |
 | **#15** | System call（`int 0x80`）| M | 階段五 | |
 | **#16** | RAM disk + 簡易 FAT 檔案系統 | **L** | 階段五 | |
-| **#17** | 載入 ELF、每個程式自己的位址空間 | **L** | 階段五 | 把 #13–#16 串起來 |
+| **#17** | 載入 ELF、每個程式自己的位址空間 | **L** | 階段五 | 把 #13–#16 串起來；2026-12-20 階段五全部完成 |
 
 **重整重點：**
 - **唯一的合併**：原 Step 7（PIC）+ Step 8（PIT）→ 本 repo PR #7。PIT 原本是全表唯一的「特小號」，而且功能上就是拿來驗證 PIC remap 有沒有成功，兩者天生綁定。
@@ -213,11 +213,13 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **決策（PR #16）**：載入改由 Stage 1 做（不是 stage2）：`boot.S` 用 `AH=41h` 確認擴充（CF、BX=0xAA55、CX bit 0），`read_lba` 用 DAP 分批讀，一次最多 32 個磁區、只推段、不跨 64 KB 邊界、重試時重填 DAP；先讀 kernel（LBA 1 起 128 個 → 0x7E00），再讀 FAT12 映像（256 個 → 0x60000）。磁區數與位址只寫在新的 `kernel/layout.h`：`boot.S` 改由 `$(CC)` 組譯（先過 cpp）、Makefile 用 sed 讀出來（讀不到就 `$(error)`）。`PMM_LOW_LIMIT` 預設改成 `RAMDISK_ADDR`。`scripts/mkfat.py`：根目錄 64 項、一個 cluster 一個磁區、兩份 FAT；第 k 個 cluster 是 2 + (7k mod 249)（故意散開、奇偶交錯）；另放卷標與一個 0xE5 的刪除項；日期寫死；跳過隱藏檔與子目錄。`ramdisk.c` 是 block device（以磁區讀、檢查範圍不溢位）。`fat.c`：BPB 全部用算的（cluster ≥ 4085 拒絕、FAT 要裝得下最後一項）、`fat_next` 分奇偶、`fat_dir` 跳過 0x00 / 0xE5 / 長檔名 / 卷標 / 子目錄、0x05 換回 0xE5、`fat_open` 不分大小寫、`fat_read` 截到檔案大小、照鏈走、鏈斷或繞圈回 -1、大小比磁碟還大一開始就拒絕。shell 加 `ls`、`cat`。fs/ 放 README.TXT（1 個 cluster）、NOTES.TXT（4 個）、EMPTY.TXT（0 個）。
   - **驗收**：`ramdisk: 256 sectors (128 KB) at 0x00060000`；`fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters`；根目錄只列三個檔案；NOTES.TXT 的鏈 2 9 16 23；整檔 1600 bytes、最後一行 `30 end of notes`；跨 cluster 從 500 讀 20 bytes 一致；EMPTY.TXT 讀到 0；NOSUCH.TXT 找不到；`ls` 3 個檔案 1731 bytes；`cat notes.txt` 30 行完整；`cat nosuch.txt` 印錯誤。payload 33000 bytes（替身）。實驗：KERNEL_SECTORS 改回 62 → 建置時 `stage2 image is 33000 bytes > 31744`；不看 FAT（c + 1）→ 讀到第 10 行一半後全是 0；奇數項也取低 12 位 → 鏈 2 9 256、FAT 測試失敗；不跳過卷標與 0xE5 → 根目錄多出 VIBEOS 與 M-eLDFILE.TXT。
 
-- [ ] **PR #17 — 載入 ELF：從檔案系統執行使用者程式**　`L`
+- [x] **PR #17 — 載入 ELF：從檔案系統執行使用者程式**　`L`
   - **三大觀念**：①ELF 標頭與 program header：只看 `PT_LOAD` 段（`p_vaddr`、`p_filesz`、`p_memsz`，多出來的部分是 .bss 要清零）　②每個行程自己的 page directory：kernel 那幾個 PDE 共用，使用者區私有；context switch 時換 CR3　③行程的生命週期：建立位址空間 → 載入 → 進 ring 3 → `exit` → 收回頁框與頁表
   - **設計**：使用者程式連結成 ELF 放進檔案系統（取代 #15 的 `.incbin`）。`elf.c` 驗證 magic、32-bit、i386、可執行檔，逐段配頁、複製、清 .bss。task 多一個 CR3；`switch` 時有變才寫 CR3。shell 的 `run` 改成從檔案系統找檔案。
   - **常見錯誤**：只複製 `p_filesz`、沒把 `p_memsz` 多出來的部分清零；段不是頁對齊時算錯要映射的頁；載入時寫的是「目前的」位址空間而不是新行程的；行程結束沒收回頁框（`mem` 越用越少）；不檢查 ELF 欄位就相信它（`p_vaddr` 指到 kernel 區）。
   - **驗收**：`run HELLO.ELF` 從 FAT 讀出、載入、在 ring 3 印出訊息並回傳結束碼；同一個程式同時跑兩份，同一個虛擬位址上的全域變數各自獨立；壞掉的 ELF（magic 不對）被拒絕；跑完之後 `mem` 的空頁框回到原本的數字。
+  - **決策（PR #17）**：使用者區定為 0x40000000–0x7FFFFFFF（PDE 256–511）。`paging.c`：`pd_create` 抄 kernel 的 PDE、使用者區清空並登記在 `live_pds`；kernel 之後新建 kernel 區的 page table 時 `share_kernel_pde` 補進每一份；`pd_map` 只准使用者區；`pd_destroy` 還頁、頁表、目錄；`paging_switch` 只在 CR3 不同時寫；`user_range_ok` 改查目前的 CR3。PCB 多 `cr3`（0 = kernel）與 `arg`，`task_spawn_in`；`schedule` 在 `task_switch` 前 `paging_switch(next->cr3)`。`elf.c`：驗證 magic、32 位元小端序、i386 執行檔、program header 表、每段 filesz ≤ memsz、段整個在使用者區（不碰堆疊頁、不溢位）、段的資料在檔案裡、進入點在有 X 的段；第一趟配頁映射（有 PF_W 才可寫）加堆疊頁，第二趟關中斷切 CR3、整頁清 0、`fat_read` 直接讀進虛擬位址（依賴 CR0.WP 沒開）；失敗分 `ELF_BAD` 與 `ELF_NO_MEMORY`。`process.c`：`process_spawn`（行程表先佔格）/ `process_wait`（task_wait → 讓出讓 reap → pd_destroy）/ `process_run`。`user/elf.ld` 用 PHDRS 明講兩段（text r-x、data rw- 對齊下一頁），hello 與 counter 都連結成 ELF 放進 fs.img（hello 不再編進 kernel）；`scripts/badelf.py` 做 BAD.ELF、EVIL.ELF；mkfat 的額外檔案排在 fs/ 之後（文字檔的 cluster 不受 ELF 大小影響）；`fat_selftest` 只印文字檔的大小。開機順序改成 FAT 在 system call 之前。shell 的 `run` 沒有副檔名就補 .ELF。
+  - **驗收**：`elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments`；兩份都印 `counter: value is at 0x40001000`、各自回傳自己的 pid（8、9）；BAD.ELF（bad magic）、EVIL.ELF（segment at 0x00100000）被拒絕；兩份結束後空頁框一個不少；`run hello` 從檔案系統載入（pid 10）；`mem` 還是 32468、heap 兩塊。實驗：共用一份 page directory → 兩份都回傳 9；schedule 不換 CR3 → #PF at 0x40000000（error code 4），結束碼 -1；拿掉段位址的檢查 → EVIL.ELF 被「進入點不在可執行段」擋下。
 
 ---
 

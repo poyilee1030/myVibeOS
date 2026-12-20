@@ -149,18 +149,34 @@ static void cmd_ps(int argc, char **argv) {
 /* run NAME：執行內建的使用者程式、等它結束、印出結束碼（Step 15）*/
 static void cmd_run(int argc, char **argv) {
     if (argc != 2) {
-        vga_write("usage: run <program>   (programs: hello)\n");
+        vga_write("usage: run <file>   (run hello = run HELLO.ELF)\n");
         return;
     }
-    const struct user_prog *p = user_prog_find(argv[1]);
-    if (!p) {
+    /* Step 17：程式是檔案系統裡的 ELF。名字沒有「.」就補上 .ELF */
+    char name[16];
+    int k = 0, dot = 0;
+    for (; argv[1][k] && k < 11; k++) {
+        name[k] = argv[1][k];
+        dot |= argv[1][k] == '.';
+    }
+    if (argv[1][k]) {
         vga_write(argv[1]);
-        vga_write(": no such program\n");
+        vga_write(": name too long\n");
         return;
     }
+    if (!dot) {
+        name[k++] = '.'; name[k++] = 'E'; name[k++] = 'L'; name[k++] = 'F';
+    }
+    name[k] = 0;
     uint32_t pid;
     int32_t code;
-    if (process_run(p, &pid, &code) != 0) {
+    int r = process_run(name, &pid, &code);
+    if (r == PROC_NOT_FOUND) {
+        vga_write(argv[1]);
+        vga_write(": no such file\n");
+        return;
+    }
+    if (r != 0) {
         vga_write("run: cannot start ");
         vga_write(argv[1]);
         vga_putchar('\n');

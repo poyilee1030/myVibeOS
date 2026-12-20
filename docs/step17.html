@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 17：載入 ELF</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step16.html">← 前章 Step 16：RAM disk 與 FAT12</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 17</span><span class="phase">階段五 · 多工、user mode、檔案系統（選修）</span></div>
+  <h1>載入 ELF：program header 與每個行程自己的位址空間</h1>
+  <div class="lede"><p>Step 16 之後，磁碟上有檔案了，但使用者程式還是編在 kernel 裡的平面二進位，而且整個系統只有一份頁表：0x40000000 同一時間只能放一個程式。這一章把兩件事一起解決。使用者程式連結成 <strong class="k">ELF</strong> 放進檔案系統，kernel 照 <strong class="k">program header</strong> 把每一段放到它指定的虛擬位址；每個行程有自己的 <strong class="k">page directory</strong>，kernel 那幾格共用、使用者區私有，<code>schedule</code> 換 task 時一起換 <strong class="k">CR3</strong>。結果是：同一個程式可以同時跑兩份，同一個虛擬位址上的變數各是各的。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">17.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>新增 ELF 的開機測試；hello 的段落移到 FAT 之後；<code>ls</code> 多四個 ELF</td></tr>
+<tr><td class="num"><a href="#run">17.1</a></td><td><code>scripts/mkfat.py</code>（修改）</td><td>可以多放幾個檔案，排在 fs/ 的檔案之後</td></tr>
+<tr><td class="num"><a href="#run">17.1</a></td><td><code>Makefile</code>（修改）</td><td>hello、counter 改連結成 ELF 放進 fs.img；不再編進 kernel</td></tr>
+<tr><td class="num"><a href="#run">17.1</a></td><td><code>kernel/user_blob.S</code>（修改）</td><td>拿掉 hello.bin（只剩 Step 14 的 ring3.bin）</td></tr>
+<tr><td class="num"><a href="#run">17.1</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>FAT 移到 system call 之前；<code>elf_selftest</code></td></tr>
+<tr><td class="num"><a href="#elf">17.2</a></td><td><code class="new">user/elf.ld</code></td><td>新檔：使用者程式連結成兩個 PT_LOAD 段的 ELF</td></tr>
+<tr><td class="num"><a href="#elf">17.2</a></td><td><code class="new">user/counter.c</code></td><td>新檔：同時跑兩份的測試程式（.data 與 .bss）</td></tr>
+<tr><td class="num"><a href="#addr">17.3</a></td><td><code>kernel/paging.h</code>（修改）</td><td>使用者區的範圍與每個行程的 page directory 的函式</td></tr>
+<tr><td class="num"><a href="#addr">17.3</a></td><td><code>kernel/paging.c</code>（修改）</td><td><code>pd_create</code>、<code>pd_map</code>、<code>pd_lookup</code>、<code>pd_destroy</code>、<code>paging_switch</code>；<code>user_range_ok</code> 改查目前的 CR3</td></tr>
+<tr><td class="num"><a href="#switch">17.4</a></td><td><code>kernel/task.h</code>（修改）</td><td>PCB 多 <code>cr3</code>、<code>arg</code>；<code>task_spawn_in</code></td></tr>
+<tr><td class="num"><a href="#switch">17.4</a></td><td><code>kernel/task.c</code>（修改）</td><td><code>schedule</code> 換 task 時換 CR3</td></tr>
+<tr><td class="num"><a href="#load">17.5</a></td><td><code class="new">kernel/elf.h</code></td><td>新檔：ELF 標頭與 program header 的結構</td></tr>
+<tr><td class="num"><a href="#load">17.5</a></td><td><code class="new">kernel/elf.c</code></td><td>新檔：驗證、兩趟載入</td></tr>
+<tr><td class="num"><a href="#checks">17.6</a></td><td><code class="new">scripts/badelf.py</code></td><td>新檔：做出 magic 不對的 BAD.ELF、段在 kernel 位址的 EVIL.ELF</td></tr>
+<tr><td class="num"><a href="#life">17.7</a></td><td><code>kernel/process.h</code>（修改）</td><td>改寫：<code>process_spawn</code>、<code>process_wait</code>、<code>process_run</code> 與錯誤碼</td></tr>
+<tr><td class="num"><a href="#life">17.7</a></td><td><code>kernel/process.c</code>（修改）</td><td>改寫：每個行程一份 page directory，結束後全部收回</td></tr>
+<tr><td class="num"><a href="#life">17.7</a></td><td><code>kernel/shell.c</code>（修改）</td><td><code>run</code> 從檔案系統找，沒有副檔名就補 .ELF</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>shell 的 <code>run hello</code> 從 FAT 讀出 HELLO.ELF 載入執行；開機測試同時跑兩份 COUNTER.ELF，兩份的 <code>value</code> 都在 0x40001000，各自回傳自己的 pid（8 和 9）；BAD.ELF（magic 不對）與 EVIL.ELF（段放在 0x00100000）在配任何一頁之前就被拒絕；跑完之後空頁框數一個不少。</dd>
+<dt>誰和誰互動</dt><dd><code>process_spawn</code> 用 <code>fat_open</code> 找檔案 → <code>pd_create</code> 抄一份 kernel 的 PDE → <code>elf_load</code> 驗證標頭、用 <code>pd_map</code> 配頁映射、切 CR3 把資料讀進去 → <code>task_spawn_in</code> 建一個帶著 cr3 的 joinable task → <code>schedule</code> 換到它時 <code>paging_switch</code> → <code>enter_user</code> 進 ring 3。<code>process_wait</code> 收結束碼之後用 <code>pd_destroy</code> 把頁全部還給 PMM。</dd>
+<dt>這一章不講</dt><dd>動態連結與共享函式庫；fork / exec（這裡是 spawn）；copy-on-write；把唯讀的段在行程之間共用；行程的參數與環境變數；CR0.WP 與 kernel 端的寫入保護。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>ea84b89</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step17 ea84b89
+cd ../myvibeos-step17</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step17</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">17.1</span>同一個程式，同時跑兩份</h2>
+<h3>先跑一次：建置、開機、看 ELF 的自我測試與 run hello</h3>
+<div class="cmdblock" data-run="step17/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 45 -k tests/boot.keys tests/boot.expect
+grep -a -A13 '^\[test\] PASS: syscall' build/serial.log
+sed -n '/^vibeOS&gt; run hello/,/^hello exited/p' build/serial.log
+grep -a -A1 '^vibeOS&gt; mem' build/serial.log</pre></div>
+<div class="outblock" data-run="step17/boot" data-lines="35,38,40-42,48-51,56,58-69,71-74,79-81"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">Built build/stage2.bin (36668 bytes payload, padded to 65536 = 128 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/hello.elf build/crt0.o build/user_hello.o  <span class="mk">②</span>
+<span class="gap">...</span>
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/counter.elf build/crt0.o build/user_counter.o
+python3 scripts/badelf.py magic build/hello.elf build/bad.elf
+python3 scripts/badelf.py vaddr build/hello.elf build/evil.elf  <span class="mk">③</span>
+<span class="gap">...</span>
+mkfat: HELLO.ELF      5132 bytes  clusters 37 44 51 58 65 72 79 86 93 100 107  <span class="mk">④</span>
+mkfat: COUNTER.ELF    8700 bytes  clusters 114 121 128 135 142 149 156 163 170 177 184 191 198 205 212 219 226
+mkfat: BAD.ELF        5132 bytes  clusters 233 240 247 5 12 19 26 33 40 47 54
+mkfat: EVIL.ELF       5132 bytes  clusters 61 68 75 82 89 96 103 110 117 124 131
+<span class="gap">...</span>
+PASS: 135 行期望全部依序出現（tests/boot.expect）
+<span class="gap">...</span>
+elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments  <span class="mk">⑤</span>
+elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments
+counter: value is at 0x40001000  <span class="mk">⑥</span>
+counter: value is at 0x40001000
+[test] copy 1 (pid 8) exited with code 8  <span class="mk">⑦</span>
+[test] copy 2 (pid 9) exited with code 9  <span class="mk">⑧</span>
+elf: BAD.ELF: not an ELF file (bad magic)  <span class="mk">⑨</span>
+[test] BAD.ELF rejected
+elf: EVIL.ELF: segment at 0x00100000 is outside user space  <span class="mk">⑩</span>
+[test] EVIL.ELF rejected
+[test] free frames after the two copies: all returned  <span class="mk">⑪</span>
+[test] PASS: elf
+<span class="gap">...</span>
+vibeOS&gt; run hello
+elf: HELLO.ELF: entry 0x40000000, 1 PT_LOAD segment  <span class="mk">⑫</span>
+hello from ring 3
+my pid is 10  <span class="mk">⑬</span>
+<span class="gap">...</span>
+hello exited with code 7
+vibeOS&gt; mem
+mem: 32468 free frames (126 MB); heap 4 pages, 2 blocks, 16272 bytes free  <span class="mk">⑭</span></pre></div><p class="outnote">節錄：只列出第 35,38,40–42,48–51,56,58–69,71–74,79–81 行，完整輸出共 81 行（存檔 docs/_build/runs/step17/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 36668 bytes：ELF loader 與行程管理讓 kernel 又長了 3.6 KB，還在 128 個磁區（64 KB）以內。</li>
+<li><b>②</b>hello 改用 <code>user/elf.ld</code> 連結成 ELF，不再做成平面二進位、也不再編進 kernel（<a href="#elf">17.2</a>）。</li>
+<li><b>③</b><code>badelf.py</code> 從 hello.elf 做出兩個壞掉的 ELF：一個改掉 magic，一個把段的位址改到 kernel 那裡（<a href="#checks">17.6</a>）。</li>
+<li><b>④</b>四個 ELF 接在 fs/ 的檔案後面配 cluster：NOTES.TXT 還是 2 9 16 23，不受 ELF 大小影響。</li>
+<li><b>⑤</b>兩份 COUNTER 都載入了：進入點 0x40000000，兩個 PT_LOAD 段。</li>
+<li><b>⑥</b>兩份都說 value 在 0x40001000：同一個虛擬位址。</li>
+<li><b>⑦</b>第一份回傳 8、第二份回傳 9：各自的 pid。如果共用一份記憶體，兩份都會回傳後寫的那個（<a href="#addr">17.3</a> 的實驗）。</li>
+<li><b>⑧</b>第二份也是自己的 pid。兩份輪流跑（各讓出三次），彼此都沒蓋到對方。</li>
+<li><b>⑨</b>BAD.ELF：前四個 byte 不是 <code>7f 45 4c 46</code>。</li>
+<li><b>⑩</b>EVIL.ELF：段要放在 0x00100000（kernel 的 page directory 就在那一頁）。</li>
+<li><b>⑪</b>兩份都結束之後，page directory、page table、程式的頁、堆疊頁全部還給 PMM（<a href="#life">17.7</a>）。</li>
+<li><b>⑫</b>shell 的 <code>run hello</code>：從檔案系統載入 HELLO.ELF。hello 沒有 .data 和 .bss，只有一段。</li>
+<li><b>⑬</b>pid 是 10：開機測試用掉了 7（hello）、8、9（兩份 COUNTER）。</li>
+<li><b>⑭</b><code>mem</code> 還是 32468 個空頁框、heap 兩塊：開機以來跑過的四個行程，什麼都沒漏。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 56 行沒有出現…'[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF'</code>）。實作之後第一次就綠了；自審之後修了幾個「現在不會發生、但結構上錯了」的地方（kernel 之後新建的 page table 要補進每個行程、載入失敗要分清楚是壞檔案還是記憶體不夠、測試失敗時也要收回已經跑起來的那一份），再跑一次還是綠的。</p>
+<figure class="listing" data-src="tests/boot.expect" data-rev="ea84b89" data-lines="122-136"><figcaption>tests/boot.expect@ea84b89:122–136 — 期望：ELF 的開機自我測試</figcaption><pre><span class="ln" data-n="122"># Step <span class="t-num">17</span>：載入 ELF。每個程式有自己的 page directory（kernel 的那幾格共用，<span class="t-num">0x40000000</span> 起私有）</span><span class="ln hot" data-n="123">elf: COUNTER.ELF: entry <span class="t-num">0x40000000</span>, <span class="t-num">2</span> PT_LOAD segments</span><span class="ln" data-n="124"># 同一個程式同時跑兩份：value 在同一個虛擬位址，各自寫進自己的 pid、讓出三次，再回傳 value</span><span class="ln hot" data-n="125">counter: value is at <span class="t-num">0x40001000</span></span><span class="ln hot" data-n="126">counter: value is at <span class="t-num">0x40001000</span></span><span class="ln hot" data-n="127">[test] copy <span class="t-num">1</span> (pid <span class="t-num">8</span>) exited with code <span class="t-num">8</span></span><span class="ln hot" data-n="128">[test] copy <span class="t-num">2</span> (pid <span class="t-num">9</span>) exited with code <span class="t-num">9</span></span><span class="ln" data-n="129"># 壞掉的 ELF：magic 不對、段放在 kernel 的位址，都在配任何頁之前就拒絕</span><span class="ln hot" data-n="130">elf: BAD.ELF: not an ELF file (bad magic)</span><span class="ln" data-n="131">[test] BAD.ELF rejected</span><span class="ln hot" data-n="132">elf: EVIL.ELF: segment at <span class="t-num">0x00100000</span> is outside user space</span><span class="ln" data-n="133">[test] EVIL.ELF rejected</span><span class="ln hot" data-n="134"># 兩份都結束之後，page directory、page table、程式的頁全部還給 PMM</span><span class="ln" data-n="135">[test] free frames after the two copies: all returned</span><span class="ln" data-n="136">[test] PASS: elf</span></pre></figure>
+
+<h2 id="elf"><span class="no">17.2</span>ELF：檔案裡的資料與記憶體裡的位置</h2>
+<h3>先跑一次：用 od、readelf、nm 看 COUNTER.ELF</h3>
+<div class="cmdblock" data-run="step17/readelf"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">od -A d -t x1 -N 52 build/counter.elf
+i686-elf-readelf -l build/counter.elf
+i686-elf-nm -n build/counter.elf</pre></div>
+<div class="outblock" data-run="step17/readelf" data-lines="1-4,7-9,11-14,16-23"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">0000000 7f 45 4c 46 01 01 01 00 00 00 00 00 00 00 00 00  <span class="mk">①</span>
+0000016 02 00 03 00 01 00 00 00 00 00 00 40 34 00 00 00  <span class="mk">②</span>
+0000032 bc 20 00 00 00 00 00 00 34 00 20 00 02 00 28 00  <span class="mk">③</span>
+0000048 08 00 07 00
+<span class="gap">...</span>
+Elf file type is EXEC (Executable file)
+Entry point 0x40000000  <span class="mk">④</span>
+There are 2 program headers, starting at offset 52  <span class="mk">⑤</span>
+<span class="gap">...</span>
+Program Headers:
+  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
+  LOAD           0x001000 0x40000000 0x40000000 0x00153 0x00153 R E 0x1000  <span class="mk">⑥</span>
+  LOAD           0x002000 0x40001000 0x40001000 0x00004 0x00820 RW  0x1000  <span class="mk">⑦</span>
+<span class="gap">...</span>
+ Section to Segment mapping:
+  Segment Sections...
+   00     .text .rodata  <span class="mk">⑧</span>
+   01     .data .bss  <span class="mk">⑨</span>
+40000000 T _start
+40000010 T main
+40001000 D value  <span class="mk">⑩</span>
+40001020 B zeros  <span class="mk">⑪</span></pre></div><p class="outnote">節錄：只列出第 1–4,7–9,11–14,16–23 行，完整輸出共 23 行（存檔 docs/_build/runs/step17/readelf.txt）。</p>
+<ol class="marks">
+<li><b>①</b>ELF 標頭的前 16 bytes 是 ident：<code>7f 45 4c 46</code>（「\x7fELF」）、<code>01</code> 32 位元、<code>01</code> 小端序、<code>01</code> 版本。</li>
+<li><b>②</b>type <code>02 00</code> = 2（執行檔）、machine <code>03 00</code> = 3（i386）；進入點 <code>00 00 00 40</code> = 0x40000000；program header 從位移 <code>34</code> = 52 起。</li>
+<li><b>③</b>位移 42 起：每個 program header <code>20</code> = 32 bytes，一共 <code>02</code> 個。</li>
+<li><b>④</b>readelf 把同樣的東西翻譯出來：進入點 0x40000000。</li>
+<li><b>⑤</b>兩個 program header，從位移 52 起。</li>
+<li><b>⑥</b>text 段：檔案位移 0x1000 起 0x153 bytes，放到 0x40000000，權限 R E（讀、執行）。</li>
+<li><b>⑦</b>data 段：檔案位移 0x2000 起只有 4 bytes，放到 0x40001000，記憶體裡卻佔 0x820 bytes，權限 RW。</li>
+<li><b>⑧</b>text 段裝了 .text 和 .rodata。</li>
+<li><b>⑨</b>data 段裝了 .data 和 .bss：.bss 只佔記憶體，所以 MemSiz 比 FileSiz 大。</li>
+<li><b>⑩</b><code>value</code> 是 .data 的第一個變數：0x40001000。</li>
+<li><b>⑪</b><code>zeros</code> 在 .bss：0x40001020 起的 2 KB。</li>
+</ol>
+<!--gen:f-elf-->
+<figure class="fig" id="f-elf">
+<svg viewBox="0 0 900 390" role="img" aria-label="COUNTER.ELF 的檔案佈局：位移 0 是 52 bytes 的 ELF 標頭，位移 52 起是兩個 32 bytes 的 program header；位移 0x1000 起是 text 段（.text 與 .rodata，0x153 bytes），位移 0x2000 起是 data 段（.data 4 bytes）；最後是符號表與 section header，loader 不看。text 段放到虛擬位址 0x40000000、唯讀可執行；data 段放到 0x40001000、可寫，記憶體裡佔 0x820 bytes，多出來的是 .bss，清成 0">
+<defs><marker id="f-elf-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檔案（COUNTER.ELF，8700 bytes）</text>
+<rect class="s-box r-asm" x="20" y="40" width="94" height="54" rx="6"/>
+<text class="s-sm" x="67" y="64" text-anchor="middle">ELF 標頭</text>
+<text class="s-sm" x="67" y="81" text-anchor="middle">52 bytes</text>
+<text class="s-mono" x="20" y="112">0</text>
+<rect class="s-box r-bios" x="120" y="40" width="154" height="54" rx="6"/>
+<text class="s-lbl" x="197" y="64" text-anchor="middle">program header × 2</text>
+<text class="s-sm" x="197" y="81" text-anchor="middle">64 bytes</text>
+<text class="s-mono" x="120" y="112">52</text>
+<rect class="s-box" x="280" y="40" width="84" height="54" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="322" y="71.5" text-anchor="middle">空著</text>
+<rect class="s-box r-c" x="370" y="40" width="154" height="54" rx="6"/>
+<text class="s-lbl" x="447" y="64" text-anchor="middle">text 段</text>
+<text class="s-sm" x="447" y="81" text-anchor="middle">.text .rodata</text>
+<text class="s-mono" x="370" y="112">0x1000</text>
+<rect class="s-box r-dev" x="530" y="40" width="144" height="54" rx="6"/>
+<text class="s-lbl" x="602" y="64" text-anchor="middle">data 段</text>
+<text class="s-sm" x="602" y="81" text-anchor="middle">.data（4 bytes）</text>
+<text class="s-mono" x="530" y="112">0x2000</text>
+<rect class="s-box" x="680" y="40" width="194" height="54" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="777" y="64" text-anchor="middle">符號表、section header</text>
+<text class="s-sm" x="777" y="81" text-anchor="middle">loader 不看</text>
+<text class="s-mono" x="680" y="112">0x2004</text>
+<rect class="s-box r-c" x="20" y="190" width="294" height="48" rx="4"/>
+<text class="s-sm" x="167" y="219" text-anchor="middle">text：r-x，1 頁</text>
+<text class="s-mono" x="20" y="258">0x40000000</text>
+<rect class="s-box r-dev" x="320" y="190" width="374" height="48" rx="4"/>
+<text class="s-sm" x="507" y="219" text-anchor="middle">data：rw-，.data 4 bytes + .bss 0x800</text>
+<text class="s-mono" x="320" y="258">0x40001000</text>
+<rect class="s-box" x="700" y="190" width="74" height="48" rx="4" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="737" y="219" text-anchor="middle">沒有映射</text>
+<text class="s-mono" x="700" y="258">…</text>
+<rect class="s-box r-bios" x="780" y="190" width="94" height="48" rx="4"/>
+<text class="s-sm" x="827" y="219" text-anchor="middle">堆疊</text>
+<text class="s-mono" x="780" y="258">0x403FF000</text>
+<line x1="487" y1="98" x2="167" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-elf-ar)"/>
+<line x1="602" y1="98" x2="507" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-elf-ar)"/>
+<text class="s-head" x="20" y="290">↑ 記憶體（這個行程自己的位址空間）</text>
+<text class="s-sm" x="20" y="316">program header 告訴 loader：檔案的哪一段（offset、filesz）放到哪個虛擬位址（vaddr、memsz）、什麼權限（flags）。</text>
+<text class="s-sm" x="20" y="340">堆疊不在 ELF 裡：loader 自己替它配使用者區的最後一頁，esp 從 0x40400000 往下長。</text>
+<text class="s-sm" x="20" y="364">位移與大小取自 readelf（替身工具鏈）；圖不照比例。</text>
+</svg>
+<figcaption>圖 17.1 — ELF 是「檔案裡的資料」與「記憶體裡的位置」之間的對照表。loader 只看 program header，不看 section。</figcaption>
+</figure>
+<!--/gen:f-elf-->
+<p>ELF 有兩種「目錄」。section header 把檔案切成 .text、.data、.symtab 這種小塊，給連結器與除錯器看；program header 把要放進記憶體的部分切成段（segment），給 loader 看。一個段可以裝好幾個 section，只要它們的權限一樣。loader 完全不需要 section header：COUNTER.ELF 的符號表就在檔案後面，從頭到尾沒有被讀過。</p>
+<!--gen:f-phdr-->
+<figure class="fig" id="f-phdr">
+<svg viewBox="0 0 900 260" role="img" aria-label="COUNTER.ELF 第二個 program header 的八個欄位：type 1（PT_LOAD）、offset 0x2000、vaddr 0x40001000、paddr 0x40001000、filesz 4、memsz 0x820、flags 6（RW）、align 0x1000。loader 用到 type、offset、vaddr、filesz、memsz、flags">
+<defs><marker id="f-phdr-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">Elf32_Phdr：8 個 4 bytes 的欄位（data 段）</text>
+<rect class="s-box r-bios" x="20" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="70.75" y="71" text-anchor="middle">1</text>
+<text class="s-mono" x="70.75" y="114" text-anchor="middle">type</text>
+<text class="s-sm" x="70.75" y="134" text-anchor="middle">PT_LOAD</text>
+<rect class="s-box r-c" x="127.5" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="178.25" y="71" text-anchor="middle">0x2000</text>
+<text class="s-mono" x="178.25" y="114" text-anchor="middle">offset</text>
+<text class="s-sm" x="178.25" y="134" text-anchor="middle">檔案位移</text>
+<rect class="s-box r-c" x="235" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="285.75" y="71" text-anchor="middle">0x40001000</text>
+<text class="s-mono" x="285.75" y="114" text-anchor="middle">vaddr</text>
+<text class="s-sm" x="285.75" y="134" text-anchor="middle">虛擬位址</text>
+<rect class="s-box" x="342.5" y="40" width="101.5" height="52" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="393.25" y="71" text-anchor="middle">…</text>
+<text class="s-mono" x="393.25" y="114" text-anchor="middle">paddr</text>
+<text class="s-sm" x="393.25" y="134" text-anchor="middle">不用</text>
+<rect class="s-box r-dev" x="450" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="500.75" y="71" text-anchor="middle">4</text>
+<text class="s-mono" x="500.75" y="114" text-anchor="middle">filesz</text>
+<text class="s-sm" x="500.75" y="134" text-anchor="middle">檔案裡</text>
+<rect class="s-box r-dev" x="557.5" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="608.25" y="71" text-anchor="middle">0x820</text>
+<text class="s-mono" x="608.25" y="114" text-anchor="middle">memsz</text>
+<text class="s-sm" x="608.25" y="134" text-anchor="middle">記憶體裡</text>
+<rect class="s-box r-bios" x="665" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="715.75" y="71" text-anchor="middle">6</text>
+<text class="s-mono" x="715.75" y="114" text-anchor="middle">flags</text>
+<text class="s-sm" x="715.75" y="134" text-anchor="middle">R W</text>
+<rect class="s-box" x="772.5" y="40" width="101.5" height="52" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="823.25" y="71" text-anchor="middle">0x1000</text>
+<text class="s-mono" x="823.25" y="114" text-anchor="middle">align</text>
+<text class="s-sm" x="823.25" y="134" text-anchor="middle">不用</text>
+<text class="s-sm" x="20" y="176">檢查（全部在配頁之前）：type 不是 1 或 memsz 是 0 的跳過；filesz ≤ memsz；</text>
+<text class="s-sm" x="20" y="200">vaddr 到 vaddr + memsz 整段在 0x40000000 與堆疊頁之間（加法不能溢位）；offset + filesz 在檔案裡。</text>
+<text class="s-sm" x="20" y="224">flags：PF_X 1、PF_W 2、PF_R 4。有 W 的段映射成可寫，其餘唯讀；進入點要落在有 X 的段裡。</text>
+</svg>
+<figcaption>圖 17.2 — 一個 program header = 一個要放進記憶體的段。每一個欄位都是檔案說的，loader 都要先驗過才相信。</figcaption>
+</figure>
+<!--/gen:f-phdr-->
+<p>Step 15 的 <code>user.ld</code> 把所有東西排成一塊平面二進位，.bss 也變成真正的 0 跟著複製，程式碼和資料共用權限。這一章的 <code>elf.ld</code> 用 <code>PHDRS</code> 明講只要兩個段：text（r-x）從 0x40000000 起，data（rw-）從下一個 4 KB 邊界起。兩段不共用任何一頁，loader 才能把 text 映射成唯讀；ELF 標頭本身不放進記憶體。</p>
+<figure class="listing" data-src="user/elf.ld" data-rev="ea84b89" data-lines="8-20"><figcaption>user/elf.ld@ea84b89:8–20 — elf.ld：兩個 PT_LOAD 段，用 PHDRS 明講</figcaption><pre><span class="ln" data-n="8">PHDRS {</span><span class="ln hot" data-n="9">    text PT_LOAD FLAGS(<span class="t-num">5</span>);      <span class="t-cmt">/* PF_R | PF_X */</span></span><span class="ln hot" data-n="10">    data PT_LOAD FLAGS(<span class="t-num">6</span>);      <span class="t-cmt">/* PF_R | PF_W */</span></span><span class="ln" data-n="11">}</span><span class="ln" data-n="12"><span class="t-kw">SECTIONS</span> {</span><span class="ln hot" data-n="13">    . = <span class="t-num">0x40000000</span>;</span><span class="ln hot" data-n="14">    .text   : { *(.text.start) *(.text*) } :text</span><span class="ln hot" data-n="15">    .rodata : { *(.rodata*) } :text</span><span class="ln hot" data-n="16">    . = <span class="t-kw">ALIGN</span>(<span class="t-num">0x1000</span>);</span><span class="ln hot" data-n="17">    .data   : { *(.data*) } :data</span><span class="ln hot" data-n="18">    .bss    : { *(.bss*) *(COMMON) } :data</span><span class="ln" data-n="19">    <span class="t-kw">/DISCARD/</span> : { *(.comment) *(.note*) *(.eh_frame) }</span><span class="ln" data-n="20">}</span></pre></figure>
+<!--gen:f-bss-->
+<figure class="fig" id="f-bss">
+<svg viewBox="0 0 900 260" role="img" aria-label="data 段：檔案裡只有 4 bytes（value 的初值 -1），記憶體裡佔 0x820 bytes。0x40001000 是 value，0x40001004 到 0x4000101F 是對齊的空隙，0x40001020 起 2048 bytes 是 zeros（.bss），loader 先把整頁清 0，再把那 4 bytes 讀進來，.bss 自然就是 0">
+<defs><marker id="f-bss-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檔案：data 段（offset 0x2000，filesz 4）</text>
+<rect class="s-box r-dev" x="20" y="40" width="110" height="40" rx="3"/>
+<text class="s-sm" x="75" y="65" text-anchor="middle">ff ff ff ff</text>
+<text class="s-sm" x="144" y="65">value 的初值 -1</text>
+<text class="s-head" x="110" y="116">↓ 記憶體：0x40001000 那一頁（memsz 0x820）</text>
+<rect class="s-box r-dev" x="20" y="136" width="110" height="44" rx="3"/>
+<text class="s-sm" x="75" y="162" text-anchor="middle">value</text>
+<rect class="s-box" x="134" y="136" width="60" height="44" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="164" y="162" text-anchor="middle">空隙</text>
+<rect class="s-box r-c" x="198" y="136" width="420" height="44" rx="3"/>
+<text class="s-sm" x="408" y="162" text-anchor="middle">zeros[512]：.bss，2048 bytes，全是 0</text>
+<rect class="s-box" x="622" y="136" width="258" height="44" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="751" y="162" text-anchor="middle">這一頁剩下的部分（也是 0）</text>
+<line x1="75" y1="84" x2="75" y2="132" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-bss-ar)"/>
+<text class="s-mono" x="20" y="198">0x40001000</text>
+<text class="s-mono" x="198" y="198">0x40001020</text>
+<text class="s-mono" x="622" y="198">0x40001820</text>
+<text class="s-sm" x="20" y="232">順序很重要：先清整頁、再讀 filesz 那麼多。反過來會把剛讀進來的資料清掉。</text>
+</svg>
+<figcaption>圖 17.3 — .bss 是「一開始要是 0 的全域變數」。存 0 不需要佔檔案空間，所以 ELF 只記一個比 filesz 大的 memsz。</figcaption>
+</figure>
+<!--/gen:f-bss-->
+<figure class="listing" data-src="user/counter.c" data-rev="ea84b89" data-lines="8-9,23-39"><figcaption>user/counter.c@ea84b89:8–9,23–39 — counter.c：value 在 .data、zeros 在 .bss；回傳 value</figcaption><pre><span class="ln hot" data-n="8"><span class="t-kw">int</span> value = -<span class="t-num">1</span>;                 <span class="t-cmt">/* .data：檔案裡有初值 */</span></span><span class="ln hot" data-n="9"><span class="t-kw">int</span> zeros[<span class="t-num">512</span>];                 <span class="t-cmt">/* .bss：2 KB，檔案裡沒有（不加 static：不然 gcc 知道沒人寫它，整個檢查會被最佳化掉）*/</span></span><span class="ln gap">…</span><span class="ln" data-n="23"><span class="t-kw">int</span> main(<span class="t-kw">void</span>) {</span><span class="ln" data-n="24">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">512</span>; i++) {</span><span class="ln hot" data-n="25">        <span class="t-kw">if</span> (zeros[i]) {</span><span class="ln" data-n="26">            puts(<span class="t-str">"counter: .bss is not zero\n"</span>);</span><span class="ln" data-n="27">            <span class="t-kw">return</span> -<span class="t-num">2</span>;</span><span class="ln" data-n="28">        }</span><span class="ln" data-n="29">    }</span><span class="ln hot" data-n="30">    value = getpid();</span><span class="ln" data-n="31">    <span class="t-kw">char</span> line[<span class="t-num">64</span>];</span><span class="ln" data-n="32">    <span class="t-kw">int</span> n = add_str(line, <span class="t-num">0</span>, <span class="t-str">"counter: value is at "</span>);</span><span class="ln hot" data-n="33">    n = add_hex(line, n, (<span class="t-kw">unsigned</span>)&amp;value);</span><span class="ln" data-n="34">    line[n++] = <span class="t-str">'\n'</span>;</span><span class="ln hot" data-n="35">    write(<span class="t-num">1</span>, line, n);</span><span class="ln" data-n="36">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">3</span>; i++) {</span><span class="ln hot" data-n="37">        yield();</span><span class="ln" data-n="38">    }</span><span class="ln hot" data-n="39">    <span class="t-kw">return</span> value;</span></pre></figure>
+<p><code>zeros</code> 沒有加 <code>static</code>：加了的話，gcc 看得出整個程式沒有人寫它，「檢查是不是全 0」的迴圈會被最佳化成什麼都不做，.bss 也就不存在了。</p>
+
+<div class="ask"><p class="q">ELF 的 section 和 segment 有什麼不同？為什麼 loader 只看 program header？</p>
+<p>可以順便問：Linux 的 <code>execve</code> 載入一個 ELF 時，除了 PT_LOAD 還會看哪些 program header（例如 PT_INTERP）？</p></div>
+
+<h2 id="addr"><span class="no">17.3</span>每個行程自己的位址空間</h2>
+<h3>先跑一次：兩份 COUNTER 共用一份 page directory</h3>
+<p>把 <code>process_spawn</code> 改成所有行程用同一份 page directory（也不在結束時還掉它）：</p>
+<div class="cmdblock" data-run="step17/shared"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    uint32_t pd = slot &lt; 0 ? 0 : pd_create();|    static uint32_t shared_pd;   /* 實驗：所有行程共用一份 page directory */\n    uint32_t pd = slot &lt; 0 ? 0 : shared_pd ? shared_pd : (shared_pd = pd_create());|' kernel/process.c
+sed -i 's|^    pd_destroy(procs\[slot\].cr3);.*|    /* 實驗：共用的那一份不能還 */|' kernel/process.c
+grep -c '實驗' kernel/process.c
+make &gt; /dev/null 2&gt;&amp;1
+echo 'PASS: fat' &gt; build/x.expect
+scripts/qemu-check.sh -t 12 -l build/x.log build/x.expect | head -n 1
+grep -a -E '^counter|^\[test\] copy' build/x.log | tr -d '\r'
+git checkout kernel/process.c</pre></div>
+<div class="outblock" data-run="step17/shared" data-lines="3-6"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">counter: value is at 0x40001000  <span class="mk">①</span>
+counter: value is at 0x40001000  <span class="mk">②</span>
+[test] copy 1 (pid 8) exited with code 9  <span class="mk">③</span>
+[test] copy 2 (pid 9) exited with code 9  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 3–6 行，完整輸出共 7 行（存檔 docs/_build/runs/step17/shared.txt）。</p>
+<ol class="marks">
+<li><b>①</b>第一份印出 value 的位址。</li>
+<li><b>②</b>第二份也是 0x40001000：而且這一次，真的是同一個頁框。</li>
+<li><b>③</b>第一份回傳 9：它寫的 8 被第二份蓋掉了。</li>
+<li><b>④</b>第二份回傳 9。兩份程式看到的是同一塊記憶體：這就是 Step 15 只能一次跑一個程式的原因。</li>
+</ol>
+<!--gen:f-shared-->
+<figure class="fig" id="f-shared">
+<svg viewBox="0 0 900 290" role="img" aria-label="實驗：兩份 COUNTER 共用一份 page directory。A 把 value 寫成 8，讓出；B 把同一格寫成 9，讓出；A 回來讀 value 是 9，回傳 9；B 也回傳 9。位址空間分開時，A 回傳 8、B 回傳 9">
+<defs><marker id="f-shared-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">共用一份（實驗）</text>
+<text class="s-head" x="470" y="26">各自一份（正常）</text>
+<rect class="s-box r-dev" x="20" y="40" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="62.5" text-anchor="middle">A：value = 8</text>
+<rect class="s-box r-c" x="20" y="88" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="110.5" text-anchor="middle">B：value = 9</text>
+<rect class="s-box r-bios" x="20" y="136" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="158.5" text-anchor="middle">A：return value → 9</text>
+<rect class="s-box r-c" x="20" y="184" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="206.5" text-anchor="middle">B：return value → 9</text>
+<rect class="s-box r-dev" x="470" y="40" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="62.5" text-anchor="middle">A：value = 8（頁框 X）</text>
+<rect class="s-box r-c" x="470" y="88" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="110.5" text-anchor="middle">B：value = 9（頁框 Y）</text>
+<rect class="s-box r-dev" x="470" y="136" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="158.5" text-anchor="middle">A：return value → 8</text>
+<rect class="s-box r-c" x="470" y="184" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="206.5" text-anchor="middle">B：return value → 9</text>
+<text class="s-sm" x="20" y="252">左邊兩份都回傳 9：B 寫的那一格，就是 A 的 value。這正是 Step 15 只能一次跑一個程式的原因。</text>
+</svg>
+<figcaption>圖 17.4 — 同一個虛擬位址，要對到不同的頁框，兩個程式才不會互相踩到。</figcaption>
+</figure>
+<!--/gen:f-shared-->
+<p>解法是每個行程一份 page directory。但 kernel 也要在每個行程裡：中斷、system call 進來時，CPU 不會換 CR3，kernel 的程式、堆疊、heap 必須在「目前這一份」裡找得到。所以 <code>pd_create</code> 抄 kernel 那幾格 PDE（指向同一批 page table），只有使用者區（第 256 到 511 格，0x40000000 到 0x7FFFFFFF）一開始是空的。kernel 之後若在 kernel 區新建一張 page table（例如 heap 長過 4 MB），<code>share_kernel_pde</code> 會把它補進每一份還活著的 page directory（自審抓到的）。</p>
+<!--gen:f-pd-->
+<figure class="fig" id="f-pd">
+<svg viewBox="0 0 900 360" role="img" aria-label="兩個 COUNTER 行程各有一份 page directory。第 0 格（前 4 MB 的一對一映射）、0xE0000000 的 heap 等 kernel 的 PDE 兩份都指向同一張 page table；第 256 格（0x40000000 起）各指向自己的 page table，所以虛擬位址 0x40001000 在行程 A 是一個頁框、在行程 B 是另一個頁框">
+<defs><marker id="f-pd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">行程 A（pid 8）</text>
+<rect class="s-box r-asm" x="20" y="40" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="150" y="62.5" text-anchor="middle">page directory A</text>
+<rect class="s-box r-c" x="20" y="90" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="113.5" text-anchor="middle">第 0 格：前 4 MB</text>
+<rect class="s-box r-c" x="20" y="140" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="163.5" text-anchor="middle">第 896 格：heap</text>
+<rect class="s-box r-dev" x="20" y="190" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="213.5" text-anchor="middle">第 256 格：0x40000000</text>
+<text class="s-head" x="620" y="26">行程 B（pid 9）</text>
+<rect class="s-box r-asm" x="620" y="40" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="750" y="62.5" text-anchor="middle">page directory B</text>
+<rect class="s-box r-c" x="620" y="90" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="113.5" text-anchor="middle">第 0 格：前 4 MB</text>
+<rect class="s-box r-c" x="620" y="140" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="163.5" text-anchor="middle">第 896 格：heap</text>
+<rect class="s-box r-dev" x="620" y="190" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="213.5" text-anchor="middle">第 256 格：0x40000000</text>
+<rect class="s-box r-c" x="330" y="90" width="240" height="38" rx="6"/>
+<text class="s-sm" x="450" y="113.5" text-anchor="middle">共用：一對一的 page table</text>
+<rect class="s-box r-c" x="330" y="140" width="240" height="38" rx="6"/>
+<text class="s-sm" x="450" y="163.5" text-anchor="middle">共用：heap 的 page table</text>
+<line x1="280" y1="109" x2="326" y2="109" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<line x1="620" y1="109" x2="574" y2="109" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<line x1="280" y1="159" x2="326" y2="159" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<line x1="620" y1="159" x2="574" y2="159" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<rect class="s-box r-dev" x="20" y="250" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="273.5" text-anchor="middle">A 的 page table → 頁框 X</text>
+<rect class="s-box r-dev" x="620" y="250" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="273.5" text-anchor="middle">B 的 page table → 頁框 Y</text>
+<path d="M150,230 L150,246" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<path d="M750,230 L750,246" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<text class="s-sm" x="20" y="318">同一個虛擬位址 0x40001000（value）：A 查到頁框 X、B 查到頁框 Y。A 寫 8、B 寫 9，互不影響。</text>
+<text class="s-sm" x="20" y="342">kernel 的部分兩邊一模一樣：換 CR3 之後，kernel 的程式、堆疊、heap 都還在原來的位址。</text>
+</svg>
+<figcaption>圖 17.5 — 每個行程一份 page directory，但只有使用者區是私有的；kernel 那幾格共用同一批 page table。</figcaption>
+</figure>
+<!--/gen:f-pd-->
+<p><code>pd_map</code> 只准映射使用者區：其他 PDE 指向的 page table 是大家共用的，寫進去等於改了每個行程、也改了 kernel 自己。<code>pd_destroy</code> 只還使用者區的頁與 page table，再還 page directory 本身。另外，Step 15 的 <code>user_range_ok</code> 查的是 kernel 那一份 page directory；現在 system call 執行時 CR3 是呼叫者的，所以改成查目前的 CR3。</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="ea84b89" data-lines="162-210"><figcaption>kernel/paging.c@ea84b89:162–210 — 共用 kernel 的 PDE、換 CR3、建一份新的 page directory</figcaption><pre><span class="ln" data-n="162"><span class="t-cmt">/* 還活著的行程 page directory。kernel 之後若在 kernel 區新建一張 page table（heap 長大、需求分頁），</span></span><span class="ln" data-n="163"><span class="t-cmt"> * pd_create 當時抄的 PDE 裡沒有它：在這裡補進每一份，不然那個行程的 CR3 底下 kernel 會碰到空的 PDE。 */</span></span><span class="ln hot" data-n="164"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> live_pds[MAX_PDS];</span><span class="ln" data-n="165"></span><span class="ln hot" data-n="166"><span class="t-kw">static</span> <span class="t-kw">void</span> share_kernel_pde(<span class="t-kw">uint32_t</span> index, <span class="t-kw">uint32_t</span> pde) {</span><span class="ln hot" data-n="167">    <span class="t-kw">if</span> (index &gt;= USER_PDE_FIRST &amp;&amp; index &lt; USER_PDE_END) {</span><span class="ln" data-n="168">        <span class="t-kw">return</span>;                                <span class="t-cmt">/* 使用者區的 PDE（Step 14 的測試）不分給別人 */</span></span><span class="ln" data-n="169">    }</span><span class="ln" data-n="170">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; MAX_PDS; i++) {</span><span class="ln" data-n="171">        <span class="t-kw">if</span> (live_pds[i]) {</span><span class="ln hot" data-n="172">            ((<span class="t-kw">uint32_t</span> *)live_pds[i])[index] = pde;</span><span class="ln" data-n="173">        }</span><span class="ln" data-n="174">    }</span><span class="ln" data-n="175">}</span><span class="ln" data-n="176"></span><span class="ln" data-n="177"><span class="t-kw">uint32_t</span> paging_kernel_pd(<span class="t-kw">void</span>) {</span><span class="ln" data-n="178">    <span class="t-kw">return</span> (<span class="t-kw">uint32_t</span>)page_directory;</span><span class="ln" data-n="179">}</span><span class="ln" data-n="180"></span><span class="ln" data-n="181"><span class="t-kw">uint32_t</span> paging_current(<span class="t-kw">void</span>) {</span><span class="ln" data-n="182">    <span class="t-kw">return</span> read_cr3();</span><span class="ln" data-n="183">}</span><span class="ln" data-n="184"></span><span class="ln hot" data-n="185"><span class="t-kw">void</span> paging_switch(<span class="t-kw">uint32_t</span> pd) {</span><span class="ln" data-n="186">    <span class="t-kw">if</span> (pd == <span class="t-num">0</span>) {</span><span class="ln" data-n="187">        pd = (<span class="t-kw">uint32_t</span>)page_directory;</span><span class="ln" data-n="188">    }</span><span class="ln hot" data-n="189">    <span class="t-kw">if</span> (read_cr3() != pd) {                    <span class="t-cmt">/* 寫 CR3 會清掉整個 TLB（共用的頁也要重查）：一樣就不寫 */</span></span><span class="ln hot" data-n="190">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %0, %%cr3"</span> : : <span class="t-str">"r"</span>(pd) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="191">    }</span><span class="ln" data-n="192">}</span><span class="ln" data-n="193"></span><span class="ln hot" data-n="194"><span class="t-kw">uint32_t</span> pd_create(<span class="t-kw">void</span>) {</span><span class="ln" data-n="195">    <span class="t-kw">uint32_t</span> slot = <span class="t-num">0</span>;</span><span class="ln" data-n="196">    <span class="t-kw">while</span> (slot &lt; MAX_PDS &amp;&amp; live_pds[slot]) {</span><span class="ln" data-n="197">        slot++;</span><span class="ln" data-n="198">    }</span><span class="ln hot" data-n="199">    <span class="t-kw">uint32_t</span> pd = slot &lt; MAX_PDS ? pmm_alloc_frame() : <span class="t-num">0</span>;</span><span class="ln" data-n="200">    <span class="t-kw">if</span> (pd == <span class="t-num">0</span> || pd &gt;= IDENTITY_LIMIT) {</span><span class="ln" data-n="201">        <span class="t-kw">if</span> (pd) pmm_free_frame(pd);</span><span class="ln" data-n="202">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="203">    }</span><span class="ln" data-n="204">    <span class="t-kw">uint32_t</span> *n = (<span class="t-kw">uint32_t</span> *)pd;</span><span class="ln hot" data-n="205">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">1024</span>; i++) {</span><span class="ln hot" data-n="206">        n[i] = (i &gt;= USER_PDE_FIRST &amp;&amp; i &lt; USER_PDE_END) ? <span class="t-num">0</span> : page_directory[i];</span><span class="ln" data-n="207">    }</span><span class="ln hot" data-n="208">    live_pds[slot] = pd;</span><span class="ln" data-n="209">    <span class="t-kw">return</span> pd;</span><span class="ln" data-n="210">}</span></pre></figure>
+<figure class="listing" data-src="kernel/paging.c" data-rev="ea84b89" data-lines="212-254"><figcaption>kernel/paging.c@ea84b89:212–254 — pd_map 只准使用者區；pd_destroy 還頁、頁表、目錄</figcaption><pre><span class="ln" data-n="212"><span class="t-kw">int</span> pd_map(<span class="t-kw">uint32_t</span> pd, <span class="t-kw">uint32_t</span> virt, <span class="t-kw">uint32_t</span> phys, <span class="t-kw">uint32_t</span> flags) {</span><span class="ln hot" data-n="213">    <span class="t-kw">if</span> (virt &lt; USER_SPACE_START || virt &gt;= USER_SPACE_END) {</span><span class="ln hot" data-n="214">        <span class="t-kw">return</span> -<span class="t-num">1</span>;                             <span class="t-cmt">/* 只准動私有的那一區：其他 page table 是大家共用的 kernel 的 */</span></span><span class="ln" data-n="215">    }</span><span class="ln hot" data-n="216">    <span class="t-kw">uint32_t</span> *table = get_table_in((<span class="t-kw">uint32_t</span> *)pd, virt, <span class="t-num">1</span>);</span><span class="ln" data-n="217">    <span class="t-kw">if</span> (!table) {</span><span class="ln" data-n="218">        <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="219">    }</span><span class="ln hot" data-n="220">    table[PT_INDEX(virt)] = FRAME(phys) | (flags &amp; <span class="t-num">0xFFF</span>) | PG_PRESENT;</span><span class="ln hot" data-n="221">    ((<span class="t-kw">uint32_t</span> *)pd)[PD_INDEX(virt)] |= (flags &amp; PG_USER);</span><span class="ln hot" data-n="222">    <span class="t-kw">if</span> (read_cr3() == pd) {</span><span class="ln" data-n="223">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"invlpg (%0)"</span> : : <span class="t-str">"r"</span>(virt) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="224">    }</span><span class="ln" data-n="225">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="226">}</span><span class="ln" data-n="227"></span><span class="ln" data-n="228"><span class="t-kw">uint32_t</span> pd_lookup(<span class="t-kw">uint32_t</span> pd, <span class="t-kw">uint32_t</span> virt) {</span><span class="ln" data-n="229">    <span class="t-kw">uint32_t</span> *table = get_table_in((<span class="t-kw">uint32_t</span> *)pd, virt, <span class="t-num">0</span>);</span><span class="ln" data-n="230">    <span class="t-kw">return</span> table ? table[PT_INDEX(virt)] : <span class="t-num">0</span>;</span><span class="ln" data-n="231">}</span><span class="ln" data-n="232"></span><span class="ln" data-n="233"><span class="t-kw">uint32_t</span> pd_destroy(<span class="t-kw">uint32_t</span> pd) {</span><span class="ln" data-n="234">    <span class="t-kw">uint32_t</span> *d = (<span class="t-kw">uint32_t</span> *)pd, freed = <span class="t-num">0</span>;</span><span class="ln" data-n="235">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; MAX_PDS; i++) {</span><span class="ln" data-n="236">        <span class="t-kw">if</span> (live_pds[i] == pd) live_pds[i] = <span class="t-num">0</span>;</span><span class="ln" data-n="237">    }</span><span class="ln hot" data-n="238">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = USER_PDE_FIRST; i &lt; USER_PDE_END; i++) {</span><span class="ln" data-n="239">        <span class="t-kw">if</span> (!(d[i] &amp; PG_PRESENT)) {</span><span class="ln" data-n="240">            <span class="t-kw">continue</span>;</span><span class="ln" data-n="241">        }</span><span class="ln" data-n="242">        <span class="t-kw">uint32_t</span> *t = (<span class="t-kw">uint32_t</span> *)FRAME(d[i]);</span><span class="ln" data-n="243">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> j = <span class="t-num">0</span>; j &lt; <span class="t-num">1024</span>; j++) {</span><span class="ln" data-n="244">            <span class="t-kw">if</span> (t[j] &amp; PG_PRESENT) {</span><span class="ln hot" data-n="245">                pmm_free_frame(FRAME(t[j]));   <span class="t-cmt">/* 程式的頁、堆疊頁 */</span></span><span class="ln" data-n="246">                freed++;</span><span class="ln" data-n="247">            }</span><span class="ln" data-n="248">        }</span><span class="ln hot" data-n="249">        pmm_free_frame(FRAME(d[i]));           <span class="t-cmt">/* page table 本身 */</span></span><span class="ln" data-n="250">        freed++;</span><span class="ln" data-n="251">    }</span><span class="ln hot" data-n="252">    pmm_free_frame(pd);                        <span class="t-cmt">/* page directory 本身 */</span></span><span class="ln" data-n="253">    <span class="t-kw">return</span> freed + <span class="t-num">1</span>;</span><span class="ln" data-n="254">}</span></pre></figure>
+
+<div class="ask"><p class="q">為什麼每個行程的 page directory 裡都要有 kernel 的映射？Meltdown 之後，Linux 的 KPTI 又改了什麼？</p>
+<p>可以順便問：x86 的 PCID 是做什麼的？為什麼有了它，換 CR3 就不必清掉整個 TLB？</p></div>
+
+<h2 id="switch"><span class="no">17.4</span>換 task 就換 CR3</h2>
+<h3>先跑一次：schedule 不換 CR3</h3>
+<div class="cmdblock" data-run="step17/noswitch"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    paging_switch(next-&gt;cr3);.*|    /* 實驗：換 task 時不換 CR3 */|' kernel/task.c
+grep -q '實驗' kernel/task.c || { echo 'sed 沒有改到 task.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+echo 'PASS: fat' &gt; build/x.expect
+scripts/qemu-check.sh -t 12 -l build/x.log build/x.expect | head -n 1
+grep -a -A8 '^elf: HELLO.ELF' build/x.log | tr -d '\r'
+git checkout kernel/task.c</pre></div>
+<div class="outblock" data-run="step17/noswitch" data-lines="2-6"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">elf: HELLO.ELF: entry 0x40000000, 1 PT_LOAD segment  <span class="mk">①</span>
+#PF at 0x40000000 (not-present, read, user): not handled  <span class="mk">②</span>
+ring 3 fault in pid 7: Page Fault (#PF), killed (eip 0x40000000, err 0x00000004)  <span class="mk">③</span>
+[test] hello (pid 7) exited with code -1
+[test] FAIL: syscall  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 2–6 行，完整輸出共 11 行（存檔 docs/_build/runs/step17/noswitch.txt）。</p>
+<ol class="marks">
+<li><b>①</b>載入本身成功了：loader 自己會切到新的位址空間放資料（<a href="#load">17.5</a>）。</li>
+<li><b>②</b>hello 被排到時 CR3 還是 kernel 的：kernel 的位址空間裡 0x40000000 什麼都沒有，第一條指令（eip 0x40000000）就 #PF，error code 4（使用者、讀、不存在）。</li>
+<li><b>③</b>這是 ring 3 的錯，kernel 只結束這個 task，結束碼 -1（Step 14 的規則）。</li>
+<li><b>④</b>hello 的結束碼是 -1，system call 的測試失敗；之後兩份 COUNTER 也是一樣的下場。</li>
+</ol>
+<!--gen:f-cr3-->
+<figure class="fig" id="f-cr3">
+<svg viewBox="0 0 900 300" role="img" aria-label="schedule 換 task 時一起換 CR3：kernel（pid 0）用 kernel 的 page directory；換到 COUNTER A 寫 A 的；換到 B 寫 B 的；回到 kernel 再寫回 kernel 的。CR3 一樣的時候不寫，因為寫 CR3 會清掉整個 TLB">
+<defs><marker id="f-cr3-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="100" y="67" text-anchor="middle">kernel（pid 0）</text>
+<text class="s-sm" x="100" y="84" text-anchor="middle">CR3 = kernel 的</text>
+<rect class="s-box r-dev" x="194" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="274" y="67" text-anchor="middle">COUNTER A（pid 8）</text>
+<text class="s-sm" x="274" y="84" text-anchor="middle">CR3 = A 的</text>
+<line x1="180" y1="70" x2="192" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<rect class="s-box r-c" x="368" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="448" y="67" text-anchor="middle">COUNTER B（pid 9）</text>
+<text class="s-sm" x="448" y="84" text-anchor="middle">CR3 = B 的</text>
+<line x1="354" y1="70" x2="366" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<rect class="s-box r-asm" x="542" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="622" y="67" text-anchor="middle">kernel（pid 0）</text>
+<text class="s-sm" x="622" y="84" text-anchor="middle">CR3 = kernel 的</text>
+<line x1="528" y1="70" x2="540" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<rect class="s-box r-dev" x="716" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="796" y="67" text-anchor="middle">COUNTER A</text>
+<text class="s-sm" x="796" y="84" text-anchor="middle">CR3 = A 的</text>
+<line x1="702" y1="70" x2="714" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<text class="s-sm" x="20" y="136">每一個箭頭都是 schedule：</text>
+<text class="s-mono" x="40" y="162">tss_set_kernel_stack(next-&gt;kstack_top);   // Step 14</text>
+<text class="s-mono" x="40" y="186">paging_switch(next-&gt;cr3);                 // Step 17：0 = kernel 那一份</text>
+<text class="s-mono" x="40" y="210">task_switch(&amp;prev-&gt;esp, next-&gt;esp);</text>
+<text class="s-sm" x="20" y="248">換 CR3 時 CPU 正在 kernel 裡跑：kernel 的頁每一份都一樣，所以下一條指令照樣取得到。</text>
+<text class="s-sm" x="20" y="272">實驗：拿掉 paging_switch → 程式在 kernel 的位址空間裡跑，0x40000000 沒有映射，第一條指令就 #PF。</text>
+</svg>
+<figcaption>圖 17.6 — 位址空間跟著 task 走：CR3 是 PCB 的一部分，context switch 時和堆疊一起換。</figcaption>
+</figure>
+<!--/gen:f-cr3-->
+<p>CR3 是 task 的一部分，就像它的堆疊。<code>schedule</code> 在 <code>task_switch</code> 之前呼叫 <code>paging_switch(next-&gt;cr3)</code>；kernel 的 task（pid 0、Step 13 的那些）cr3 是 0，代表 kernel 那一份。寫 CR3 會讓 CPU 丟掉整個 TLB（共用的 kernel 頁也要重新查表），所以一樣的時候不寫：kernel 的 task 之間互換，CR3 不動。</p>
+<figure class="listing" data-src="kernel/task.c" data-rev="ea84b89" data-lines="148-158"><figcaption>kernel/task.c@ea84b89:148–158 — schedule：先換 TSS 的 esp0、再換 CR3、最後換堆疊</figcaption><pre><span class="ln" data-n="148">    }</span><span class="ln" data-n="149">    next-&gt;state = TASK_RUNNING;</span><span class="ln" data-n="150">    next-&gt;runs++;</span><span class="ln" data-n="151">    switches++;</span><span class="ln" data-n="152">    current = next;</span><span class="ln hot" data-n="153">    tss_set_kernel_stack(next-&gt;kstack_top);   <span class="t-cmt">/* Step 14：next 若在 ring 3 被中斷，CPU 要換到 next 自己的 kernel 堆疊 */</span></span><span class="ln hot" data-n="154">    paging_switch(next-&gt;cr3);                 <span class="t-cmt">/* Step 17：next 的位址空間。kernel 的區域每一份都一樣，所以換完照樣跑得下去 */</span></span><span class="ln hot" data-n="155">    task_switch(&amp;prev-&gt;esp, next-&gt;esp);</span><span class="ln" data-n="156">    <span class="t-cmt">/* prev 下一次被換回來時，從這裡接著跑：還原它自己的 IF */</span></span><span class="ln" data-n="157">    irq_restore(flags);</span><span class="ln" data-n="158">}</span></pre></figure>
+
+<h2 id="load"><span class="no">17.5</span>兩趟載入</h2>
+<!--norun: 實跑結果是 17.1 的兩份 COUNTER 與 run hello-->
+<!--gen:f-load-->
+<figure class="fig" id="f-load">
+<svg viewBox="0 0 900 330" role="img" aria-label="elf_load 的兩趟：第一趟在目前的位址空間（kernel 的）讀標頭、檢查、在新的 page directory 裡配頁映射，不寫任何使用者的頁；第二趟關中斷、CR3 換成新的，把新配的頁清 0、用 fat_read 把每一段直接讀進它的虛擬位址，再把 CR3 換回來、開中斷">
+<defs><marker id="f-load-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="410" height="230" rx="8" fill-opacity="0.35"/>
+<text class="s-head" x="34" y="54">第一趟：CR3 = kernel 的</text>
+<rect class="s-box r-bios" x="36" y="70" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="91.5" text-anchor="middle">讀 52 bytes 標頭、檢查</text>
+<rect class="s-box r-bios" x="36" y="116" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="137.5" text-anchor="middle">讀 program header、檢查每一段</text>
+<rect class="s-box r-c" x="36" y="162" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="183.5" text-anchor="middle">pd_map：配頁、映射到新的 pd</text>
+<rect class="s-box r-c" x="36" y="208" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="229.5" text-anchor="middle">配堆疊頁 0x403FF000</text>
+<rect class="s-box r-dev" x="460" y="30" width="420" height="230" rx="8" fill-opacity="0.35"/>
+<text class="s-head" x="474" y="54">第二趟：關中斷、CR3 = 新的</text>
+<rect class="s-box r-asm" x="476" y="70" width="388" height="34" rx="6"/>
+<text class="s-mono" x="670" y="91.5" text-anchor="middle">paging_switch(pd)</text>
+<rect class="s-box r-c" x="476" y="116" width="388" height="34" rx="6"/>
+<text class="s-sm" x="670" y="137.5" text-anchor="middle">新配的頁全部清 0</text>
+<rect class="s-box r-c" x="476" y="162" width="388" height="34" rx="6"/>
+<text class="s-mono" x="670" y="183.5" text-anchor="middle">fat_read(f, offset, vaddr, filesz)</text>
+<rect class="s-box r-asm" x="476" y="208" width="388" height="34" rx="6"/>
+<text class="s-mono" x="670" y="229.5" text-anchor="middle">paging_switch(current-&gt;cr3)</text>
+<line x1="430" y1="145" x2="456" y2="145" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-load-ar)"/>
+<text class="s-sm" x="20" y="290">為什麼要切 CR3：0x40000000 在 kernel 的位址空間裡什麼都沒有（或是別人的）；直接寫，寫錯地方。</text>
+<text class="s-sm" x="20" y="314">為什麼要關中斷：中途被換走，schedule 會把 CR3 換成目前這個 task 的，回來時就不是新的那一份了。</text>
+</svg>
+<figcaption>圖 17.7 — 先在不碰使用者記憶體的情況下決定好一切，再短暫切進新的位址空間把資料放好。</figcaption>
+</figure>
+<!--/gen:f-load-->
+<p>第一趟不碰使用者的記憶體：讀標頭、讀 program header、檢查每一個欄位（<a href="#checks">17.6</a>），全部合格才開始配頁。<code>map_range</code> 替一段涵蓋的每一頁找 PMM 要頁框、用 <code>pd_map</code> 映射到新的 page directory：有 PF_W 的段可寫，其餘唯讀，ring 3 都能用。新配的頁記在一張表裡（放在呼叫者的堆疊上：兩個 task 同時載入也不會互踩）。最後替堆疊配使用者區的最後一頁。</p>
+<p>第二趟才寫：關中斷、CR3 換成新的那一份，先把新配的頁全部清 0（頁框裡可能是上一個行程留下的資料），再用 <code>fat_read</code> 把每一段的 filesz 那麼多 bytes 直接讀進它的虛擬位址。text 的頁對 ring 3 是唯讀的，kernel 照樣寫得進去：CR0.WP 沒開時，ring 0 不看 PTE 的 R/W 位元。寫完換回目前這個 task 的 CR3，開中斷。</p>
+<figure class="listing" data-src="kernel/elf.c" data-rev="ea84b89" data-lines="106-144"><figcaption>kernel/elf.c@ea84b89:106–144 — 第一趟配頁映射、第二趟切 CR3 清 0 讀進來</figcaption><pre><span class="ln" data-n="106">    <span class="t-cmt">/* ③ 第一趟：配頁、映射（text 唯讀、data 可寫；ring 3 都能用）*/</span></span><span class="ln" data-n="107">    nl.n = <span class="t-num">0</span>;</span><span class="ln" data-n="108">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; h.phnum; i++) {</span><span class="ln" data-n="109">        <span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *p = &amp;ph[i];</span><span class="ln" data-n="110">        <span class="t-kw">if</span> (p-&gt;type != PT_LOAD || p-&gt;memsz == <span class="t-num">0</span>) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="111">        <span class="t-kw">uint32_t</span> flags = PG_USER | ((p-&gt;flags &amp; PF_W) ? PG_WRITE : <span class="t-num">0</span>);</span><span class="ln hot" data-n="112">        <span class="t-kw">if</span> (map_range(pd, p-&gt;vaddr, p-&gt;vaddr + p-&gt;memsz, flags, &amp;nl) != <span class="t-num">0</span>) {</span><span class="ln" data-n="113">            fail(f, <span class="t-str">"out of memory"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="114">            <span class="t-kw">return</span> ELF_NO_MEMORY;</span><span class="ln" data-n="115">        }</span><span class="ln" data-n="116">    }</span><span class="ln hot" data-n="117">    <span class="t-kw">if</span> (map_range(pd, USER_STACK_PAGE, USER_STACK_PAGE + PAGE_SIZE, PG_USER | PG_WRITE, &amp;nl) != <span class="t-num">0</span>) {</span><span class="ln" data-n="118">        fail(f, <span class="t-str">"out of memory"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);   <span class="t-cmt">/* 使用者堆疊：使用者區的最後一頁，esp 從 0x40400000 往下長 */</span></span><span class="ln" data-n="119">        <span class="t-kw">return</span> ELF_NO_MEMORY;</span><span class="ln" data-n="120">    }</span><span class="ln" data-n="121"></span><span class="ln" data-n="122">    <span class="t-cmt">/* ④ 第二趟：切到新的位址空間，清 0、讀進來 */</span></span><span class="ln" data-n="123">    <span class="t-kw">int</span> ok = <span class="t-num">1</span>;</span><span class="ln hot" data-n="124">    <span class="t-kw">uint32_t</span> irq = irq_save();</span><span class="ln hot" data-n="125">    paging_switch(pd);</span><span class="ln" data-n="126">    <span class="t-cmt">/* text 的頁對 ring 3 是唯讀的，kernel 照樣寫得進去：CR0.WP 沒開時 ring 0 不看 R/W 位元（paging_init 沒開它）。</span></span><span class="ln" data-n="127"><span class="t-cmt">     * 要開 WP 的話，這裡得先映射成可寫、讀完再拿掉 PG_WRITE。 */</span></span><span class="ln hot" data-n="128">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; nl.n; i++) {</span><span class="ln" data-n="129">        <span class="t-kw">uint32_t</span> *w = (<span class="t-kw">uint32_t</span> *)nl.page[i];</span><span class="ln hot" data-n="130">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> k = <span class="t-num">0</span>; k &lt; PAGE_SIZE / <span class="t-num">4</span>; k++) w[k] = <span class="t-num">0</span>;</span><span class="ln" data-n="131">    }</span><span class="ln" data-n="132">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; h.phnum &amp;&amp; ok; i++) {</span><span class="ln" data-n="133">        <span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *p = &amp;ph[i];</span><span class="ln" data-n="134">        <span class="t-kw">if</span> (p-&gt;type != PT_LOAD || p-&gt;memsz == <span class="t-num">0</span> || p-&gt;filesz == <span class="t-num">0</span>) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="135">        ok = fat_read(f, p-&gt;offset, (<span class="t-kw">void</span> *)p-&gt;vaddr, p-&gt;filesz) == (<span class="t-kw">int</span>)p-&gt;filesz;</span><span class="ln" data-n="136">    }</span><span class="ln hot" data-n="137">    paging_switch(task_current()-&gt;cr3);</span><span class="ln hot" data-n="138">    irq_restore(irq);</span><span class="ln" data-n="139">    <span class="t-kw">if</span> (!ok) <span class="t-kw">return</span> fail(f, <span class="t-str">"cannot read a segment"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="140"></span><span class="ln" data-n="141">    *entry = h.entry;</span><span class="ln" data-n="142">    *segments = nload;</span><span class="ln" data-n="143">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="144">}</span></pre></figure>
+<figure class="listing" data-src="kernel/elf.c" data-rev="ea84b89" data-lines="49-66"><figcaption>kernel/elf.c@ea84b89:49–66 — map_range：已經有的頁只補權限，新的記下來等著清 0</figcaption><pre><span class="ln" data-n="49"><span class="t-kw">static</span> <span class="t-kw">int</span> map_range(<span class="t-kw">uint32_t</span> pd, <span class="t-kw">uint32_t</span> lo, <span class="t-kw">uint32_t</span> hi, <span class="t-kw">uint32_t</span> flags, <span class="t-kw">struct</span> new_list *nl) {</span><span class="ln" data-n="50">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> v = lo &amp; ~<span class="t-num">0xFFFu</span>; v &lt; hi; v += PAGE_SIZE) {</span><span class="ln hot" data-n="51">        <span class="t-kw">uint32_t</span> pte = pd_lookup(pd, v);</span><span class="ln hot" data-n="52">        <span class="t-kw">if</span> (pte &amp; PG_PRESENT) {</span><span class="ln hot" data-n="53">            <span class="t-kw">if</span> (pd_map(pd, v, pte, (pte | flags) &amp; <span class="t-num">0xFFF</span>) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="54">            <span class="t-kw">continue</span>;</span><span class="ln" data-n="55">        }</span><span class="ln" data-n="56">        <span class="t-kw">if</span> (nl-&gt;n == MAX_NEW_PAGES) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln hot" data-n="57">        <span class="t-kw">uint32_t</span> frame = pmm_alloc_frame();</span><span class="ln" data-n="58">        <span class="t-kw">if</span> (!frame) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln hot" data-n="59">        <span class="t-kw">if</span> (pd_map(pd, v, frame, flags) != <span class="t-num">0</span>) {</span><span class="ln" data-n="60">            pmm_free_frame(frame);</span><span class="ln" data-n="61">            <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="62">        }</span><span class="ln hot" data-n="63">        nl-&gt;page[nl-&gt;n++] = v;</span><span class="ln" data-n="64">    }</span><span class="ln" data-n="65">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="66">}</span></pre></figure>
+
+<h2 id="checks"><span class="no">17.6</span>不信任 ELF</h2>
+<h3>先跑一次：不檢查段的位址</h3>
+<p>把「段整個在使用者區」那一關拿掉，再載入 EVIL.ELF：</p>
+<div class="cmdblock" data-run="step17/evil"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^        if (p-&gt;vaddr &lt; USER_SPACE_START \|\| end &lt; p-&gt;vaddr \|\| end &gt; USER_STACK_PAGE) {|        if (0) {   /* 實驗：不檢查段的位址 */|' kernel/elf.c
+grep -q '實驗' kernel/elf.c || { echo 'sed 沒有改到 elf.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+echo 'PASS: fat' &gt; build/x.expect
+scripts/qemu-check.sh -t 12 -l build/x.log build/x.expect | head -n 1
+grep -a -E 'EVIL|: elf$' build/x.log | tr -d '\r'
+git checkout kernel/elf.c</pre></div>
+<div class="outblock" data-run="step17/evil" data-lines="3-4"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">elf: EVIL.ELF: entry point 0x40000000 is not in an executable segment  <span class="mk">①</span>
+[test] EVIL.ELF rejected  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 3–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step17/evil.txt）。</p>
+<ol class="marks">
+<li><b>①</b>還是被擋下來了：進入點 0x40000000 不在任何一個可執行的段裡（唯一的段被搬到 0x00100000 了）。</li>
+<li><b>②</b>BAD.ELF、EVIL.ELF 都被拒絕，測試照樣過。只是擋下來的那一關不對：換一個把進入點也一起改掉的檔案，就會走到 <code>pd_map</code>。</li>
+</ol>
+<!--gen:f-checks-->
+<figure class="fig" id="f-checks">
+<svg viewBox="0 0 900 340" role="img" aria-label="elf_load 依序檢查：magic、32 位元小端序、i386 執行檔、program header 表、每一段的 filesz ≤ memsz、段在使用者區、段的資料在檔案裡、進入點在可執行段。BAD.ELF 在第一關（magic）被擋，EVIL.ELF 在第六關（段在 0x00100000）被擋；實驗拿掉第六關，EVIL.ELF 在最後一關（進入點）被擋；就算全拿掉，pd_map 也只准映射使用者區">
+<defs><marker id="f-checks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="20" width="420" height="30" rx="3"/>
+<text class="s-sm" x="34" y="40">1. magic 7f 45 4c 46</text>
+<text class="s-key" x="460" y="40">BAD.ELF 停在這裡</text>
+<rect class="s-box r-c" x="20" y="56" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="76">2. 32 位元、小端序</text>
+<rect class="s-box r-c" x="20" y="92" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="112">3. i386 執行檔（type 2、machine 3）</text>
+<rect class="s-box r-c" x="20" y="128" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="148">4. program header 表在檔案裡</text>
+<rect class="s-box r-c" x="20" y="164" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="184">5. filesz ≤ memsz</text>
+<rect class="s-box r-bios" x="20" y="200" width="420" height="30" rx="3"/>
+<text class="s-sm" x="34" y="220">6. 段整個在使用者區</text>
+<text class="s-key" x="460" y="220">EVIL.ELF 停在這裡</text>
+<rect class="s-box r-c" x="20" y="236" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="256">7. 段的資料在檔案裡</text>
+<rect class="s-box r-bios" x="20" y="272" width="420" height="30" rx="3"/>
+<text class="s-sm" x="34" y="292">8. 進入點在可執行的段</text>
+<text class="s-key" x="460" y="292">拿掉上一關：EVIL.ELF 停在這裡</text>
+<text class="s-sm" x="20" y="318">第 9 道（最後一道）是 pd_map 自己：只准映射 0x40000000–0x7FFFFFFF，其他 page table 是大家共用的 kernel 的。</text>
+</svg>
+<figcaption>圖 17.8 — ELF 是使用者給的資料。每一個欄位都檢查過、在配任何一頁之前，才開始載入；檢查一層擋不住，下一層還在。</figcaption>
+</figure>
+<!--/gen:f-checks-->
+<p>ELF 是使用者給的資料，和 Step 15 的指標一樣不能相信。每一個會拿來算位址、算長度的欄位都要先驗：program header 表在不在檔案裡、filesz 有沒有比 memsz 大、vaddr 加 memsz 會不會溢位、段的資料在不在檔案裡。最重要的一條是「段整個在使用者區」：EVIL.ELF 要把資料放在 0x00100000，那裡是 kernel 的 page directory；loader 若照做，寫的是 kernel 自己的頁表。<code>pd_map</code> 只准映射使用者區，是最後一道防線；但 loader 不該依賴它，錯誤訊息也會變成看不懂的「out of memory」。</p>
+<figure class="listing" data-src="kernel/elf.c" data-rev="ea84b89" data-lines="68-104"><figcaption>kernel/elf.c@ea84b89:68–104 — 驗證：標頭、program header、每一段、進入點</figcaption><pre><span class="ln" data-n="68"><span class="t-kw">int</span> elf_load(<span class="t-kw">const</span> <span class="t-kw">struct</span> fat_file *f, <span class="t-kw">uint32_t</span> pd, <span class="t-kw">uint32_t</span> *entry, <span class="t-kw">uint32_t</span> *segments) {</span><span class="ln" data-n="69">    <span class="t-kw">struct</span> elf_header h;</span><span class="ln" data-n="70">    <span class="t-kw">struct</span> elf_phdr ph[MAX_PHDRS];</span><span class="ln" data-n="71">    <span class="t-kw">struct</span> new_list nl;</span><span class="ln" data-n="72"></span><span class="ln" data-n="73">    <span class="t-cmt">/* ① 標頭 */</span></span><span class="ln hot" data-n="74">    <span class="t-kw">if</span> (fat_read(f, <span class="t-num">0</span>, &amp;h, <span class="t-kw">sizeof</span> h) != (<span class="t-kw">int</span>)<span class="t-kw">sizeof</span> h ||</span><span class="ln hot" data-n="75">        h.ident[<span class="t-num">0</span>] != <span class="t-num">0x7F</span> || h.ident[<span class="t-num">1</span>] != <span class="t-str">'E'</span> || h.ident[<span class="t-num">2</span>] != <span class="t-str">'L'</span> || h.ident[<span class="t-num">3</span>] != <span class="t-str">'F'</span>) {</span><span class="ln" data-n="76">        <span class="t-kw">return</span> fail(f, <span class="t-str">"not an ELF file (bad magic)"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="77">    }</span><span class="ln hot" data-n="78">    <span class="t-kw">if</span> (h.ident[<span class="t-num">4</span>] != <span class="t-num">1</span> || h.ident[<span class="t-num">5</span>] != <span class="t-num">1</span>) <span class="t-kw">return</span> fail(f, <span class="t-str">"not 32-bit little-endian"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln hot" data-n="79">    <span class="t-kw">if</span> (h.type != <span class="t-num">2</span> || h.machine != <span class="t-num">3</span>) <span class="t-kw">return</span> fail(f, <span class="t-str">"not an i386 executable"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln hot" data-n="80">    <span class="t-kw">if</span> (h.phentsize != <span class="t-kw">sizeof</span>(<span class="t-kw">struct</span> elf_phdr) || h.phnum == <span class="t-num">0</span> || h.phnum &gt; MAX_PHDRS) {</span><span class="ln" data-n="81">        <span class="t-kw">return</span> fail(f, <span class="t-str">"bad program header table"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="82">    }</span><span class="ln" data-n="83">    <span class="t-kw">uint32_t</span> phbytes = (<span class="t-kw">uint32_t</span>)h.phnum * <span class="t-kw">sizeof</span>(<span class="t-kw">struct</span> elf_phdr);</span><span class="ln hot" data-n="84">    <span class="t-kw">if</span> (fat_read(f, h.phoff, ph, phbytes) != (<span class="t-kw">int</span>)phbytes) <span class="t-kw">return</span> fail(f, <span class="t-str">"program headers past the end of the file"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="85"></span><span class="ln" data-n="86">    <span class="t-cmt">/* ② 每一個 PT_LOAD 段：先全部檢查，一頁都不配 */</span></span><span class="ln" data-n="87">    <span class="t-kw">uint32_t</span> nload = <span class="t-num">0</span>;</span><span class="ln" data-n="88">    <span class="t-kw">int</span> entry_ok = <span class="t-num">0</span>;</span><span class="ln" data-n="89">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; h.phnum; i++) {</span><span class="ln" data-n="90">        <span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *p = &amp;ph[i];</span><span class="ln hot" data-n="91">        <span class="t-kw">if</span> (p-&gt;type != PT_LOAD || p-&gt;memsz == <span class="t-num">0</span>) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="92">        <span class="t-kw">if</span> (p-&gt;filesz &gt; p-&gt;memsz) <span class="t-kw">return</span> fail(f, <span class="t-str">"segment with filesz &gt; memsz"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="93">        <span class="t-kw">uint32_t</span> end = p-&gt;vaddr + p-&gt;memsz;</span><span class="ln hot" data-n="94">        <span class="t-kw">if</span> (p-&gt;vaddr &lt; USER_SPACE_START || end &lt; p-&gt;vaddr || end &gt; USER_STACK_PAGE) {</span><span class="ln hot" data-n="95">            <span class="t-kw">return</span> fail(f, <span class="t-str">"segment at "</span>, <span class="t-num">1</span>, p-&gt;vaddr, <span class="t-str">" is outside user space"</span>);</span><span class="ln" data-n="96">        }</span><span class="ln hot" data-n="97">        <span class="t-kw">if</span> (p-&gt;offset + p-&gt;filesz &lt; p-&gt;offset || p-&gt;offset + p-&gt;filesz &gt; f-&gt;size) {</span><span class="ln" data-n="98">            <span class="t-kw">return</span> fail(f, <span class="t-str">"segment data past the end of the file"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="99">        }</span><span class="ln hot" data-n="100">        <span class="t-kw">if</span> (h.entry &gt;= p-&gt;vaddr &amp;&amp; h.entry &lt; end &amp;&amp; (p-&gt;flags &amp; <span class="t-num">1</span>)) entry_ok = <span class="t-num">1</span>;</span><span class="ln" data-n="101">        nload++;</span><span class="ln" data-n="102">    }</span><span class="ln" data-n="103">    <span class="t-kw">if</span> (nload == <span class="t-num">0</span>) <span class="t-kw">return</span> fail(f, <span class="t-str">"no PT_LOAD segment"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln hot" data-n="104">    <span class="t-kw">if</span> (!entry_ok) <span class="t-kw">return</span> fail(f, <span class="t-str">"entry point "</span>, <span class="t-num">1</span>, h.entry, <span class="t-str">" is not in an executable segment"</span>);</span></pre></figure>
+
+<div class="ask"><p class="q">loader 讀進一個惡意的 ELF 可能造成哪些問題？真實的 kernel（例如 Linux 的 binfmt_elf）檢查哪些欄位？</p>
+<p>可以順便問：什麼是 ASLR？如果每次都把程式放在 0x40000000，攻擊者可以利用什麼？</p></div>
+
+<h2 id="life"><span class="no">17.7</span>行程的一生</h2>
+<!--norun: 實跑結果是 17.1 的 free frames 與 mem-->
+<!--gen:f-life-->
+<figure class="fig" id="f-life">
+<svg viewBox="0 0 900 330" role="img" aria-label="process_spawn：fat_open 找檔案、pd_create 建 page directory、elf_load 載入、task_spawn_in 建 joinable 的 task；task 被排到時 enter_user 用 iret 進 ring 3，從進入點開始跑；exit 之後變成 zombie。process_wait：task_wait 收結束碼、讓出一次讓 reap 回收 PCB 與 kernel 堆疊、pd_destroy 還掉使用者區的頁、page table 與 page directory">
+<defs><marker id="f-life-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">process_spawn</text>
+<rect class="s-box r-c" x="20" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="120" y="63" text-anchor="middle">fat_open</text>
+<text class="s-sm" x="120" y="80" text-anchor="middle">找檔案</text>
+<rect class="s-box r-c" x="240" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="340" y="63" text-anchor="middle">pd_create</text>
+<text class="s-sm" x="340" y="80" text-anchor="middle">抄 kernel 的 PDE</text>
+<line x1="222" y1="66" x2="238" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-c" x="460" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="560" y="63" text-anchor="middle">elf_load</text>
+<text class="s-sm" x="560" y="80" text-anchor="middle">配頁、放資料</text>
+<line x1="442" y1="66" x2="458" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-c" x="680" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="780" y="63" text-anchor="middle">task_spawn_in</text>
+<text class="s-sm" x="780" y="80" text-anchor="middle">cr3、進入點</text>
+<line x1="662" y1="66" x2="678" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-head" x="20" y="136">ring 3</text>
+<rect class="s-box r-dev" x="240" y="120" width="420" height="48" rx="6"/>
+<text class="s-sm" x="450" y="148.5" text-anchor="middle">enter_user → 進入點 0x40000000 → main → exit(code)</text>
+<path d="M780,96 L780,144 L664,144" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-head" x="20" y="214">process_wait</text>
+<rect class="s-box r-bios" x="240" y="228" width="200" height="52" rx="6"/>
+<text class="s-mono" x="340" y="251" text-anchor="middle">task_wait</text>
+<text class="s-sm" x="340" y="268" text-anchor="middle">收結束碼</text>
+<rect class="s-box r-bios" x="460" y="228" width="200" height="52" rx="6"/>
+<text class="s-mono" x="560" y="251" text-anchor="middle">task_yield</text>
+<text class="s-sm" x="560" y="268" text-anchor="middle">reap：PCB、堆疊</text>
+<line x1="442" y1="254" x2="458" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-bios" x="680" y="228" width="200" height="52" rx="6"/>
+<text class="s-mono" x="780" y="251" text-anchor="middle">pd_destroy</text>
+<text class="s-sm" x="780" y="268" text-anchor="middle">頁、頁表、目錄</text>
+<line x1="662" y1="254" x2="678" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<path d="M240,170 L240,200 L340,200 L340,224" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-sm" x="20" y="314">驗收：兩份 COUNTER 跑完之後，空頁框數和跑之前一樣；shell 的 mem 也還是 32468。</text>
+</svg>
+<figcaption>圖 17.9 — 建立位址空間 → 載入 → 進 ring 3 → exit → 收回。每一個配出去的頁框，在最後一格都要還回來。</figcaption>
+</figure>
+<!--/gen:f-life-->
+<p><code>process_spawn</code> 不等程式跑完：它先在行程表佔一格（關中斷找空格、立刻佔住），建 page directory、載入、建 task，回傳 pid。<code>process_wait</code> 才等：<code>task_wait</code> 收結束碼，讓出一次讓 <code>reap</code> 回收 PCB 與 kernel 堆疊，最後 <code>pd_destroy</code>。這時那個 task 已經不會再跑，CR3 不會再指向這一份，可以放心還。開機測試先 spawn 兩份再各自 wait，兩份才有機會輪流跑；shell 的 <code>run</code> 是 spawn 完馬上 wait。</p>
+<figure class="listing" data-src="kernel/process.c" data-rev="ea84b89" data-lines="30-96"><figcaption>kernel/process.c@ea84b89:30–96 — process_spawn、process_wait、process_run</figcaption><pre><span class="ln" data-n="30"><span class="t-kw">int</span> process_spawn(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">uint32_t</span> *pid) {</span><span class="ln" data-n="31">    <span class="t-kw">struct</span> fat_file f;</span><span class="ln hot" data-n="32">    <span class="t-kw">if</span> (fat_open(name, &amp;f) != <span class="t-num">0</span>) {</span><span class="ln" data-n="33">        <span class="t-kw">return</span> PROC_NOT_FOUND;</span><span class="ln" data-n="34">    }</span><span class="ln" data-n="35">    <span class="t-kw">int</span> slot = -<span class="t-num">1</span>;</span><span class="ln hot" data-n="36">    <span class="t-kw">uint32_t</span> irq = irq_save();         <span class="t-cmt">/* 找空格與佔住它之間不能被別的 task 插隊 */</span></span><span class="ln" data-n="37">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; MAX_PROCS &amp;&amp; slot &lt; <span class="t-num">0</span>; i++) {</span><span class="ln" data-n="38">        <span class="t-kw">if</span> (procs[i].pid == <span class="t-num">0</span>) slot = i;</span><span class="ln" data-n="39">    }</span><span class="ln" data-n="40">    <span class="t-kw">if</span> (slot &gt;= <span class="t-num">0</span>) {</span><span class="ln hot" data-n="41">        procs[slot].pid = <span class="t-num">0xFFFFFFFFu</span>; <span class="t-cmt">/* 先佔住這一格 */</span></span><span class="ln" data-n="42">    }</span><span class="ln" data-n="43">    irq_restore(irq);</span><span class="ln hot" data-n="44">    <span class="t-kw">uint32_t</span> pd = slot &lt; <span class="t-num">0</span> ? <span class="t-num">0</span> : pd_create();</span><span class="ln" data-n="45">    <span class="t-kw">if</span> (!pd) {</span><span class="ln" data-n="46">        <span class="t-kw">if</span> (slot &gt;= <span class="t-num">0</span>) procs[slot].pid = <span class="t-num">0</span>;</span><span class="ln" data-n="47">        <span class="t-kw">return</span> PROC_NO_MEMORY;</span><span class="ln" data-n="48">    }</span><span class="ln" data-n="49">    <span class="t-kw">uint32_t</span> entry, nseg;</span><span class="ln hot" data-n="50">    <span class="t-kw">int</span> r = elf_load(&amp;f, pd, &amp;entry, &amp;nseg);</span><span class="ln" data-n="51">    <span class="t-kw">if</span> (r != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="52">        pd_destroy(pd);                <span class="t-cmt">/* 載到一半失敗：已經配的頁一起還 */</span></span><span class="ln" data-n="53">        procs[slot].pid = <span class="t-num">0</span>;</span><span class="ln hot" data-n="54">        <span class="t-kw">return</span> r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;</span><span class="ln" data-n="55">    }</span><span class="ln" data-n="56">    vga_write(<span class="t-str">"elf: "</span>);</span><span class="ln" data-n="57">    vga_write(f.name);</span><span class="ln" data-n="58">    vga_write(<span class="t-str">": entry "</span>);</span><span class="ln" data-n="59">    print_hex32(entry);</span><span class="ln" data-n="60">    vga_write(<span class="t-str">", "</span>);</span><span class="ln" data-n="61">    print_dec(nseg);</span><span class="ln" data-n="62">    vga_write(nseg == <span class="t-num">1</span> ? <span class="t-str">" PT_LOAD segment\n"</span> : <span class="t-str">" PT_LOAD segments\n"</span>);</span><span class="ln" data-n="63"></span><span class="ln hot" data-n="64">    <span class="t-kw">struct</span> task *t = task_spawn_in(f.name, user_entry, <span class="t-num">1</span>, pd, entry);</span><span class="ln" data-n="65">    <span class="t-kw">if</span> (!t) {</span><span class="ln" data-n="66">        procs[slot].pid = <span class="t-num">0</span>;</span><span class="ln" data-n="67">        pd_destroy(pd);</span><span class="ln" data-n="68">        <span class="t-kw">return</span> PROC_NO_MEMORY;</span><span class="ln" data-n="69">    }</span><span class="ln hot" data-n="70">    procs[slot].pid = t-&gt;pid;</span><span class="ln hot" data-n="71">    procs[slot].cr3 = pd;</span><span class="ln" data-n="72">    *pid = t-&gt;pid;</span><span class="ln" data-n="73">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="74">}</span><span class="ln" data-n="75"></span><span class="ln" data-n="76"><span class="t-kw">int</span> process_wait(<span class="t-kw">uint32_t</span> pid, int32_t *code) {</span><span class="ln" data-n="77">    <span class="t-kw">int</span> slot = -<span class="t-num">1</span>;</span><span class="ln" data-n="78">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; MAX_PROCS &amp;&amp; slot &lt; <span class="t-num">0</span>; i++) {</span><span class="ln" data-n="79">        <span class="t-kw">if</span> (procs[i].pid == pid) slot = i;</span><span class="ln" data-n="80">    }</span><span class="ln hot" data-n="81">    <span class="t-kw">if</span> (slot &lt; <span class="t-num">0</span> || task_wait(pid, code) != <span class="t-num">0</span>) {</span><span class="ln" data-n="82">        <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="83">    }</span><span class="ln hot" data-n="84">    task_yield();                      <span class="t-cmt">/* 結束碼收走了：讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */</span></span><span class="ln hot" data-n="85">    pd_destroy(procs[slot].cr3);       <span class="t-cmt">/* 它已經不會再跑，CR3 不會再指向這一份：還掉使用者區的頁與頁表 */</span></span><span class="ln hot" data-n="86">    procs[slot].pid = <span class="t-num">0</span>;</span><span class="ln" data-n="87">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="88">}</span><span class="ln" data-n="89"></span><span class="ln" data-n="90"><span class="t-kw">int</span> process_run(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">uint32_t</span> *pid, int32_t *code) {</span><span class="ln" data-n="91">    <span class="t-kw">int</span> r = process_spawn(name, pid);</span><span class="ln" data-n="92">    <span class="t-kw">if</span> (r != <span class="t-num">0</span>) {</span><span class="ln" data-n="93">        <span class="t-kw">return</span> r;</span><span class="ln" data-n="94">    }</span><span class="ln" data-n="95">    <span class="t-kw">return</span> process_wait(*pid, code) == <span class="t-num">0</span> ? <span class="t-num">0</span> : PROC_NOT_FOUND;   <span class="t-cmt">/* 剛建好的行程找不到：不該發生 */</span></span><span class="ln" data-n="96">}</span></pre></figure>
+<p>載入失敗也要收乾淨：<code>elf_load</code> 失敗時，已經映射的頁留在新的 page directory 裡，<code>pd_destroy</code> 一起還；回傳值分成「不是能執行的 ELF」與「記憶體不夠」，shell 才能印出正確的原因。</p>
+
+<h2 id="pitfalls"><span class="no">17.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>只複製 filesz，忘了清 .bss</h3><dl><dt>症狀</dt><dd>全域變數一開始不是 0，程式偶爾行為怪異</dd><dt>後果</dt><dd>頁框裡是上一個行程的資料（推論）</dd><dt>正解</dt><dd>新配的頁先整頁清 0，再讀 filesz</dd></dl></div>
+<div class="pit"><h3>載入時寫的是目前的位址空間</h3><dl><dt>症狀</dt><dd>程式一跑就 #PF，或蓋到別的行程</dd><dt>後果</dt><dd>0x40000000 在目前的 CR3 底下不是新行程的頁</dd><dt>正解</dt><dd>關中斷、切到新的 CR3 再寫（<a href="#load">17.5</a>）</dd></dl></div>
+<div class="pit"><h3>換 task 沒換 CR3</h3><dl><dt>症狀</dt><dd>第一條指令就 #PF，error code 4</dd><dt>後果</dt><dd>程式跑在別人的位址空間（<a href="#switch">17.4</a> 的實驗）</dd><dt>正解</dt><dd><code>schedule</code> 裡 <code>paging_switch(next-&gt;cr3)</code></dd></dl></div>
+<div class="pit"><h3>所有行程共用一份頁表</h3><dl><dt>症狀</dt><dd>兩份程式的全域變數互相蓋掉</dd><dt>後果</dt><dd>同一個虛擬位址對到同一個頁框（<a href="#addr">17.3</a> 的實驗）</dd><dt>正解</dt><dd>每個行程一份 page directory，只共用 kernel 的 PDE</dd></dl></div>
+<div class="pit"><h3>相信 p_vaddr</h3><dl><dt>症狀</dt><dd>載入一個檔案就改到 kernel 的頁表</dd><dt>後果</dt><dd>段放在 kernel 的位址（<a href="#checks">17.6</a>）</dd><dt>正解</dt><dd>段整個在使用者區才載；pd_map 也只准使用者區</dd></dl></div>
+<div class="pit"><h3>行程結束沒收回頁框</h3><dl><dt>症狀</dt><dd><code>mem</code> 越用越少</dd><dt>後果</dt><dd>頁、page table、page directory 都要還（推論）</dd><dt>正解</dt><dd><code>process_wait</code> 最後 <code>pd_destroy</code>；測試比較前後的空頁框數</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">17.9</span>小結與下一步</h2>
+<ul>
+<li>ELF 的 program header 說檔案的哪一段放到哪個虛擬位址、多大、什麼權限；memsz 比 filesz 多的是 .bss（<a href="#elf">17.2</a>）。</li>
+<li>每個行程一份 page directory：kernel 的 PDE 共用，使用者區私有；同一個虛擬位址對到不同的頁框（<a href="#addr">17.3</a>）。</li>
+<li>CR3 是 task 的一部分，<code>schedule</code> 換 task 時一起換（<a href="#switch">17.4</a>）。</li>
+<li>載入分兩趟：先驗證、配頁，再切到新的位址空間清 0、讀進來（<a href="#load">17.5</a>）。</li>
+<li>ELF 的每個欄位都先驗過；最重要的是段要整個在使用者區（<a href="#checks">17.6</a>）。</li>
+<li>行程結束後還掉頁、page table、page directory，空頁框數回到原本的數字（<a href="#life">17.7</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：程式只能用 exit、write、getpid、yield 四個 system call，不能讀檔案、也不能啟動別的程式；檔案系統唯讀；kernel 寫使用者的頁時不受 R/W 位元限制（CR0.WP 沒開）。ROADMAP 的階段五到這裡告一段落：kernel 有了多工、使用者模式、system call、檔案系統與 ELF 載入，已經是一個能從磁碟執行程式的小作業系統。接下來可以考慮的方向有：<code>open</code> / <code>read</code> 這類檔案的 system call、讓 shell 本身變成使用者程式、可寫的檔案系統，或是開 CR0.WP 讓 kernel 也遵守頁的權限。</p>
+
+<details class="quiz"><summary>自我測驗 1：COUNTER 一個行程用掉幾個頁框？</summary><p>text 一頁、data 一頁（0x40001000 到 0x40001820 在同一頁）、堆疊一頁，加上使用者區的一張 page table 和 page directory 本身，一共 5 頁。kernel 這邊另外有 PCB 與 4 KB 的 kernel 堆疊，從 heap 拿，不算 PMM 的頁框。</p></details>
+<details class="quiz"><summary>自我測驗 2：如果 data 段的 vaddr 是 0x40000F00（和 text 共用一頁），loader 會怎樣？</summary><p>第一趟替 data 段映射時，0x40000000 那一頁已經存在，<code>map_range</code> 只把權限補成可寫，不另配頁框。第二趟清 0 的名單裡有這一頁（它是替 text 新配的），清完再依序讀 text、data，兩段都放得進去；代價是 text 那一頁也變成可寫。這就是 elf.ld 要把 data 對齊到下一頁的原因。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 system call 執行時不用換 CR3？</summary><p>中斷與 system call 進來時 CPU 只換堆疊（TSS 的 esp0）、不換 CR3。kernel 的程式、資料、堆疊、heap 在每一份 page directory 裡都映射在同樣的位址，所以 kernel 直接在呼叫者的位址空間裡跑；它還能順便讀到呼叫者的使用者區（先用 <code>user_range_ok</code> 查過）。</p></details>
+<details class="quiz"><summary>自我測驗 4：開機測試為什麼要先 spawn 兩份、再各自 wait？</summary><p>如果 spawn 一份、wait 它、再 spawn 第二份，兩份不會同時存在：第一份結束、位址空間還掉之後第二份才建立，就算位址空間沒分開，第二份也看不到第一份寫的值，測不出問題。先 spawn 兩份，等第一份時兩份輪流跑、各讓出三次，彼此才有機會蓋到對方。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step16.html">← 前章 Step 16：RAM disk 與 FAT12</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>ea84b89</code>（<code>git show ea84b89:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step17/</code>，實跑日期 2026-12-20，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step17.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

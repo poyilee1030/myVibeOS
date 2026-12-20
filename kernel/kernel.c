@@ -11,6 +11,7 @@
  *    gdt_init()                   Step 14：ring 3 的段與 TSS
  *    syscall_init()               Step 15：int 0x80（DPL 3 的門）
  *    ramdisk_init() / fat_mount() Step 16：Stage 1 讀進來的 FAT12 映像，唯讀
+ *    elf_selftest()               Step 17：從檔案系統載入 ELF，每個行程自己的 page directory
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -499,12 +500,12 @@ out:
     return ok;
 }
 
-/* syscall_selftest：Step 15 的驗收。hello 自己印出它的測試結果（都經過 write），
+/* syscall_selftest：Step 15 的驗收（Step 17 起 hello 是檔案系統裡的 HELLO.ELF）。hello 自己印出它的測試結果（都經過 write），
  * kernel 這邊只看它跑完了沒、結束碼對不對 */
 static int syscall_selftest(void) {
     uint32_t pid;
     int32_t code;
-    if (process_run(user_prog_find("hello"), &pid, &code) != 0) {
+    if (process_run("HELLO.ELF", &pid, &code) != 0) {     /* Step 17：從檔案系統載入 */
         vga_write("[test] cannot run hello\n");
         return 0;
     }
@@ -524,9 +525,18 @@ static int fat_selftest(void) {
     struct fat_file f;
     int ok = 1;
 
-    vga_write("[test] root directory: ");
+    /* Step 17 起根目錄多了 ELF，它們的大小依工具鏈而不同：名字全列，大小只印文字檔 */
+    vga_write("[test] root directory:");
     for (uint32_t i = 0; fat_dir(i, &f); i++) {
-        vga_write(i ? ", " : "");
+        vga_putchar(' ');
+        vga_write(f.name);
+    }
+    vga_write("\n[test] text files: ");
+    for (uint32_t i = 0, n = 0; fat_dir(i, &f); i++) {
+        uint32_t k = 0;
+        while (f.name[k]) k++;
+        if (k < 4 || f.name[k - 4] != '.' || f.name[k - 3] != 'T' || f.name[k - 2] != 'X' || f.name[k - 1] != 'T') continue;
+        vga_write(n++ ? ", " : "");
         vga_write(f.name);
         vga_putchar(' ');
         print_dec(f.size);
@@ -587,6 +597,65 @@ static int fat_selftest(void) {
     return ok;
 }
 
+/* elf_selftest：Step 17 的驗收。同一個 ELF 同時跑兩份、壞掉的 ELF 被拒絕、頁框全部收回 */
+static void print_code(int32_t c) {
+    if (c < 0) {
+        vga_putchar('-');
+        c = -c;
+    }
+    print_dec((uint32_t)c);
+}
+
+static int elf_selftest(void) {
+    uint32_t before = pmm_free_count();
+    uint32_t pid[2];
+    int32_t code[2];
+    int ok = 1;
+    int started = 0;
+    while (started < 2 && process_spawn("COUNTER.ELF", &pid[started]) == 0) {
+        started++;
+    }
+    for (int i = 0; i < started; i++) {   /* 兩份都建好了才開始等：等第一份的時候，兩份輪流跑 */
+        if (process_wait(pid[i], &code[i]) != 0) ok = 0;
+    }
+    if (started < 2 || !ok) {             /* 已經跑起來的那一份也等完、收回，才結束測試 */
+        vga_write("[test] cannot run two copies of COUNTER.ELF\n");
+        return 0;
+    }
+    for (int i = 0; i < 2; i++) {
+        vga_write("[test] copy ");
+        print_dec((uint32_t)i + 1);
+        vga_write(" (pid ");
+        print_dec(pid[i]);
+        vga_write(") exited with code ");
+        print_code(code[i]);
+        vga_putchar('\n');
+        ok &= code[i] == (int32_t)pid[i];   /* 回傳自己的 pid = 沒被另一份蓋掉 */
+    }
+
+    const char *bad[] = { "BAD.ELF", "EVIL.ELF" };
+    for (int i = 0; i < 2; i++) {
+        uint32_t p;
+        int32_t c;
+        int r = process_run(bad[i], &p, &c);
+        vga_write("[test] ");
+        vga_write(bad[i]);
+        vga_write(r == PROC_BAD_ELF ? " rejected\n" : " was NOT rejected\n");
+        ok &= r == PROC_BAD_ELF;
+    }
+
+    uint32_t after = pmm_free_count();
+    vga_write("[test] free frames after the two copies: ");
+    if (after == before) {
+        vga_write("all returned\n");
+    } else {
+        print_dec(before - after);
+        vga_write(" missing\n");
+        ok = 0;
+    }
+    return ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -638,11 +707,13 @@ void kernel_main(void) {
     vga_write("gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded\n");
     print_result("user mode", usermode_selftest());
 
-    syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield\n");
-    print_result("syscall", syscall_selftest());
-
     ramdisk_init();                     /* Step 16：Stage 1 已經把 FAT12 映像讀到 RAMDISK_ADDR */
     print_result("fat", fat_mount() == 0 && fat_selftest());
+
+    syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield\n");
+    print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
+
+    print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
     shell_run();                        /* 互動式 shell：不會返回 */
 }

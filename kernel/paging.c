@@ -55,9 +55,12 @@ static void zero_page(uint32_t phys) {
     }
 }
 
-/* get_table：virt 所在的那一張 page table；沒有就向 PMM 要一頁新建（create=1 時）*/
-static uint32_t *get_table(uint32_t virt, int create) {
-    uint32_t *pde = &page_directory[PD_INDEX(virt)];
+/* get_table_in：pd 這份 page directory 裡，virt 所在的那一張 page table；沒有就向 PMM 要一頁新建（create=1 時）。
+ *  Step 17 起不只一份 page directory，所以多一個參數；get_table 是 kernel 自己那一份。 */
+static void share_kernel_pde(uint32_t index, uint32_t pde);
+
+static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
+    uint32_t *pde = &pd[PD_INDEX(virt)];
     if (*pde & PG_PRESENT) {
         return (uint32_t *)FRAME(*pde);
     }
@@ -71,7 +74,20 @@ static uint32_t *get_table(uint32_t virt, int create) {
     }
     zero_page(pt);
     *pde = pt | PG_PRESENT | PG_WRITE;         /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
+    if (pd == page_directory) {
+        share_kernel_pde(PD_INDEX(virt), *pde);   /* Step 17：kernel 新長出來的 page table，每個行程也要看得到 */
+    }
     return (uint32_t *)pt;
+}
+
+static uint32_t *get_table(uint32_t virt, int create) {
+    return get_table_in(page_directory, virt, create);
+}
+
+static uint32_t read_cr3(void) {
+    uint32_t v;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(v));
+    return v;
 }
 
 int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
@@ -98,8 +114,9 @@ int user_range_ok(uint32_t addr, uint32_t len) {
         return 0;                                   /* 溢位 */
     }
     uint32_t last = len ? end - 1 : addr;
+    const uint32_t *pd = (const uint32_t *)read_cr3();   /* Step 17：查「目前這個行程」的表，不是 kernel 那一份 */
     for (uint32_t v = addr & 0xFFFFF000u; ; v += PAGE_SIZE) {
-        uint32_t pde = page_directory[PD_INDEX(v)];
+        uint32_t pde = pd[PD_INDEX(v)];
         if ((pde & (PG_PRESENT | PG_USER)) != (PG_PRESENT | PG_USER)) {
             return 0;
         }
@@ -129,6 +146,111 @@ uint32_t virt_to_phys(uint32_t virt) {
         return 0xFFFFFFFFu;
     }
     return FRAME(table[PT_INDEX(virt)]) | (virt & 0xFFF);
+}
+
+/* -----------------------------------------------------------------------------
+ * Step 17：每個行程自己的 page directory
+ *  kernel 的區域（USER_SPACE_START 之前、USER_SPACE_END 之後）所有行程共用：新的 page directory
+ *  直接抄 kernel 那幾格 PDE，指向同一批 page table，kernel 改了那些 page table，每個行程都看得到。
+ *  使用者區（0x40000000–0x7FFFFFFF，第 256–511 格）每個行程自己的：一開始全空，由 loader 填。
+ *  page directory 與 page table 都要在一對一映射的 4 MB 裡，kernel 才能用實體位址改它們。
+ * --------------------------------------------------------------------------- */
+#define USER_PDE_FIRST  PD_INDEX(USER_SPACE_START)
+#define USER_PDE_END    PD_INDEX(USER_SPACE_END)
+#define MAX_PDS         16
+
+/* 還活著的行程 page directory。kernel 之後若在 kernel 區新建一張 page table（heap 長大、需求分頁），
+ * pd_create 當時抄的 PDE 裡沒有它：在這裡補進每一份，不然那個行程的 CR3 底下 kernel 會碰到空的 PDE。 */
+static uint32_t live_pds[MAX_PDS];
+
+static void share_kernel_pde(uint32_t index, uint32_t pde) {
+    if (index >= USER_PDE_FIRST && index < USER_PDE_END) {
+        return;                                /* 使用者區的 PDE（Step 14 的測試）不分給別人 */
+    }
+    for (uint32_t i = 0; i < MAX_PDS; i++) {
+        if (live_pds[i]) {
+            ((uint32_t *)live_pds[i])[index] = pde;
+        }
+    }
+}
+
+uint32_t paging_kernel_pd(void) {
+    return (uint32_t)page_directory;
+}
+
+uint32_t paging_current(void) {
+    return read_cr3();
+}
+
+void paging_switch(uint32_t pd) {
+    if (pd == 0) {
+        pd = (uint32_t)page_directory;
+    }
+    if (read_cr3() != pd) {                    /* 寫 CR3 會清掉整個 TLB（共用的頁也要重查）：一樣就不寫 */
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(pd) : "memory");
+    }
+}
+
+uint32_t pd_create(void) {
+    uint32_t slot = 0;
+    while (slot < MAX_PDS && live_pds[slot]) {
+        slot++;
+    }
+    uint32_t pd = slot < MAX_PDS ? pmm_alloc_frame() : 0;
+    if (pd == 0 || pd >= IDENTITY_LIMIT) {
+        if (pd) pmm_free_frame(pd);
+        return 0;
+    }
+    uint32_t *n = (uint32_t *)pd;
+    for (uint32_t i = 0; i < 1024; i++) {
+        n[i] = (i >= USER_PDE_FIRST && i < USER_PDE_END) ? 0 : page_directory[i];
+    }
+    live_pds[slot] = pd;
+    return pd;
+}
+
+int pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags) {
+    if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
+        return -1;                             /* 只准動私有的那一區：其他 page table 是大家共用的 kernel 的 */
+    }
+    uint32_t *table = get_table_in((uint32_t *)pd, virt, 1);
+    if (!table) {
+        return -1;
+    }
+    table[PT_INDEX(virt)] = FRAME(phys) | (flags & 0xFFF) | PG_PRESENT;
+    ((uint32_t *)pd)[PD_INDEX(virt)] |= (flags & PG_USER);
+    if (read_cr3() == pd) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    }
+    return 0;
+}
+
+uint32_t pd_lookup(uint32_t pd, uint32_t virt) {
+    uint32_t *table = get_table_in((uint32_t *)pd, virt, 0);
+    return table ? table[PT_INDEX(virt)] : 0;
+}
+
+uint32_t pd_destroy(uint32_t pd) {
+    uint32_t *d = (uint32_t *)pd, freed = 0;
+    for (uint32_t i = 0; i < MAX_PDS; i++) {
+        if (live_pds[i] == pd) live_pds[i] = 0;
+    }
+    for (uint32_t i = USER_PDE_FIRST; i < USER_PDE_END; i++) {
+        if (!(d[i] & PG_PRESENT)) {
+            continue;
+        }
+        uint32_t *t = (uint32_t *)FRAME(d[i]);
+        for (uint32_t j = 0; j < 1024; j++) {
+            if (t[j] & PG_PRESENT) {
+                pmm_free_frame(FRAME(t[j]));   /* 程式的頁、堆疊頁 */
+                freed++;
+            }
+        }
+        pmm_free_frame(FRAME(d[i]));           /* page table 本身 */
+        freed++;
+    }
+    pmm_free_frame(pd);                        /* page directory 本身 */
+    return freed + 1;
 }
 
 /* -----------------------------------------------------------------------------

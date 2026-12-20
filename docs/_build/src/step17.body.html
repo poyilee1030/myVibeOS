@@ -1,0 +1,481 @@
+<!--LEDE-->
+<p>Step 16 之後，磁碟上有檔案了，但使用者程式還是編在 kernel 裡的平面二進位，而且整個系統只有一份頁表：0x40000000 同一時間只能放一個程式。這一章把兩件事一起解決。使用者程式連結成 <strong class="k">ELF</strong> 放進檔案系統，kernel 照 <strong class="k">program header</strong> 把每一段放到它指定的虛擬位址；每個行程有自己的 <strong class="k">page directory</strong>，kernel 那幾格共用、使用者區私有，<code>schedule</code> 換 task 時一起換 <strong class="k">CR3</strong>。結果是：同一個程式可以同時跑兩份，同一個虛擬位址上的變數各是各的。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>shell 的 <code>run hello</code> 從 FAT 讀出 HELLO.ELF 載入執行；開機測試同時跑兩份 COUNTER.ELF，兩份的 <code>value</code> 都在 0x40001000，各自回傳自己的 pid（8 和 9）；BAD.ELF（magic 不對）與 EVIL.ELF（段放在 0x00100000）在配任何一頁之前就被拒絕；跑完之後空頁框數一個不少。</dd>
+<dt>誰和誰互動</dt><dd><code>process_spawn</code> 用 <code>fat_open</code> 找檔案 → <code>pd_create</code> 抄一份 kernel 的 PDE → <code>elf_load</code> 驗證標頭、用 <code>pd_map</code> 配頁映射、切 CR3 把資料讀進去 → <code>task_spawn_in</code> 建一個帶著 cr3 的 joinable task → <code>schedule</code> 換到它時 <code>paging_switch</code> → <code>enter_user</code> 進 ring 3。<code>process_wait</code> 收結束碼之後用 <code>pd_destroy</code> 把頁全部還給 PMM。</dd>
+<dt>這一章不講</dt><dd>動態連結與共享函式庫；fork / exec（這裡是 spawn）；copy-on-write；把唯讀的段在行程之間共用；行程的參數與環境變數；CR0.WP 與 kernel 端的寫入保護。</dd>
+<!--FILES-->
+tests/boot.expect | 新增 ELF 的開機測試；hello 的段落移到 FAT 之後；<code>ls</code> 多四個 ELF | run
+user/elf.ld | 新檔：使用者程式連結成兩個 PT_LOAD 段的 ELF | elf
+user/counter.c | 新檔：同時跑兩份的測試程式（.data 與 .bss） | elf
+scripts/badelf.py | 新檔：做出 magic 不對的 BAD.ELF、段在 kernel 位址的 EVIL.ELF | checks
+scripts/mkfat.py | 可以多放幾個檔案，排在 fs/ 的檔案之後 | run
+Makefile | hello、counter 改連結成 ELF 放進 fs.img；不再編進 kernel | run
+kernel/user_blob.S | 拿掉 hello.bin（只剩 Step 14 的 ring3.bin） | run
+kernel/paging.h | 使用者區的範圍與每個行程的 page directory 的函式 | addr
+kernel/paging.c | <code>pd_create</code>、<code>pd_map</code>、<code>pd_lookup</code>、<code>pd_destroy</code>、<code>paging_switch</code>；<code>user_range_ok</code> 改查目前的 CR3 | addr
+kernel/task.h | PCB 多 <code>cr3</code>、<code>arg</code>；<code>task_spawn_in</code> | switch
+kernel/task.c | <code>schedule</code> 換 task 時換 CR3 | switch
+kernel/elf.h | 新檔：ELF 標頭與 program header 的結構 | load
+kernel/elf.c | 新檔：驗證、兩趟載入 | load
+kernel/process.h | 改寫：<code>process_spawn</code>、<code>process_wait</code>、<code>process_run</code> 與錯誤碼 | life
+kernel/process.c | 改寫：每個行程一份 page directory，結束後全部收回 | life
+kernel/kernel.c | FAT 移到 system call 之前；<code>elf_selftest</code> | run
+kernel/shell.c | <code>run</code> 從檔案系統找，沒有副檔名就補 .ELF | life
+<!--BODY-->
+<h2 id="run">同一個程式，同時跑兩份</h2>
+<h3>先跑一次：建置、開機、看 ELF 的自我測試與 run hello</h3>
+@@C run=step17/boot@@
+@@O run=step17/boot lines=35,38,40-42,48-51,56,58-69,71-74,79-81 marks=35,38,42,48,58,60,62,63,64,66,68,72,74,81@@
+<ol class="marks">
+<li>payload 36668 bytes：ELF loader 與行程管理讓 kernel 又長了 3.6 KB，還在 128 個磁區（64 KB）以內。</li>
+<li>hello 改用 <code>user/elf.ld</code> 連結成 ELF，不再做成平面二進位、也不再編進 kernel（@@S:elf@@）。</li>
+<li><code>badelf.py</code> 從 hello.elf 做出兩個壞掉的 ELF：一個改掉 magic，一個把段的位址改到 kernel 那裡（@@S:checks@@）。</li>
+<li>四個 ELF 接在 fs/ 的檔案後面配 cluster：NOTES.TXT 還是 2 9 16 23，不受 ELF 大小影響。</li>
+<li>兩份 COUNTER 都載入了：進入點 0x40000000，兩個 PT_LOAD 段。</li>
+<li>兩份都說 value 在 0x40001000：同一個虛擬位址。</li>
+<li>第一份回傳 8、第二份回傳 9：各自的 pid。如果共用一份記憶體，兩份都會回傳後寫的那個（@@S:addr@@ 的實驗）。</li>
+<li>第二份也是自己的 pid。兩份輪流跑（各讓出三次），彼此都沒蓋到對方。</li>
+<li>BAD.ELF：前四個 byte 不是 <code>7f 45 4c 46</code>。</li>
+<li>EVIL.ELF：段要放在 0x00100000（kernel 的 page directory 就在那一頁）。</li>
+<li>兩份都結束之後，page directory、page table、程式的頁、堆疊頁全部還給 PMM（@@S:life@@）。</li>
+<li>shell 的 <code>run hello</code>：從檔案系統載入 HELLO.ELF。hello 沒有 .data 和 .bss，只有一段。</li>
+<li>pid 是 10：開機測試用掉了 7（hello）、8、9（兩份 COUNTER）。</li>
+<li><code>mem</code> 還是 32468 個空頁框、heap 兩塊：開機以來跑過的四個行程，什麼都沒漏。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 56 行沒有出現…'[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF'</code>）。實作之後第一次就綠了；自審之後修了幾個「現在不會發生、但結構上錯了」的地方（kernel 之後新建的 page table 要補進每個行程、載入失敗要分清楚是壞檔案還是記憶體不夠、測試失敗時也要收回已經跑起來的那一份），再跑一次還是綠的。</p>
+@@L path=tests/boot.expect lines=122-136 hot=123,125,126,127,128,130,132,134 cap="期望：ELF 的開機自我測試"@@
+
+<h2 id="elf">ELF：檔案裡的資料與記憶體裡的位置</h2>
+<h3>先跑一次：用 od、readelf、nm 看 COUNTER.ELF</h3>
+@@C run=step17/readelf@@
+@@O run=step17/readelf lines=1-4,7-9,11-14,16-23 marks=1,2,3,8,9,13,14,18,19,22,23@@
+<ol class="marks">
+<li>ELF 標頭的前 16 bytes 是 ident：<code>7f 45 4c 46</code>（「\x7fELF」）、<code>01</code> 32 位元、<code>01</code> 小端序、<code>01</code> 版本。</li>
+<li>type <code>02 00</code> = 2（執行檔）、machine <code>03 00</code> = 3（i386）；進入點 <code>00 00 00 40</code> = 0x40000000；program header 從位移 <code>34</code> = 52 起。</li>
+<li>位移 42 起：每個 program header <code>20</code> = 32 bytes，一共 <code>02</code> 個。</li>
+<li>readelf 把同樣的東西翻譯出來：進入點 0x40000000。</li>
+<li>兩個 program header，從位移 52 起。</li>
+<li>text 段：檔案位移 0x1000 起 0x153 bytes，放到 0x40000000，權限 R E（讀、執行）。</li>
+<li>data 段：檔案位移 0x2000 起只有 4 bytes，放到 0x40001000，記憶體裡卻佔 0x820 bytes，權限 RW。</li>
+<li>text 段裝了 .text 和 .rodata。</li>
+<li>data 段裝了 .data 和 .bss：.bss 只佔記憶體，所以 MemSiz 比 FileSiz 大。</li>
+<li><code>value</code> 是 .data 的第一個變數：0x40001000。</li>
+<li><code>zeros</code> 在 .bss：0x40001020 起的 2 KB。</li>
+</ol>
+<!--gen:f-elf-->
+<figure class="fig" id="f-elf">
+<svg viewBox="0 0 900 390" role="img" aria-label="COUNTER.ELF 的檔案佈局：位移 0 是 52 bytes 的 ELF 標頭，位移 52 起是兩個 32 bytes 的 program header；位移 0x1000 起是 text 段（.text 與 .rodata，0x153 bytes），位移 0x2000 起是 data 段（.data 4 bytes）；最後是符號表與 section header，loader 不看。text 段放到虛擬位址 0x40000000、唯讀可執行；data 段放到 0x40001000、可寫，記憶體裡佔 0x820 bytes，多出來的是 .bss，清成 0">
+<defs><marker id="f-elf-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檔案（COUNTER.ELF，8700 bytes）</text>
+<rect class="s-box r-asm" x="20" y="40" width="94" height="54" rx="6"/>
+<text class="s-sm" x="67" y="64" text-anchor="middle">ELF 標頭</text>
+<text class="s-sm" x="67" y="81" text-anchor="middle">52 bytes</text>
+<text class="s-mono" x="20" y="112">0</text>
+<rect class="s-box r-bios" x="120" y="40" width="154" height="54" rx="6"/>
+<text class="s-lbl" x="197" y="64" text-anchor="middle">program header × 2</text>
+<text class="s-sm" x="197" y="81" text-anchor="middle">64 bytes</text>
+<text class="s-mono" x="120" y="112">52</text>
+<rect class="s-box" x="280" y="40" width="84" height="54" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="322" y="71.5" text-anchor="middle">空著</text>
+<rect class="s-box r-c" x="370" y="40" width="154" height="54" rx="6"/>
+<text class="s-lbl" x="447" y="64" text-anchor="middle">text 段</text>
+<text class="s-sm" x="447" y="81" text-anchor="middle">.text .rodata</text>
+<text class="s-mono" x="370" y="112">0x1000</text>
+<rect class="s-box r-dev" x="530" y="40" width="144" height="54" rx="6"/>
+<text class="s-lbl" x="602" y="64" text-anchor="middle">data 段</text>
+<text class="s-sm" x="602" y="81" text-anchor="middle">.data（4 bytes）</text>
+<text class="s-mono" x="530" y="112">0x2000</text>
+<rect class="s-box" x="680" y="40" width="194" height="54" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="777" y="64" text-anchor="middle">符號表、section header</text>
+<text class="s-sm" x="777" y="81" text-anchor="middle">loader 不看</text>
+<text class="s-mono" x="680" y="112">0x2004</text>
+<rect class="s-box r-c" x="20" y="190" width="294" height="48" rx="4"/>
+<text class="s-sm" x="167" y="219" text-anchor="middle">text：r-x，1 頁</text>
+<text class="s-mono" x="20" y="258">0x40000000</text>
+<rect class="s-box r-dev" x="320" y="190" width="374" height="48" rx="4"/>
+<text class="s-sm" x="507" y="219" text-anchor="middle">data：rw-，.data 4 bytes + .bss 0x800</text>
+<text class="s-mono" x="320" y="258">0x40001000</text>
+<rect class="s-box" x="700" y="190" width="74" height="48" rx="4" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="737" y="219" text-anchor="middle">沒有映射</text>
+<text class="s-mono" x="700" y="258">…</text>
+<rect class="s-box r-bios" x="780" y="190" width="94" height="48" rx="4"/>
+<text class="s-sm" x="827" y="219" text-anchor="middle">堆疊</text>
+<text class="s-mono" x="780" y="258">0x403FF000</text>
+<line x1="487" y1="98" x2="167" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-elf-ar)"/>
+<line x1="602" y1="98" x2="507" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-elf-ar)"/>
+<text class="s-head" x="20" y="290">↑ 記憶體（這個行程自己的位址空間）</text>
+<text class="s-sm" x="20" y="316">program header 告訴 loader：檔案的哪一段（offset、filesz）放到哪個虛擬位址（vaddr、memsz）、什麼權限（flags）。</text>
+<text class="s-sm" x="20" y="340">堆疊不在 ELF 裡：loader 自己替它配使用者區的最後一頁，esp 從 0x40400000 往下長。</text>
+<text class="s-sm" x="20" y="364">位移與大小取自 readelf（替身工具鏈）；圖不照比例。</text>
+</svg>
+<figcaption>@@FIG:f-elf@@ — ELF 是「檔案裡的資料」與「記憶體裡的位置」之間的對照表。loader 只看 program header，不看 section。</figcaption>
+</figure>
+<!--/gen:f-elf-->
+<p>ELF 有兩種「目錄」。section header 把檔案切成 .text、.data、.symtab 這種小塊，給連結器與除錯器看；program header 把要放進記憶體的部分切成段（segment），給 loader 看。一個段可以裝好幾個 section，只要它們的權限一樣。loader 完全不需要 section header：COUNTER.ELF 的符號表就在檔案後面，從頭到尾沒有被讀過。</p>
+<!--gen:f-phdr-->
+<figure class="fig" id="f-phdr">
+<svg viewBox="0 0 900 260" role="img" aria-label="COUNTER.ELF 第二個 program header 的八個欄位：type 1（PT_LOAD）、offset 0x2000、vaddr 0x40001000、paddr 0x40001000、filesz 4、memsz 0x820、flags 6（RW）、align 0x1000。loader 用到 type、offset、vaddr、filesz、memsz、flags">
+<defs><marker id="f-phdr-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">Elf32_Phdr：8 個 4 bytes 的欄位（data 段）</text>
+<rect class="s-box r-bios" x="20" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="70.75" y="71" text-anchor="middle">1</text>
+<text class="s-mono" x="70.75" y="114" text-anchor="middle">type</text>
+<text class="s-sm" x="70.75" y="134" text-anchor="middle">PT_LOAD</text>
+<rect class="s-box r-c" x="127.5" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="178.25" y="71" text-anchor="middle">0x2000</text>
+<text class="s-mono" x="178.25" y="114" text-anchor="middle">offset</text>
+<text class="s-sm" x="178.25" y="134" text-anchor="middle">檔案位移</text>
+<rect class="s-box r-c" x="235" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="285.75" y="71" text-anchor="middle">0x40001000</text>
+<text class="s-mono" x="285.75" y="114" text-anchor="middle">vaddr</text>
+<text class="s-sm" x="285.75" y="134" text-anchor="middle">虛擬位址</text>
+<rect class="s-box" x="342.5" y="40" width="101.5" height="52" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="393.25" y="71" text-anchor="middle">…</text>
+<text class="s-mono" x="393.25" y="114" text-anchor="middle">paddr</text>
+<text class="s-sm" x="393.25" y="134" text-anchor="middle">不用</text>
+<rect class="s-box r-dev" x="450" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="500.75" y="71" text-anchor="middle">4</text>
+<text class="s-mono" x="500.75" y="114" text-anchor="middle">filesz</text>
+<text class="s-sm" x="500.75" y="134" text-anchor="middle">檔案裡</text>
+<rect class="s-box r-dev" x="557.5" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="608.25" y="71" text-anchor="middle">0x820</text>
+<text class="s-mono" x="608.25" y="114" text-anchor="middle">memsz</text>
+<text class="s-sm" x="608.25" y="134" text-anchor="middle">記憶體裡</text>
+<rect class="s-box r-bios" x="665" y="40" width="101.5" height="52" rx="4"/>
+<text class="s-mono" x="715.75" y="71" text-anchor="middle">6</text>
+<text class="s-mono" x="715.75" y="114" text-anchor="middle">flags</text>
+<text class="s-sm" x="715.75" y="134" text-anchor="middle">R W</text>
+<rect class="s-box" x="772.5" y="40" width="101.5" height="52" rx="4" fill-opacity="0.35"/>
+<text class="s-mono" x="823.25" y="71" text-anchor="middle">0x1000</text>
+<text class="s-mono" x="823.25" y="114" text-anchor="middle">align</text>
+<text class="s-sm" x="823.25" y="134" text-anchor="middle">不用</text>
+<text class="s-sm" x="20" y="176">檢查（全部在配頁之前）：type 不是 1 或 memsz 是 0 的跳過；filesz ≤ memsz；</text>
+<text class="s-sm" x="20" y="200">vaddr 到 vaddr + memsz 整段在 0x40000000 與堆疊頁之間（加法不能溢位）；offset + filesz 在檔案裡。</text>
+<text class="s-sm" x="20" y="224">flags：PF_X 1、PF_W 2、PF_R 4。有 W 的段映射成可寫，其餘唯讀；進入點要落在有 X 的段裡。</text>
+</svg>
+<figcaption>@@FIG:f-phdr@@ — 一個 program header = 一個要放進記憶體的段。每一個欄位都是檔案說的，loader 都要先驗過才相信。</figcaption>
+</figure>
+<!--/gen:f-phdr-->
+<p>Step 15 的 <code>user.ld</code> 把所有東西排成一塊平面二進位，.bss 也變成真正的 0 跟著複製，程式碼和資料共用權限。這一章的 <code>elf.ld</code> 用 <code>PHDRS</code> 明講只要兩個段：text（r-x）從 0x40000000 起，data（rw-）從下一個 4 KB 邊界起。兩段不共用任何一頁，loader 才能把 text 映射成唯讀；ELF 標頭本身不放進記憶體。</p>
+@@L path=user/elf.ld lines=8-20 hot=9,10,13,14,15,16,17,18 cap="elf.ld：兩個 PT_LOAD 段，用 PHDRS 明講"@@
+<!--gen:f-bss-->
+<figure class="fig" id="f-bss">
+<svg viewBox="0 0 900 260" role="img" aria-label="data 段：檔案裡只有 4 bytes（value 的初值 -1），記憶體裡佔 0x820 bytes。0x40001000 是 value，0x40001004 到 0x4000101F 是對齊的空隙，0x40001020 起 2048 bytes 是 zeros（.bss），loader 先把整頁清 0，再把那 4 bytes 讀進來，.bss 自然就是 0">
+<defs><marker id="f-bss-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檔案：data 段（offset 0x2000，filesz 4）</text>
+<rect class="s-box r-dev" x="20" y="40" width="110" height="40" rx="3"/>
+<text class="s-sm" x="75" y="65" text-anchor="middle">ff ff ff ff</text>
+<text class="s-sm" x="144" y="65">value 的初值 -1</text>
+<text class="s-head" x="110" y="116">↓ 記憶體：0x40001000 那一頁（memsz 0x820）</text>
+<rect class="s-box r-dev" x="20" y="136" width="110" height="44" rx="3"/>
+<text class="s-sm" x="75" y="162" text-anchor="middle">value</text>
+<rect class="s-box" x="134" y="136" width="60" height="44" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="164" y="162" text-anchor="middle">空隙</text>
+<rect class="s-box r-c" x="198" y="136" width="420" height="44" rx="3"/>
+<text class="s-sm" x="408" y="162" text-anchor="middle">zeros[512]：.bss，2048 bytes，全是 0</text>
+<rect class="s-box" x="622" y="136" width="258" height="44" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="751" y="162" text-anchor="middle">這一頁剩下的部分（也是 0）</text>
+<line x1="75" y1="84" x2="75" y2="132" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-bss-ar)"/>
+<text class="s-mono" x="20" y="198">0x40001000</text>
+<text class="s-mono" x="198" y="198">0x40001020</text>
+<text class="s-mono" x="622" y="198">0x40001820</text>
+<text class="s-sm" x="20" y="232">順序很重要：先清整頁、再讀 filesz 那麼多。反過來會把剛讀進來的資料清掉。</text>
+</svg>
+<figcaption>@@FIG:f-bss@@ — .bss 是「一開始要是 0 的全域變數」。存 0 不需要佔檔案空間，所以 ELF 只記一個比 filesz 大的 memsz。</figcaption>
+</figure>
+<!--/gen:f-bss-->
+@@L path=user/counter.c lines=8-9,23-39 hot=8,9,25,30,33,35,37,39 cap="counter.c：value 在 .data、zeros 在 .bss；回傳 value"@@
+<p><code>zeros</code> 沒有加 <code>static</code>：加了的話，gcc 看得出整個程式沒有人寫它，「檢查是不是全 0」的迴圈會被最佳化成什麼都不做，.bss 也就不存在了。</p>
+
+<div class="ask"><p class="q">ELF 的 section 和 segment 有什麼不同？為什麼 loader 只看 program header？</p>
+<p>可以順便問：Linux 的 <code>execve</code> 載入一個 ELF 時，除了 PT_LOAD 還會看哪些 program header（例如 PT_INTERP）？</p></div>
+
+<h2 id="addr">每個行程自己的位址空間</h2>
+<h3>先跑一次：兩份 COUNTER 共用一份 page directory</h3>
+<p>把 <code>process_spawn</code> 改成所有行程用同一份 page directory（也不在結束時還掉它）：</p>
+@@C run=step17/shared@@
+@@O run=step17/shared lines=3-6 marks=3,4,5,6@@
+<ol class="marks">
+<li>第一份印出 value 的位址。</li>
+<li>第二份也是 0x40001000：而且這一次，真的是同一個頁框。</li>
+<li>第一份回傳 9：它寫的 8 被第二份蓋掉了。</li>
+<li>第二份回傳 9。兩份程式看到的是同一塊記憶體：這就是 Step 15 只能一次跑一個程式的原因。</li>
+</ol>
+<!--gen:f-shared-->
+<figure class="fig" id="f-shared">
+<svg viewBox="0 0 900 290" role="img" aria-label="實驗：兩份 COUNTER 共用一份 page directory。A 把 value 寫成 8，讓出；B 把同一格寫成 9，讓出；A 回來讀 value 是 9，回傳 9；B 也回傳 9。位址空間分開時，A 回傳 8、B 回傳 9">
+<defs><marker id="f-shared-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">共用一份（實驗）</text>
+<text class="s-head" x="470" y="26">各自一份（正常）</text>
+<rect class="s-box r-dev" x="20" y="40" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="62.5" text-anchor="middle">A：value = 8</text>
+<rect class="s-box r-c" x="20" y="88" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="110.5" text-anchor="middle">B：value = 9</text>
+<rect class="s-box r-bios" x="20" y="136" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="158.5" text-anchor="middle">A：return value → 9</text>
+<rect class="s-box r-c" x="20" y="184" width="400" height="36" rx="6"/>
+<text class="s-sm" x="220" y="206.5" text-anchor="middle">B：return value → 9</text>
+<rect class="s-box r-dev" x="470" y="40" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="62.5" text-anchor="middle">A：value = 8（頁框 X）</text>
+<rect class="s-box r-c" x="470" y="88" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="110.5" text-anchor="middle">B：value = 9（頁框 Y）</text>
+<rect class="s-box r-dev" x="470" y="136" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="158.5" text-anchor="middle">A：return value → 8</text>
+<rect class="s-box r-c" x="470" y="184" width="410" height="36" rx="6"/>
+<text class="s-sm" x="675" y="206.5" text-anchor="middle">B：return value → 9</text>
+<text class="s-sm" x="20" y="252">左邊兩份都回傳 9：B 寫的那一格，就是 A 的 value。這正是 Step 15 只能一次跑一個程式的原因。</text>
+</svg>
+<figcaption>@@FIG:f-shared@@ — 同一個虛擬位址，要對到不同的頁框，兩個程式才不會互相踩到。</figcaption>
+</figure>
+<!--/gen:f-shared-->
+<p>解法是每個行程一份 page directory。但 kernel 也要在每個行程裡：中斷、system call 進來時，CPU 不會換 CR3，kernel 的程式、堆疊、heap 必須在「目前這一份」裡找得到。所以 <code>pd_create</code> 抄 kernel 那幾格 PDE（指向同一批 page table），只有使用者區（第 256 到 511 格，0x40000000 到 0x7FFFFFFF）一開始是空的。kernel 之後若在 kernel 區新建一張 page table（例如 heap 長過 4 MB），<code>share_kernel_pde</code> 會把它補進每一份還活著的 page directory（自審抓到的）。</p>
+<!--gen:f-pd-->
+<figure class="fig" id="f-pd">
+<svg viewBox="0 0 900 360" role="img" aria-label="兩個 COUNTER 行程各有一份 page directory。第 0 格（前 4 MB 的一對一映射）、0xE0000000 的 heap 等 kernel 的 PDE 兩份都指向同一張 page table；第 256 格（0x40000000 起）各指向自己的 page table，所以虛擬位址 0x40001000 在行程 A 是一個頁框、在行程 B 是另一個頁框">
+<defs><marker id="f-pd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">行程 A（pid 8）</text>
+<rect class="s-box r-asm" x="20" y="40" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="150" y="62.5" text-anchor="middle">page directory A</text>
+<rect class="s-box r-c" x="20" y="90" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="113.5" text-anchor="middle">第 0 格：前 4 MB</text>
+<rect class="s-box r-c" x="20" y="140" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="163.5" text-anchor="middle">第 896 格：heap</text>
+<rect class="s-box r-dev" x="20" y="190" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="213.5" text-anchor="middle">第 256 格：0x40000000</text>
+<text class="s-head" x="620" y="26">行程 B（pid 9）</text>
+<rect class="s-box r-asm" x="620" y="40" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="750" y="62.5" text-anchor="middle">page directory B</text>
+<rect class="s-box r-c" x="620" y="90" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="113.5" text-anchor="middle">第 0 格：前 4 MB</text>
+<rect class="s-box r-c" x="620" y="140" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="163.5" text-anchor="middle">第 896 格：heap</text>
+<rect class="s-box r-dev" x="620" y="190" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="213.5" text-anchor="middle">第 256 格：0x40000000</text>
+<rect class="s-box r-c" x="330" y="90" width="240" height="38" rx="6"/>
+<text class="s-sm" x="450" y="113.5" text-anchor="middle">共用：一對一的 page table</text>
+<rect class="s-box r-c" x="330" y="140" width="240" height="38" rx="6"/>
+<text class="s-sm" x="450" y="163.5" text-anchor="middle">共用：heap 的 page table</text>
+<line x1="280" y1="109" x2="326" y2="109" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<line x1="620" y1="109" x2="574" y2="109" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<line x1="280" y1="159" x2="326" y2="159" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<line x1="620" y1="159" x2="574" y2="159" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<rect class="s-box r-dev" x="20" y="250" width="260" height="38" rx="6"/>
+<text class="s-sm" x="150" y="273.5" text-anchor="middle">A 的 page table → 頁框 X</text>
+<rect class="s-box r-dev" x="620" y="250" width="260" height="38" rx="6"/>
+<text class="s-sm" x="750" y="273.5" text-anchor="middle">B 的 page table → 頁框 Y</text>
+<path d="M150,230 L150,246" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<path d="M750,230 L750,246" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pd-ar)"/>
+<text class="s-sm" x="20" y="318">同一個虛擬位址 0x40001000（value）：A 查到頁框 X、B 查到頁框 Y。A 寫 8、B 寫 9，互不影響。</text>
+<text class="s-sm" x="20" y="342">kernel 的部分兩邊一模一樣：換 CR3 之後，kernel 的程式、堆疊、heap 都還在原來的位址。</text>
+</svg>
+<figcaption>@@FIG:f-pd@@ — 每個行程一份 page directory，但只有使用者區是私有的；kernel 那幾格共用同一批 page table。</figcaption>
+</figure>
+<!--/gen:f-pd-->
+<p><code>pd_map</code> 只准映射使用者區：其他 PDE 指向的 page table 是大家共用的，寫進去等於改了每個行程、也改了 kernel 自己。<code>pd_destroy</code> 只還使用者區的頁與 page table，再還 page directory 本身。另外，Step 15 的 <code>user_range_ok</code> 查的是 kernel 那一份 page directory；現在 system call 執行時 CR3 是呼叫者的，所以改成查目前的 CR3。</p>
+@@L path=kernel/paging.c lines=162-210 hot=164,166,167,172,185,189,190,194,199,205,206,208 cap="共用 kernel 的 PDE、換 CR3、建一份新的 page directory"@@
+@@L path=kernel/paging.c lines=212-254 hot=213,214,216,220,221,222,238,245,249,252 cap="pd_map 只准使用者區；pd_destroy 還頁、頁表、目錄"@@
+
+<div class="ask"><p class="q">為什麼每個行程的 page directory 裡都要有 kernel 的映射？Meltdown 之後，Linux 的 KPTI 又改了什麼？</p>
+<p>可以順便問：x86 的 PCID 是做什麼的？為什麼有了它，換 CR3 就不必清掉整個 TLB？</p></div>
+
+<h2 id="switch">換 task 就換 CR3</h2>
+<h3>先跑一次：schedule 不換 CR3</h3>
+@@C run=step17/noswitch@@
+@@O run=step17/noswitch lines=2-6 marks=2,3,4,6@@
+<ol class="marks">
+<li>載入本身成功了：loader 自己會切到新的位址空間放資料（@@S:load@@）。</li>
+<li>hello 被排到時 CR3 還是 kernel 的：kernel 的位址空間裡 0x40000000 什麼都沒有，第一條指令（eip 0x40000000）就 #PF，error code 4（使用者、讀、不存在）。</li>
+<li>這是 ring 3 的錯，kernel 只結束這個 task，結束碼 -1（Step 14 的規則）。</li>
+<li>hello 的結束碼是 -1，system call 的測試失敗；之後兩份 COUNTER 也是一樣的下場。</li>
+</ol>
+<!--gen:f-cr3-->
+<figure class="fig" id="f-cr3">
+<svg viewBox="0 0 900 300" role="img" aria-label="schedule 換 task 時一起換 CR3：kernel（pid 0）用 kernel 的 page directory；換到 COUNTER A 寫 A 的；換到 B 寫 B 的；回到 kernel 再寫回 kernel 的。CR3 一樣的時候不寫，因為寫 CR3 會清掉整個 TLB">
+<defs><marker id="f-cr3-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="100" y="67" text-anchor="middle">kernel（pid 0）</text>
+<text class="s-sm" x="100" y="84" text-anchor="middle">CR3 = kernel 的</text>
+<rect class="s-box r-dev" x="194" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="274" y="67" text-anchor="middle">COUNTER A（pid 8）</text>
+<text class="s-sm" x="274" y="84" text-anchor="middle">CR3 = A 的</text>
+<line x1="180" y1="70" x2="192" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<rect class="s-box r-c" x="368" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="448" y="67" text-anchor="middle">COUNTER B（pid 9）</text>
+<text class="s-sm" x="448" y="84" text-anchor="middle">CR3 = B 的</text>
+<line x1="354" y1="70" x2="366" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<rect class="s-box r-asm" x="542" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="622" y="67" text-anchor="middle">kernel（pid 0）</text>
+<text class="s-sm" x="622" y="84" text-anchor="middle">CR3 = kernel 的</text>
+<line x1="528" y1="70" x2="540" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<rect class="s-box r-dev" x="716" y="40" width="160" height="60" rx="6"/>
+<text class="s-lbl" x="796" y="67" text-anchor="middle">COUNTER A</text>
+<text class="s-sm" x="796" y="84" text-anchor="middle">CR3 = A 的</text>
+<line x1="702" y1="70" x2="714" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cr3-ar)"/>
+<text class="s-sm" x="20" y="136">每一個箭頭都是 schedule：</text>
+<text class="s-mono" x="40" y="162">tss_set_kernel_stack(next-&gt;kstack_top);   // Step 14</text>
+<text class="s-mono" x="40" y="186">paging_switch(next-&gt;cr3);                 // Step 17：0 = kernel 那一份</text>
+<text class="s-mono" x="40" y="210">task_switch(&amp;prev-&gt;esp, next-&gt;esp);</text>
+<text class="s-sm" x="20" y="248">換 CR3 時 CPU 正在 kernel 裡跑：kernel 的頁每一份都一樣，所以下一條指令照樣取得到。</text>
+<text class="s-sm" x="20" y="272">實驗：拿掉 paging_switch → 程式在 kernel 的位址空間裡跑，0x40000000 沒有映射，第一條指令就 #PF。</text>
+</svg>
+<figcaption>@@FIG:f-cr3@@ — 位址空間跟著 task 走：CR3 是 PCB 的一部分，context switch 時和堆疊一起換。</figcaption>
+</figure>
+<!--/gen:f-cr3-->
+<p>CR3 是 task 的一部分，就像它的堆疊。<code>schedule</code> 在 <code>task_switch</code> 之前呼叫 <code>paging_switch(next-&gt;cr3)</code>；kernel 的 task（pid 0、Step 13 的那些）cr3 是 0，代表 kernel 那一份。寫 CR3 會讓 CPU 丟掉整個 TLB（共用的 kernel 頁也要重新查表），所以一樣的時候不寫：kernel 的 task 之間互換，CR3 不動。</p>
+@@L path=kernel/task.c lines=148-158 hot=153,154,155 cap="schedule：先換 TSS 的 esp0、再換 CR3、最後換堆疊"@@
+
+<h2 id="load">兩趟載入</h2>
+<!--norun: 實跑結果是 17.1 的兩份 COUNTER 與 run hello-->
+<!--gen:f-load-->
+<figure class="fig" id="f-load">
+<svg viewBox="0 0 900 330" role="img" aria-label="elf_load 的兩趟：第一趟在目前的位址空間（kernel 的）讀標頭、檢查、在新的 page directory 裡配頁映射，不寫任何使用者的頁；第二趟關中斷、CR3 換成新的，把新配的頁清 0、用 fat_read 把每一段直接讀進它的虛擬位址，再把 CR3 換回來、開中斷">
+<defs><marker id="f-load-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="410" height="230" rx="8" fill-opacity="0.35"/>
+<text class="s-head" x="34" y="54">第一趟：CR3 = kernel 的</text>
+<rect class="s-box r-bios" x="36" y="70" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="91.5" text-anchor="middle">讀 52 bytes 標頭、檢查</text>
+<rect class="s-box r-bios" x="36" y="116" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="137.5" text-anchor="middle">讀 program header、檢查每一段</text>
+<rect class="s-box r-c" x="36" y="162" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="183.5" text-anchor="middle">pd_map：配頁、映射到新的 pd</text>
+<rect class="s-box r-c" x="36" y="208" width="378" height="34" rx="6"/>
+<text class="s-sm" x="225" y="229.5" text-anchor="middle">配堆疊頁 0x403FF000</text>
+<rect class="s-box r-dev" x="460" y="30" width="420" height="230" rx="8" fill-opacity="0.35"/>
+<text class="s-head" x="474" y="54">第二趟：關中斷、CR3 = 新的</text>
+<rect class="s-box r-asm" x="476" y="70" width="388" height="34" rx="6"/>
+<text class="s-mono" x="670" y="91.5" text-anchor="middle">paging_switch(pd)</text>
+<rect class="s-box r-c" x="476" y="116" width="388" height="34" rx="6"/>
+<text class="s-sm" x="670" y="137.5" text-anchor="middle">新配的頁全部清 0</text>
+<rect class="s-box r-c" x="476" y="162" width="388" height="34" rx="6"/>
+<text class="s-mono" x="670" y="183.5" text-anchor="middle">fat_read(f, offset, vaddr, filesz)</text>
+<rect class="s-box r-asm" x="476" y="208" width="388" height="34" rx="6"/>
+<text class="s-mono" x="670" y="229.5" text-anchor="middle">paging_switch(current-&gt;cr3)</text>
+<line x1="430" y1="145" x2="456" y2="145" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-load-ar)"/>
+<text class="s-sm" x="20" y="290">為什麼要切 CR3：0x40000000 在 kernel 的位址空間裡什麼都沒有（或是別人的）；直接寫，寫錯地方。</text>
+<text class="s-sm" x="20" y="314">為什麼要關中斷：中途被換走，schedule 會把 CR3 換成目前這個 task 的，回來時就不是新的那一份了。</text>
+</svg>
+<figcaption>@@FIG:f-load@@ — 先在不碰使用者記憶體的情況下決定好一切，再短暫切進新的位址空間把資料放好。</figcaption>
+</figure>
+<!--/gen:f-load-->
+<p>第一趟不碰使用者的記憶體：讀標頭、讀 program header、檢查每一個欄位（@@S:checks@@），全部合格才開始配頁。<code>map_range</code> 替一段涵蓋的每一頁找 PMM 要頁框、用 <code>pd_map</code> 映射到新的 page directory：有 PF_W 的段可寫，其餘唯讀，ring 3 都能用。新配的頁記在一張表裡（放在呼叫者的堆疊上：兩個 task 同時載入也不會互踩）。最後替堆疊配使用者區的最後一頁。</p>
+<p>第二趟才寫：關中斷、CR3 換成新的那一份，先把新配的頁全部清 0（頁框裡可能是上一個行程留下的資料），再用 <code>fat_read</code> 把每一段的 filesz 那麼多 bytes 直接讀進它的虛擬位址。text 的頁對 ring 3 是唯讀的，kernel 照樣寫得進去：CR0.WP 沒開時，ring 0 不看 PTE 的 R/W 位元。寫完換回目前這個 task 的 CR3，開中斷。</p>
+@@L path=kernel/elf.c lines=106-144 hot=111,112,117,124,125,128,130,135,137,138 cap="第一趟配頁映射、第二趟切 CR3 清 0 讀進來"@@
+@@L path=kernel/elf.c lines=49-66 hot=51,52,53,57,59,63 cap="map_range：已經有的頁只補權限，新的記下來等著清 0"@@
+
+<h2 id="checks">不信任 ELF</h2>
+<h3>先跑一次：不檢查段的位址</h3>
+<p>把「段整個在使用者區」那一關拿掉，再載入 EVIL.ELF：</p>
+@@C run=step17/evil@@
+@@O run=step17/evil lines=3-4 marks=3,4@@
+<ol class="marks">
+<li>還是被擋下來了：進入點 0x40000000 不在任何一個可執行的段裡（唯一的段被搬到 0x00100000 了）。</li>
+<li>BAD.ELF、EVIL.ELF 都被拒絕，測試照樣過。只是擋下來的那一關不對：換一個把進入點也一起改掉的檔案，就會走到 <code>pd_map</code>。</li>
+</ol>
+<!--gen:f-checks-->
+<figure class="fig" id="f-checks">
+<svg viewBox="0 0 900 340" role="img" aria-label="elf_load 依序檢查：magic、32 位元小端序、i386 執行檔、program header 表、每一段的 filesz ≤ memsz、段在使用者區、段的資料在檔案裡、進入點在可執行段。BAD.ELF 在第一關（magic）被擋，EVIL.ELF 在第六關（段在 0x00100000）被擋；實驗拿掉第六關，EVIL.ELF 在最後一關（進入點）被擋；就算全拿掉，pd_map 也只准映射使用者區">
+<defs><marker id="f-checks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="20" width="420" height="30" rx="3"/>
+<text class="s-sm" x="34" y="40">1. magic 7f 45 4c 46</text>
+<text class="s-key" x="460" y="40">BAD.ELF 停在這裡</text>
+<rect class="s-box r-c" x="20" y="56" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="76">2. 32 位元、小端序</text>
+<rect class="s-box r-c" x="20" y="92" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="112">3. i386 執行檔（type 2、machine 3）</text>
+<rect class="s-box r-c" x="20" y="128" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="148">4. program header 表在檔案裡</text>
+<rect class="s-box r-c" x="20" y="164" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="184">5. filesz ≤ memsz</text>
+<rect class="s-box r-bios" x="20" y="200" width="420" height="30" rx="3"/>
+<text class="s-sm" x="34" y="220">6. 段整個在使用者區</text>
+<text class="s-key" x="460" y="220">EVIL.ELF 停在這裡</text>
+<rect class="s-box r-c" x="20" y="236" width="420" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-sm" x="34" y="256">7. 段的資料在檔案裡</text>
+<rect class="s-box r-bios" x="20" y="272" width="420" height="30" rx="3"/>
+<text class="s-sm" x="34" y="292">8. 進入點在可執行的段</text>
+<text class="s-key" x="460" y="292">拿掉上一關：EVIL.ELF 停在這裡</text>
+<text class="s-sm" x="20" y="318">第 9 道（最後一道）是 pd_map 自己：只准映射 0x40000000–0x7FFFFFFF，其他 page table 是大家共用的 kernel 的。</text>
+</svg>
+<figcaption>@@FIG:f-checks@@ — ELF 是使用者給的資料。每一個欄位都檢查過、在配任何一頁之前，才開始載入；檢查一層擋不住，下一層還在。</figcaption>
+</figure>
+<!--/gen:f-checks-->
+<p>ELF 是使用者給的資料，和 Step 15 的指標一樣不能相信。每一個會拿來算位址、算長度的欄位都要先驗：program header 表在不在檔案裡、filesz 有沒有比 memsz 大、vaddr 加 memsz 會不會溢位、段的資料在不在檔案裡。最重要的一條是「段整個在使用者區」：EVIL.ELF 要把資料放在 0x00100000，那裡是 kernel 的 page directory；loader 若照做，寫的是 kernel 自己的頁表。<code>pd_map</code> 只准映射使用者區，是最後一道防線；但 loader 不該依賴它，錯誤訊息也會變成看不懂的「out of memory」。</p>
+@@L path=kernel/elf.c lines=68-104 hot=74,75,78,79,80,84,91,92,94,95,97,100,104 cap="驗證：標頭、program header、每一段、進入點"@@
+
+<div class="ask"><p class="q">loader 讀進一個惡意的 ELF 可能造成哪些問題？真實的 kernel（例如 Linux 的 binfmt_elf）檢查哪些欄位？</p>
+<p>可以順便問：什麼是 ASLR？如果每次都把程式放在 0x40000000，攻擊者可以利用什麼？</p></div>
+
+<h2 id="life">行程的一生</h2>
+<!--norun: 實跑結果是 17.1 的 free frames 與 mem-->
+<!--gen:f-life-->
+<figure class="fig" id="f-life">
+<svg viewBox="0 0 900 330" role="img" aria-label="process_spawn：fat_open 找檔案、pd_create 建 page directory、elf_load 載入、task_spawn_in 建 joinable 的 task；task 被排到時 enter_user 用 iret 進 ring 3，從進入點開始跑；exit 之後變成 zombie。process_wait：task_wait 收結束碼、讓出一次讓 reap 回收 PCB 與 kernel 堆疊、pd_destroy 還掉使用者區的頁、page table 與 page directory">
+<defs><marker id="f-life-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">process_spawn</text>
+<rect class="s-box r-c" x="20" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="120" y="63" text-anchor="middle">fat_open</text>
+<text class="s-sm" x="120" y="80" text-anchor="middle">找檔案</text>
+<rect class="s-box r-c" x="240" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="340" y="63" text-anchor="middle">pd_create</text>
+<text class="s-sm" x="340" y="80" text-anchor="middle">抄 kernel 的 PDE</text>
+<line x1="222" y1="66" x2="238" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-c" x="460" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="560" y="63" text-anchor="middle">elf_load</text>
+<text class="s-sm" x="560" y="80" text-anchor="middle">配頁、放資料</text>
+<line x1="442" y1="66" x2="458" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-c" x="680" y="40" width="200" height="52" rx="6"/>
+<text class="s-mono" x="780" y="63" text-anchor="middle">task_spawn_in</text>
+<text class="s-sm" x="780" y="80" text-anchor="middle">cr3、進入點</text>
+<line x1="662" y1="66" x2="678" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-head" x="20" y="136">ring 3</text>
+<rect class="s-box r-dev" x="240" y="120" width="420" height="48" rx="6"/>
+<text class="s-sm" x="450" y="148.5" text-anchor="middle">enter_user → 進入點 0x40000000 → main → exit(code)</text>
+<path d="M780,96 L780,144 L664,144" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-head" x="20" y="214">process_wait</text>
+<rect class="s-box r-bios" x="240" y="228" width="200" height="52" rx="6"/>
+<text class="s-mono" x="340" y="251" text-anchor="middle">task_wait</text>
+<text class="s-sm" x="340" y="268" text-anchor="middle">收結束碼</text>
+<rect class="s-box r-bios" x="460" y="228" width="200" height="52" rx="6"/>
+<text class="s-mono" x="560" y="251" text-anchor="middle">task_yield</text>
+<text class="s-sm" x="560" y="268" text-anchor="middle">reap：PCB、堆疊</text>
+<line x1="442" y1="254" x2="458" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-bios" x="680" y="228" width="200" height="52" rx="6"/>
+<text class="s-mono" x="780" y="251" text-anchor="middle">pd_destroy</text>
+<text class="s-sm" x="780" y="268" text-anchor="middle">頁、頁表、目錄</text>
+<line x1="662" y1="254" x2="678" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<path d="M240,170 L240,200 L340,200 L340,224" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-sm" x="20" y="314">驗收：兩份 COUNTER 跑完之後，空頁框數和跑之前一樣；shell 的 mem 也還是 32468。</text>
+</svg>
+<figcaption>@@FIG:f-life@@ — 建立位址空間 → 載入 → 進 ring 3 → exit → 收回。每一個配出去的頁框，在最後一格都要還回來。</figcaption>
+</figure>
+<!--/gen:f-life-->
+<p><code>process_spawn</code> 不等程式跑完：它先在行程表佔一格（關中斷找空格、立刻佔住），建 page directory、載入、建 task，回傳 pid。<code>process_wait</code> 才等：<code>task_wait</code> 收結束碼，讓出一次讓 <code>reap</code> 回收 PCB 與 kernel 堆疊，最後 <code>pd_destroy</code>。這時那個 task 已經不會再跑，CR3 不會再指向這一份，可以放心還。開機測試先 spawn 兩份再各自 wait，兩份才有機會輪流跑；shell 的 <code>run</code> 是 spawn 完馬上 wait。</p>
+@@L path=kernel/process.c lines=30-96 hot=32,36,41,44,50,52,54,64,70,71,81,84,85,86 cap="process_spawn、process_wait、process_run"@@
+<p>載入失敗也要收乾淨：<code>elf_load</code> 失敗時，已經映射的頁留在新的 page directory 裡，<code>pd_destroy</code> 一起還；回傳值分成「不是能執行的 ELF」與「記憶體不夠」，shell 才能印出正確的原因。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>只複製 filesz，忘了清 .bss</h3><dl><dt>症狀</dt><dd>全域變數一開始不是 0，程式偶爾行為怪異</dd><dt>後果</dt><dd>頁框裡是上一個行程的資料（推論）</dd><dt>正解</dt><dd>新配的頁先整頁清 0，再讀 filesz</dd></dl></div>
+<div class="pit"><h3>載入時寫的是目前的位址空間</h3><dl><dt>症狀</dt><dd>程式一跑就 #PF，或蓋到別的行程</dd><dt>後果</dt><dd>0x40000000 在目前的 CR3 底下不是新行程的頁</dd><dt>正解</dt><dd>關中斷、切到新的 CR3 再寫（@@S:load@@）</dd></dl></div>
+<div class="pit"><h3>換 task 沒換 CR3</h3><dl><dt>症狀</dt><dd>第一條指令就 #PF，error code 4</dd><dt>後果</dt><dd>程式跑在別人的位址空間（@@S:switch@@ 的實驗）</dd><dt>正解</dt><dd><code>schedule</code> 裡 <code>paging_switch(next-&gt;cr3)</code></dd></dl></div>
+<div class="pit"><h3>所有行程共用一份頁表</h3><dl><dt>症狀</dt><dd>兩份程式的全域變數互相蓋掉</dd><dt>後果</dt><dd>同一個虛擬位址對到同一個頁框（@@S:addr@@ 的實驗）</dd><dt>正解</dt><dd>每個行程一份 page directory，只共用 kernel 的 PDE</dd></dl></div>
+<div class="pit"><h3>相信 p_vaddr</h3><dl><dt>症狀</dt><dd>載入一個檔案就改到 kernel 的頁表</dd><dt>後果</dt><dd>段放在 kernel 的位址（@@S:checks@@）</dd><dt>正解</dt><dd>段整個在使用者區才載；pd_map 也只准使用者區</dd></dl></div>
+<div class="pit"><h3>行程結束沒收回頁框</h3><dl><dt>症狀</dt><dd><code>mem</code> 越用越少</dd><dt>後果</dt><dd>頁、page table、page directory 都要還（推論）</dd><dt>正解</dt><dd><code>process_wait</code> 最後 <code>pd_destroy</code>；測試比較前後的空頁框數</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>ELF 的 program header 說檔案的哪一段放到哪個虛擬位址、多大、什麼權限；memsz 比 filesz 多的是 .bss（@@S:elf@@）。</li>
+<li>每個行程一份 page directory：kernel 的 PDE 共用，使用者區私有；同一個虛擬位址對到不同的頁框（@@S:addr@@）。</li>
+<li>CR3 是 task 的一部分，<code>schedule</code> 換 task 時一起換（@@S:switch@@）。</li>
+<li>載入分兩趟：先驗證、配頁，再切到新的位址空間清 0、讀進來（@@S:load@@）。</li>
+<li>ELF 的每個欄位都先驗過；最重要的是段要整個在使用者區（@@S:checks@@）。</li>
+<li>行程結束後還掉頁、page table、page directory，空頁框數回到原本的數字（@@S:life@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：程式只能用 exit、write、getpid、yield 四個 system call，不能讀檔案、也不能啟動別的程式；檔案系統唯讀；kernel 寫使用者的頁時不受 R/W 位元限制（CR0.WP 沒開）。ROADMAP 的階段五到這裡告一段落：kernel 有了多工、使用者模式、system call、檔案系統與 ELF 載入，已經是一個能從磁碟執行程式的小作業系統。接下來可以考慮的方向有：<code>open</code> / <code>read</code> 這類檔案的 system call、讓 shell 本身變成使用者程式、可寫的檔案系統，或是開 CR0.WP 讓 kernel 也遵守頁的權限。</p>
+
+<details class="quiz"><summary>自我測驗 1：COUNTER 一個行程用掉幾個頁框？</summary><p>text 一頁、data 一頁（0x40001000 到 0x40001820 在同一頁）、堆疊一頁，加上使用者區的一張 page table 和 page directory 本身，一共 5 頁。kernel 這邊另外有 PCB 與 4 KB 的 kernel 堆疊，從 heap 拿，不算 PMM 的頁框。</p></details>
+<details class="quiz"><summary>自我測驗 2：如果 data 段的 vaddr 是 0x40000F00（和 text 共用一頁），loader 會怎樣？</summary><p>第一趟替 data 段映射時，0x40000000 那一頁已經存在，<code>map_range</code> 只把權限補成可寫，不另配頁框。第二趟清 0 的名單裡有這一頁（它是替 text 新配的），清完再依序讀 text、data，兩段都放得進去；代價是 text 那一頁也變成可寫。這就是 elf.ld 要把 data 對齊到下一頁的原因。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 system call 執行時不用換 CR3？</summary><p>中斷與 system call 進來時 CPU 只換堆疊（TSS 的 esp0）、不換 CR3。kernel 的程式、資料、堆疊、heap 在每一份 page directory 裡都映射在同樣的位址，所以 kernel 直接在呼叫者的位址空間裡跑；它還能順便讀到呼叫者的使用者區（先用 <code>user_range_ok</code> 查過）。</p></details>
+<details class="quiz"><summary>自我測驗 4：開機測試為什麼要先 spawn 兩份、再各自 wait？</summary><p>如果 spawn 一份、wait 它、再 spawn 第二份，兩份不會同時存在：第一份結束、位址空間還掉之後第二份才建立，就算位址空間沒分開，第二份也看不到第一份寫的值，測不出問題。先 spawn 兩份，等第一份時兩份輪流跑、各讓出三次，彼此才有機會蓋到對方。</p></details>

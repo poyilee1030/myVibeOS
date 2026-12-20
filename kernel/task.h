@@ -1,8 +1,9 @@
 /* =============================================================================
  * task.h — 多工：task（PCB）、context switch、round-robin 排程（Step 13）
  * =============================================================================
- *  task = 一條可以被暫停、之後從停下的地方接著跑的執行流。這一步的 task 都是 kernel thread：
- *  全部共用 kernel 的位址空間（Step 17 才讓每個程式有自己的 page directory），各自有一塊 kernel 堆疊。
+ *  task = 一條可以被暫停、之後從停下的地方接著跑的執行流。Step 13 的 task 都是 kernel thread：
+ *  全部共用 kernel 的位址空間，各自有一塊 kernel 堆疊。Step 17 起 task 可以帶自己的 page directory
+ *  （cr3），schedule 換 task 時一起換 CR3。
  *
  *  換 task 的時機只有兩個：
  *    task_yield()  自願讓出（合作式）
@@ -35,6 +36,8 @@ struct task {
     uint32_t runs;                /* 被換進來幾次（觀察用）*/
     int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
+    uint32_t cr3;                 /* 這個 task 的 page directory（實體位址）；0 = kernel 那一份（Step 17）*/
+    uint32_t arg;                 /* 給 entry 的參數（Step 17：使用者程式的進入點）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
 
@@ -43,6 +46,8 @@ struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 REA
 /* task_spawn：同上，joinable = 1 時在 task 上環「之前」就標好（不然它可能在你標之前就跑完、被回收）。
  * joinable 的 task 一定要有人 task_wait：結束碼沒被收走之前，它的 PCB 與堆疊不會被回收。 */
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
+/* task_spawn_in：同上，再指定位址空間與參數（Step 17）。cr3 = 0 是 kernel 那一份。 */
+struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, uint32_t cr3, uint32_t arg);
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
 void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/

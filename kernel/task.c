@@ -19,6 +19,7 @@
  * ========================================================================== */
 
 #include "task.h"
+#include "paging.h"
 #include "heap.h"
 #include "io.h"
 #include "vga.h"
@@ -66,6 +67,10 @@ struct task *task_create(const char *name, void (*fn)(void)) {
 }
 
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
+    return task_spawn_in(name, fn, joinable, 0, 0);
+}
+
+struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, uint32_t cr3, uint32_t arg) {
     struct task *t = kmalloc(sizeof(struct task));
     uint8_t *stack = kmalloc(TASK_STACK_SIZE);
     if (!t || !stack) {
@@ -80,6 +85,8 @@ struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
     t->runs  = 0;
     t->exit_code = 0;
     t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
+    t->cr3       = cr3;
+    t->arg       = arg;
 
     /* 假造「剛被 task_switch 換下來」的堆疊（由高往低）：返回位址、ebp、ebx、esi、edi */
     uint32_t *sp = (uint32_t *)(stack + TASK_STACK_SIZE);
@@ -144,6 +151,7 @@ void schedule(void) {
     switches++;
     current = next;
     tss_set_kernel_stack(next->kstack_top);   /* Step 14：next 若在 ring 3 被中斷，CPU 要換到 next 自己的 kernel 堆疊 */
+    paging_switch(next->cr3);                 /* Step 17：next 的位址空間。kernel 的區域每一份都一樣，所以換完照樣跑得下去 */
     task_switch(&prev->esp, next->esp);
     /* prev 下一次被換回來時，從這裡接著跑：還原它自己的 IF */
     irq_restore(flags);
