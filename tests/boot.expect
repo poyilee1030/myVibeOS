@@ -198,6 +198,10 @@ spawn: spawned 15 and exits without waiting for it
 [test] SPAWN.ELF (pid 11) exited with code 15; its orphan 15 was adopted and reaped by pid 0
 [test] free frames after SPAWN.ELF and its children: all returned
 [test] PASS: spawn
+# Step 21：新的 system call 給的是 kernel 自己填好的結構，經過 copy_to_user：指到 kernel 的位址 -14；
+# ps 的個數是負的 -22（不當成很大的無號數）
+[test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22
+[test] PASS: abi
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
 init: started SHELL.ELF (pid 16)
@@ -223,11 +227,11 @@ abcd
 vibeOS> uptime
 uptime: 
 # Step 21：shell 在 ring 3，資料都經過 sysinfo 拿。空頁框比 Step 20 的 32468 少了 SHELL.ELF 用的頁
-# （替身工具鏈是 6 頁：page directory、page table、text 2 頁、data、堆疊；text 的大小依工具鏈而不同，所以只比對後半）。
+# 6 頁：page directory、page table、text 2 頁、data、堆疊。
 # heap：Step 12 的 kernel shell 的行緩衝區（96 bytes）不在了；多了 shell 這個 task 的 PCB（96 + 標頭 16）
 # 與 kernel 堆疊（4096 + 標頭 16）：16368 − 4224 = 12144 bytes、3 塊（兩塊用了、一塊空的）
 vibeOS> mem
- free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free
+mem: 32462 free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的

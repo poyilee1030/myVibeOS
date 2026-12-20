@@ -210,6 +210,9 @@ static int32_t sys_sysinfo(struct regs *r) {
 #define PS_MAX 16
 static int32_t sys_ps(struct regs *r) {
     uint32_t ubuf = r->ebx, max = r->ecx;
+    if ((int32_t)max < 0) {
+        return -EINVAL;                /* 負的個數：不要當成很大的無號數、再被夾成 16 */
+    }
     if (max > PS_MAX) {
         max = PS_MAX;
     }

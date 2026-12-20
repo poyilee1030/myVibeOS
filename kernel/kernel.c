@@ -15,6 +15,7 @@
  *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
  *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
  *    spawn_selftest()             Step 20：SPAWN.ELF 在 ring 3 啟動、等待別的程式；它留下的孤兒由 pid 0 收
+ *    abi_selftest()               Step 21：給 shell 用的新 system call 不信任使用者的指標與個數
  *    init_run()                   Step 21：pid 0 變成 init，啟動 SHELL.ELF（ring 3）、等它、再啟動；收孤兒（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -894,6 +895,39 @@ static int spawn_selftest(void) {
     return reaped && after == before;
 }
 
+/* ---------------------------------------------------------------------------
+ * abi_selftest：Step 21 的四個新 system call 不信任使用者給的指標與個數。直接呼叫 syscall_handler
+ *  （和 Step 18 的 ⑤ 一樣），從 pid 0 呼叫：pid 0 沒有使用者區，任何指標都進不去。
+ * --------------------------------------------------------------------------- */
+static int32_t call3(uint32_t n, uint32_t a, uint32_t b) {
+    struct regs r;
+    for (uint32_t i = 0; i < sizeof r; i++) {
+        ((char *)&r)[i] = 0;
+    }
+    r.eax = n;
+    r.ebx = a;
+    r.ecx = b;
+    syscall_handler(&r);
+    return (int32_t)r.eax;
+}
+
+static int abi_selftest(void) {
+    int32_t rd = call3(SYS_READDIR, 0, 0x00100000);
+    int32_t si = call3(SYS_SYSINFO, 0x00100000, 0);
+    int32_t pl = call3(SYS_PS, 0x00100000, 4);
+    int32_t neg = call3(SYS_PS, 0x00100000, (uint32_t)-1);
+    vga_write("[test] readdir, sysinfo, ps into a kernel address = ");
+    print_code(rd);
+    vga_putchar(' ');
+    print_code(si);
+    vga_putchar(' ');
+    print_code(pl);
+    vga_write("; ps(max -1) = ");
+    print_code(neg);
+    vga_putchar('\n');
+    return rd == -EFAULT && si == -EFAULT && pl == -EFAULT && neg == -EINVAL;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -956,5 +990,6 @@ void kernel_main(void) {
     print_result("uaccess", uaccess_selftest());   /* Step 18：CR0.WP、copy_from_user / copy_to_user */
     print_result("files", files_selftest());       /* Step 19：open、read、close、fd 表 */
     print_result("spawn", spawn_selftest());       /* Step 20：spawn、wait、孤兒交給 pid 0 */
+    print_result("abi", abi_selftest());           /* Step 21：readdir、sysinfo、ps 不信任指標與個數 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

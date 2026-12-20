@@ -168,7 +168,7 @@ static void cmd_run(int argc, char **argv) {
     }
     name[k] = 0;
     int pid = spawn(name);
-    if (pid == -ENOENT) {
+    if (pid == -ENOENT || pid == -ENAMETOOLONG) {        /* 補上 .ELF 之後太長：磁碟上也不會有這個檔 */
         puts(argv[1]);
         puts(": no such file\n");
         return;
@@ -180,7 +180,15 @@ static void cmd_run(int argc, char **argv) {
         return;
     }
     int code = 0;
-    wait(pid, &code);
+    int w = wait(pid, &code);
+    if (w < 0) {
+        puts("run: cannot wait for ");
+        puts(argv[1]);
+        puts(" (");
+        putd(w);
+        puts(")\n");
+        return;
+    }
     puts(argv[1]);
     puts(" exited with code ");
     putd(code);
