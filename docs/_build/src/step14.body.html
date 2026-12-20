@@ -1,0 +1,641 @@
+<!--LEDE-->
+<p>Step 13 的 task 全都跑在 <strong class="k">ring 0</strong>：任何一個 task 都能改 kernel 的資料、執行 <code>cli</code> 讓排程失效。這一章讓程式跑在 <strong class="k">ring 3</strong>（user mode）：CPU 會擋下它的特權指令，分頁會擋下它碰 kernel 的頁，出了錯只會結束它自己。要做到這件事，kernel 需要三樣新東西：一份有 <strong class="k">DPL 3</strong> 描述符的新 GDT；一個 <strong class="k">TSS</strong>，告訴 CPU 從 ring 3 被中斷時要換到哪一塊 kernel 堆疊；以及一個用 <code>iret</code> 「返回」到 ring 3 的入口。和上一章一樣，每一節先看圖。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>一個 67 bytes 的組語程式被複製到 0x40000000 的使用者頁，在 ring 3 讀到自己的 CS = 0x1b；它是不讓出的無窮迴圈，kernel 照樣靠 IRQ0 拿回 CPU；它執行 <code>cli</code> 得到 #GP、讀 kernel 的頁得到 #PF，兩次都只有它被結束，kernel 繼續進 shell。</dd>
+<dt>誰和誰互動</dt><dd><code>gdt_init</code> 載入新的 GDT 與 TSS（<code>ltr</code>）；task 的進入函式呼叫 <code>enter_user</code>，用 <code>iret</code> 進 ring 3。ring 3 被 IRQ0 打斷時，CPU 從 TSS 的 esp0 拿 kernel 堆疊；<code>schedule</code> 每次換 task 都改寫 esp0。ring 3 出例外時，<code>isr_handler</code> 看 CS 的低 2 位，只結束那個 task。</dd>
+<dt>這一章不講</dt><dd>使用者程式怎麼「請」kernel 做事（system call，Step 15）；每個程式自己的位址空間（Step 17：這一章只有一份頁表，使用者程式固定放在 0x40000000）；I/O 權限表、ring 1 與 ring 2、call gate。</dd>
+<!--FILES-->
+tests/boot.expect | 新增 9 行 user mode 的期望；<code>mem</code> 的空頁框少 1（0x40000000 那一區的 page table） | run
+kernel/gdt.h | 五個 selector（0x08、0x10、0x1B、0x23、0x28）與對外的函式 | gdt
+kernel/gdt.c | 新的 GDT 六格、TSS、<code>lgdt</code> 與 <code>ltr</code>、<code>enter_user</code>（組語） | gdt
+kernel/task.h | PCB 多一個 <code>kstack_top</code> | tss
+kernel/task.c | <code>schedule</code> 在換 task 之前改寫 TSS 的 esp0 | tss
+user/ring3.S | 第一個 ring 3 程式：記下 CS、SS，數數，照 kernel 的指示執行 <code>cli</code> 或讀 kernel 的頁 | program
+user/user.ld | 把它連結在 0x40000000 | program
+kernel/user_blob.S | 用 <code>.incbin</code> 把 <code>build/ring3.bin</code> 包進 kernel | program
+kernel/paging.h | <code>PG_USER</code> 的註解：PDE 與 PTE 都要開 | pages
+kernel/paging.c | <code>map_page</code> 遇到 <code>PG_USER</code> 時，也把 PDE 的 U/S 打開 | pages
+kernel/isr.h | <code>struct regs</code> 多兩格：<code>useresp</code>、<code>ss</code> | fault
+kernel/isr.c | 例外來自 ring 3 而且是程式的錯：只結束那個 task | fault
+kernel/isr_stubs.S | 堆疊框架的註解補上 ring 3 的兩格 | fault
+kernel/kernel.c | <code>gdt_init</code> 與 <code>usermode_selftest</code> | run
+Makefile | 建 <code>build/ring3.bin</code>；加 <code>gdt.o</code>、<code>user_blob.o</code>；<code>STAGE2_SECTORS</code> 48 → 62 | run
+boot/boot.S | <code>KERNEL_SECTORS</code> 48 → 62：讀到第一條磁軌的最後一個磁區為止 | run
+<!--BODY-->
+<h2 id="run">一個 ring 3 程式、兩次被抓到</h2>
+<h3>先跑一次：建置、開機、看 user mode 的自我測試</h3>
+@@C run=step14/boot@@
+@@O run=step14/boot lines=24-27,30,34-43 marks=24,26,27,30,34,35,36,37,38,40,41,43@@
+<ol class="marks">
+<li>使用者程式另外組譯、連結，不和 kernel 混在一起（@@S:program@@）。</li>
+<li>連結成 ELF 再取出平面二進位：<code>ring3.bin</code> 就是 0x40000000 開始的那幾十個 byte。</li>
+<li><code>user_blob.S</code> 用 <code>.incbin</code> 把那個檔案原封不動放進 kernel 的 .rodata。</li>
+<li>payload 超過 48 個磁區，改成 62 個：從磁區 2 讀到 63，剛好是第一條磁軌的最後一個。</li>
+<li>新的 GDT 載入了：多了兩個 ring 3 的段與一個 TSS（@@S:gdt@@）。</li>
+<li>程式與堆疊各一頁，都標了 <code>PG_USER</code>（@@S:pages@@）。</li>
+<li>程式在 ring 3 讀到的 CS 與 SS：低 2 位都是 3。</li>
+<li>它不讓出，kernel 也不讓出，但 kernel 拿回了 CPU：ring 3 一樣被 IRQ0 搶佔（@@S:tss@@）。</li>
+<li>kernel 叫它執行 <code>cli</code>：#GP。eip 0x40000039 就是程式裡那條 <code>cli</code>（@@S:program@@ 的反組譯）。</li>
+<li>第二份程式讀 kernel 的 page directory（0x100000）：Step 10 的 #PF handler 讀出 <code>user</code>。</li>
+<li>error code 0x5：頁存在、讀、來自 user（@@S:pages@@）。兩次都只結束那個 task（@@S:fault@@）。</li>
+<li>全部成立，接著照常進 shell。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 45 行沒有出現…'gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded'</code>）。實作時建置先擋了一次：payload 超過 48 個磁區，Makefile 報錯，所以改了磁區數。之後一次就綠，連跑三次都綠。</p>
+@@L path=tests/boot.expect lines=75-90 hot=76,78,80,82,84,85,88,89,90 cap="期望：user mode 的 9 行"@@
+
+<h2 id="why">特權等級：CPU 替 kernel 擋人</h2>
+<!--norun: 實跑結果是 14.1 的 #GP 與 #PF-->
+<!--gen:f-rings-->
+<figure class="fig" id="f-rings">
+<svg viewBox="0 0 900 330" role="img" aria-label="x86 的四個特權等級畫成同心的方框：最裡面 ring 0 是 kernel，ring 1、2 沒有用，最外面 ring 3 是使用者程式。右邊的表：ring 0 可以執行 cli、hlt、in/out、lgdt，可以讀寫所有頁；ring 3 執行這些指令會 #GP，只能碰 PG_USER 的頁，進 kernel 只能經過 IDT 裡 DPL=3 的門（Step 15）或被中斷、出例外">
+<defs><marker id="f-rings-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="340" height="290" rx="14"/>
+<text class="s-lbl" x="190" y="38" text-anchor="middle">ring 3：使用者程式</text>
+<rect class="s-box" x="60" y="57" width="260" height="216" rx="14" fill-opacity="0.35"/>
+<text class="s-sm" x="190" y="75" text-anchor="middle">ring 2（不用）</text>
+<rect class="s-box" x="95" y="90" width="190" height="150" rx="14" fill-opacity="0.35"/>
+<text class="s-sm" x="190" y="108" text-anchor="middle">ring 1（不用）</text>
+<rect class="s-box r-asm" x="135" y="130" width="110" height="70" rx="14"/>
+<text class="s-lbl" x="190" y="170" text-anchor="middle">ring 0：kernel</text>
+<text class="s-head" x="400" y="60"></text>
+<text class="s-head" x="590" y="60">ring 0（CPL 0）</text>
+<text class="s-head" x="730" y="60">ring 3（CPL 3）</text>
+<text class="s-mono" x="400" y="98">cli、sti、hlt</text>
+<text class="s-sm" x="590" y="98">可以</text>
+<text class="s-key" x="730" y="98">#GP</text>
+<line x1="400" y1="80" x2="890" y2="80" stroke="var(--muted)" stroke-opacity="0.4" stroke-width="1"/>
+<text class="s-mono" x="400" y="136">in、out（IOPL=0）</text>
+<text class="s-sm" x="590" y="136">可以</text>
+<text class="s-key" x="730" y="136">#GP</text>
+<line x1="400" y1="118" x2="890" y2="118" stroke="var(--muted)" stroke-opacity="0.4" stroke-width="1"/>
+<text class="s-mono" x="400" y="174">lgdt、lidt、mov cr3</text>
+<text class="s-sm" x="590" y="174">可以</text>
+<text class="s-key" x="730" y="174">#GP</text>
+<line x1="400" y1="156" x2="890" y2="156" stroke="var(--muted)" stroke-opacity="0.4" stroke-width="1"/>
+<text class="s-mono" x="400" y="212">沒有 PG_USER 的頁</text>
+<text class="s-sm" x="590" y="212">可以讀寫</text>
+<text class="s-key" x="730" y="212">#PF</text>
+<line x1="400" y1="194" x2="890" y2="194" stroke="var(--muted)" stroke-opacity="0.4" stroke-width="1"/>
+<text class="s-mono" x="400" y="250">有 PG_USER 的頁</text>
+<text class="s-sm" x="590" y="250">可以讀寫</text>
+<text class="s-sm" x="730" y="250">可以讀寫</text>
+<line x1="400" y1="232" x2="890" y2="232" stroke="var(--muted)" stroke-opacity="0.4" stroke-width="1"/>
+<text class="s-mono" x="400" y="288">進 kernel</text>
+<text class="s-sm" x="590" y="288">—</text>
+<text class="s-sm" x="730" y="288">中斷、例外、int 0x80</text>
+<line x1="400" y1="270" x2="890" y2="270" stroke="var(--muted)" stroke-opacity="0.4" stroke-width="1"/>
+<text class="s-sm" x="400" y="318">CPL = 目前在跑的程式碼的等級，就是 CS 的低 2 位</text>
+</svg>
+<figcaption>@@FIG:f-rings@@ — 保護是 CPU 做的，不是 kernel 每一行去檢查：程式在 ring 3 執行特權指令、碰 kernel 的頁，CPU 當場丟例外，控制權回到 kernel。</figcaption>
+</figure>
+<!--/gen:f-rings-->
+<p>x86 有四個特權等級，實際上幾乎所有作業系統只用兩個：ring 0 給 kernel、ring 3 給使用者程式。目前在跑的程式碼是哪一級，叫做 <strong>CPL</strong>（Current Privilege Level），就是 CS 這個段暫存器的低 2 位。CPU 在每一條特權指令、每一次分頁的權限檢查時看 CPL；不合規矩就丟例外，例外一定進 ring 0 的 handler。所以 kernel 不用逐行檢查使用者程式在做什麼：它只要準備好「程式出事時會被叫回來」。</p>
+<p>這一章要建立的就是這套機制的三個零件，對應下面三節：</p>
+<div class="tablewrap"><table>
+<tr><th>CPU 需要知道</th><th>放在哪裡</th><th>小節</th></tr>
+<tr><td>哪些段是 ring 3 可以用的</td><td>GDT 裡 DPL = 3 的描述符；selector 的 RPL = 3</td><td>@@S:gdt@@</td></tr>
+<tr><td>ring 3 被中斷時，kernel 的堆疊在哪</td><td>TSS 的 ss0:esp0</td><td>@@S:tss@@</td></tr>
+<tr><td>怎麼第一次進到 ring 3</td><td>手動排出中斷框架、<code>iret</code></td><td>@@S:iret@@</td></tr>
+<tr><td>哪些頁 ring 3 可以碰</td><td>PDE 與 PTE 的 U/S 位</td><td>@@S:pages@@</td></tr>
+</table></div>
+<div class="ask"><p class="q">為什麼要把程式分成 user mode 和 kernel mode？</p>
+<p><strong>為了隔離：使用者程式有 bug 或惡意，也不能弄壞 kernel 或別的程式。CPU 提供特權等級，讓特權指令（關中斷、改頁表、I/O）與 kernel 的記憶體只在 kernel mode 可用；使用者程式要用這些功能，只能透過 kernel 定義好的入口（system call），kernel 在入口處檢查參數。程式出錯時 CPU 丟例外、回到 kernel，kernel 結束那個程式，系統繼續跑。</strong></p>
+<p>在 myVibeOS 裡，ring 3 的程式執行 <code>cli</code> 得到 #GP、讀 0x100000 得到 #PF，<code>isr_handler</code> 看到被打斷時 CS 的低 2 位是 3，只呼叫 <code>task_exit</code> 結束它，kernel 照常進 shell。</p>
+<p>延伸：Linux 也只用 ring 0 與 ring 3；虛擬化時 hypervisor 用 VT-x 的「root mode」再往下加一層，而不是用 ring 1、2。</p></div>
+
+<h2 id="gdt">新的 GDT：DPL 3 的段與 selector</h2>
+<h3>先跑一次：在 ring 3 的時候看 CPU 的暫存器</h3>
+<p>讓 kernel 一直讓出，CPU 幾乎所有時間都在使用者程式的迴圈裡；4 秒後用 monitor 的 <code>info registers</code> 看一眼：</p>
+@@C run=step14/cpl@@
+@@O run=step14/cpl lines=2-6 marks=2,3,4,5,6@@
+<ol class="marks">
+<li>EIP 在 0x40000022：使用者程式的 <code>incl counter</code>。</li>
+<li>QEMU 直接告訴你 CPL = 3。</li>
+<li>CS = 0x001b，快取的描述符旗標 <code>00cffa00</code> 裡的 <code>fa</code>，就是 user code 的 access byte 0xFA。</li>
+<li>SS = 0x0023，access byte 0xF3（0xF2 加上 CPU 設的「已存取」位）。</li>
+<li>TR = 0x0028：<code>ltr</code> 載入的 TSS，base 是 kernel 裡 <code>tss</code> 變數的位址，limit 0x67 = 103（104 bytes）。</li>
+</ol>
+<!--gen:f-selector-->
+<figure class="fig" id="f-selector">
+<svg viewBox="0 0 900 360" role="img" aria-label="上：selector 的 16 個 bit：高 13 位是 GDT 的索引、bit 2 是 TI（0 = GDT）、低 2 位是 RPL。0x1B = 索引 3、RPL 3；0x23 = 索引 4、RPL 3；0x28 = 索引 5、RPL 0。下：新的 GDT 六格：null、kernel code（access 0x9A）、kernel data（0x92）、user code（0xFA）、user data（0xF2）、TSS（0x89，base 是 tss 結構的位址、limit 103）">
+<defs><marker id="f-selector-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">selector（16 bits）</text>
+<rect class="s-box r-c" x="40" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="60" y="54" text-anchor="middle">15</text>
+<rect class="s-box r-c" x="80" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="100" y="54" text-anchor="middle">14</text>
+<rect class="s-box r-c" x="120" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="140" y="54" text-anchor="middle">13</text>
+<rect class="s-box r-c" x="160" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="180" y="54" text-anchor="middle">12</text>
+<rect class="s-box r-c" x="200" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="220" y="54" text-anchor="middle">11</text>
+<rect class="s-box r-c" x="240" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="260" y="54" text-anchor="middle">10</text>
+<rect class="s-box r-c" x="280" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="300" y="54" text-anchor="middle">9</text>
+<rect class="s-box r-c" x="320" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="340" y="54" text-anchor="middle">8</text>
+<rect class="s-box r-c" x="360" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="380" y="54" text-anchor="middle">7</text>
+<rect class="s-box r-c" x="400" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="420" y="54" text-anchor="middle">6</text>
+<rect class="s-box r-c" x="440" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="460" y="54" text-anchor="middle">5</text>
+<rect class="s-box r-c" x="480" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="500" y="54" text-anchor="middle">4</text>
+<rect class="s-box r-c" x="520" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="540" y="54" text-anchor="middle">3</text>
+<rect class="s-box r-bios" x="560" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="580" y="54" text-anchor="middle">2</text>
+<rect class="s-box r-asm" x="600" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="620" y="54" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="640" y="34" width="40" height="30" rx="0"/>
+<text class="s-mono" x="660" y="54" text-anchor="middle">0</text>
+<text class="s-sm" x="300" y="82" text-anchor="middle">index：GDT 的第幾格</text>
+<text class="s-sm" x="580" y="82" text-anchor="middle">TI</text>
+<text class="s-sm" x="640" y="82" text-anchor="middle">RPL</text>
+<text class="s-key" x="40" y="108">0x1B</text>
+<text class="s-mono" x="100" y="108">0000000000011 0 11</text>
+<text class="s-sm" x="290" y="108">index 3、RPL 3：user code</text>
+<text class="s-key" x="40" y="132">0x23</text>
+<text class="s-mono" x="100" y="132">0000000000100 0 11</text>
+<text class="s-sm" x="290" y="132">index 4、RPL 3：user data</text>
+<text class="s-key" x="40" y="156">0x28</text>
+<text class="s-mono" x="100" y="156">0000000000101 0 00</text>
+<text class="s-sm" x="290" y="156">index 5、RPL 0：TSS</text>
+<text class="s-head" x="40" y="196">新的 GDT（kernel/gdt.c）</text>
+<rect class="s-box" x="40" y="208" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="105" y="231" text-anchor="middle">null</text>
+<text class="s-sm" x="105" y="248" text-anchor="middle">+0x00　access —</text>
+<rect class="s-box r-asm" x="180" y="208" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="245" y="231" text-anchor="middle">kernel code</text>
+<text class="s-sm" x="245" y="248" text-anchor="middle">+0x08　access 0x9A</text>
+<rect class="s-box r-asm" x="320" y="208" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="385" y="231" text-anchor="middle">kernel data</text>
+<text class="s-sm" x="385" y="248" text-anchor="middle">+0x10　access 0x92</text>
+<rect class="s-box r-dev" x="460" y="208" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="525" y="231" text-anchor="middle">user code</text>
+<text class="s-sm" x="525" y="248" text-anchor="middle">+0x18　access 0xFA</text>
+<rect class="s-box r-dev" x="600" y="208" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="665" y="231" text-anchor="middle">user data</text>
+<text class="s-sm" x="665" y="248" text-anchor="middle">+0x20　access 0xF2</text>
+<rect class="s-box r-bios" x="740" y="208" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="805" y="231" text-anchor="middle">TSS</text>
+<text class="s-sm" x="805" y="248" text-anchor="middle">+0x28　access 0x89</text>
+<text class="s-sm" x="40" y="290">DPL 寫在描述符裡（access byte 的 bit 6–5）：誰有資格用這一格。</text>
+<text class="s-sm" x="40" y="312">RPL 寫在 selector 裡：「我以哪個等級來要這一格」。載入時 CPU 檢查 max(CPL, RPL) ≤ DPL（資料段）。</text>
+<text class="s-sm" x="40" y="334">載入 CS 時規則更嚴：iret 到 ring 3，CS 的 RPL 必須是 3（實驗：寫成 0x18 → #GP err=0x18）。</text>
+</svg>
+<figcaption>@@FIG:f-selector@@ — selector 不是位址，是「GDT 第幾格 + 我的等級」。user 的兩個 selector 都把 RPL 設成 3，所以是 0x1B、0x23，不是 0x18、0x20。</figcaption>
+</figure>
+<!--/gen:f-selector-->
+@@L path=kernel/gdt.h lines=15-19 hot=17,18,19 cap="五個 selector：user 的兩個把 RPL 設成 3"@@
+<p>selector 不是位址：高 13 位是 GDT 的第幾格，低 2 位是 <strong>RPL</strong>（Requested Privilege Level）。描述符裡的 <strong>DPL</strong> 說「誰有資格用這一格」，selector 的 RPL 說「我以哪個等級來要」。user code 在第 3 格，3 × 8 = 0x18，再加 RPL 3 就是 0x1B。</p>
+<!--gen:f-access-->
+<figure class="fig" id="f-access">
+<svg viewBox="0 0 900 260" role="img" aria-label="四個 access byte 拆成 bit：P、DPL（兩位）、S、type（四位）。kernel code 0x9A = 1 00 1 1010；user code 0xFA = 1 11 1 1010；user data 0xF2 = 1 11 1 0010；TSS 0x89 = 1 00 0 1001。kernel 和 user 的 code 只差 DPL 那兩位">
+<defs><marker id="f-access-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="227" y="30" text-anchor="middle">P</text>
+<text class="s-sm" x="281" y="30" text-anchor="middle">DPL</text>
+<text class="s-sm" x="335" y="30" text-anchor="middle">DPL</text>
+<text class="s-sm" x="389" y="30" text-anchor="middle">S</text>
+<text class="s-sm" x="443" y="30" text-anchor="middle">type</text>
+<text class="s-sm" x="497" y="30" text-anchor="middle">type</text>
+<text class="s-sm" x="551" y="30" text-anchor="middle">type</text>
+<text class="s-sm" x="605" y="30" text-anchor="middle">type</text>
+<text class="s-sm" x="692" y="30" text-anchor="middle">意思</text>
+<text class="s-mono" x="20" y="68">0x9A kernel code</text>
+<rect class="s-box" x="200" y="42" width="54" height="38" rx="0"/>
+<text class="s-mono" x="227" y="67" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="254" y="42" width="54" height="38" rx="0"/>
+<text class="s-key" x="281" y="67" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="308" y="42" width="54" height="38" rx="0"/>
+<text class="s-key" x="335" y="67" text-anchor="middle">0</text>
+<rect class="s-box" x="362" y="42" width="54" height="38" rx="0"/>
+<text class="s-mono" x="389" y="67" text-anchor="middle">1</text>
+<rect class="s-box" x="416" y="42" width="54" height="38" rx="0"/>
+<text class="s-mono" x="443" y="67" text-anchor="middle">1</text>
+<rect class="s-box" x="470" y="42" width="54" height="38" rx="0"/>
+<text class="s-mono" x="497" y="67" text-anchor="middle">0</text>
+<rect class="s-box" x="524" y="42" width="54" height="38" rx="0"/>
+<text class="s-mono" x="551" y="67" text-anchor="middle">1</text>
+<rect class="s-box" x="578" y="42" width="54" height="38" rx="0"/>
+<text class="s-mono" x="605" y="67" text-anchor="middle">0</text>
+<text class="s-sm" x="646" y="67">ring 0、可執行可讀</text>
+<text class="s-mono" x="20" y="114">0xFA user code</text>
+<rect class="s-box" x="200" y="88" width="54" height="38" rx="0"/>
+<text class="s-mono" x="227" y="113" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="254" y="88" width="54" height="38" rx="0"/>
+<text class="s-key" x="281" y="113" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="308" y="88" width="54" height="38" rx="0"/>
+<text class="s-key" x="335" y="113" text-anchor="middle">1</text>
+<rect class="s-box" x="362" y="88" width="54" height="38" rx="0"/>
+<text class="s-mono" x="389" y="113" text-anchor="middle">1</text>
+<rect class="s-box" x="416" y="88" width="54" height="38" rx="0"/>
+<text class="s-mono" x="443" y="113" text-anchor="middle">1</text>
+<rect class="s-box" x="470" y="88" width="54" height="38" rx="0"/>
+<text class="s-mono" x="497" y="113" text-anchor="middle">0</text>
+<rect class="s-box" x="524" y="88" width="54" height="38" rx="0"/>
+<text class="s-mono" x="551" y="113" text-anchor="middle">1</text>
+<rect class="s-box" x="578" y="88" width="54" height="38" rx="0"/>
+<text class="s-mono" x="605" y="113" text-anchor="middle">0</text>
+<text class="s-sm" x="646" y="113">ring 3、可執行可讀</text>
+<text class="s-mono" x="20" y="160">0xF2 user data</text>
+<rect class="s-box" x="200" y="134" width="54" height="38" rx="0"/>
+<text class="s-mono" x="227" y="159" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="254" y="134" width="54" height="38" rx="0"/>
+<text class="s-key" x="281" y="159" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="308" y="134" width="54" height="38" rx="0"/>
+<text class="s-key" x="335" y="159" text-anchor="middle">1</text>
+<rect class="s-box" x="362" y="134" width="54" height="38" rx="0"/>
+<text class="s-mono" x="389" y="159" text-anchor="middle">1</text>
+<rect class="s-box" x="416" y="134" width="54" height="38" rx="0"/>
+<text class="s-mono" x="443" y="159" text-anchor="middle">0</text>
+<rect class="s-box" x="470" y="134" width="54" height="38" rx="0"/>
+<text class="s-mono" x="497" y="159" text-anchor="middle">0</text>
+<rect class="s-box" x="524" y="134" width="54" height="38" rx="0"/>
+<text class="s-mono" x="551" y="159" text-anchor="middle">1</text>
+<rect class="s-box" x="578" y="134" width="54" height="38" rx="0"/>
+<text class="s-mono" x="605" y="159" text-anchor="middle">0</text>
+<text class="s-sm" x="646" y="159">ring 3、可讀寫</text>
+<text class="s-mono" x="20" y="206">0x89 TSS</text>
+<rect class="s-box" x="200" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="227" y="205" text-anchor="middle">1</text>
+<rect class="s-box" x="254" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="281" y="205" text-anchor="middle">0</text>
+<rect class="s-box" x="308" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="335" y="205" text-anchor="middle">0</text>
+<rect class="s-box r-bios" x="362" y="180" width="54" height="38" rx="0"/>
+<text class="s-key" x="389" y="205" text-anchor="middle">0</text>
+<rect class="s-box" x="416" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="443" y="205" text-anchor="middle">1</text>
+<rect class="s-box" x="470" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="497" y="205" text-anchor="middle">0</text>
+<rect class="s-box" x="524" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="551" y="205" text-anchor="middle">0</text>
+<rect class="s-box" x="578" y="180" width="54" height="38" rx="0"/>
+<text class="s-mono" x="605" y="205" text-anchor="middle">1</text>
+<text class="s-sm" x="646" y="205">系統描述符、32-bit TSS</text>
+<text class="s-sm" x="20" y="244">S = 0 表示「系統描述符」：type 1001 不再是 code/data 的旗標，而是「可用的 32-bit TSS」。</text>
+</svg>
+<figcaption>@@FIG:f-access@@ — Step 3 寫過 0x9A、0x92；這一步只是把 DPL 那兩位從 00 改成 11，再加一個系統描述符。</figcaption>
+</figure>
+<!--/gen:f-access-->
+@@L path=kernel/gdt.c lines=53-80 hot=57,58,60,61,62,63,68,74,75,78 cap="gdt_init：六格、TSS、lgdt、重新載入段暫存器、ltr"@@
+<p>Step 3 的 GDT 寫在 stage2.S 裡，用組語的 <code>.byte</code> 一格一格排；這一步在 C 裡另建一份，因為 TSS 描述符的 base 是 <code>tss</code> 變數的位址，連結之後才知道。<code>lgdt</code> 之後，段暫存器裡還快取著舊表的描述符，要重新載入一次（第 69 到 74 行）；CS 不能用 <code>mov</code> 改，只能用 far jump（第 75 行）。kernel 的 selector 值和 Step 3 一樣（0x08、0x10），所以 Step 6 的 IDT gate 與 isr_stubs.S 的 <code>DATA_SEL</code> 都不用改。</p>
+<div class="ask"><p class="q">CPL、DPL、RPL 分別是什麼？</p>
+<p><strong>CPL 是目前執行中的程式碼的特權等級（CS 的低 2 位）；DPL 寫在描述符或 gate 裡，表示使用它需要的等級；RPL 寫在 selector 的低 2 位，是「要求者」宣稱的等級。載入資料段時，CPU 要求 max(CPL, RPL) ≤ DPL；RPL 讓 kernel 代替使用者存取時可以「降級」檢查，避免被騙去存取使用者沒資格碰的段。</strong></p>
+<p>myVibeOS 的 user code / data 描述符 DPL = 3、selector 0x1B / 0x23 的 RPL = 3；在 ring 3 時 CS = 0x1b，CPL = 3（@@S:gdt@@ 的 <code>info registers</code>）。</p>
+<p>延伸：現在的 64-bit 作業系統段幾乎都是 flat 的，RPL 的「降級」用途被分頁與 SMAP 取代，但 CPL 仍然是 CS 的低 2 位。</p></div>
+
+<h2 id="tss">TSS：ring 3 被中斷時，kernel 的堆疊在哪</h2>
+<h3>先跑一次：換 task 時不更新 esp0</h3>
+<p>把 <code>schedule</code> 裡改寫 esp0 的那一行拿掉。TSS 的 esp0 就一直是 <code>gdt_init</code> 填的 0x90000，也就是 kernel_main（pid 0）的開機堆疊頂：</p>
+@@C run=step14/esp0@@
+@@O run=step14/esp0 lines=2-7 marks=3,5@@
+<ol class="marks">
+<li>使用者程式一被 IRQ0 打斷，CPU 就把框架推到 0x90000 往下。等 kernel_main 被換回來、一路返回時，彈出的返回位址已經被蓋掉，CPU 跳到 0x8FF2D 去「執行」堆疊上的資料。</li>
+<li>出事的時候 esp 是 0x8FFA0：kernel_main 的堆疊上。症狀出現在 kernel，原因在使用者程式被中斷的那一刻。</li>
+</ol>
+<!--gen:f-tss-->
+<figure class="fig" id="f-tss">
+<svg viewBox="0 0 900 330" role="img" aria-label="左：32-bit TSS 的 104 bytes，只用到三個欄位：esp0（位移 4）、ss0（位移 8）、iomap_base（位移 102）。中：ring 3 的程式被 IRQ0 打斷，CPU 先讀 TSS 的 ss0:esp0，換到那個堆疊，再推框架。右：esp0 指向目前這個 task 的 kernel 堆疊頂；schedule 每次換 task 都改寫 esp0">
+<defs><marker id="f-tss-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="24">struct tss（104 bytes）</text>
+<rect class="s-box" x="74" y="36" width="190" height="36" rx="0" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="59">+0</text>
+<text class="s-mono" x="169" y="59" text-anchor="middle">prev</text>
+<rect class="s-box r-bios" x="74" y="72" width="190" height="36" rx="0"/>
+<text class="s-mono" x="30" y="95">+4</text>
+<text class="s-key" x="169" y="95" text-anchor="middle">esp0</text>
+<rect class="s-box r-bios" x="74" y="108" width="190" height="36" rx="0"/>
+<text class="s-mono" x="30" y="131">+8</text>
+<text class="s-key" x="169" y="131" text-anchor="middle">ss0 = 0x10</text>
+<rect class="s-box" x="74" y="144" width="190" height="36" rx="0" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="167">+12</text>
+<text class="s-mono" x="169" y="167" text-anchor="middle">esp1 ss1 esp2 ss2</text>
+<rect class="s-box" x="74" y="180" width="190" height="36" rx="0" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="203">+28</text>
+<text class="s-mono" x="169" y="203" text-anchor="middle">cr3 eip eflags …</text>
+<rect class="s-box" x="74" y="216" width="190" height="36" rx="0" fill-opacity="0.35"/>
+<text class="s-mono" x="30" y="239">+72</text>
+<text class="s-mono" x="169" y="239" text-anchor="middle">es cs ss ds fs gs ldt</text>
+<rect class="s-box r-bios" x="74" y="252" width="190" height="36" rx="0"/>
+<text class="s-mono" x="30" y="275">+102</text>
+<text class="s-key" x="169" y="275" text-anchor="middle">iomap_base = 104</text>
+<text class="s-sm" x="30" y="310">硬體 task switch 才用得到其他欄位；我們用軟體的 task_switch。</text>
+<rect class="s-box r-dev" x="330" y="36" width="250" height="36" rx="6"/>
+<text class="s-lbl" x="455" y="58.5" text-anchor="middle">ring 3：count++ 迴圈</text>
+<rect class="s-box" x="330" y="90" width="250" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="455" y="112.5" text-anchor="middle">IRQ0 進來（CPL 3 → 0）</text>
+<line x1="455" y1="72" x2="455" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tss-ar)"/>
+<rect class="s-box r-bios" x="330" y="144" width="250" height="36" rx="6"/>
+<text class="s-lbl" x="455" y="166.5" text-anchor="middle">CPU 讀 TSS：ss0、esp0</text>
+<line x1="455" y1="126" x2="455" y2="142" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tss-ar)"/>
+<rect class="s-box r-asm" x="330" y="198" width="250" height="36" rx="6"/>
+<text class="s-lbl" x="455" y="220.5" text-anchor="middle">換堆疊，推 ss esp eflags cs eip</text>
+<line x1="455" y1="180" x2="455" y2="196" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tss-ar)"/>
+<rect class="s-box r-asm" x="330" y="252" width="250" height="36" rx="6"/>
+<text class="s-lbl" x="455" y="274.5" text-anchor="middle">irq0 stub → irq_common …</text>
+<line x1="455" y1="234" x2="455" y2="250" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tss-ar)"/>
+<text class="s-head" x="620" y="24">esp0 = 目前 task 的 kernel 堆疊頂</text>
+<rect class="s-box r-c" x="640" y="50" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="760" y="69" text-anchor="middle">task ring3（pid 5）</text>
+<text class="s-sm" x="760" y="86" text-anchor="middle">kstack_top = stack + 4096</text>
+<rect class="s-box r-asm" x="640" y="130" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="760" y="149" text-anchor="middle">task 0（kernel）</text>
+<text class="s-sm" x="760" y="166" text-anchor="middle">kstack_top = 0x90000</text>
+<text class="s-sm" x="640" y="214">schedule() 在 task_switch 之前：</text>
+<text class="s-mono" x="640" y="234">tss_set_kernel_stack(</text>
+<text class="s-mono" x="660" y="252">next-&gt;kstack_top)</text>
+<text class="s-sm" x="640" y="282">沒更新的話，ring 3 的中斷框架</text>
+<text class="s-sm" x="640" y="302">會推到別的 task 的堆疊上（實驗）</text>
+<path d="M580,162 C600,160 600,80 636,72" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tss-ar)"/>
+</svg>
+<figcaption>@@FIG:f-tss@@ — 在 ring 3 時 CPU 手上沒有可以信任的 kernel 堆疊（使用者的 esp 可能是任何值），所以它從 TSS 拿一個。TSS 在這裡就是「放 esp0 的地方」。</figcaption>
+</figure>
+<!--/gen:f-tss-->
+<!--gen:f-esp0bug-->
+<figure class="fig" id="f-esp0bug">
+<svg viewBox="0 0 900 300" role="img" aria-label="esp0 沒有更新時：TSS 的 esp0 一直是 0x90000，也就是 kernel_main（pid 0）的開機堆疊頂。ring 3 的 task 被 IRQ0 打斷時，CPU 把框架推到 0x90000 往下，蓋掉 kernel_main 正在用的區域變數與返回位址。之後輪到 kernel_main 返回時，跳到一個被蓋掉的位址（實驗：eip=0x8FF2D，在堆疊裡），kernel 例外停機">
+<defs><marker id="f-esp0bug-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">0x90000 往下：pid 0 的堆疊</text>
+<rect class="s-box r-asm" x="40" y="36" width="260" height="36" rx="0"/>
+<text class="s-mono" x="170" y="59" text-anchor="middle">kernel_main 的區域變數</text>
+<rect class="s-box r-asm" x="40" y="72" width="260" height="36" rx="0"/>
+<text class="s-mono" x="170" y="95" text-anchor="middle">usermode_selftest 的返回位址</text>
+<rect class="s-box" x="40" y="108" width="260" height="36" rx="0" fill-opacity="0.35"/>
+<text class="s-mono" x="170" y="131" text-anchor="middle">…</text>
+<rect class="s-box r-asm" x="40" y="144" width="260" height="36" rx="0"/>
+<text class="s-mono" x="170" y="167" text-anchor="middle">task_switch 存的暫存器</text>
+<text class="s-key" x="310" y="59">← 0x90000</text>
+<text class="s-head" x="420" y="24">ring 3 被 IRQ0 打斷（esp0 還是 0x90000）</text>
+<rect class="s-box r-bios" x="420" y="36" width="260" height="30" rx="0"/>
+<text class="s-mono" x="550" y="56" text-anchor="middle">ss = 0x23</text>
+<rect class="s-box r-bios" x="420" y="66" width="260" height="30" rx="0"/>
+<text class="s-mono" x="550" y="86" text-anchor="middle">useresp = 0x40002ffc</text>
+<rect class="s-box r-bios" x="420" y="96" width="260" height="30" rx="0"/>
+<text class="s-mono" x="550" y="116" text-anchor="middle">eflags</text>
+<rect class="s-box r-bios" x="420" y="126" width="260" height="30" rx="0"/>
+<text class="s-mono" x="550" y="146" text-anchor="middle">cs = 0x1b</text>
+<rect class="s-box r-bios" x="420" y="156" width="260" height="30" rx="0"/>
+<text class="s-mono" x="550" y="176" text-anchor="middle">eip = 0x400000xx</text>
+<rect class="s-box r-bios" x="420" y="186" width="260" height="30" rx="0"/>
+<text class="s-mono" x="550" y="206" text-anchor="middle">…pusha、ds…</text>
+<path d="M420,70 C380,70 360,80 304,80" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-esp0bug-ar)"/>
+<text class="s-sm" x="370" y="112" text-anchor="middle">同一塊記憶體</text>
+<text class="s-sm" x="40" y="250">結果：kernel_main 換回來、一路返回時，彈出的是被蓋掉的返回位址。</text>
+<text class="s-sm" x="40" y="272">實驗：EXC 0x0D（#GP）eip=0x0008FF2D：CPU 在 0x90000 底下的堆疊裡「執行」資料。</text>
+</svg>
+<figcaption>@@FIG:f-esp0bug@@ — 每個 task 有自己的 kernel 堆疊，esp0 就要跟著換。這個錯誤不會當場出事，要等到被蓋掉的那個 task 返回時才爆，是最難追的一種。</figcaption>
+</figure>
+<!--/gen:f-esp0bug-->
+@@L path=kernel/task.c lines=136-142 hot=140 cap="schedule：換到 next 之前，把它的 kernel 堆疊頂寫進 TSS"@@
+<p>為什麼需要 TSS？在 ring 0 被中斷時，CPU 直接在目前的堆疊上推框架：esp 本來就是 kernel 的。在 ring 3 被中斷時不行：使用者的 esp 可能指向任何地方（甚至是故意填的壞值），kernel 不能把自己的資料推上去。所以 CPU 先從 TSS 拿 ss0 與 esp0、換過去，才開始推。我們只用 TSS 的這兩個欄位；<code>iomap_base</code> 設成 104（TSS 的大小），表示沒有 I/O 權限表，ring 3 的 <code>in</code>/<code>out</code> 一律 #GP。</p>
+<p>每個 task 有自己的 kernel 堆疊（Step 13），所以 esp0 要跟著換：PCB 多了 <code>kstack_top</code>，<code>schedule</code> 在 <code>task_switch</code> 之前把它寫進 TSS。下一次這個 task 在 ring 3 被打斷時，框架就推在它自己的堆疊頂。</p>
+<!--gen:f-frames-->
+<figure class="fig" id="f-frames">
+<svg viewBox="0 0 900 300" role="img" aria-label="比較兩種中斷框架。左：在 ring 0 被中斷，CPU 不換堆疊，在原來的堆疊上推 eflags、cs、eip。右：在 ring 3 被中斷，CPU 先換到 TSS 的 esp0，再推 ss、useresp、eflags、cs、eip，比左邊多兩格。struct regs 最後兩個欄位 useresp、ss 只有右邊這種情況才有效">
+<defs><marker id="f-frames-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">ring 0 被中斷（原來的堆疊）</text>
+<rect class="s-box r-dev" x="40" y="36" width="250" height="34" rx="0"/>
+<text class="s-mono" x="165" y="58" text-anchor="middle">eflags</text>
+<rect class="s-box r-dev" x="40" y="70" width="250" height="34" rx="0"/>
+<text class="s-mono" x="165" y="92" text-anchor="middle">cs = 0x08</text>
+<rect class="s-box r-dev" x="40" y="104" width="250" height="34" rx="0"/>
+<text class="s-mono" x="165" y="126" text-anchor="middle">eip</text>
+<rect class="s-box r-asm" x="40" y="138" width="250" height="34" rx="0"/>
+<text class="s-mono" x="165" y="160" text-anchor="middle">err_code、int_no</text>
+<rect class="s-box r-asm" x="40" y="172" width="250" height="34" rx="0"/>
+<text class="s-mono" x="165" y="194" text-anchor="middle">pusha、ds…gs</text>
+<text class="s-sm" x="40" y="230">沒有換堆疊：esp 本來就是 kernel 的</text>
+<text class="s-head" x="480" y="24">ring 3 被中斷（TSS 的 esp0）</text>
+<rect class="s-box r-bios" x="480" y="36" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="58" text-anchor="middle">ss = 0x23</text>
+<rect class="s-box r-bios" x="480" y="70" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="92" text-anchor="middle">useresp</text>
+<rect class="s-box r-dev" x="480" y="104" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="126" text-anchor="middle">eflags</text>
+<rect class="s-box r-dev" x="480" y="138" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="160" text-anchor="middle">cs = 0x1b</text>
+<rect class="s-box r-dev" x="480" y="172" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="194" text-anchor="middle">eip</text>
+<rect class="s-box r-asm" x="480" y="206" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="228" text-anchor="middle">err_code、int_no</text>
+<rect class="s-box r-asm" x="480" y="240" width="250" height="34" rx="0"/>
+<text class="s-mono" x="605" y="262" text-anchor="middle">pusha、ds…gs</text>
+<text class="s-sm" x="480" y="298">多推的兩格 = struct regs 的 useresp、ss（⑤）</text>
+<text class="s-sm" x="40" y="290">isr_common 不用分兩種寫法：多出來的兩格在框架的最上面，前面的欄位位置不變；iret 自己會看 CS 決定要不要多彈兩格。</text>
+</svg>
+<figcaption>@@FIG:f-frames@@ — 從 ring 3 進來時，CPU 在框架最上面多推了「使用者的堆疊在哪」。返回時 iret 看到 CS 是 ring 3，再把它們彈回去。</figcaption>
+</figure>
+<!--/gen:f-frames-->
+<div class="ask"><p class="q">x86 的 TSS 是做什麼的？現在的作業系統還用它嗎？</p>
+<p><strong>TSS 原本是硬體 task switch 用的結構，存一個 task 的所有暫存器。現在的作業系統都用軟體切換，TSS 只剩下兩個用途：提供從低特權進到高特權時的堆疊（ss0:esp0；64-bit 是 rsp0 與 IST），以及 I/O 權限 bitmap。所以每顆 CPU 還是要有一個 TSS，而且 context switch 時要更新它的 esp0。</strong></p>
+<p>myVibeOS 的 <code>struct tss</code> 只填 ss0 = 0x10、esp0、iomap_base = 104；<code>schedule</code> 換 task 時呼叫 <code>tss_set_kernel_stack(next-&gt;kstack_top)</code>。</p>
+<p>延伸：Linux x86-64 每顆 CPU 一個 TSS，<code>sp0</code> 指向一個每 CPU 的「入口堆疊」；IST 讓 NMI、double fault 用另外的堆疊，堆疊壞掉時也能處理。</p></div>
+
+<h2 id="iret">用 iret 進 ring 3</h2>
+<h3>先跑一次：cs 推成 RPL 0 的 0x18</h3>
+<p><code>enter_user</code> 推的 cs 若是 0x18（同一格 user code，但 RPL 寫成 0）：</p>
+@@C run=step14/rpl@@
+@@O run=step14/rpl lines=2-3 marks=2@@
+<ol class="marks">
+<li>#GP，error code 0x18：CPU 把出問題的 selector 放在 error code 裡。這次是 ring 0 的例外（<code>iret</code> 那一條還在 kernel 裡），kernel 停機。RPL 0 表示「返回到 ring 0」，但第 3 格的 DPL 是 3，不能當 ring 0 的程式碼段。</li>
+</ol>
+<!--gen:f-iret-->
+<figure class="fig" id="f-iret">
+<svg viewBox="0 0 900 300" role="img" aria-label="enter_user 在 kernel 堆疊上排出五格，由高往低：ss = 0x23、esp = 0x40003000、eflags（IF = 1）、cs = 0x1B、eip = 0x40000000。iret 彈出 eip、cs，發現 CS 的 RPL 3 比目前的 CPL 0 權限低，就再彈出 esp 與 ss，從此 CPU 在 ring 3、執行 0x40000000、堆疊在 0x40003000">
+<defs><marker id="f-iret-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">iret 之前的 kernel 堆疊</text>
+<rect class="s-box r-dev" x="40" y="36" width="220" height="40" rx="0"/>
+<text class="s-mono" x="150" y="61" text-anchor="middle">ss = 0x23</text>
+<text class="s-sm" x="270" y="61">user data，RPL 3</text>
+<rect class="s-box r-dev" x="40" y="76" width="220" height="40" rx="0"/>
+<text class="s-mono" x="150" y="101" text-anchor="middle">esp = 0x40003000</text>
+<text class="s-sm" x="270" y="101">使用者堆疊頁的頁尾</text>
+<rect class="s-box r-asm" x="40" y="116" width="220" height="40" rx="0"/>
+<text class="s-mono" x="150" y="141" text-anchor="middle">eflags | 0x200</text>
+<text class="s-sm" x="270" y="141">IF = 1</text>
+<rect class="s-box r-dev" x="40" y="156" width="220" height="40" rx="0"/>
+<text class="s-mono" x="150" y="181" text-anchor="middle">cs = 0x1B</text>
+<text class="s-sm" x="270" y="181">user code，RPL 3</text>
+<rect class="s-box r-c" x="40" y="196" width="220" height="40" rx="0"/>
+<text class="s-mono" x="150" y="221" text-anchor="middle">eip = 0x40000000</text>
+<text class="s-sm" x="270" y="221">程式的第一個 byte</text>
+<text class="s-key" x="270" y="250">← esp（iret 從這裡開始彈）</text>
+<text class="s-head" x="560" y="24">iret 做的事</text>
+<rect class="s-box r-c" x="560" y="36" width="300" height="38" rx="6"/>
+<text class="s-lbl" x="710" y="59.5" text-anchor="middle">彈出 eip、cs</text>
+<rect class="s-box r-asm" x="560" y="94" width="300" height="38" rx="6"/>
+<text class="s-lbl" x="710" y="117.5" text-anchor="middle">CS.RPL(3) &gt; CPL(0)：要降等級</text>
+<line x1="710" y1="74" x2="710" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-iret-ar)"/>
+<rect class="s-box r-asm" x="560" y="152" width="300" height="38" rx="6"/>
+<text class="s-lbl" x="710" y="175.5" text-anchor="middle">再彈出 eflags、esp、ss</text>
+<line x1="710" y1="132" x2="710" y2="150" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-iret-ar)"/>
+<rect class="s-box r-dev" x="560" y="210" width="300" height="38" rx="6"/>
+<text class="s-lbl" x="710" y="233.5" text-anchor="middle">CPL = 3，從 0x40000000 執行</text>
+<line x1="710" y1="190" x2="710" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-iret-ar)"/>
+<text class="s-sm" x="40" y="286">ds、es、fs、gs iret 不管：enter_user 先自己載入 0x23。</text>
+</svg>
+<figcaption>@@FIG:f-iret@@ — x86 沒有「跳到 ring 3」的指令，只有「從中斷返回」。所以進 user mode 的方法是假裝自己正在從一個 ring 3 的中斷返回。</figcaption>
+</figure>
+<!--/gen:f-iret-->
+@@L path=kernel/gdt.c lines=86-110 hot=95,96,97,102,103,104,105,106,107,108 cap="enter_user：手動排出 ring 3 的中斷框架，iret"@@
+@@L path=kernel/kernel.c lines=393-395 hot=394 cap="使用者 task 的進入函式：一行 enter_user"@@
+<p>x86 沒有「跳到 ring 3」的指令。<code>iret</code> 從堆疊彈出 eip、cs、eflags 時，如果發現新的 CS 的 RPL 比目前的 CPL 權限低，就知道「這是從 ring 3 進來的中斷要返回了」，會再多彈出 esp 與 ss。所以 <code>enter_user</code> 假造一份這樣的框架（第 102 到 107 行）：ss、esp 是使用者的資料段與堆疊，eflags 打開 IF（第 105 行；不開的話 ring 3 的程式收不到計時器，又回到 Step 13 不讓出就搶不走的問題），cs、eip 是使用者的程式碼。資料段暫存器 <code>iret</code> 不管，先自己換成 0x23（第 97 到 101 行）。</p>
+<p>使用者 task 本身是 Step 13 的普通 task：<code>task_create</code> 給它 PCB 與 kernel 堆疊，它的進入函式只呼叫 <code>enter_user</code>。進 ring 3 之後，那塊 kernel 堆疊上 trampoline 留下的框架就沒用了：之後每次從 ring 3 進 kernel，CPU 都從堆疊頂（esp0）重新開始推。</p>
+
+<h2 id="program">第一個 ring 3 程式</h2>
+<h3>先跑一次：反組譯使用者程式</h3>
+@@C run=step14/ring3@@
+@@O run=step14/ring3 lines=1,6,13-17 marks=1,6,13,15,17@@
+<ol class="marks">
+<li>連結在 0x40000000，前 20 bytes 是一個 <code>jmp</code> 與資料區，<code>main</code> 從 0x40000014 開始。</li>
+<li>主迴圈的第一條：<code>incl counter</code>，就是 @@S:gdt@@ 看到的 EIP。</li>
+<li><code>cli</code> 在 0x40000039：@@S:run@@ 的 #GP 回報的 eip。</li>
+<li>讀 0x100000 在 0x4000003c：#PF 回報的 eip。</li>
+<li>整個程式 67 bytes。</li>
+</ol>
+@@L path=user/ring3.S lines=12-41 hot=16,18,19,20,21,24,25,29,30,37,40 cap="ring3.S：開頭的資料區是和 kernel 溝通的唯一管道"@@
+@@L path=kernel/kernel.c lines=383-389 hot=385,386,387,388 cap="kernel 這一邊看同一塊資料區"@@
+<p>這個程式還不能呼叫 kernel（那是 Step 15 的 system call），所以它和 kernel 溝通的方法是一塊共用的資料區：程式寫 cs_seen、ss_seen、counter，kernel 寫 mode。兩邊必須用同樣的排列，所以一邊是組語的 <code>.long</code>、一邊是 C 的 struct，註解互相指著對方。</p>
+<p>程式要在 0x40000000 執行，位址都是照那裡算的（<code>movl %eax, cs_seen</code> 編成 <code>a3 04 00 00 40</code>，寫死 0x40000004）。所以它要連結在 0x40000000（<code>user/user.ld</code>），kernel 執行前再把那 67 bytes 複製過去。為什麼不直接執行 kernel 映像裡的那份？因為那份在 kernel 的頁裡、沒有 <code>PG_USER</code>，ring 3 連第一條指令都取不到。</p>
+<!--gen:f-vmap-->
+<figure class="fig" id="f-vmap">
+<svg viewBox="0 0 900 330" role="img" aria-label="這一步的虛擬位址配置，由低往高：0 到 4 MB 一對一映射，kernel、VGA、頁表都在這裡，沒有 PG_USER；0x40000000 一頁使用者程式、0x40002000 一頁使用者堆疊，兩頁都有 PG_USER，PDE 也有；0xC0000000 起是 Step 10 的測試區，0xD0000000 起需求分頁區，0xE0000000 起 heap，task 的 kernel 堆疊在 heap 裡，都沒有 PG_USER">
+<defs><marker id="f-vmap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="140" y="30" width="300" height="38" rx="3"/>
+<text class="s-sm" x="290" y="54" text-anchor="middle">heap（PCB、task 的 kernel 堆疊）</text>
+<text class="s-mono" x="20" y="54">0xE0000000</text>
+<text class="s-sm" x="454" y="54">只有 ring 0</text>
+<rect class="s-box r-asm" x="140" y="76" width="300" height="38" rx="3"/>
+<text class="s-sm" x="290" y="100" text-anchor="middle">需求分頁區（Step 10）</text>
+<text class="s-mono" x="20" y="100">0xD0000000</text>
+<text class="s-sm" x="454" y="100">只有 ring 0</text>
+<rect class="s-box r-asm" x="140" y="122" width="300" height="38" rx="3"/>
+<text class="s-sm" x="290" y="146" text-anchor="middle">Step 10 的測試映射</text>
+<text class="s-mono" x="20" y="146">0xC0000000</text>
+<text class="s-sm" x="454" y="146">只有 ring 0</text>
+<rect class="s-box r-dev" x="140" y="168" width="300" height="38" rx="3"/>
+<text class="s-sm" x="290" y="192" text-anchor="middle">使用者堆疊（1 頁）</text>
+<text class="s-mono" x="20" y="192">0x40002000</text>
+<text class="s-key" x="454" y="192">PG_USER</text>
+<rect class="s-box r-dev" x="140" y="214" width="300" height="38" rx="3"/>
+<text class="s-sm" x="290" y="238" text-anchor="middle">使用者程式（1 頁）</text>
+<text class="s-mono" x="20" y="238">0x40000000</text>
+<text class="s-key" x="454" y="238">PG_USER</text>
+<rect class="s-box r-asm" x="140" y="260" width="300" height="38" rx="3"/>
+<text class="s-sm" x="290" y="284" text-anchor="middle">一對一映射 4 MB：kernel、VGA、頁表</text>
+<text class="s-mono" x="20" y="284">0x00000000</text>
+<text class="s-sm" x="454" y="284">只有 ring 0</text>
+<text class="s-lbl" x="560" y="60">ring 3 能碰的只有兩頁：</text>
+<text class="s-lbl" x="560" y="84">程式自己、它的堆疊。</text>
+<text class="s-sm" x="560" y="130">其他位址一碰就 #PF：</text>
+<text class="s-sm" x="560" y="150">error code 的 U 位（bit 2）= 1</text>
+<text class="s-sm" x="560" y="196">全部 task 共用這一份頁表：</text>
+<text class="s-sm" x="560" y="216">同一時間只能有一個使用者程式</text>
+<text class="s-sm" x="560" y="236">放在 0x40000000（Step 17 才分開）。</text>
+<text class="s-sm" x="20" y="316">圖不照比例。</text>
+</svg>
+<figcaption>@@FIG:f-vmap@@ — user mode 的保護其實是分頁在做：同一份頁表，ring 0 看得到全部，ring 3 只看得到標了 PG_USER 的頁。</figcaption>
+</figure>
+<!--/gen:f-vmap-->
+
+<h2 id="pages">PG_USER：PDE 與 PTE 都要開</h2>
+<h3>先跑一次：只在 PTE 設 PG_USER</h3>
+<p>把 <code>map_page</code> 裡打開 PDE 那一行拿掉，PTE 照樣有 <code>PG_USER</code>：</p>
+@@C run=step14/pde@@
+@@O run=step14/pde lines=2-6 marks=2,3,4@@
+<ol class="marks">
+<li>第一個 #PF 就在 0x40000000：<code>iret</code> 之後 CPU 去取第一條指令，就被擋下。<code>protection</code> 表示頁存在、權限不符。</li>
+<li>error code 0x5（P = 1、U = 1），eip 正是 0x40000000。ring 3 的錯，只結束這個 task。</li>
+<li>程式一行都沒跑：資料區還是 0。</li>
+</ol>
+<!--gen:f-us-->
+<figure class="fig" id="f-us">
+<svg viewBox="0 0 900 280" role="img" aria-label="CPU 查一個虛擬位址時，PDE 和 PTE 的 U/S 位都要是 1，ring 3 才能用。表列出四種組合：兩層都有才可以；PDE 沒有、PTE 有，ring 3 一樣 #PF（實驗：0x40000000 的第一次取指令就 #PF，error code 5）。#PF 的 error code 低 3 位：P、W、U，0x5 = 頁存在（權限不符）、讀、來自 user">
+<defs><marker id="f-us-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="40" y="24">ring 3 存取一個頁：兩層取比較嚴的</text>
+<text class="s-sm" x="40" y="54">PDE U/S</text>
+<text class="s-sm" x="170" y="54">PTE U/S</text>
+<text class="s-sm" x="300" y="54">ring 3 可以用嗎</text>
+<rect class="s-box r-dev" x="40" y="64" width="110" height="30" rx="3"/>
+<text class="s-mono" x="95" y="84" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="170" y="64" width="110" height="30" rx="3"/>
+<text class="s-mono" x="225" y="84" text-anchor="middle">1</text>
+<text class="s-lbl" x="300" y="84">可以</text>
+<rect class="s-box r-dev" x="40" y="100" width="110" height="30" rx="3"/>
+<text class="s-mono" x="95" y="120" text-anchor="middle">1</text>
+<rect class="s-box" x="170" y="100" width="110" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="225" y="120" text-anchor="middle">0</text>
+<text class="s-key" x="300" y="120">#PF</text>
+<rect class="s-box" x="40" y="136" width="110" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="95" y="156" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="170" y="136" width="110" height="30" rx="3"/>
+<text class="s-mono" x="225" y="156" text-anchor="middle">1</text>
+<text class="s-key" x="300" y="156">#PF（實驗）</text>
+<rect class="s-box" x="40" y="172" width="110" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="95" y="192" text-anchor="middle">0</text>
+<rect class="s-box" x="170" y="172" width="110" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="225" y="192" text-anchor="middle">0</text>
+<text class="s-key" x="300" y="192">#PF</text>
+<text class="s-head" x="520" y="24">#PF 的 error code（0x5）</text>
+<text class="s-mono" x="520" y="66">bit 2 U</text>
+<rect class="s-box r-bios" x="600" y="44" width="40" height="34" rx="0"/>
+<text class="s-key" x="620" y="66" text-anchor="middle">1</text>
+<text class="s-sm" x="654" y="66">來自 ring 3</text>
+<text class="s-mono" x="520" y="110">bit 1 W</text>
+<rect class="s-box" x="600" y="88" width="40" height="34" rx="0"/>
+<text class="s-key" x="620" y="110" text-anchor="middle">0</text>
+<text class="s-sm" x="654" y="110">讀</text>
+<text class="s-mono" x="520" y="154">bit 0 P</text>
+<rect class="s-box r-bios" x="600" y="132" width="40" height="34" rx="0"/>
+<text class="s-key" x="620" y="154" text-anchor="middle">1</text>
+<text class="s-sm" x="654" y="154">頁存在，權限不符</text>
+<text class="s-sm" x="520" y="200">Step 10 的 #PF handler 已經會解讀：</text>
+<text class="s-mono" x="520" y="220">(protection, read, user)</text>
+<text class="s-sm" x="40" y="262">map_page 在 flags 有 PG_USER 時，也把那一格 PDE 的 PG_USER 打開（打開就不收回）。</text>
+</svg>
+<figcaption>@@FIG:f-us@@ — 頁的權限檢查兩層都看。Step 10 建 PDE 時只開了 present 和 write，這一步要替使用者的那一區補上 U/S。</figcaption>
+</figure>
+<!--/gen:f-us-->
+@@L path=kernel/paging.c lines=77-87 hot=79,82,85 cap="map_page：PTE 有 PG_USER，PDE 也打開"@@
+<p>Step 10 建 PDE 時只開了 present 和 write：「細的權限交給 PTE 決定」。那句話對 write 成立，對 U/S 一樣成立：CPU 兩層都看、取比較嚴的。所以 kernel 自己的頁（一對一映射、heap、頁表）都沒有 <code>PG_USER</code>，ring 3 一碰就 #PF；使用者的兩頁 PDE 與 PTE 都有。一個 PDE 管 4 MB，打開之後同一區裡的其他頁還是由各自的 PTE 決定，所以不收回。</p>
+
+<h2 id="fault">ring 3 出錯：只結束那個 task</h2>
+<!--norun: 實跑結果是 14.1 的兩行 ring 3 fault-->
+@@L path=kernel/isr.h lines=20-26 hot=25 cap="struct regs 多兩格：只有從 ring 3 進來時才有效"@@
+@@L path=kernel/isr.c lines=96-117 hot=104,105,106,110,116 cap="isr_handler：例外來自 ring 3、而且是程式的錯，就只結束這個 task"@@
+<p>例外的 handler 怎麼知道出事的是誰？看被打斷時的 CS：CPU 推上堆疊的 cs 低 2 位是 3，就是 ring 3 的程式。這時候錯的是它，不是 kernel：印一行、呼叫 Step 13 的 <code>task_exit</code>。<code>task_exit</code> 不會返回，這個中斷框架連同那塊 kernel 堆疊，之後由 <code>reap</code> 回收。ring 0 的例外照舊印出暫存器、停機：kernel 自己出錯，沒有人可以怪。</p>
+<p>第 105 行排除了幾種例外：除錯（#DB）、NMI、trap（#BP、#OF）、double fault、machine check。它們剛好發生在 ring 3 時，不是程式做錯了什麼（NMI 與 machine check 是硬體的事），不該結束程式。這是自審時改的：原本只看 CS，任何例外都會結束 ring 3 的 task。</p>
+<div class="ask"><p class="q">使用者程式存取了不該碰的記憶體，從硬體到作業系統發生了什麼事？</p>
+<p><strong>MMU 查頁表時發現權限不符（例如頁沒有 U/S 位），CPU 產生 page fault：把出事的位址放進 CR2、error code 推上堆疊（記錄是讀是寫、是不是 user），從 TSS 換到 kernel 堆疊，跳進 #PF handler。handler 判斷這不是可以修好的情況（不是 demand paging、不是 copy-on-write），就對那個行程送 SIGSEGV（或直接結束它）。</strong></p>
+<p>在 myVibeOS 裡：讀 0x100000 → #PF，CR2 = 0x100000、error code 0x5；Step 10 的 handler 印出 <code>(protection, read, user)</code> 並回 0，<code>isr_handler</code> 看到 CS 是 ring 3，結束那個 task。</p>
+<p>延伸：Linux 的 <code>do_user_addr_fault</code> 先查這個位址屬於哪個 VMA，屬於合法範圍就補頁，否則 <code>force_sig_fault(SIGSEGV)</code>。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>只在 PTE 設 PG_USER</h3><dl><dt>症狀</dt><dd>一進 ring 3 就 #PF，eip 是程式的第一個 byte</dd><dt>後果</dt><dd>CPU 兩層都看，PDE 擋下了（@@S:pages@@ 的實驗）</dd><dt>正解</dt><dd>PDE 也開 <code>PG_USER</code></dd></dl></div>
+<div class="pit"><h3>esp0 沒有跟著 task 換</h3><dl><dt>症狀</dt><dd>過一陣子 kernel 在莫名其妙的地方出例外</dd><dt>後果</dt><dd>ring 3 的中斷框架推到別的 task 的堆疊上（@@S:tss@@ 的實驗）</dd><dt>正解</dt><dd><code>schedule</code> 裡 <code>tss_set_kernel_stack(next-&gt;kstack_top)</code></dd></dl></div>
+<div class="pit"><h3>忘了 ltr</h3><dl><dt>症狀</dt><dd>ring 3 第一次被中斷就重開機</dd><dt>後果</dt><dd>TR 沒有有效的 TSS，CPU 拿不到 esp0（推論，這一章沒有實測）</dd><dt>正解</dt><dd><code>gdt_init</code> 最後 <code>ltr $0x28</code></dd></dl></div>
+<div class="pit"><h3>selector 的 RPL 不是 3</h3><dl><dt>症狀</dt><dd><code>iret</code> 那一行 #GP，error code 是那個 selector</dd><dt>後果</dt><dd>RPL 0 表示返回 ring 0，但段的 DPL 是 3（@@S:iret@@ 的實驗）</dd><dt>正解</dt><dd>0x1B、0x23，不是 0x18、0x20</dd></dl></div>
+<div class="pit"><h3>iret 的 eflags 沒開 IF</h3><dl><dt>症狀</dt><dd>不讓出的使用者程式霸佔 CPU</dd><dt>後果</dt><dd>ring 3 收不到 IRQ0，也不能自己 <code>sti</code>（推論）</dd><dt>正解</dt><dd>推 eflags 時 OR 0x200（@@S:iret@@）</dd></dl></div>
+<div class="pit"><h3>ring 3 的錯讓 kernel 停機</h3><dl><dt>症狀</dt><dd>一個程式出錯，整台機器停了</dd><dt>後果</dt><dd>例外 handler 沒分是誰的錯</dd><dt>正解</dt><dd>看 <code>regs-&gt;cs &amp; 3</code>，只結束那個 task（@@S:fault@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>特權等級由 CPU 執行：ring 3 執行特權指令 #GP、碰沒有 U/S 的頁 #PF，例外一定回到 ring 0（@@S:why@@）。</li>
+<li>新的 GDT 多了 DPL 3 的 code / data（selector 0x1B、0x23）與 TSS（0x28）；<code>lgdt</code> 之後重載段暫存器、<code>ltr</code>（@@S:gdt@@）。</li>
+<li>TSS 只用 ss0:esp0：ring 3 被中斷時 CPU 換到那個堆疊；每次換 task 都要改 esp0（@@S:tss@@）。</li>
+<li>進 ring 3 的方法是假造一份中斷框架、<code>iret</code>（@@S:iret@@）。</li>
+<li>使用者的頁 PDE 與 PTE 都要 <code>PG_USER</code>；ring 3 的錯只結束那個 task（@@S:pages@@、@@S:fault@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：使用者程式除了「出錯被結束」，沒有任何方法請 kernel 做事：它不能印字、不能結束自己、不能讓出 CPU，只能透過一塊共用的資料區和 kernel 打暗號。只有一份頁表，所以同一時間只能有一個使用者程式放在 0x40000000。下一步是 <strong>system call</strong>：IDT 的 0x80 號門開成 DPL 3，讓 ring 3 可以用 <code>int 0x80</code> 正大光明地走進 kernel，並且第一次要面對「不能相信使用者給的指標」這件事。</p>
+
+<details class="quiz"><summary>自我測驗 1：user data 描述符放在 GDT 的第 4 格，它的 selector 為什麼是 0x23？</summary><p>4 × 8 = 0x20（TI = 0 表示 GDT），低 2 位的 RPL 設成 3：0x20 | 3 = 0x23。</p></details>
+<details class="quiz"><summary>自我測驗 2：kernel 自己被 IRQ0 打斷時，CPU 會去讀 TSS 的 esp0 嗎？</summary><p>不會。只有特權等級改變（ring 3 → ring 0）時才換堆疊；在 ring 0 被中斷，就在目前的堆疊上推框架，也不推 useresp 與 ss。</p></details>
+<details class="quiz"><summary>自我測驗 3：使用者程式能不能自己執行 <code>sti</code> 打開中斷？</summary><p>不能。IOPL 是 0，ring 3 執行 <code>cli</code>、<code>sti</code> 都會 #GP。中斷是開是關由 kernel 決定：<code>enter_user</code> 推的 eflags 已經打開 IF。</p></details>
+<details class="quiz"><summary>自我測驗 4：如果把使用者程式的頁映射成 <code>PG_USER</code> 但不加 <code>PG_WRITE</code>，@@S:run@@ 的測試會怎樣？</summary><p>程式第一次寫 cs_seen 就 #PF（error code 0x7：存在、寫、user），被結束。程式碼和資料放在同一頁，所以這一頁必須可寫；分開放才能讓程式碼唯讀。</p></details>

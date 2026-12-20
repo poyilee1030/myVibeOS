@@ -74,7 +74,7 @@ CHAPTERS = [
          title="多工：PCB、context switch 與 round-robin 排程", rev="8de5666", tools=TOOLS_SHIM),
     dict(key="step14", file="step14.html", num="14", badge="STEP 14", phase=PHASE5,
          label="Step 14", short="User mode 與 TSS",
-         title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="6996432", tools=TOOLS_SHIM),
+         title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="a1d4d62", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
