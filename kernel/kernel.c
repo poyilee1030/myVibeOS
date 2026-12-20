@@ -1,15 +1,17 @@
 /* =============================================================================
- * kernel.c — kernel 進入點（Step 12：互動式 shell）
+ * kernel.c — kernel 進入點（Step 13：多工）
  * =============================================================================
- *  這一步把前面的零件組成終端機：開機自我測試之後，進入互動式 shell。
+ *  開機自我測試之後進入互動式 shell。Step 13 起，kernel_main 本身是 pid 0，排程器可以在 IRQ0
+ *  把 CPU 換給別的 task（自我測試建了四個：兩個合作、兩個只能被搶佔）。
  *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
  *    pmm_init()                   Step 9：E820 地圖 → 4 KB 頁框的配置器
  *    paging_init()                Step 10：頁表、一對一映射前 4 MB、CR3、CR0.PG
  *    heap_init()                  Step 11：heap 放在 0xE0000000，kmalloc / kfree
+ *    task_init()                  Step 13：kernel_main 變成 pid 0，之後 task_create 的 task 輪流跑
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
- *  驗證方式：Step 9、10、11 的自我測試照跑（回歸），最後進入 shell；
- *  tests/boot.keys 打 help、echo（含多個空白與 Backspace）、uptime、mem 與不存在的指令。
+ *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
+ *  搶佔與回收，tests/boot.keys 最後打 ps。
  * ========================================================================== */
 
 #include "vga.h"
@@ -369,9 +371,9 @@ void kernel_main(void) {
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
-    vga_write("vibeOS -- interactive shell (Step 12)\n");
+    vga_write("vibeOS -- multitasking (Step 13)\n");
     vga_set_color(VGA_DARK_GREY, VGA_BLACK);
-    vga_write("=====================================\n");
+    vga_write("================================\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     idt_init();

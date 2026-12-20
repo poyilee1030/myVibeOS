@@ -15,6 +15,7 @@ PHASE1 = "階段一 · 從開機到進入 C 的世界"
 PHASE2 = "階段二 · 基本輸出與輸入"
 PHASE3 = "階段三 · 記憶體管理"
 PHASE4 = "階段四 · 終端機"
+PHASE5 = "階段五 · 多工、user mode、檔案系統（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -68,11 +69,13 @@ CHAPTERS = [
     dict(key="step12", file="step12.html", num="12", badge="STEP 12", phase=PHASE4,
          label="Step 12", short="互動式 Shell",
          title="互動式 shell：行編輯、指令解析與指令表", rev="9ee6b97"),
+    dict(key="step13", file="step13.html", num="13", badge="STEP 13", phase=PHASE5,
+         label="Step 13", short="多工與排程",
+         title="多工：PCB、context switch 與 round-robin 排程", rev="6e5571b", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 13", "Step 13", "多工與排程"),
     ("STEP 14", "Step 14", "User mode：ring 3 與 TSS"),
     ("STEP 15", "Step 15", "System call（int 0x80）"),
     ("STEP 16", "Step 16", "RAM disk 與簡易 FAT 檔案系統"),
