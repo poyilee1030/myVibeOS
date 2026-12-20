@@ -100,11 +100,13 @@ CHAPTERS = [
     dict(key="step22", file="step22.html", num="22", badge="STEP 22", phase=PHASE6,
          label="Step 22", short="ATA 硬碟驅動",
          title="ATA PIO 硬碟驅動：用 I/O port 讀寫磁區", rev="5f6fd9b", tools=TOOLS_SHIM),
+    dict(key="step23", file="step23.html", num="23", badge="STEP 23", phase=PHASE6,
+         label="Step 23", short="可寫入的 FAT12",
+         title="可寫入的 FAT12：建檔、寫入、刪檔，重開機之後還在", rev="55080d0", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 23", "Step 23", "可寫入的 FAT12"),
 ]
 
 BY_KEY = {c["key"]: c for c in CHAPTERS}
