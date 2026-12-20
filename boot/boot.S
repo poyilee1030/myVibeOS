@@ -1,5 +1,5 @@
 /* =============================================================================
- * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2）
+ * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2；Step 16：改用 LBA，順便載入 RAM disk）
  * =============================================================================
  *
  * 【Step 1 → Step 2 的演進】
@@ -7,38 +7,30 @@
  *  512 bytes，塞不進這唯一的開機磁區。所以 bootloader 的真正職責是當「第一棒」：
  *  用 BIOS 磁碟服務把後面更大的程式（這裡叫 Stage 2）從磁碟讀進記憶體，再跳過去。
  *
- * 【本檔做的事】
- *  1. 初始化區段暫存器與堆疊（同 Step 1）。
- *  2. 保存 BIOS 放在 DL 的「開機磁碟號碼」。
- *  3. 用 int 0x13 (AH=02h) 從磁碟讀 KERNEL_SECTORS 個磁區到 0x7E00。
- *  4. 檢查 carry flag；失敗就重置磁碟並重試，連續失敗則報錯停機。
- *  5. 成功就 far jump 到 0x7E00 執行 Stage 2。
+ * 【Step 16 的改變】
+ *  Step 2 用 CHS（AH=02h）一次讀完，上限是第一條磁軌的 62 個磁區。kernel 到 Step 15 已經 27 KB，
+ *  再加檔案系統就放不下。現在改用 LBA 擴充讀取（AH=42h）：磁區直接用編號 0、1、2…，
+ *  一次最多讀 CHUNK 個，分好幾次讀，每次把目的地的段往前推。讀兩段：
+ *    ① LBA 1 起 KERNEL_SECTORS 個 → 0x7E00（Stage 2 + kernel）
+ *    ② 接著 RAMDISK_SECTORS 個   → RAMDISK_ADDR（FAT12 映像，kernel 當成 RAM disk）
+ *  數字都在 kernel/layout.h（所以這個檔改成先過 C preprocessor 再組譯）。
  *
  * 【三大觀念】
- *  ① int 0x13 是 BIOS 的磁碟服務（AH=02h 讀磁區、AH=00h 重置）。
- *  ② CHS 定址：用 磁柱(Cylinder)/磁頭(Head)/磁區(Sector) 三個座標指定位置；
- *     磁區號是 1-based（磁區 1 就是 bootloader 自己），所以 Stage 2 從磁區 2 起。
- *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它，
- *     才能同時支援從硬碟(0x80)或軟碟(0x00)開機。
+ *  ① int 0x13 是 BIOS 的磁碟服務。AH=41h 問有沒有擴充、AH=42h 照 DAP（磁碟位址封包）讀、AH=00h 重置。
+ *  ② LBA 定址：磁區從 0 起連續編號（LBA 0 就是 bootloader 自己），不用再換算磁柱/磁頭/磁區。
+ *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它。
  * =============================================================================
  */
+
+#include "layout.h"
 
 .code16
 .org 0x0000
 .global _start
 
-/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------
- * ⚠️ KERNEL_SECTORS 必須涵蓋「Stage 2 trampoline + C kernel」連結後的實際大小。
- *    這個數字必須和 Makefile 的 STAGE2_SECTORS 一致（Makefile 會把映像補零到這麼多磁區）。
- *    kernel 變大、超過這個磁區數時，兩邊要一起調大。
- *    （62 磁區 = 31KB；從磁區 2 起讀到磁區 63，剛好是第一條磁軌的最後一個（QEMU 的硬碟每軌 63 磁區）：
- *      有些 BIOS 不接受一次讀跨過磁軌，所以不再多讀。載入範圍 0x7E00–0xF9FF，也在 64KB 段邊界
- *      0x10000 之前。這是這種讀法的上限，再大就要分好幾次讀或改用 LBA 擴充讀取（AH=42h）。）
- */
-.set KERNEL_SECTORS, 62         /* 要讀幾個磁區（Step 6：8→16；Step 9：16→32；Step 12：32→48；Step 14：48→62）*/
-.set START_SECTOR,   2          /* 從第幾個磁區開始讀（1-based；磁區 1 = 本 bootloader）*/
-.set LOAD_SEG,       0x0000     /* 載入位址的「段」 */
-.set LOAD_OFF,       0x7E00     /* 載入位址的「偏移」：緊接在 bootloader(0x7C00~0x7DFF) 之後 */
+/* 一次讀 CHUNK 個磁區（16 KB）。DAP 的「目的地」是 段:偏移，偏移固定 0，
+ * 每讀完一次段就加 CHUNK × 512 / 16 = 0x400，所以不會有偏移繞回 0 的問題。 */
+.set CHUNK, 32
 
 /* -----------------------------------------------------------------------------
  * _start：CPU 從這裡開始執行
@@ -61,44 +53,80 @@ _start:
     movw    $msg_load, %si
     call    print_string
 
-    /* --- 設定讀取目的緩衝區 ES:BX = LOAD_SEG:LOAD_OFF ---
-     * 讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200，沒有跨越 64KB 段邊界，安全。
-     */
-    movw    $LOAD_SEG, %ax
-    movw    %ax, %es
-    movw    $LOAD_OFF, %bx
-
-    movb    $3, retry_count     /* 最多嘗試 3 次（磁碟讀取偶爾會暫時失敗）*/
-
-read_retry:
-    movb    $0x02, %ah          /* AH=02h：Read Sectors */
-    movb    $KERNEL_SECTORS, %al/* AL：要讀幾個磁區 */
-    movb    $0, %ch             /* CH：磁柱(cylinder) 低 8 位 = 0 */
-    movb    $START_SECTOR, %cl  /* CL：磁區號(1-based)=2；bit6-7 是磁柱高位，這裡為 0 */
-    movb    $0, %dh             /* DH：磁頭(head) = 0 */
-    movb    boot_drive, %dl     /* DL：磁碟號碼（先前保存的）*/
-    int     $0x13
-    jnc     read_ok             /* CF=0 → 讀取成功 */
-
-    /* 失敗：重置磁碟控制器後重試 */
-    decb    retry_count
-    jz      read_fail           /* 重試次數用完 → 放棄 */
-    xorb    %ah, %ah            /* AH=00h：Reset Disk System */
+    /* --- ① 問 BIOS 有沒有 LBA 擴充：AH=41h、BX=0x55AA；有的話 CF=0、BX 變成 0xAA55 --- */
+    movb    $0x41, %ah
+    movw    $0x55AA, %bx
     movb    boot_drive, %dl
     int     $0x13
-    movw    $LOAD_OFF, %bx      /* 保險：重設緩衝區偏移再試一次 */
-    jmp     read_retry
+    jc      no_lba
+    cmpw    $0xAA55, %bx
+    jne     no_lba
+
+    /* --- ② Stage 2 + kernel：LBA 1 起，到 0x07E0:0000 = 0x7E00 --- */
+    movw    $1, %ax
+    movw    $KERNEL_SECTORS, %cx
+    movw    $KERNEL_LOAD_SEG, %dx
+    call    read_lba
+
+    /* --- ③ RAM disk：緊接在 kernel 後面的磁區，到 RAMDISK_SEG:0000 = RAMDISK_ADDR --- */
+    movw    $(1 + KERNEL_SECTORS), %ax
+    movw    $RAMDISK_SECTORS, %cx
+    movw    $RAMDISK_SEG, %dx
+    call    read_lba
+
+    movw    $msg_ok, %si
+    call    print_string
+    /* far jump 到 Stage 2：同時設好 CS=0、IP=0x7E00 */
+    ljmp    $0, $0x7E00
+
+no_lba:
+    movw    $msg_nolba, %si
+    call    print_string
+    jmp     halt
 
 read_fail:
     movw    $msg_err, %si
     call    print_string
     jmp     halt
 
-read_ok:
-    movw    $msg_ok, %si
-    call    print_string
-    /* far jump 到 Stage 2：同時設好 CS=LOAD_SEG、IP=LOAD_OFF */
-    ljmp    $LOAD_SEG, $LOAD_OFF
+/* -----------------------------------------------------------------------------
+ * read_lba：從 LBA AX 起讀 CX 個磁區到 DX:0000，一次最多 CHUNK 個
+ *   每一次：把這次的數量、段、LBA 填進 DAP，int 0x13 AH=42h（DS:SI = DAP）。
+ *   失敗就重置磁碟再試，同一次最多試 3 次；還是失敗就印錯誤停機。
+ *   pusha/popa 包住 int 0x13：BIOS 可能弄髒暫存器；popa 不動旗標，CF 留得住。
+ * --------------------------------------------------------------------------- */
+read_lba:
+1:  testw   %cx, %cx
+    jz      9f                  /* 讀完了 */
+    movw    %cx, %bx            /* BX = 這次讀幾個 = min(CX, CHUNK) */
+    cmpw    $CHUNK, %bx
+    jbe     2f
+    movw    $CHUNK, %bx
+2:  movw    %bx, dap_count
+    movw    %dx, dap_seg
+    movw    %ax, dap_lba        /* LBA 的高位一直是 0（我們的磁碟只有幾百個磁區）*/
+    movb    $3, retry_count
+3:  pusha
+    movw    $dap, %si
+    movb    $0x42, %ah          /* AH=42h：Extended Read */
+    movb    boot_drive, %dl
+    int     $0x13
+    popa
+    jnc     4f                  /* CF=0 → 這次讀成功 */
+    decb    retry_count
+    jz      read_fail
+    pusha
+    xorb    %ah, %ah            /* AH=00h：Reset Disk System */
+    movb    boot_drive, %dl
+    int     $0x13
+    popa
+    jmp     3b
+4:  addw    %bx, %ax            /* 下一次從哪個 LBA 讀 */
+    subw    %bx, %cx            /* 還剩幾個 */
+    shlw    $5, %bx             /* 讀了 BX 個磁區 = BX × 512 bytes = BX × 32 個 16-byte 段 */
+    addw    %bx, %dx            /* 目的地的段往前推 */
+    jmp     1b
+9:  ret
 
 /* -----------------------------------------------------------------------------
  * halt：停機
@@ -133,9 +161,19 @@ print_string:
  * --------------------------------------------------------------------------- */
 boot_drive:  .byte 0            /* BIOS 給的開機磁碟號碼，runtime 寫入 */
 retry_count: .byte 0            /* 剩餘重試次數 */
-msg_load:    .asciz "Stage1: reading kernel from disk...\r\n"
+
+/* DAP（Disk Address Packet）：AH=42h 的參數不放暫存器，放在記憶體裡這 16 bytes */
+dap:         .byte 0x10         /* 封包大小：16 */
+             .byte 0            /* 保留，必須是 0 */
+dap_count:   .word 0            /* 讀幾個磁區 */
+dap_off:     .word 0            /* 目的地：偏移（一直是 0）*/
+dap_seg:     .word 0            /*         段 */
+dap_lba:     .long 0, 0         /* 第一個磁區的 LBA（64 位元）*/
+
+msg_load:    .asciz "Stage1: loading kernel and RAM disk (LBA)...\r\n"
 msg_ok:      .asciz "Stage1: read OK, jumping to stage2.\r\n"
 msg_err:     .asciz "Stage1: DISK READ ERROR!\r\n"
+msg_nolba:   .asciz "Stage1: no BIOS LBA extensions!\r\n"
 
 /* -----------------------------------------------------------------------------
  * MBR 尾端填充與開機簽名（同 Step 1）

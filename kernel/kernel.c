@@ -8,6 +8,9 @@
  *    paging_init()                Step 10：頁表、一對一映射前 4 MB、CR3、CR0.PG
  *    heap_init()                  Step 11：heap 放在 0xE0000000，kmalloc / kfree
  *    task_init()                  Step 13：kernel_main 變成 pid 0，之後 task_create 的 task 輪流跑
+ *    gdt_init()                   Step 14：ring 3 的段與 TSS
+ *    syscall_init()               Step 15：int 0x80（DPL 3 的門）
+ *    ramdisk_init() / fat_mount() Step 16：Stage 1 讀進來的 FAT12 映像，唯讀
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -30,6 +33,8 @@
 #include "gdt.h"
 #include "syscall.h"
 #include "process.h"
+#include "ramdisk.h"
+#include "fat.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -514,6 +519,74 @@ static int syscall_selftest(void) {
     return code == 7;
 }
 
+/* fat_selftest：Step 16 的驗收。列根目錄、看 NOTES.TXT 的 cluster 鏈、整檔讀、從中間讀、讀空檔、找不存在的檔 */
+static int fat_selftest(void) {
+    struct fat_file f;
+    int ok = 1;
+
+    vga_write("[test] root directory: ");
+    for (uint32_t i = 0; fat_dir(i, &f); i++) {
+        vga_write(i ? ", " : "");
+        vga_write(f.name);
+        vga_putchar(' ');
+        print_dec(f.size);
+    }
+    vga_putchar('\n');
+
+    if (fat_open("NOTES.TXT", &f) != 0) {
+        vga_write("[test] NOTES.TXT not found\n");
+        return 0;
+    }
+    vga_write("[test] NOTES.TXT clusters:");
+    uint32_t chain = 0;
+    for (uint16_t c = f.cluster; c >= 2 && c < FAT_EOC && chain < 16; c = fat_next(c), chain++) {
+        vga_putchar(' ');
+        print_dec(c);
+    }
+    vga_putchar('\n');
+    ok &= chain == (f.size + 511) / 512;
+
+    char *all = kmalloc(f.size);
+    int n = all ? fat_read(&f, 0, all, f.size) : -1;
+    if (n != (int)f.size || n < 2) {
+        vga_write("[test] read NOTES.TXT failed\n");
+        kfree(all);
+        return 0;
+    }
+    int start = n - 1;                 /* 最後一行：最後的 \n 之前、再往前一個 \n 之後 */
+    while (start > 0 && all[start - 1] != '\n') start--;
+    vga_write("[test] read NOTES.TXT: ");
+    print_dec((uint32_t)n);
+    vga_write(" bytes, last line \"");
+    for (int i = start; i < n - 1; i++) vga_putchar(all[i]);
+    vga_write("\"\n");
+
+    char part[20];
+    int m = fat_read(&f, 500, part, sizeof part);
+    int same = m == (int)sizeof part;
+    for (int i = 0; same && i < m; i++) same = part[i] == all[500 + i];
+    vga_write("[test] read 20 bytes at offset 500 (crosses a cluster): ");
+    vga_write(same ? "same as the full read\n" : "DIFFERENT\n");
+    ok &= same;
+    kfree(all);
+
+    if (fat_open("EMPTY.TXT", &f) != 0) {
+        vga_write("[test] EMPTY.TXT not found\n");
+        return 0;
+    }
+    m = fat_read(&f, 0, part, sizeof part);
+    vga_write("[test] read EMPTY.TXT: ");
+    print_dec((uint32_t)m);
+    vga_write(" bytes\n");
+    ok &= m == 0 && f.cluster == 0;
+
+    int missing = fat_open("NOSUCH.TXT", &f);
+    vga_write("[test] open NOSUCH.TXT: ");
+    vga_write(missing ? "not found\n" : "FOUND?\n");
+    ok &= missing != 0;
+    return ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -568,5 +641,8 @@ void kernel_main(void) {
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
     vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield\n");
     print_result("syscall", syscall_selftest());
+
+    ramdisk_init();                     /* Step 16：Stage 1 已經把 FAT12 映像讀到 RAMDISK_ADDR */
+    print_result("fat", fat_mount() == 0 && fat_selftest());
     shell_run();                        /* 互動式 shell：不會返回 */
 }

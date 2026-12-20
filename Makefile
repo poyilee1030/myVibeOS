@@ -10,7 +10,7 @@
 #  kernel.c ──cc──▶ kernel.o ┘                                       (trampoline + C kernel
 #                                                                     連結成一塊，磁區 2 起)
 #
-#  os.img = boot.bin ++ stage2.bin
+#  os.img = boot.bin ++ stage2.bin ++ fs.img（Step 16：fs/ 目錄做成的 FAT12 映像）
 #
 #  Stage 1 開機後用 int 0x13 從磁區 2 起讀「stage2+kernel」進記憶體 0x7E00，
 #  trampoline 切到 protected mode、設好環境後 call kernel_main。
@@ -61,12 +61,20 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/keyboard.o build/print.o build/pmm.o \
               build/paging.o build/heap.o build/shell.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
-              build/syscall.o build/process.o
+              build/syscall.o build/process.o \
+              build/ramdisk.o build/fat.o
 HEADERS     = $(wildcard kernel/*.h)
 
-# ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
-#    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
-STAGE2_SECTORS = 62
+# 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
+#   STAGE2_SECTORS  stage2.bin 補零到剛好這麼多磁區（boot.S 讀這麼多到 0x7E00）
+#   RAMDISK_SECTORS 檔案系統映像的大小（boot.S 接著讀到 RAMDISK_ADDR）
+layout = $(shell sed -n 's/^\#define $(1)  *\([0-9][0-9]*\).*/\1/p' kernel/layout.h)
+STAGE2_SECTORS  := $(call layout,KERNEL_SECTORS)
+RAMDISK_SECTORS := $(call layout,RAMDISK_SECTORS)
+
+# Step 16：fs/ 目錄 → FAT12 映像（scripts/mkfat.py，只用 Python 標準函式庫）
+FS_IMG     = build/fs.img
+FS_FILES   = $(wildcard fs/*)
 
 OS_IMG     = build/os.img
 
@@ -77,9 +85,10 @@ all: $(OS_IMG)
 # -----------------------------------------------------------------------------
 # Stage 1：boot.S → boot.bin（必須剛好 512 bytes，MBR 規格）
 # -----------------------------------------------------------------------------
-$(BOOT_OBJ): $(BOOT_SRC)
+# Step 16：boot.S 要 #include kernel/layout.h，所以和 kernel 的 .S 一樣交給 $(CC)（先 cpp 再組譯）
+$(BOOT_OBJ): $(BOOT_SRC) kernel/layout.h
 	@mkdir -p build
-	$(AS) -o $@ $<
+	$(CC) -Ikernel -c -o $@ $<
 
 $(BOOT_ELF): $(BOOT_OBJ) boot/boot.ld
 	$(LD) $(LDFLAGS) -T boot/boot.ld -o $@ $<
@@ -143,21 +152,25 @@ $(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJS) boot/stage2.ld
 	$(LD) $(LDFLAGS) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJS)
 
 # objcopy 取出純二進位後，補零到剛好 STAGE2_SECTORS 個磁區（boot.S 會讀這麼多）。
-# 若映像已超過這個大小，代表該調大 STAGE2_SECTORS 與 boot.S 的 KERNEL_SECTORS。
+# 若映像已超過這個大小，代表該調大 kernel/layout.h 的 KERNEL_SECTORS。
 $(STAGE2_BIN): $(STAGE2_ELF)
 	$(OBJCOPY) -O binary $< $@
 	@bytes=$$(stat -c%s $@); max=$$(( $(STAGE2_SECTORS) * 512 )); \
 	if [ $$bytes -gt $$max ]; then \
 		echo "ERROR: stage2 image is $$bytes bytes > $$max (STAGE2_SECTORS=$(STAGE2_SECTORS))."; \
-		echo "       Bump STAGE2_SECTORS in Makefile and KERNEL_SECTORS in boot/boot.S."; exit 1; fi; \
+		echo "       Bump KERNEL_SECTORS in kernel/layout.h."; exit 1; fi; \
 	truncate -s $$max $@; \
 	echo "Built $@ ($$bytes bytes payload, padded to $$max = $(STAGE2_SECTORS) sectors)"
 
 # -----------------------------------------------------------------------------
-# 磁碟映像：Stage 1 ++ (Stage 2 + kernel)
+# 磁碟映像：Stage 1 ++ (Stage 2 + kernel) ++ FAT12 檔案系統（Step 16）
 # -----------------------------------------------------------------------------
-$(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN)
-	cat $(BOOT_BIN) $(STAGE2_BIN) > $@
+$(FS_IMG): scripts/mkfat.py $(FS_FILES) kernel/layout.h
+	@mkdir -p build
+	python3 scripts/mkfat.py fs $@ $(RAMDISK_SECTORS)
+
+$(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
+	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
 	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
 
 # 用 QEMU 執行
