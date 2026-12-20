@@ -14,7 +14,9 @@
 - **沒有**從原始碼編的 i686-elf-gcc：`scripts/host-toolchain.sh "$HOME/opt/cross/bin"` 放的替身
   （系統 gcc 13.3.0 + `-m32 -march=i686 -fno-pie -fno-pic -fno-stack-protector -fcf-protection=none
   -fno-asynchronous-unwind-tables`、`as --32`、`ld -m elf_i386 --no-warn-execstack`，binutils 2.42）。
-  章的頁尾用 book.py 的 `tools=TOOLS_SHIM` 標出來。CI（.github/workflows/boot.yml）用同一支腳本。
+  章的頁尾用 book.py 的 `tools=TOOLS_SHIM` 標出來。
+- 2026-12-20 起 CI（.github/workflows/boot.yml）照 Step 0 從原始碼編 binutils 2.45 + gcc 15.2.0，`$HOME/opt/cross` 用 actions/cache 存（第一次編約 12 分鐘）。
+  寫作機器連不到 ftp.gnu.org，所以真工具鏈的實跑輸出是在 CI 上跑出來、推到暫時分支再拿回來的。
 - 同一份 Step 7 原始碼：替身 payload 5851 bytes，真工具鏈 5915 bytes；開機輸出逐行相同。
 - 看圖：沒有 Chrome；用 rsvg-convert 把頁面裡的 SVG 套上 CSS 變數轉 PNG 來看（寫作機器上的小腳本，不進 repo）。
 
