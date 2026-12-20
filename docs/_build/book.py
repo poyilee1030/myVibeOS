@@ -77,7 +77,7 @@ CHAPTERS = [
          title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="16e09c3", tools=TOOLS_SHIM),
     dict(key="step15", file="step15.html", num="15", badge="STEP 15", phase=PHASE5,
          label="Step 15", short="System call",
-         title="System call：int 0x80、呼叫慣例與不信任使用者的指標", rev="b898263", tools=TOOLS_SHIM),
+         title="System call：int 0x80、呼叫慣例與不信任使用者的指標", rev="60cbf26", tools=TOOLS_SHIM),
     dict(key="step16", file="step16.html", num="16", badge="STEP 16", phase=PHASE5,
          label="Step 16", short="RAM disk 與 FAT12",
          title="檔案系統：LBA 載入、RAM disk 與唯讀的 FAT12", rev="a8a98af", tools=TOOLS_SHIM),
