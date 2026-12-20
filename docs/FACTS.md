@@ -241,3 +241,8 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 其他變化：Step 9 int15 的 #CP eip 0x8057（替身 0x8069）、ebx 0x7E00；Step 10 tlb／wp 的 #PF eip 0x83A5／0x82CB；
   gcc 警告的引號變成 ASCII 的 '…'；Step 8 irq 389 次、Step 12 uptime 965 ticks（時間本來就每次不同）。
 - 頁框 bitmap 的位置（payload 結尾的下一頁）兩套工具鏈相同，VGA 截圖沿用。
+
+## Step 1 補圖（2026-12-20）
+
+- 新實跑 step01/bda（a12b06b，系統 as/ld，本機跑）：BDA 0x413 = 0x027F（639 KB）、0x40E = 0x9FC0（EBDA 從 0x9FC00 起）、0x7DFE = 55 aa。
+- 圖由 docs/_build/tools/svg_step01.py 產生（共用 tools/svgkit.py），寫進原稿的 <!--gen:id--> 標記之間。
