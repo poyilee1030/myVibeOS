@@ -137,6 +137,8 @@ elf: EVIL.ELF: segment at 0x00100000 is outside user space
 [test] free frames after the two copies: all returned
 [test] PASS: elf
 # Step 18：kernel 碰使用者記憶體。在一份新的位址空間裡映射兩頁使用者頁：0x40000000 唯讀、0x40001000 可寫
+# loader 載入時先把每一頁映射成可寫，讀完才把 text 收回成唯讀：載入 COUNTER.ELF（不執行），看三種頁的 PTE 低 3 位
+[test] COUNTER.ELF after loading: text 0x40000000 P U -, data 0x40001000 P U W, stack 0x403ff000 P U W
 [test] user pages: 0x40000000 read-only, 0x40001000 writable
 # kernel 直接寫唯讀的那一頁：CR0.WP = 1，所以 ring 0 也 #PF（error code 3：存在、寫入、kernel）
 [test] kernel writes 0x40000000 directly -> #PF (protection, write, kernel)
@@ -146,6 +148,10 @@ elf: EVIL.ELF: segment at 0x00100000 is outside user space
 # 使用者給的指標指到 kernel（沒有 PG_USER）、或是後半段跑進沒映射的頁：都回 -14
 [test] copy_from_user(0x00100000, 4) = -14 (kernel page)
 [test] copy_to_user(0x40001ffe, 4) = -14 (runs into an unmapped page)
+# sys_write 每段不跨頁：從可寫頁的最後 4 bytes（"abcd"）寫 8 bytes，印出 abcd、回傳 4，停在沒映射的那一頁
+[test] write(1, 0x40001ffc, 8) printed "abcd" and returned 4
+# 長度 0 也要檢查指標本身（Step 15 起的行為）
+[test] write(1, 0x00100000, 0) = -14
 [test] PASS: uaccess
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.

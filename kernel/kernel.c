@@ -38,6 +38,7 @@
 #include "ramdisk.h"
 #include "fat.h"
 #include "uaccess.h"
+#include "elf.h"
 #include "syscall_nr.h"
 #include "io.h"
 
@@ -669,10 +670,13 @@ static int elf_selftest(void) {
  *  ② UA_RO 改回唯讀，copy_to_user 寫它：軟體先擋下，回 -EFAULT
  *  ③ copy_to_user 寫 UA_RW、copy_from_user 讀回來
  *  ④ copy_from_user 從 kernel 的位址讀；copy_to_user 從 UA_RW 的最後 2 bytes 寫 4 bytes（跑進沒映射的頁）
+ *  在那之前 ⓪ 先看 loader：載入 COUNTER.ELF（不執行），text 頁要已經收回成唯讀，data 頁與堆疊頁可寫。
  * --------------------------------------------------------------------------- */
 #define UA_RO     0x40000000u
 #define UA_RW     0x40001000u
 #define NO_FAULT  0xFFFFFFFFu
+
+void syscall_handler(struct regs *r);       /* syscall.c：int 0x80 的 C 入口（測試直接呼叫它）*/
 
 static uint32_t          wp_pd;
 static volatile uint32_t wp_err = NO_FAULT;
@@ -699,7 +703,42 @@ static void print_copy(const char *what, uint32_t addr, int r) {
     print_code(r);
 }
 
+static void print_pte_bits(uint32_t pte) {
+    vga_write(pte & PG_PRESENT ? "P " : "- ");
+    vga_write(pte & PG_USER ? "U " : "- ");
+    vga_write(pte & PG_WRITE ? "W" : "-");
+}
+
+/* ⓪ loader 讀完之後有沒有把 text 收回：回 1 = text 唯讀、data 與堆疊可寫 */
+static int loader_protects_text(void) {
+    struct fat_file f;
+    uint32_t entry, nseg;
+    uint32_t lpd = pd_create();
+    if (!lpd || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, lpd, &entry, &nseg) != 0) {
+        vga_write("[test] cannot load COUNTER.ELF\n");
+        if (lpd) pd_destroy(lpd);
+        return 0;
+    }
+    const uint32_t addr[3] = { 0x40000000u, 0x40001000u, 0x403FF000u };
+    const char *name[3] = { "text ", ", data ", ", stack " };
+    const uint32_t want[3] = { PG_PRESENT | PG_USER, PG_PRESENT | PG_USER | PG_WRITE, PG_PRESENT | PG_USER | PG_WRITE };
+    int ok = 1;
+    vga_write("[test] COUNTER.ELF after loading: ");
+    for (int i = 0; i < 3; i++) {
+        uint32_t pte = pd_lookup(lpd, addr[i]);
+        vga_write(name[i]);
+        print_hex32(addr[i]);
+        vga_putchar(' ');
+        print_pte_bits(pte);
+        ok &= (pte & (PG_PRESENT | PG_USER | PG_WRITE)) == want[i];
+    }
+    vga_putchar('\n');
+    pd_destroy(lpd);
+    return ok;
+}
+
 static int uaccess_selftest(void) {
+    int loaded_ok = loader_protects_text();
     uint32_t pd = pd_create();
     uint32_t ro = pmm_alloc_frame(), rw = pmm_alloc_frame();
     int mapped_ro = pd && ro && pd_map(pd, UA_RO, ro, PG_USER) == 0;              /* 沒有 PG_WRITE：唯讀 */
@@ -763,8 +802,32 @@ static int uaccess_selftest(void) {
     vga_write(" (runs into an unmapped page)\n");
     ok &= r_ro == -EFAULT && r_rw == 0 && r_back == 0 && back == val && r_kern == -EFAULT && r_edge == -EFAULT;
 
+    /* ⑤ sys_write 走一般的 system call 入口（syscall_handler）：從可寫頁的最後 4 bytes 寫 8 bytes，
+     *    前 4 bytes 印得出來、回傳 4；長度 0 配 kernel 的位址還是 -14 */
+    struct regs wr = { 0 };
+    irq = irq_save();
+    paging_switch(pd);
+    copy_to_user(UA_RW + PAGE_SIZE - 4, "abcd", 4);
+    vga_write("[test] write(1, ");
+    print_hex32(UA_RW + PAGE_SIZE - 4);
+    vga_write(", 8) printed \"");
+    wr.eax = SYS_WRITE; wr.ebx = 1; wr.ecx = UA_RW + PAGE_SIZE - 4; wr.edx = 8;
+    syscall_handler(&wr);
+    int32_t w_part = (int32_t)wr.eax;
+    wr.eax = SYS_WRITE; wr.ebx = 1; wr.ecx = 0x00100000u; wr.edx = 0;
+    syscall_handler(&wr);
+    int32_t w_zero = (int32_t)wr.eax;
+    paging_switch(task_current()->cr3);
+    irq_restore(irq);
+    vga_write("\" and returned ");
+    print_code(w_part);
+    vga_write("\n[test] write(1, 0x00100000, 0) = ");
+    print_code(w_zero);
+    vga_putchar('\n');
+    ok &= w_part == 4 && w_zero == -EFAULT;
+
     pd_destroy(pd);
-    return ok;
+    return ok && loaded_ok;
 }
 
 void kernel_main(void) {

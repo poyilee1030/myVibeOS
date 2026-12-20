@@ -19,6 +19,7 @@
 #include "isr.h"
 #include "task.h"
 #include "uaccess.h"
+#include "pmm.h"
 #include "vga.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
@@ -38,11 +39,19 @@ static int32_t sys_write(struct regs *r) {
         return -EINVAL;
     }
     /* Step 18：一段一段抄進 kernel 堆疊上的緩衝區再印，不直接讀使用者的記憶體。
-     * 中途某一段抄不到（後面跑進沒映射的頁）：回傳已經寫出去的數量，一個都沒寫才回 -EFAULT（和 Linux 一樣）。 */
+     * 每一段不跨頁，所以中途抄不到的那一段一定從壞的那一頁開始：回傳已經寫出去的數量（壞頁之前的 bytes 都印了），
+     * 一個都沒寫才回 -EFAULT（和 Linux 一樣）。 */
     char chunk[128];
+    if (len == 0) {
+        return copy_from_user(chunk, buf, 0) ? -EFAULT : 0;   /* 長度 0 也要求指標本身合理（和 Step 15 一樣）*/
+    }
     uint32_t done = 0;
     while (done < len) {
         uint32_t n = len - done < sizeof chunk ? len - done : sizeof chunk;
+        uint32_t room = PAGE_SIZE - ((buf + done) & 0xFFF);    /* 每段不跨頁：抄不到的那一段正好從壞的那一頁開始 */
+        if (n > room) {
+            n = room;
+        }
         if (copy_from_user(chunk, buf + done, n) != 0) {
             return done ? (int32_t)done : -EFAULT;
         }

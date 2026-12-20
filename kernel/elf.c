@@ -148,19 +148,21 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
     }
     /* ⑤ Step 18：資料讀完了，不可寫的段改回唯讀（沒有被可寫的段蓋到的頁才改）。
      * 目前的 CR3 就是 pd，pd_map 會順便 invlpg，TLB 裡「可寫」的舊翻譯不會留下來。 */
+    int protected_ok = 1;
     for (uint32_t i = 0; i < h.phnum && ok; i++) {
         const struct elf_phdr *p = &ph[i];
         if (p->type != PT_LOAD || p->memsz == 0 || (p->flags & PF_W)) continue;
         for (uint32_t v = p->vaddr & ~0xFFFu; v < p->vaddr + p->memsz; v += PAGE_SIZE) {
             uint32_t pte = pd_lookup(pd, v);
             if (!page_writable(ph, h.phnum, v) && pd_map(pd, v, pte, pte & 0xFFF & ~PG_WRITE) != 0) {
-                ok = 0;
+                protected_ok = 0;
             }
         }
     }
     paging_switch(task_current()->cr3);
     irq_restore(irq);
     if (!ok) return fail(f, "cannot read a segment", 0, 0, "");
+    if (!protected_ok) return fail(f, "cannot make a segment read-only", 0, 0, "");
 
     *entry = h.entry;
     *segments = nload;
