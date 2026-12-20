@@ -40,6 +40,9 @@ struct task {
 
 void task_init(void);                                  /* 目前的執行流（kernel_main）登記成 pid 0 */
 struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 READY 的 task；heap 不夠回 0 */
+/* task_spawn：同上，joinable = 1 時在 task 上環「之前」就標好（不然它可能在你標之前就跑完、被回收）。
+ * joinable 的 task 一定要有人 task_wait：結束碼沒被收走之前，它的 PCB 與堆疊不會被回收。 */
+struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
 void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/

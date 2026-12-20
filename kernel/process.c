@@ -70,17 +70,21 @@ int process_run(const struct user_prog *p, uint32_t *pid, int32_t *code) {
     for (uint32_t i = 0; i < pages * PAGE_SIZE; i++) {
         dst[i] = i < size ? p->start[i] : 0;
     }
+    uint8_t *stk = (uint8_t *)USER_STACK_PAGE;
+    for (uint32_t i = 0; i < PAGE_SIZE; i++) {
+        stk[i] = 0;                    /* 頁框可能還留著 kernel 或上一個程式的資料：不能讓它讀到 */
+    }
 
     /* ③④ 進 ring 3、等它結束 */
-    struct task *t = task_create(p->name, user_entry);
+    struct task *t = task_spawn(p->name, user_entry, 1);   /* joinable：結束之後先別回收，要收結束碼 */
     if (!t) {
         goto out;
     }
-    t->joinable = 1;                   /* 結束之後先別回收：要收結束碼 */
     *pid = t->pid;
-    task_wait(*pid, code);
+    if (task_wait(*pid, code) == 0) {
+        ret = 0;
+    }
     task_yield();                      /* 結束碼收走了：讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
-    ret = 0;
 
 out:
     /* ⑤ 收回：n 是映射成功的頁數 */

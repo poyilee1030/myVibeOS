@@ -506,7 +506,10 @@ static int syscall_selftest(void) {
     vga_write("[test] hello (pid ");
     print_dec(pid);
     vga_write(") exited with code ");
-    print_dec((uint32_t)code);
+    if (code < 0) {
+        vga_putchar('-');              /* 被殺的是 -1 */
+    }
+    print_dec((uint32_t)(code < 0 ? -code : code));
     vga_putchar('\n');
     return code == 7;
 }

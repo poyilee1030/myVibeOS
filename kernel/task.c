@@ -62,6 +62,10 @@ static void task_trampoline(void) {
 }
 
 struct task *task_create(const char *name, void (*fn)(void)) {
+    return task_spawn(name, fn, 0);
+}
+
+struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
     struct task *t = kmalloc(sizeof(struct task));
     uint8_t *stack = kmalloc(TASK_STACK_SIZE);
     if (!t || !stack) {
@@ -75,7 +79,7 @@ struct task *task_create(const char *name, void (*fn)(void)) {
     t->kstack_top = (uint32_t)(stack + TASK_STACK_SIZE);
     t->runs  = 0;
     t->exit_code = 0;
-    t->joinable  = 0;
+    t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
 
     /* 假造「剛被 task_switch 換下來」的堆疊（由高往低）：返回位址、ebp、ebx、esi、edi */
     uint32_t *sp = (uint32_t *)(stack + TASK_STACK_SIZE);
@@ -196,13 +200,14 @@ int task_kill(uint32_t pid) {
         return -1;                       /* kernel 自己不能殺 */
     }
     if (pid == current->pid) {
-        task_exit();
+        task_exit_with(-1);
     }
     uint32_t flags = irq_save();
     int found = -1;
     for (struct task *t = task0.next; t != &task0; t = t->next) {
         if (t->pid == pid && t->state != TASK_ZOMBIE) {
             t->state = TASK_ZOMBIE;      /* 它沒在跑（只有一顆 CPU，在跑的是我）：直接標成 zombie */
+            t->exit_code = -1;           /* 被殺的結束碼（Step 15）*/
             found = 0;
         }
     }
