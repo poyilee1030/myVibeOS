@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 21：shell 進 ring 3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step20.html">← 前章 Step 20：spawn、wait、讀鍵盤</a>
+  <span class="off">後章 → Step 22：ATA PIO 硬碟驅動（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 21</span><span class="phase">階段六 · shell 進 ring 3、檔案寫回硬碟（選修）</span></div>
+  <h1>Shell 搬到 ring 3：init、system call 是唯一的門</h1>
+  <div class="lede"><p>從 Step 12 起，shell 一直是 kernel 的一部分：它在 ring 0，想知道時間就呼叫 <code>pit_ticks</code>，想列檔案就呼叫 <code>fat_dir</code>，想執行程式就呼叫 <code>process_run</code>。Step 18 到 20 替 ring 3 開好了需要的門：安全地碰使用者記憶體、讀檔、啟動與等待程式、讀鍵盤。這一章把 shell 整個搬出去，變成檔案系統裡的 <strong class="k">SHELL.ELF</strong>，和 hello 一樣只能走 <code>int 0x80</code>。kernel 裡只剩 <strong class="k">init</strong>：pid 0 在開機測試之後啟動 shell、等它，它結束就再啟動一個。還缺的資訊（檔案列表、tick、記憶體、task 列表）各開一個 system call，給的是 kernel 自己填好的<strong class="k">固定格式</strong>，不是 kernel 內部的結構。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">21.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>開機最後的 init 一行、help 多 exit、ps 有兩個 task、ls 多 SHELL.ELF、exit 之後的新 shell</td></tr>
+<tr><td class="num"><a href="#run">21.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>最後多打 exit 與 echo again</td></tr>
+<tr><td class="num"><a href="#split">21.2</a></td><td><code>kernel/shell.c</code>（修改）</td><td>刪掉：kernel 不再有 shell</td></tr>
+<tr><td class="num"><a href="#split">21.2</a></td><td><code>kernel/shell.h</code>（修改）</td><td>刪掉</td></tr>
+<tr><td class="num"><a href="#split">21.2</a></td><td><code class="new">user/shell.c</code></td><td>新檔：Step 12 的 shell，改用 system call</td></tr>
+<tr><td class="num"><a href="#split">21.2</a></td><td><code>user/ulib.h</code>（修改）</td><td>readdir、sysinfo、ps、reboot 的包裝</td></tr>
+<tr><td class="num"><a href="#split">21.2</a></td><td><code>kernel/vga.c</code>（修改）</td><td><code>'\f'</code> 清畫面：ring 3 的 clear 只能用 write</td></tr>
+<tr><td class="num"><a href="#split">21.2</a></td><td><code>Makefile</code>（修改）</td><td>init.o 取代 shell.o；SHELL.ELF 放進 fs.img</td></tr>
+<tr><td class="num"><a href="#init">21.3</a></td><td><code class="new">kernel/init.c</code></td><td>新檔：pid 0 的 init 迴圈</td></tr>
+<tr><td class="num"><a href="#init">21.3</a></td><td><code class="new">kernel/init.h</code></td><td>新檔：<code>init_run</code> 與 shell 的檔名</td></tr>
+<tr><td class="num"><a href="#init">21.3</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>最後呼叫 <code>init_run</code>；<code>abi_selftest</code></td></tr>
+<tr><td class="num"><a href="#abi">21.4</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>號碼 9–12；<code>struct dirent</code>、<code>sysinfo</code>、<code>psent</code></td></tr>
+<tr><td class="num"><a href="#abi">21.4</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>sys_readdir</code>、<code>sys_sysinfo</code>、<code>sys_ps</code>、<code>sys_reboot</code>；<code>read(0)</code> 到 Enter 為止</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>開機最後印出 <code>init: started SHELL.ELF (pid 16)</code>；Step 12 起的每一個 shell 驗收（help、echo、Backspace、mem、sleep 丟 scancode、ps、run、ls、cat、run echoline）照樣通過，但全是 ring 3 的 shell 透過 system call 做的；<code>exit</code> 之後 init 收它、啟動 pid 19 的新 shell，<code>echo again</code> 照常有回應。</dd>
+<dt>誰和誰互動</dt><dd><code>kernel_main</code> 最後呼叫 <code>init_run</code> → <code>process_spawn("SHELL.ELF")</code> → shell 的 <code>getc</code> → <code>read(0)</code> → <code>read_console</code>（拿到 Enter 就停）。指令：<code>readdir</code> → <code>fat_dir</code>；<code>sysinfo</code> → <code>pit_ticks</code>、<code>pmm_free_count</code>、<code>heap_walk</code>、<code>keyboard_stats</code>；<code>ps</code> → <code>task_snapshot</code>；<code>reboot</code> → 8042。shell 結束 → <code>task_exit</code> → init 的 <code>task_alive</code> 看到 → <code>process_wait</code> → 再 spawn。</dd>
+<dt>這一章不講</dt><dd>登入與使用者帳號；權限（誰可以 reboot）；參數傳給程式（argv）；管線與重導向；終端機的完整行規則（line discipline）；從 ring 3 換 kernel 的設定。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>1f2e5d3</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step21 1f2e5d3
+cd ../myvibeos-step21</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step21</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">21.1</span>kernel 裡沒有 shell 了</h2>
+<h3>先跑一次：建置、開機、在 ring 3 的 shell 打指令、exit</h3>
+<div class="cmdblock" data-run="step21/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 70 -k tests/boot.keys tests/boot.expect
+tr -d '\r' &lt; build/serial.log &gt; build/s.log
+sed -n '/^\[test\] readdir/p' build/s.log
+sed -n '/^init: started SHELL.ELF (pid 16)/,/^shell: type/p' build/s.log
+sed -n '/^vibeOS&gt; mem/,/^mem:/p' build/s.log
+sed -n '/^vibeOS&gt; ps/,/SHELL.ELF$/p' build/s.log
+sed -n '/^vibeOS&gt; exit/,/^again/p' build/s.log</pre></div>
+<div class="outblock" data-run="step21/boot" data-lines="37,72-88"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">Built build/stage2.bin (42416 bytes payload, padded to 65536 = 128 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+PASS: 194 行期望全部依序出現（tests/boot.expect）
+[test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22  <span class="mk">②</span>
+init: started SHELL.ELF (pid 16)  <span class="mk">③</span>
+shell: type help for a list of commands.
+vibeOS&gt; mem
+mem: 32462 free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free  <span class="mk">④</span>
+vibeOS&gt; ps
+  PID  STATE    NAME
+    0  ready    kernel  <span class="mk">⑤</span>
+   16  running  SHELL.ELF  <span class="mk">⑥</span>
+vibeOS&gt; exit
+init: SHELL.ELF (pid 16) exited with code 0; starting a new one  <span class="mk">⑦</span>
+elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments
+init: started SHELL.ELF (pid 19)  <span class="mk">⑧</span>
+shell: type help for a list of commands.
+vibeOS&gt; echo again
+again  <span class="mk">⑨</span></pre></div><p class="outnote">節錄：只列出第 37,72–88 行，完整輸出共 88 行（存檔 docs/_build/runs/step21/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 42416 bytes，比 Step 20 少 1508 bytes：kernel 拿掉了整個 shell，只多了 init 與四個 system call。</li>
+<li><b>②</b>四個新 system call 拿到 kernel 的位址都回 -14，ps 的個數是負的回 -22（<a href="#abi">21.4</a>）。</li>
+<li><b>③</b>開機測試跑完，pid 0 變成 init，spawn SHELL.ELF：它是 pid 16（<a href="#init">21.3</a>）。</li>
+<li><b>④</b>空頁框比 Step 20 少 6 頁：shell 的 page directory、page table、text 2 頁、data、堆疊。heap 多了 shell 這個 task 的 PCB 與 kernel 堆疊，少了 Step 12 的行緩衝區。</li>
+<li><b>⑤</b>ps 經過 system call 拿快照：pid 0（init）在等 shell，是 ready。</li>
+<li><b>⑥</b>正在跑的是 shell 自己：它在 ring 3，呼叫 ps 時 CPU 在它的 kernel 堆疊上替它做事。</li>
+<li><b>⑦</b><code>exit</code> 讓 shell 的 main 回傳 0，init 收到結束碼。</li>
+<li><b>⑧</b>init 立刻啟動一個新的 shell，pid 19（17 是 run hello、18 是 run echoline）。</li>
+<li><b>⑨</b>新的 shell 照樣讀鍵盤：<code>echo again</code> 有回應。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 57 行沒有出現…'[test] root directory: … ECHOLINE.ELF SHELL.ELF'</code>）。實作之後還紅了兩次，都是 sleep 那一段：先是丟掉的 scancode 從 1 個變成 0 個，多打一個 a 之後變成 3 個，再跑幾次又在 0 和 1 之間跳。原因在 <a href="#line">21.5</a>：<code>read(0)</code> 原本把緩衝區裡現有的字都拿走，Enter 的放開碼有時被讀走、有時還沒到。改成拿到 Enter 就停之後，連跑三次都是 1 個，和 Step 12 一樣。自審找到 init 遇到暫時的失敗就永遠放棄、壞掉的 shell 會被無限快速重啟、ps 把負的個數當成很大的數，都修了；最後一項先補了期望（紅：<code>ps(max -1) = -14</code>）。</p>
+
+<h2 id="split"><span class="no">21.2</span>shell 只是一個普通的程式</h2>
+<!--norun: 實跑結果是 21.1 的整個開機測試：Step 12 起的 shell 驗收全部由 ring 3 的 shell 通過-->
+<!--gen:f-split-->
+<figure class="fig" id="f-split">
+<svg viewBox="0 0 900 330" role="img" aria-label="左邊是 Step 20：shell 是 kernel 的一部分，在 ring 0，直接呼叫 fat_dir、pit_ticks、process_run、keyboard_getchar。右邊是 Step 21：kernel 裡只剩 init，shell 是 ring 3 的 SHELL.ELF，每一件事都經過 int 0x80 的 system call">
+<defs><marker id="f-split-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">Step 20：shell 在 kernel 裡</text>
+<rect class="s-box r-dev" x="20" y="40" width="400" height="44" rx="6"/>
+<text class="s-sm" x="220" y="66.5" text-anchor="middle">ring 3：使用者程式（hello、echoline……）</text>
+<rect class="s-box r-cpu" x="20" y="104" width="400" height="196" rx="6"/>
+<text class="s-sm" x="36" y="126">ring 0：kernel</text>
+<rect class="s-box r-asm" x="40" y="140" width="170" height="140" rx="6"/>
+<text class="s-lbl" x="125" y="207" text-anchor="middle">shell.c</text>
+<text class="s-sm" x="125" y="224" text-anchor="middle">行編輯、指令表</text>
+<rect class="s-box r-c" x="240" y="140" width="160" height="28" rx="6"/>
+<text class="s-sm" x="320" y="158.5" text-anchor="middle">fat_dir / fat_read</text>
+<line x1="212" y1="210" x2="236" y2="154" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<rect class="s-box r-c" x="240" y="176" width="160" height="28" rx="6"/>
+<text class="s-sm" x="320" y="194.5" text-anchor="middle">pit_ticks</text>
+<line x1="212" y1="210" x2="236" y2="190" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<rect class="s-box r-c" x="240" y="212" width="160" height="28" rx="6"/>
+<text class="s-sm" x="320" y="230.5" text-anchor="middle">process_run</text>
+<line x1="212" y1="210" x2="236" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<rect class="s-box r-c" x="240" y="248" width="160" height="28" rx="6"/>
+<text class="s-sm" x="320" y="266.5" text-anchor="middle">keyboard_getchar</text>
+<line x1="212" y1="210" x2="236" y2="262" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<text class="s-head" x="480" y="26">Step 21：shell 是一個普通的程式</text>
+<rect class="s-box r-dev" x="480" y="40" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="575" y="69" text-anchor="middle">SHELL.ELF</text>
+<text class="s-sm" x="575" y="86" text-anchor="middle">ring 3、pid 16</text>
+<rect class="s-box r-dev" x="690" y="40" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="785" y="69" text-anchor="middle">hello、echoline</text>
+<text class="s-sm" x="785" y="86" text-anchor="middle">ring 3</text>
+<rect class="s-box r-cpu" x="480" y="154" width="400" height="146" rx="6"/>
+<text class="s-sm" x="496" y="176">ring 0：kernel</text>
+<rect class="s-box r-asm" x="500" y="190" width="170" height="90" rx="6"/>
+<text class="s-lbl" x="585" y="232" text-anchor="middle">init（pid 0）</text>
+<text class="s-sm" x="585" y="249" text-anchor="middle">spawn、等、再啟動</text>
+<rect class="s-box r-c" x="690" y="190" width="170" height="90" rx="6"/>
+<text class="s-lbl" x="775" y="232" text-anchor="middle">system call</text>
+<text class="s-sm" x="775" y="249" text-anchor="middle">readdir、sysinfo、ps……</text>
+<line x1="630" y1="106" x2="630" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<line x1="840" y1="106" x2="840" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<text class="s-sm" x="641" y="136">int 0x80</text>
+<text class="s-sm" x="760" y="136">int 0x80</text>
+</svg>
+<figcaption>圖 21.1 — 分家之後，shell 和 hello 一樣只能走 int 0x80 這一扇門。換一個 shell 不用重編 kernel。</figcaption>
+</figure>
+<!--/gen:f-split-->
+<p>搬家的原則只有一條：shell 做的每一件事，都要能用 system call 做到。拿 Step 20 的 <code>kernel/shell.c</code> 一個指令一個指令看，大部分的門前面幾章已經開好了：鍵盤是 <code>read(0)</code>，畫面是 <code>write(1)</code>，cat 是 <code>open</code>、<code>read</code>、<code>close</code>，run 是 <code>spawn</code> 加 <code>wait</code>。真正缺的只有四樣：檔案列表、時間與記憶體的數字、task 列表、重新開機。</p>
+<!--gen:f-map-->
+<figure class="fig" id="f-map">
+<svg viewBox="0 0 900 380" role="img" aria-label="shell 的每一個指令用到哪些 system call：echo 與 clear 用 write（clear 寫一個換頁字元），行編輯用 read(0)，ls 用 readdir，cat 用 open、read、close，run 用 spawn 與 wait，uptime、mem、sleep 用 sysinfo，sleep 另外用 yield，ps 用 ps，reboot 用 reboot，exit 是 main 回傳之後 crt0 的 exit">
+<defs><marker id="f-map-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">指令</text>
+<text class="s-head" x="240" y="24">system call</text>
+<text class="s-head" x="700" y="24">來自</text>
+<rect class="s-box r-dev" x="20" y="34" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="51.5" text-anchor="middle">鍵盤、行編輯</text>
+<line x1="214" y1="47" x2="236" y2="47" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-c" x="240" y="34" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="51.5" text-anchor="middle">read(0)、write(1)</text>
+<text class="s-sm" x="700" y="52">Step 20</text>
+<rect class="s-box r-dev" x="20" y="66" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="83.5" text-anchor="middle">echo、clear</text>
+<line x1="214" y1="79" x2="236" y2="79" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-c" x="240" y="66" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="83.5" text-anchor="middle">write(1)；clear 寫 '\f'</text>
+<text class="s-sm" x="700" y="84">Step 15</text>
+<rect class="s-box r-dev" x="20" y="98" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="115.5" text-anchor="middle">ls</text>
+<line x1="214" y1="111" x2="236" y2="111" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-bios" x="240" y="98" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="115.5" text-anchor="middle">readdir</text>
+<text class="s-sm" x="700" y="116">新</text>
+<rect class="s-box r-dev" x="20" y="130" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="147.5" text-anchor="middle">cat</text>
+<line x1="214" y1="143" x2="236" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-c" x="240" y="130" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="147.5" text-anchor="middle">open、read、close</text>
+<text class="s-sm" x="700" y="148">Step 19</text>
+<rect class="s-box r-dev" x="20" y="162" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="179.5" text-anchor="middle">run</text>
+<line x1="214" y1="175" x2="236" y2="175" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-c" x="240" y="162" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="179.5" text-anchor="middle">spawn、wait</text>
+<text class="s-sm" x="700" y="180">Step 20</text>
+<rect class="s-box r-dev" x="20" y="194" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="211.5" text-anchor="middle">uptime、mem</text>
+<line x1="214" y1="207" x2="236" y2="207" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-bios" x="240" y="194" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="211.5" text-anchor="middle">sysinfo</text>
+<text class="s-sm" x="700" y="212">新</text>
+<rect class="s-box r-dev" x="20" y="226" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="243.5" text-anchor="middle">sleep</text>
+<line x1="214" y1="239" x2="236" y2="239" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-bios" x="240" y="226" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="243.5" text-anchor="middle">sysinfo、yield</text>
+<text class="s-sm" x="700" y="244">新</text>
+<rect class="s-box r-dev" x="20" y="258" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="275.5" text-anchor="middle">ps</text>
+<line x1="214" y1="271" x2="236" y2="271" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-bios" x="240" y="258" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="275.5" text-anchor="middle">ps</text>
+<text class="s-sm" x="700" y="276">新</text>
+<rect class="s-box r-dev" x="20" y="290" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="307.5" text-anchor="middle">reboot</text>
+<line x1="214" y1="303" x2="236" y2="303" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-bios" x="240" y="290" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="307.5" text-anchor="middle">reboot</text>
+<text class="s-sm" x="700" y="308">新</text>
+<rect class="s-box r-dev" x="20" y="322" width="190" height="26" rx="6"/>
+<text class="s-sm" x="115" y="339.5" text-anchor="middle">exit</text>
+<line x1="214" y1="335" x2="236" y2="335" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<rect class="s-box r-c" x="240" y="322" width="420" height="26" rx="6"/>
+<text class="s-sm" x="450" y="339.5" text-anchor="middle">main 回傳 → exit</text>
+<text class="s-sm" x="700" y="340">Step 15</text>
+</svg>
+<figcaption>圖 21.2 — 這一章只加四個 system call（橘色）：其餘的門前面幾章都已經開好了。</figcaption>
+</figure>
+<!--/gen:f-map-->
+<figure class="listing" data-src="user/shell.c" data-rev="1f2e5d3" data-lines="1-16"><figcaption>user/shell.c@1f2e5d3:1–16 — user/shell.c 的開頭：每個指令走哪一扇門</figcaption><pre><span class="ln" data-n="1"><span class="t-cmt">/* =============================================================================</span></span><span class="ln" data-n="2"><span class="t-cmt"> * shell.c — ring 3 的 shell（Step 21；Step 12 的 kernel/shell.c 搬過來）</span></span><span class="ln" data-n="3"><span class="t-cmt"> * =============================================================================</span></span><span class="ln" data-n="4"><span class="t-cmt"> *  和 Step 12 的 shell 做一樣的事：印提示字元、行編輯、切參數、查指令表執行。差別只在它碰不到 kernel：</span></span><span class="ln hot" data-n="5"><span class="t-cmt"> *    鍵盤        read(0, …)       有幾個字就拿幾個（Step 20），回顯與 Backspace 由 shell 自己做</span></span><span class="ln hot" data-n="6"><span class="t-cmt"> *    畫面        write(1, …)      clear 寫一個 '\f'（換頁），kernel 的 vga_putchar 把它當成清畫面</span></span><span class="ln hot" data-n="7"><span class="t-cmt"> *    ls          readdir          根目錄的第 i 個檔案</span></span><span class="ln hot" data-n="8"><span class="t-cmt"> *    cat         open/read/close  Step 19</span></span><span class="ln hot" data-n="9"><span class="t-cmt"> *    run         spawn + wait     Step 20</span></span><span class="ln hot" data-n="10"><span class="t-cmt"> *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode</span></span><span class="ln hot" data-n="11"><span class="t-cmt"> *    ps          ps               task 的快照</span></span><span class="ln hot" data-n="12"><span class="t-cmt"> *    reboot      reboot</span></span><span class="ln hot" data-n="13"><span class="t-cmt"> *  exit 讓 main 回傳，crt0 呼叫 exit；init（pid 0）收到之後再啟動一個新的 shell。</span></span><span class="ln" data-n="14"><span class="t-cmt"> *</span></span><span class="ln" data-n="15"><span class="t-cmt"> *  行緩衝區是 .bss 裡的全域陣列：在可寫的 data 段（Step 18 的 loader 只把 text 收成唯讀）。</span></span><span class="ln" data-n="16"><span class="t-cmt"> * ========================================================================== */</span></span></pre></figure>
+<figure class="listing" data-src="user/ulib.h" data-rev="1f2e5d3" data-lines="26-29"><figcaption>user/ulib.h@1f2e5d3:26–29 — 四個新 system call 的包裝</figcaption><pre><span class="ln hot" data-n="26"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> readdir(<span class="t-kw">int</span> i, <span class="t-kw">struct</span> dirent *d)        { <span class="t-kw">return</span> syscall3(SYS_READDIR, i, (<span class="t-kw">int</span>)d, <span class="t-num">0</span>); }   <span class="t-cmt">/* Step 21 */</span></span><span class="ln hot" data-n="27"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> sysinfo(<span class="t-kw">struct</span> sysinfo *info)           { <span class="t-kw">return</span> syscall3(SYS_SYSINFO, (<span class="t-kw">int</span>)info, <span class="t-num">0</span>, <span class="t-num">0</span>); }</span><span class="ln hot" data-n="28"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> ps(<span class="t-kw">struct</span> psent *list, <span class="t-kw">int</span> max)         { <span class="t-kw">return</span> syscall3(SYS_PS, (<span class="t-kw">int</span>)list, max, <span class="t-num">0</span>); }</span><span class="ln hot" data-n="29"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> reboot(<span class="t-kw">void</span>)                            { <span class="t-kw">return</span> syscall3(SYS_REBOOT, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-num">0</span>); }</span></pre></figure>
+<p>clear 沒有自己的 system call：shell 寫一個換頁字元 <code>'\f'</code>（0x0C），kernel 的 <code>vga_putchar</code> 看到它就清畫面。這是終端機的老規矩，代價是任何程式印出 0x0C 都會清掉畫面，例如 cat 一個二進位檔。真正的終端機用一串跳脫序列（ESC [ 2 J）做這件事，原因相同：只有一條輸出的管道，控制命令只好混在資料裡。</p>
+<figure class="listing" data-src="kernel/vga.c" data-rev="1f2e5d3" data-lines="137-139"><figcaption>kernel/vga.c@1f2e5d3:137–139 — vga_putchar：換頁字元清畫面</figcaption><pre><span class="ln hot" data-n="137">    <span class="t-kw">case</span> <span class="t-str">'\f'</span>:                                  <span class="t-cmt">/* Step 21：換頁 = 清畫面（ring 3 的 shell 的 clear 只能用 write）*/</span></span><span class="ln hot" data-n="138">        vga_clear();</span><span class="ln" data-n="139">        <span class="t-kw">return</span>;</span></pre></figure>
+<p>行編輯原樣搬過來，只換掉讀鍵盤的方法。Step 12 的 <code>wait_char</code> 一次給一個字；<code>read(0)</code> 一次可能給好幾個（Step 20），所以多一層 <code>getc</code>：read 拿到的字放在自己的 <code>keys</code> 陣列，一個一個交給主迴圈，用完了才再 read。kernel 不替 shell 回顯，shell 自己 <code>write</code> 每一個收下的字，Backspace 自己印 <code>"\b \b"</code>。</p>
+<figure class="listing" data-src="user/shell.c" data-rev="1f2e5d3" data-lines="331-384"><figcaption>user/shell.c@1f2e5d3:331–384 — getc 與主迴圈：read(0) 拿一批、一個一個處理</figcaption><pre><span class="ln" data-n="331"><span class="t-cmt">/* getc：一次拿一個字。read(0) 一次可能給好幾個字（打字快的時候），沒用完的留到下一次：</span></span><span class="ln" data-n="332"><span class="t-cmt"> * Enter 後面已經打的字是下一行的開頭，不能丟 */</span></span><span class="ln" data-n="333"><span class="t-kw">static</span> <span class="t-kw">char</span> keys[<span class="t-num">16</span>];</span><span class="ln" data-n="334"><span class="t-kw">static</span> <span class="t-kw">int</span> nkeys, next_key;</span><span class="ln" data-n="335"></span><span class="ln hot" data-n="336"><span class="t-kw">static</span> <span class="t-kw">int</span> getc(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="337">    <span class="t-kw">if</span> (next_key == nkeys) {</span><span class="ln hot" data-n="338">        <span class="t-kw">int</span> n = read(<span class="t-num">0</span>, keys, <span class="t-kw">sizeof</span> keys);</span><span class="ln" data-n="339">        <span class="t-kw">if</span> (n &lt; <span class="t-num">0</span>) {</span><span class="ln" data-n="340">            <span class="t-kw">return</span> n;</span><span class="ln" data-n="341">        }</span><span class="ln" data-n="342">        nkeys = n;</span><span class="ln" data-n="343">        next_key = <span class="t-num">0</span>;</span><span class="ln" data-n="344">    }</span><span class="ln hot" data-n="345">    <span class="t-kw">return</span> keys[next_key++];</span><span class="ln" data-n="346">}</span><span class="ln" data-n="347"></span><span class="ln" data-n="348"><span class="t-kw">int</span> main(<span class="t-kw">void</span>) {</span><span class="ln" data-n="349">    puts(<span class="t-str">"shell: type help for a list of commands.\n"</span>);</span><span class="ln" data-n="350">    <span class="t-kw">while</span> (!want_exit) {</span><span class="ln" data-n="351">        <span class="t-kw">int</span> len = <span class="t-num">0</span>;</span><span class="ln" data-n="352">        puts(PROMPT);</span><span class="ln" data-n="353">        <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="354">            <span class="t-kw">int</span> c = getc();</span><span class="ln" data-n="355">            <span class="t-kw">if</span> (c &lt; <span class="t-num">0</span>) {</span><span class="ln" data-n="356">                puts(<span class="t-str">"shell: cannot read the keyboard ("</span>);</span><span class="ln" data-n="357">                putd(c);</span><span class="ln" data-n="358">                puts(<span class="t-str">")\n"</span>);</span><span class="ln" data-n="359">                <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="360">            }</span><span class="ln hot" data-n="361">            <span class="t-kw">if</span> (c == <span class="t-str">'\n'</span>) {</span><span class="ln" data-n="362">                putc(<span class="t-str">'\n'</span>);</span><span class="ln" data-n="363">                <span class="t-kw">break</span>;</span><span class="ln" data-n="364">            }</span><span class="ln hot" data-n="365">            <span class="t-kw">if</span> (c == <span class="t-str">'\b'</span>) {</span><span class="ln" data-n="366">                <span class="t-kw">if</span> (len &gt; <span class="t-num">0</span>) {                   <span class="t-cmt">/* 緩衝區是空的就不退：不能把提示字元也擦掉 */</span></span><span class="ln" data-n="367">                    len--;</span><span class="ln hot" data-n="368">                    puts(<span class="t-str">"\b \b"</span>);</span><span class="ln" data-n="369">                }</span><span class="ln" data-n="370">                <span class="t-kw">continue</span>;</span><span class="ln" data-n="371">            }</span><span class="ln" data-n="372">            <span class="t-kw">if</span> (c &lt; <span class="t-str">' '</span> || c &gt; <span class="t-str">'~'</span>) {</span><span class="ln" data-n="373">                <span class="t-kw">continue</span>;                        <span class="t-cmt">/* Tab、Esc 等控制字元：不收 */</span></span><span class="ln" data-n="374">            }</span><span class="ln hot" data-n="375">            <span class="t-kw">if</span> (len &lt; LINE_MAX) {                <span class="t-cmt">/* 滿了：不收也不印，畫面與緩衝區保持一致 */</span></span><span class="ln hot" data-n="376">                line[len++] = (<span class="t-kw">char</span>)c;</span><span class="ln hot" data-n="377">                putc((<span class="t-kw">char</span>)c);</span><span class="ln" data-n="378">            }</span><span class="ln" data-n="379">        }</span><span class="ln" data-n="380">        line[len] = <span class="t-str">'\0'</span>;</span><span class="ln" data-n="381">        run_line(line);</span><span class="ln" data-n="382">    }</span><span class="ln" data-n="383">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="384">}</span></pre></figure>
+<div class="ask"><p class="q">為什麼大多數作業系統的 shell 是一個普通的使用者程式，而不是 kernel 的一部分？</p>
+<p><strong>shell 的工作是解析人打的字、組合程式，這些都不需要特權。放在 kernel 外面：它出錯只會讓自己被結束，不會拖垮整台機器；可以換成別的 shell（sh、bash、zsh、fish），不用重編 kernel；同一台機器上可以同時跑好幾個 shell，每個使用者一個。代價是每一件事都要經過 system call，比直接呼叫函式慢一點，但 shell 等人打字的時間遠遠多過這些。</strong></p>
+<p>myVibeOS：SHELL.ELF 在 0x40000000、ring 3，和 hello 同一種程式。它在 #PF 時被結束（<a href="#rodata">21.6</a> 的實驗），init 再啟動一個；kernel 照常運作。</p>
+<p>延伸：早期有些系統把命令直譯器放在常駐的特權區（例如 MS-DOS 的 COMMAND.COM 常駐部分），但 DOS 根本沒有記憶體保護，shell 和程式一樣可以改掉 kernel。</p></div>
+
+<h2 id="init"><span class="no">21.3</span>pid 0 變成 init</h2>
+<h3>先跑一次：shell 結束之後，init 不再啟動新的</h3>
+<p>把 init 印完 <code>exited</code> 之後改成停在 <code>hlt</code>，再打 <code>exit</code> 與 <code>echo again</code>：</p>
+<div class="cmdblock" data-run="step21/norestart"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^        vga_write("; starting a new one\\n");|        vga_write("; starting a new one\\n"); for (;;) { __asm__ volatile ("hlt"); }  /* 實驗：其實不再啟動 */|' kernel/init.c
+grep -q '實驗' kernel/init.c || { echo 'sed 沒有改到 init.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+printf 'sleep 4\nsendkey e\nsendkey x\nsendkey i\nsendkey t\nsendkey ret\nsleep 1\nsendkey e\nsendkey c\nsendkey h\nsendkey o\nsendkey spc\nsendkey a\nsendkey g\nsendkey a\nsendkey i\nsendkey n\nsendkey ret\nsleep 2\n' &gt; build/x.keys
+echo 'vibeOS&gt; echo again' &gt; build/x.expect
+scripts/qemu-check.sh -t 20 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tail -n 3 build/x.log | tr -d '\r'
+git checkout kernel/init.c</pre></div>
+<div class="outblock" data-run="step21/norestart" data-lines="1-4"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">FAIL: 期望第 1 行沒有出現（或順序不對）：'vibeOS&gt; echo again'  <span class="mk">①</span>
+shell: type help for a list of commands.
+vibeOS&gt; exit
+init: SHELL.ELF (pid 16) exited with code 0; starting a new one  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step21/norestart.txt）。</p>
+<ol class="marks">
+<li><b>①</b>期望的 <code>vibeOS> echo again</code> 沒有出現：後面打的字沒有任何人讀。</li>
+<li><b>②</b>這是最後一行。shell 結束了，鍵盤的 IRQ1 照樣把 scancode 放進緩衝區，可是沒有任何 task 呼叫 <code>read(0)</code>。機器沒有當掉，計時器照常在跳，但從使用者看來它死了。</li>
+</ol>
+<!--gen:f-init-->
+<figure class="fig" id="f-init">
+<svg viewBox="0 0 900 400" role="img" aria-label="init_run 的流程：spawn SHELL.ELF；找不到或不是 ELF 就停在收孤兒的迴圈；記憶體不夠就等一秒再試；成功就印 started，shell 還活著就收孤兒、hlt；shell 變成 zombie 之後 process_wait 收結束碼、印出來；如果 shell 活不到一秒，先等一秒，再回到開頭">
+<defs><marker id="f-init-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="330" y="20" width="240" height="40" rx="6"/>
+<text class="s-sm" x="450" y="44.5" text-anchor="middle">process_spawn(SHELL.ELF)</text>
+<rect class="s-box r-bios" x="20" y="96" width="220" height="52" rx="6"/>
+<text class="s-lbl" x="130" y="119" text-anchor="middle">找不到、不是 ELF</text>
+<text class="s-sm" x="130" y="136" text-anchor="middle">印出原因，永遠收孤兒、hlt</text>
+<rect class="s-box r-bios" x="660" y="96" width="220" height="52" rx="6"/>
+<text class="s-lbl" x="770" y="119" text-anchor="middle">記憶體、行程表不夠</text>
+<text class="s-sm" x="770" y="136" text-anchor="middle">收孤兒、等 1 秒</text>
+<rect class="s-box r-c" x="340" y="96" width="220" height="40" rx="6"/>
+<text class="s-sm" x="450" y="120.5" text-anchor="middle">init: started (pid N)</text>
+<line x1="400" y1="62" x2="160" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<line x1="450" y1="62" x2="450" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<line x1="510" y1="62" x2="740" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<path d="M880,122 L892,122 L892,40 L574,40" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<rect class="s-box r-c" x="340" y="170" width="220" height="52" rx="6"/>
+<text class="s-lbl" x="450" y="193" text-anchor="middle">shell 還活著？</text>
+<text class="s-sm" x="450" y="210" text-anchor="middle">是：收孤兒、hlt</text>
+<line x1="450" y1="138" x2="450" y2="166" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<path d="M560,196 C610,196 610,170 564,182" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<rect class="s-box r-asm" x="340" y="250" width="220" height="52" rx="6"/>
+<text class="s-lbl" x="450" y="273" text-anchor="middle">process_wait</text>
+<text class="s-sm" x="450" y="290" text-anchor="middle">收結束碼、還頁</text>
+<line x1="450" y1="224" x2="450" y2="246" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<rect class="s-box r-c" x="340" y="330" width="220" height="44" rx="6"/>
+<text class="s-sm" x="450" y="356.5" text-anchor="middle">活不到 1 秒？等 1 秒</text>
+<line x1="450" y1="304" x2="450" y2="326" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<path d="M340,352 L300,352 L300,40 L326,40" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-init-ar)"/>
+<text class="s-sm" x="20" y="240">不能 return：</text>
+<text class="s-sm" x="20" y="260">pid 0 是排程器的最後退路</text>
+<text class="s-sm" x="610" y="270">exit 或 ring 3 出錯被殺</text>
+<text class="s-sm" x="610" y="290">都會走到這裡</text>
+</svg>
+<figcaption>圖 21.3 — init 只有三種結局：等 shell、等一秒再試、停在收孤兒的迴圈。它自己永遠不會結束。</figcaption>
+</figure>
+<!--/gen:f-init-->
+<figure class="listing" data-src="kernel/init.c" data-rev="1f2e5d3" data-lines="42-81"><figcaption>kernel/init.c@1f2e5d3:42–81 — init_run：啟動、等、收、再啟動</figcaption><pre><span class="ln" data-n="42"><span class="t-kw">void</span> init_run(<span class="t-kw">void</span>) {</span><span class="ln" data-n="43">    <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="44">        <span class="t-kw">uint32_t</span> pid;</span><span class="ln hot" data-n="45">        <span class="t-kw">int</span> r = process_spawn(INIT_SHELL, &amp;pid);</span><span class="ln hot" data-n="46">        <span class="t-kw">if</span> (r == PROC_NOT_FOUND || r == PROC_BAD_ELF) {</span><span class="ln" data-n="47">            <span class="t-cmt">/* 磁碟上沒有能執行的 shell：再試也一樣。停在這裡（不能 return：pid 0 不能結束）*/</span></span><span class="ln" data-n="48">            vga_write(<span class="t-str">"init: cannot start "</span> INIT_SHELL <span class="t-str">"; nothing will read the keyboard\n"</span>);</span><span class="ln" data-n="49">            <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="50">                idle(PIT_HZ);</span><span class="ln" data-n="51">            }</span><span class="ln" data-n="52">        }</span><span class="ln hot" data-n="53">        <span class="t-kw">if</span> (r != <span class="t-num">0</span>) {</span><span class="ln" data-n="54">            <span class="t-cmt">/* 記憶體或行程表不夠：可能只是一時的（還在跑的孤兒佔著格子）。收孤兒、等一秒再試 */</span></span><span class="ln" data-n="55">            vga_write(<span class="t-str">"init: no memory for "</span> INIT_SHELL <span class="t-str">"; trying again in 1 s\n"</span>);</span><span class="ln hot" data-n="56">            idle(PIT_HZ);</span><span class="ln" data-n="57">            <span class="t-kw">continue</span>;</span><span class="ln" data-n="58">        }</span><span class="ln hot" data-n="59">        <span class="t-kw">uint32_t</span> started = pit_ticks();</span><span class="ln" data-n="60">        vga_write(<span class="t-str">"init: started "</span> INIT_SHELL <span class="t-str">" (pid "</span>);</span><span class="ln" data-n="61">        print_dec(pid);</span><span class="ln" data-n="62">        vga_write(<span class="t-str">")\n"</span>);</span><span class="ln hot" data-n="63">        <span class="t-kw">while</span> (task_alive(pid)) {</span><span class="ln hot" data-n="64">            process_reap_orphans();          <span class="t-cmt">/* 等的空檔收孤兒（Step 20 在 kernel shell 的 wait_char 裡做）*/</span></span><span class="ln hot" data-n="65">            <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"hlt"</span>);        <span class="t-cmt">/* 睡到下一個中斷；IRQ0 會把 CPU 換給 shell */</span></span><span class="ln" data-n="66">        }</span><span class="ln" data-n="67">        int32_t code = <span class="t-num">0</span>;</span><span class="ln hot" data-n="68">        <span class="t-kw">if</span> (process_wait(pid, &amp;code) != <span class="t-num">0</span>) { <span class="t-cmt">/* 它已經是 zombie：不用等，收結束碼、回收 PCB、還頁 */</span></span><span class="ln" data-n="69">            vga_write(<span class="t-str">"init: cannot collect the exit code of "</span> INIT_SHELL <span class="t-str">"\n"</span>);</span><span class="ln" data-n="70">        }</span><span class="ln" data-n="71">        vga_write(<span class="t-str">"init: "</span> INIT_SHELL <span class="t-str">" (pid "</span>);</span><span class="ln" data-n="72">        print_dec(pid);</span><span class="ln" data-n="73">        vga_write(<span class="t-str">") exited with code "</span>);</span><span class="ln" data-n="74">        print_code(code);</span><span class="ln hot" data-n="75">        vga_write(<span class="t-str">"; starting a new one\n"</span>);</span><span class="ln hot" data-n="76">        <span class="t-kw">if</span> (pit_ticks() - started &lt; PIT_HZ) {</span><span class="ln" data-n="77">            <span class="t-cmt">/* 一啟動就結束（例如 shell 一開始就出錯）：每次重啟之間至少隔一秒，不要把畫面洗掉 */</span></span><span class="ln hot" data-n="78">            idle(PIT_HZ);</span><span class="ln" data-n="79">        }</span><span class="ln" data-n="80">    }</span><span class="ln" data-n="81">}</span></pre></figure>
+<p>init 等 shell 的方式不是直接呼叫 <code>process_wait</code>。<code>process_wait</code> 會一直等到 shell 結束，等的期間 pid 0 什麼都不做，孤兒就沒人收（Step 20）。所以分成兩段：shell 還活著就收孤兒、<code>hlt</code>，它變成 zombie 之後才 <code>process_wait</code>，這時不用等、直接收結束碼。<code>hlt</code> 期間 IRQ0 會把 CPU 換給 shell，shell 用完時間片或在 <code>read(0)</code> 裡睡著，CPU 才回來。</p>
+<p>啟動失敗分兩種。檔案不在或不是 ELF：再試也一樣，印出原因，停在收孤兒的迴圈裡。init 不能 return：它跑在 pid 0 上，而 pid 0 是排程器找不到別人時的退路（Step 13），不能變成 zombie。記憶體或行程表不夠：可能是一時的，例如行程表被還在跑的孤兒佔滿，等它們結束、被收掉就有位子了，所以等一秒再試。</p>
+<figure class="listing" data-src="kernel/kernel.c" data-rev="1f2e5d3" data-lines="993-994"><figcaption>kernel/kernel.c@1f2e5d3:993–994 — kernel_main 的最後一行</figcaption><pre><span class="ln" data-n="993">    print_result(<span class="t-str">"abi"</span>, abi_selftest());           <span class="t-cmt">/* Step 21：readdir、sysinfo、ps 不信任指標與個數 */</span></span><span class="ln hot" data-n="994">    init_run();                         <span class="t-cmt">/* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */</span></span></pre></figure>
+<!--gen:f-restart-->
+<figure class="fig" id="f-restart">
+<svg viewBox="0 0 900 320" role="img" aria-label="exit 的時序：shell 的 main 回傳 0，crt0 呼叫 exit(0)，task_exit 把它變成 zombie；init 的迴圈發現它不是活的，process_wait 收結束碼 0、回收 PCB 與頁，印出 exited，接著 spawn 一個新的 SHELL.ELF（pid 19），新的 shell 印出提示字元、繼續讀鍵盤">
+<defs><marker id="f-restart-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="40" y="20" width="220" height="34" rx="6"/>
+<text class="s-sm" x="150" y="41.5" text-anchor="middle">SHELL.ELF（pid 16）</text>
+<path d="M150,56 L150,306" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-cpu" x="340" y="20" width="220" height="34" rx="6"/>
+<text class="s-sm" x="450" y="41.5" text-anchor="middle">kernel</text>
+<path d="M450,56 L450,306" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-asm" x="640" y="20" width="220" height="34" rx="6"/>
+<text class="s-sm" x="750" y="41.5" text-anchor="middle">init（pid 0）</text>
+<path d="M750,56 L750,306" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<line x1="150" y1="86" x2="444" y2="86" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-restart-ar)"/>
+<text class="s-sm" x="162" y="80">exit：main 回傳 0 → exit(0)</text>
+<line x1="450" y1="130" x2="744" y2="130" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-restart-ar)"/>
+<text class="s-sm" x="462" y="124">task_exit：變成 zombie、換別人跑</text>
+<line x1="750" y1="174" x2="456" y2="174" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-restart-ar)"/>
+<text class="s-sm" x="462" y="168">task_alive(16) = 0 → process_wait</text>
+<line x1="450" y1="218" x2="744" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-restart-ar)"/>
+<text class="s-sm" x="462" y="212">結束碼 0；PCB、頁還了</text>
+<line x1="750" y1="262" x2="456" y2="262" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-restart-ar)"/>
+<text class="s-sm" x="462" y="256">spawn SHELL.ELF → pid 19</text>
+<rect class="s-box r-dev" x="40" y="276" width="220" height="30" rx="6"/>
+<text class="s-sm" x="150" y="295.5" text-anchor="middle">新的 shell：vibeOS&gt;</text>
+<line x1="450" y1="290" x2="264" y2="290" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-restart-ar)"/>
+</svg>
+<figcaption>圖 21.4 — shell 結束不是系統結束：init 收完它，馬上換一個新的上來讀鍵盤。</figcaption>
+</figure>
+<!--/gen:f-restart-->
+<div class="ask"><p class="q">Unix 的 init（pid 1）負責什麼？它結束了會怎樣？</p>
+<p><strong>init 是 kernel 開機後啟動的第一個使用者程式。它依照設定啟動系統服務與登入程式（getty、顯示管理器），服務結束就依規則重啟；它也是所有孤兒的新父行程，一直在 wait，所以孤兒不會變成永久的 zombie。init 不准結束：Linux 的 kernel 看到 pid 1 結束會直接 panic（「Attempted to kill init!」），因為再也沒有東西能收孤兒、啟動登入。</strong></p>
+<p>myVibeOS：沒有另外一個 init 程式，<code>kernel_main</code> 自己（pid 0）在開機測試之後跑 <code>init_run</code>：只管一個 shell、收孤兒，永遠不返回。</p>
+<p>延伸：systemd 是現在大多數 Linux 發行版的 init，它對每個服務有重啟的規則，例如 <code>Restart=on-failure</code> 和「10 秒內重啟超過 5 次就放棄」。</p></div>
+
+<h2 id="abi"><span class="no">21.4</span>給使用者的是另外寫的格式</h2>
+<h3>先跑一次：把 kernel 的 struct fat_file 原樣抄給 ls</h3>
+<p>把 <code>sys_readdir</code> 最後的 <code>copy_to_user</code> 改成抄 kernel 的 <code>f</code>（<code>struct fat_file</code>），不抄自己填好的 <code>d</code>：</p>
+<div class="cmdblock" data-run="step21/rawdirent"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    if (copy_to_user(r-&gt;ecx, &amp;d, sizeof d) != 0) {|    if (copy_to_user(r-&gt;ecx, \&amp;f, sizeof f) != 0) {  /* 實驗：把 kernel 的 struct fat_file 原樣抄出去 */|' kernel/syscall.c
+grep -q '實驗' kernel/syscall.c || { echo 'sed 沒有改到 syscall.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+printf 'sleep 4\nsendkey l\nsendkey s\nsendkey ret\nsleep 2\n' &gt; build/x.keys
+echo '  NOTES.TXT     1600' &gt; build/x.expect
+scripts/qemu-check.sh -t 20 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+sed -n '/^vibeOS&gt; ls/,$p' build/x.log | tr -d '\r' | head -n 14
+git checkout kernel/syscall.c</pre></div>
+<div class="outblock" data-run="step21/rawdirent" data-lines="1-14"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">FAIL: 期望第 1 行沒有出現（或順序不對）：'  NOTES.TXT     1600'  <span class="mk">①</span>
+vibeOS&gt; ls
+  Y.TXT   1414548805
+  S.TXT   1163153230  <span class="mk">②</span>
+  ME.TXT  1145128274
+  O.ELF   1280066888
+  TER.ELF 1314213699
+  ELF      776225090
+  .ELF    1279874629
+  S.ELF   1162627398
+  N.ELF   1463898195
+  LINE.ELF1330135877  <span class="mk">③</span>
+  L.ELF   1279608915
+11 files, 724579112 bytes  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 1–14 行，完整輸出共 15 行（存檔 docs/_build/runs/step21/rawdirent.txt）。</p>
+<ol class="marks">
+<li><b>①</b>ls 印出來的東西沒有一行對。</li>
+<li><b>②</b>NOTES.TXT 變成 <code>S.TXT 1163153230</code>：shell 把名字的前四個字元 N、O、T、E 當成 size（小端序的 0x45544F4E），名字從第五個字元開始。</li>
+<li><b>③</b><code>ECHOLINE.ELF</code> 的前四個字元被吃掉，剩下 <code>LINE.ELF</code> 正好 8 個字，和數字之間沒有空白。</li>
+<li><b>④</b>總數也是錯的：11 個錯的 size 加起來超過 32 位元，溢位繞回。另外 kernel 每次都多寫了 4 bytes 到 shell 的 <code>d</code> 後面，這次剛好沒有壓壞重要的東西。</li>
+</ol>
+<!--gen:f-abi-->
+<figure class="fig" id="f-abi">
+<svg viewBox="0 0 900 330" role="img" aria-label="兩個結構的位元組排列：kernel 的 struct fat_file 是 name 13 bytes、補 3 bytes、size 4 bytes、cluster 2 bytes、再補 2 bytes，共 24 bytes；給使用者的 struct dirent 是 size 4 bytes、name 16 bytes，共 20 bytes。把 fat_file 原樣抄進 dirent：shell 把 NOTE 這四個字元當成 size，名字從第 5 個字元開始，多出來的 4 bytes 寫到 dirent 後面">
+<defs><marker id="f-abi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="32">kernel 的 struct fat_file（24 bytes，內部用）</text>
+<rect class="s-box r-c" x="20" y="40" width="442" height="36" rx="6"/>
+<text class="s-sm" x="241" y="62.5" text-anchor="middle">name[13]：NOTES.TXT\0…</text>
+<rect class="s-box" x="462" y="40" width="102" height="36" rx="6"/>
+<text class="s-sm" x="513" y="62.5" text-anchor="middle">補</text>
+<rect class="s-box r-asm" x="564" y="40" width="136" height="36" rx="6"/>
+<text class="s-sm" x="632" y="62.5" text-anchor="middle">size</text>
+<rect class="s-box r-c" x="700" y="40" width="68" height="36" rx="6"/>
+<text class="s-sm" x="734" y="62.5" text-anchor="middle">cl.</text>
+<rect class="s-box" x="768" y="40" width="68" height="36" rx="6"/>
+<text class="s-sm" x="802" y="62.5" text-anchor="middle">補</text>
+<text class="s-head" x="20" y="122">給使用者的 struct dirent（20 bytes，ABI）</text>
+<rect class="s-box r-asm" x="20" y="130" width="136" height="36" rx="6"/>
+<text class="s-sm" x="88" y="152.5" text-anchor="middle">size</text>
+<rect class="s-box r-c" x="156" y="130" width="544" height="36" rx="6"/>
+<text class="s-sm" x="428" y="152.5" text-anchor="middle">name[16]：NOTES.TXT\0…</text>
+<text class="s-sm" x="20" y="210">把最上面那一塊原樣抄進中間那一塊：</text>
+<rect class="s-box r-bios" x="20" y="222" width="136" height="36" rx="6"/>
+<text class="s-sm" x="88" y="244.5" text-anchor="middle">N O T E</text>
+<rect class="s-box r-bios" x="156" y="222" width="544" height="36" rx="6"/>
+<text class="s-sm" x="428" y="244.5" text-anchor="middle">S.TXT\0 … size … cluster</text>
+<rect class="s-box r-bios" x="700" y="222" width="136" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-sm" x="768" y="244.5" text-anchor="middle">越界 4 bytes</text>
+<text class="s-sm" x="20" y="290">shell 讀到 size = 0x45544F4E = 1163153230，名字是 S.TXT（實驗）</text>
+</svg>
+<figcaption>圖 21.5 — ABI 是另外寫的合約。kernel 內部的 struct 換欄位、換順序，使用者程式都不該跟著壞。</figcaption>
+</figure>
+<!--/gen:f-abi-->
+<figure class="listing" data-src="kernel/syscall_nr.h" data-rev="1f2e5d3" data-lines="43-66"><figcaption>kernel/syscall_nr.h@1f2e5d3:43–66 — syscall_nr.h：kernel 與使用者共用的三個結構</figcaption><pre><span class="ln" data-n="43"><span class="t-cmt">/* Step 21：kernel 交給使用者的資料。只有固定大小的數字與字元陣列，沒有指標、沒有 kernel 的型別：</span></span><span class="ln" data-n="44"><span class="t-cmt"> * 這是 kernel 與使用者程式之間的合約（ABI），kernel 內部的 struct 怎麼改都不影響它。</span></span><span class="ln" data-n="45"><span class="t-cmt"> * 欄位都是 4 bytes 或字元陣列、長度湊成 4 的倍數，中間沒有填充的空隙。 */</span></span><span class="ln hot" data-n="46"><span class="t-kw">struct</span> dirent {</span><span class="ln hot" data-n="47">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> size;              <span class="t-cmt">/* bytes */</span></span><span class="ln hot" data-n="48">    <span class="t-kw">char</span> name[<span class="t-num">16</span>];                  <span class="t-cmt">/* "NOTES.TXT"，0 結尾 */</span></span><span class="ln" data-n="49">};</span><span class="ln" data-n="50"></span><span class="ln hot" data-n="51"><span class="t-kw">struct</span> sysinfo {</span><span class="ln" data-n="52">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> ticks;             <span class="t-cmt">/* 開機以來的 PIT tick */</span></span><span class="ln" data-n="53">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> hz;                <span class="t-cmt">/* 一秒幾個 tick */</span></span><span class="ln" data-n="54">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> free_frames;       <span class="t-cmt">/* 空的實體頁框 */</span></span><span class="ln" data-n="55">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> heap_pages;        <span class="t-cmt">/* kernel heap 佔幾頁 */</span></span><span class="ln" data-n="56">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> heap_blocks;       <span class="t-cmt">/* heap 裡有幾塊（用了的加空的）*/</span></span><span class="ln" data-n="57">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> heap_free;         <span class="t-cmt">/* heap 裡空著的 bytes */</span></span><span class="ln" data-n="58">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> heap_ok;           <span class="t-cmt">/* heap 走得完：1；壞了：0 */</span></span><span class="ln" data-n="59">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> kbd_dropped;       <span class="t-cmt">/* 鍵盤緩衝區滿了、丟掉的 scancode 總數 */</span></span><span class="ln" data-n="60">};</span><span class="ln" data-n="61"></span><span class="ln hot" data-n="62"><span class="t-kw">struct</span> psent {</span><span class="ln hot" data-n="63">    <span class="t-kw">unsigned</span> <span class="t-kw">int</span> pid;</span><span class="ln hot" data-n="64">    <span class="t-kw">char</span> state[<span class="t-num">12</span>];                 <span class="t-cmt">/* "running"、"ready"、"blocked"、"zombie"…… */</span></span><span class="ln hot" data-n="65">    <span class="t-kw">char</span> name[<span class="t-num">16</span>];</span><span class="ln" data-n="66">};</span></pre></figure>
+<p><code>syscall_nr.h</code> 從 Step 15 起是 kernel 與使用者程式共用的那一份，原則是「只放數字，不放 kernel 的型別」。這一章它多了三個結構，仍然守這個原則：欄位只有 4 bytes 的無號數和字元陣列，沒有指標，每個欄位都在 4 的倍數上，中間沒有編譯器偷偷補的空隙。<code>struct fat_file</code> 是 FAT 程式自己用的，哪天加一個欄位、換一個順序都合理；給使用者的 <code>struct dirent</code> 是合約，改了舊的程式就讀錯。實驗正是這種情況：兩個結構裡都有 name 和 size，只是順序不同。</p>
+<figure class="listing" data-src="kernel/syscall.c" data-rev="1f2e5d3" data-lines="166-208"><figcaption>kernel/syscall.c@1f2e5d3:166–208 — readdir 與 sysinfo：清成 0、一欄一欄填、整塊抄出去</figcaption><pre><span class="ln" data-n="166"><span class="t-cmt"> * 共同的寫法：先在 kernel 堆疊上把要給的結構整個清成 0，一欄一欄填，再 copy_to_user 整塊抄出去。</span></span><span class="ln" data-n="167"><span class="t-cmt"> * 清 0 不是多餘的：沒填到的 byte（例如名字後面）原本是 kernel 堆疊上的舊資料，會跟著抄給使用者。</span></span><span class="ln" data-n="168"><span class="t-cmt"> * 也不直接把 kernel 自己的 struct（fat_file、task_info）抄出去：那會把 kernel 內部的長相變成 ABI。 */</span></span><span class="ln hot" data-n="169"><span class="t-kw">static</span> <span class="t-kw">void</span> zero(<span class="t-kw">void</span> *p, <span class="t-kw">uint32_t</span> n) {</span><span class="ln hot" data-n="170">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln hot" data-n="171">        ((<span class="t-kw">char</span> *)p)[i] = <span class="t-num">0</span>;</span><span class="ln" data-n="172">    }</span><span class="ln" data-n="173">}</span><span class="ln" data-n="174"></span><span class="ln" data-n="175"><span class="t-kw">static</span> <span class="t-kw">void</span> copy_name(<span class="t-kw">char</span> *dst, <span class="t-kw">const</span> <span class="t-kw">char</span> *src, <span class="t-kw">uint32_t</span> max) {</span><span class="ln" data-n="176">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i + <span class="t-num">1</span> &lt; max &amp;&amp; src[i]; i++) {</span><span class="ln" data-n="177">        dst[i] = src[i];</span><span class="ln" data-n="178">    }</span><span class="ln" data-n="179">}</span><span class="ln" data-n="180"></span><span class="ln" data-n="181"><span class="t-kw">static</span> int32_t sys_readdir(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="182">    <span class="t-kw">struct</span> fat_file f;</span><span class="ln" data-n="183">    <span class="t-kw">struct</span> dirent d;</span><span class="ln hot" data-n="184">    zero(&amp;d, <span class="t-kw">sizeof</span> d);</span><span class="ln hot" data-n="185">    <span class="t-kw">int</span> found = fat_dir(r-&gt;ebx, &amp;f);</span><span class="ln" data-n="186">    <span class="t-kw">if</span> (found) {</span><span class="ln hot" data-n="187">        d.size = f.size;</span><span class="ln hot" data-n="188">        copy_name(d.name, f.name, <span class="t-kw">sizeof</span> d.name);</span><span class="ln" data-n="189">    }</span><span class="ln hot" data-n="190">    <span class="t-kw">if</span> (copy_to_user(r-&gt;ecx, &amp;d, <span class="t-kw">sizeof</span> d) != <span class="t-num">0</span>) {</span><span class="ln" data-n="191">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="192">    }</span><span class="ln" data-n="193">    <span class="t-kw">return</span> found;</span><span class="ln" data-n="194">}</span><span class="ln" data-n="195"></span><span class="ln" data-n="196"><span class="t-kw">static</span> int32_t sys_sysinfo(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="197">    <span class="t-kw">struct</span> sysinfo info;</span><span class="ln" data-n="198">    <span class="t-kw">struct</span> kbd_stats ks;</span><span class="ln" data-n="199">    <span class="t-kw">uint32_t</span> free_blocks;</span><span class="ln hot" data-n="200">    zero(&amp;info, <span class="t-kw">sizeof</span> info);</span><span class="ln" data-n="201">    info.ticks = pit_ticks();</span><span class="ln" data-n="202">    info.hz = PIT_HZ;</span><span class="ln" data-n="203">    info.free_frames = pmm_free_count();</span><span class="ln hot" data-n="204">    info.heap_ok = heap_walk(&amp;info.heap_blocks, &amp;free_blocks, &amp;info.heap_free, &amp;info.heap_pages) == <span class="t-num">0</span>;</span><span class="ln" data-n="205">    keyboard_stats(&amp;ks);</span><span class="ln" data-n="206">    info.kbd_dropped = ks.dropped;</span><span class="ln hot" data-n="207">    <span class="t-kw">return</span> copy_to_user(r-&gt;ebx, &amp;info, <span class="t-kw">sizeof</span> info) ? -EFAULT : <span class="t-num">0</span>;</span><span class="ln" data-n="208">}</span></pre></figure>
+<!--gen:f-zero-->
+<figure class="fig" id="f-zero">
+<svg viewBox="0 0 900 290" role="img" aria-label="kernel 堆疊上的 struct dirent：sys_readdir 剛進來時，這 20 bytes 是上一個函式留下的舊資料。只填 size 與名字的話，名字結尾的 0 後面那些 bytes 還是舊資料，copy_to_user 會連它們一起抄給使用者。先整個清成 0 再填，抄出去的只有該給的東西">
+<defs><marker id="f-zero-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">不清：</text>
+<rect class="s-box r-asm" x="20" y="36" width="152" height="36" rx="6"/>
+<text class="s-sm" x="96" y="58.5" text-anchor="middle">size 1600</text>
+<rect class="s-box r-c" x="172" y="36" width="380" height="36" rx="6"/>
+<text class="s-sm" x="362" y="58.5" text-anchor="middle">NOTES.TXT\0</text>
+<rect class="s-box r-bios" x="552" y="36" width="228" height="36" rx="6"/>
+<text class="s-sm" x="666" y="58.5" text-anchor="middle">舊資料：kernel 的位址？</text>
+<text class="s-head" x="20" y="112">先清成 0：</text>
+<rect class="s-box r-asm" x="20" y="120" width="152" height="36" rx="6"/>
+<text class="s-sm" x="96" y="142.5" text-anchor="middle">size 1600</text>
+<rect class="s-box r-c" x="172" y="120" width="380" height="36" rx="6"/>
+<text class="s-sm" x="362" y="142.5" text-anchor="middle">NOTES.TXT\0</text>
+<rect class="s-box r-dev" x="552" y="120" width="228" height="36" rx="6"/>
+<text class="s-sm" x="666" y="142.5" text-anchor="middle">0 0 0 0 0 0</text>
+<text class="s-sm" x="20" y="200">使用者印名字時停在 \0，看不出差別；但那幾個 byte 已經在使用者的記憶體裡了。</text>
+<text class="s-sm" x="20" y="224">kernel 堆疊上的舊資料可能是指標、別的行程的資料：這叫資訊洩漏。</text>
+<text class="s-sm" x="20" y="248">sys_readdir、sys_sysinfo、sys_ps 都先 zero() 再填。</text>
+</svg>
+<figcaption>圖 21.6 — 抄給使用者的每一個 byte 都要是 kernel 有意給的：結構先清成 0。</figcaption>
+</figure>
+<!--/gen:f-zero-->
+<p>三個 system call 寫法一樣：在 kernel 堆疊上宣告結構、先整個清成 0、一欄一欄填、最後 <code>copy_to_user</code> 整塊抄出去。清 0 那一步看不出效果（名字印到 0 就停），卻是最重要的一步：沒填到的 byte 是 kernel 堆疊上前一個函式留下的資料，可能是 kernel 的位址、別的行程的內容。Linux 有過好幾個這樣的漏洞，修法都一樣：抄給使用者之前 memset 成 0。</p>
+<figure class="listing" data-src="kernel/syscall.c" data-rev="1f2e5d3" data-lines="210-233"><figcaption>kernel/syscall.c@1f2e5d3:210–233 — sys_ps：負的個數、先查整段、名字抄成陣列</figcaption><pre><span class="ln" data-n="210"><span class="t-kw">#define</span> PS_MAX <span class="t-num">16</span></span><span class="ln" data-n="211"><span class="t-kw">static</span> int32_t sys_ps(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="212">    <span class="t-kw">uint32_t</span> ubuf = r-&gt;ebx, max = r-&gt;ecx;</span><span class="ln hot" data-n="213">    <span class="t-kw">if</span> ((int32_t)max &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="214">        <span class="t-kw">return</span> -EINVAL;                <span class="t-cmt">/* 負的個數：不要當成很大的無號數、再被夾成 16 */</span></span><span class="ln" data-n="215">    }</span><span class="ln" data-n="216">    <span class="t-kw">if</span> (max &gt; PS_MAX) {</span><span class="ln" data-n="217">        max = PS_MAX;</span><span class="ln" data-n="218">    }</span><span class="ln hot" data-n="219">    <span class="t-kw">if</span> (!user_range_ok(ubuf, max * <span class="t-kw">sizeof</span>(<span class="t-kw">struct</span> psent), <span class="t-num">1</span>)) {</span><span class="ln hot" data-n="220">        <span class="t-kw">return</span> -EFAULT;                <span class="t-cmt">/* 先確定整段放得下，不要抄到一半才失敗 */</span></span><span class="ln" data-n="221">    }</span><span class="ln" data-n="222">    <span class="t-kw">struct</span> task_info info[PS_MAX];</span><span class="ln hot" data-n="223">    <span class="t-kw">uint32_t</span> n = task_snapshot(info, max);</span><span class="ln" data-n="224">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln" data-n="225">        <span class="t-kw">struct</span> psent e;</span><span class="ln hot" data-n="226">        zero(&amp;e, <span class="t-kw">sizeof</span> e);</span><span class="ln" data-n="227">        e.pid = info[i].pid;</span><span class="ln hot" data-n="228">        copy_name(e.state, task_state_name(info[i].state), <span class="t-kw">sizeof</span> e.state);</span><span class="ln hot" data-n="229">        copy_name(e.name, info[i].name, <span class="t-kw">sizeof</span> e.name);</span><span class="ln hot" data-n="230">        copy_to_user(ubuf + i * <span class="t-kw">sizeof</span> e, &amp;e, <span class="t-kw">sizeof</span> e);   <span class="t-cmt">/* 上面檢查過整段：不會失敗 */</span></span><span class="ln" data-n="231">    }</span><span class="ln" data-n="232">    <span class="t-kw">return</span> (int32_t)n;</span><span class="ln" data-n="233">}</span></pre></figure>
+<p><code>ps</code> 多兩個要注意的地方。個數從暫存器來，是使用者給的：-1 當成無號數是 4294967295，夾成 16 之後 kernel 會寫 16 筆，而使用者可能只準備了 1 筆的空間，所以負的直接回 -22（自審時補的）。名字從 PCB 抄成固定長度的陣列，不給 kernel 字串的位址：使用者拿到 kernel 的位址也讀不到（Step 14 的頁表不准），但那個數字本身就透露了 kernel 的配置。</p>
+<div class="ask"><p class="q">什麼是 ABI？為什麼 kernel 的 system call 介面一旦公開就很難改？</p>
+<p><strong>ABI（application binary interface）是編譯好的程式與 kernel 之間的約定：system call 的號碼、參數放在哪個暫存器、結構裡每個欄位在第幾個 byte、錯誤怎麼表示。原始碼層級的 API 改了，重新編譯就好；ABI 改了，已經編譯好、散布出去的程式全部要重新編譯，不然會讀錯欄位、呼叫錯功能。Linux 的原則是「不能把使用者空間弄壞」：舊的 system call 永遠留著，要改就加一個新號碼（例如 stat、stat64、statx）。</strong></p>
+<p>myVibeOS：號碼與三個結構都在 <code>syscall_nr.h</code>；kernel 內部的 <code>struct fat_file</code>、<code>struct task_info</code> 不出現在裡面。這一章只加新號碼 9–12，沒有改舊的。</p>
+<p>延伸：結構的大小與對齊也是 ABI 的一部分，所以 32 位元與 64 位元的程式在同一個 Linux 上要走不同的轉換層（compat）。</p></div>
+
+<h2 id="line"><span class="no">21.5</span>read 在行尾停下來</h2>
+<!--norun: 改之前的結果在 21.1 的說明：sleep 丟掉的 scancode 在 0、1 之間跳；改之後連跑三次都是 1-->
+<!--gen:f-line-->
+<figure class="fig" id="f-line">
+<svg viewBox="0 0 900 330" role="img" aria-label="使用者打 run echoline、Enter、hi、Enter。shell 的 read(0) 拿到 Enter 就返回，後面的 h、i 留在 kernel 的鍵盤緩衝區；shell 執行 run，spawn ECHOLINE，ECHOLINE 的 read(0) 拿到 h、i、Enter。如果 read 一次把緩衝區裡現有的都拿走，hi 會被 shell 讀進自己的 keys 陣列，ECHOLINE 永遠等不到">
+<defs><marker id="f-line-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">kernel 的鍵盤緩衝區</text>
+<rect class="s-box r-dev" x="20" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="43" y="58.5" text-anchor="middle">r</text>
+<rect class="s-box r-dev" x="70" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="93" y="58.5" text-anchor="middle">u</text>
+<rect class="s-box r-dev" x="120" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="143" y="58.5" text-anchor="middle">n</text>
+<rect class="s-box r-dev" x="170" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="193" y="58.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="220" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="243" y="58.5" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="270" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="293" y="58.5" text-anchor="middle">c</text>
+<rect class="s-box r-dev" x="320" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="343" y="58.5" text-anchor="middle">h</text>
+<rect class="s-box r-dev" x="370" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="393" y="58.5" text-anchor="middle">o</text>
+<rect class="s-box r-dev" x="420" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="443" y="58.5" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="470" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="493" y="58.5" text-anchor="middle">i</text>
+<rect class="s-box r-dev" x="520" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="543" y="58.5" text-anchor="middle">n</text>
+<rect class="s-box r-dev" x="570" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="593" y="58.5" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="620" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="643" y="58.5" text-anchor="middle">⏎</text>
+<rect class="s-box r-asm" x="670" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="693" y="58.5" text-anchor="middle">h</text>
+<rect class="s-box r-asm" x="720" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="743" y="58.5" text-anchor="middle">i</text>
+<rect class="s-box r-asm" x="770" y="36" width="46" height="36" rx="6"/>
+<text class="s-sm" x="793" y="58.5" text-anchor="middle">⏎</text>
+<path d="M20,84 L20,96 L666,96 L666,84" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="250" y="116">shell 的 read(0)：拿到 ⏎ 就返回</text>
+<path d="M670,84 L670,96 L816,96 L816,84" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="640" y="116">留給下一個讀者</text>
+<rect class="s-box r-dev" x="20" y="150" width="360" height="52" rx="6"/>
+<text class="s-lbl" x="200" y="173" text-anchor="middle">SHELL.ELF</text>
+<text class="s-sm" x="200" y="190" text-anchor="middle">getc 一個一個拿：run echoline ⏎ → spawn</text>
+<rect class="s-box r-asm" x="500" y="150" width="360" height="52" rx="6"/>
+<text class="s-lbl" x="680" y="173" text-anchor="middle">ECHOLINE.ELF</text>
+<text class="s-sm" x="680" y="190" text-anchor="middle">read(0) 拿到 h i ⏎</text>
+<line x1="384" y1="176" x2="496" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-line-ar)"/>
+<text class="s-sm" x="404" y="168">spawn</text>
+<text class="s-sm" x="20" y="240">如果 read 把現有的全部拿走：h、i、⏎ 跑進 shell 的 keys 陣列，ECHOLINE 等不到。</text>
+<text class="s-sm" x="20" y="264">終端機的「一行一行」（canonical）模式也是這樣：read 最多讀到一行的結尾。</text>
+<text class="s-sm" x="20" y="288">副作用：Enter 的放開碼一定留在緩衝區，sleep 丟幾個 scancode 又固定下來。</text>
+</svg>
+<figcaption>圖 21.7 — 鍵盤只有一個，讀的人卻會換：read 在行尾停下來，剩下的才分得對。</figcaption>
+</figure>
+<!--/gen:f-line-->
+<figure class="listing" data-src="kernel/syscall.c" data-rev="1f2e5d3" data-lines="99-120"><figcaption>kernel/syscall.c@1f2e5d3:99–120 — read_console：拿到 Enter 就停</figcaption><pre><span class="ln" data-n="99"><span class="t-kw">static</span> int32_t read_console(<span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="100">    <span class="t-kw">uint32_t</span> most = len &lt; <span class="t-num">64</span> ? len : <span class="t-num">64</span>;   <span class="t-cmt">/* 這一次最多交出去的字數 */</span></span><span class="ln" data-n="101">    <span class="t-kw">if</span> (!user_range_ok(ubuf, most, <span class="t-num">1</span>)) {</span><span class="ln" data-n="102">        <span class="t-kw">return</span> -EFAULT;                <span class="t-cmt">/* 先確定放得下，才從鍵盤緩衝區拿：拿了就放不回去 */</span></span><span class="ln" data-n="103">    }</span><span class="ln" data-n="104">    <span class="t-kw">if</span> (len == <span class="t-num">0</span>) {</span><span class="ln" data-n="105">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="106">    }</span><span class="ln" data-n="107">    <span class="t-kw">int</span> c;</span><span class="ln hot" data-n="108">    <span class="t-kw">while</span> ((c = keyboard_getchar()) &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="109">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"sti; hlt; cli"</span>);   <span class="t-cmt">/* 睡到下一個中斷；IRQ0 也可能在這裡把 CPU 換給別的 task */</span></span><span class="ln" data-n="110">    }</span><span class="ln" data-n="111">    <span class="t-kw">char</span> buf[<span class="t-num">64</span>];</span><span class="ln" data-n="112">    <span class="t-kw">uint32_t</span> n = <span class="t-num">0</span>;</span><span class="ln hot" data-n="113">    buf[n++] = (<span class="t-kw">char</span>)c;</span><span class="ln hot" data-n="114">    <span class="t-cmt">/* Step 21：拿到 Enter 就停（終端機的「一行一行」模式）。後面的按鍵留在緩衝區給下一次 read，</span></span><span class="ln hot" data-n="115"><span class="t-cmt">     * 可能是別的程式：shell 讀完「run echoline」那一行之後，接著打的字是 echoline 的 */</span></span><span class="ln hot" data-n="116">    <span class="t-kw">while</span> (n &lt; len &amp;&amp; n &lt; <span class="t-kw">sizeof</span> buf &amp;&amp; buf[n - <span class="t-num">1</span>] != <span class="t-str">'\n'</span> &amp;&amp; (c = keyboard_getchar()) &gt;= <span class="t-num">0</span>) {</span><span class="ln" data-n="117">        buf[n++] = (<span class="t-kw">char</span>)c;</span><span class="ln" data-n="118">    }</span><span class="ln hot" data-n="119">    <span class="t-kw">return</span> copy_to_user(ubuf, buf, n) == <span class="t-num">0</span> ? (int32_t)n : -EFAULT;</span><span class="ln" data-n="120">}</span></pre></figure>
+<p>Step 20 的 <code>read(0)</code> 拿到第一個字之後，把緩衝區裡現有的都拿走。只有一個程式在讀的時候沒問題；shell 搬到 ring 3 之後，鍵盤要輪流給不同的程式：shell 讀完一行、spawn ECHOLINE，接下來的字是 ECHOLINE 的。如果使用者打字快，<code>run echoline</code> 的 Enter 和後面的 <code>hi</code> 已經都在緩衝區裡，shell 的一次 read 就把 <code>hi</code> 也拿進自己的 <code>keys</code> 陣列，ECHOLINE 永遠等不到。</p>
+<p>測試先抓到的是另一個症狀。sleep 的測試靠「Enter 的放開碼留在緩衝區、佔一格」算出剛好丟掉 1 個 scancode。放開碼比按下碼晚到一點點：shell 被叫醒時如果放開碼已經到了，read 會順手把它讀掉（<code>keyboard_getchar</code> 找下一個字時會吃掉途中的放開碼），沒到就留著。所以結果在 0 和 1 之間跳，取決於 shell 那一刻有沒有在跑。改成拿到 Enter 就停之後，Enter 的放開碼一定留下，兩個症狀一起消失。這也是 Unix 終端機的「canonical 模式」：read 最多回傳到一行的結尾。</p>
+
+<h2 id="rodata"><span class="no">21.6</span>壞掉的 shell 會被一直重啟</h2>
+<h3>先跑一次：shell 的行緩衝區放進唯讀的段</h3>
+<p>把 <code>static char line[LINE_MAX + 1]</code> 加上 <code>__attribute__((section(".rodata.line")))</code>：連結器把它排進 text 段，Step 18 的 loader 載入後把 text 收成唯讀。開機後打 <code>ls</code>：</p>
+<div class="cmdblock" data-run="step21/rodata"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^static char line\[LINE_MAX + 1\];|static char line[LINE_MAX + 1] __attribute__((section(".rodata.line")));  /* 實驗：放進唯讀的段 */|' user/shell.c
+grep -q '實驗' user/shell.c || { echo 'sed 沒有改到 shell.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+printf 'sleep 4\nsendkey l\nsendkey s\nsendkey ret\nsleep 3\n' &gt; build/x.keys
+echo '11 files' &gt; build/x.expect
+scripts/qemu-check.sh -t 20 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+sed -n '/^init: started/,$p' build/x.log | tr -d '\r' | head -n 12
+git checkout user/shell.c</pre></div>
+<div class="outblock" data-run="step21/rodata" data-lines="1-13"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">FAIL: 期望第 1 行沒有出現（或順序不對）：'11 files'
+init: started SHELL.ELF (pid 16)
+shell: type help for a list of commands.
+vibeOS&gt; #PF at 0x40001c60 (protection, write, user): not handled  <span class="mk">①</span>
+ring 3 fault in pid 16: Page Fault (#PF), killed (eip 0x400014CC, err 0x00000007)  <span class="mk">②</span>
+init: SHELL.ELF (pid 16) exited with code -1; starting a new one  <span class="mk">③</span>
+elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments
+init: started SHELL.ELF (pid 17)  <span class="mk">④</span>
+shell: type help for a list of commands.
+vibeOS&gt; #PF at 0x40001c60 (protection, write, user): not handled
+ring 3 fault in pid 17: Page Fault (#PF), killed (eip 0x400014CC, err 0x00000007)
+init: SHELL.ELF (pid 17) exited with code -1; starting a new one
+elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 1–13 行，完整輸出共 14 行（存檔 docs/_build/runs/step21/rodata.txt）。</p>
+<ol class="marks">
+<li><b>①</b>打第一個字 l，shell 要把它存進 <code>line[0]</code>：寫唯讀頁，ring 3 的 #PF（Step 18）。0x40001c60 在 text 段裡。</li>
+<li><b>②</b>kernel 結束 pid 16，結束碼 -1；kernel 本身沒事。</li>
+<li><b>③</b>init 收到 -1，照規矩再啟動一個。</li>
+<li><b>④</b>新的 shell（pid 17）拿到下一個按鍵 s，同樣的錯。</li>
+<li><b>⑤</b>這個迴圈會一直持續下去。shell 每次活不到一秒，init 每次重啟前等一秒；沒有這一秒，它會以 CPU 的速度重複，畫面立刻被洗掉（自審時補的）。</li>
+</ol>
+<!--gen:f-rodata-->
+<figure class="fig" id="f-rodata">
+<svg viewBox="0 0 900 300" role="img" aria-label="實驗：把 shell 的行緩衝區放進 .rodata。loader 把 text 段（含 .rodata）收成唯讀，shell 打第一個字就寫進唯讀頁，ring 3 的 #PF，kernel 結束它、結束碼 -1；init 收它、啟動新的 shell，新的 shell 收到下一個按鍵又出錯。因為活不到一秒，init 每次重啟之間等一秒">
+<defs><marker id="f-rodata-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="53" text-anchor="middle">text 段（唯讀）</text>
+<text class="s-sm" x="150" y="70" text-anchor="middle">.text、.rodata、line[65]</text>
+<rect class="s-box r-dev" x="20" y="100" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="123" text-anchor="middle">data 段（可寫）</text>
+<text class="s-sm" x="150" y="140" text-anchor="middle">.data、.bss、keys[16]</text>
+<rect class="s-box r-bios" x="360" y="30" width="240" height="52" rx="6"/>
+<text class="s-lbl" x="480" y="53" text-anchor="middle">line[0] = 'l'</text>
+<text class="s-sm" x="480" y="70" text-anchor="middle">寫唯讀頁：ring 3 的 #PF</text>
+<line x1="284" y1="56" x2="356" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<rect class="s-box r-cpu" x="660" y="30" width="220" height="52" rx="6"/>
+<text class="s-lbl" x="770" y="53" text-anchor="middle">kernel 結束 pid 16</text>
+<text class="s-sm" x="770" y="70" text-anchor="middle">結束碼 -1</text>
+<line x1="604" y1="56" x2="656" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<rect class="s-box r-c" x="20" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="87" y="212.5" text-anchor="middle">started 16</text>
+<rect class="s-box r-bios" x="166" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="233" y="212.5" text-anchor="middle">-1</text>
+<line x1="154" y1="208" x2="164" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<rect class="s-box r-asm" x="312" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="379" y="212.5" text-anchor="middle">等 1 秒</text>
+<line x1="300" y1="208" x2="310" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<rect class="s-box r-c" x="458" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="525" y="212.5" text-anchor="middle">started 17</text>
+<line x1="446" y1="208" x2="456" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<rect class="s-box r-bios" x="604" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="671" y="212.5" text-anchor="middle">-1</text>
+<line x1="592" y1="208" x2="602" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<rect class="s-box r-asm" x="750" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="817" y="212.5" text-anchor="middle">等 1 秒</text>
+<line x1="738" y1="208" x2="748" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
+<text class="s-head" x="20" y="176">init 的時間軸</text>
+<text class="s-sm" x="20" y="260">沒有「活不到一秒就先等」的話，這個迴圈會以 CPU 的速度重複，畫面立刻被洗掉。</text>
+</svg>
+<figcaption>圖 21.8 — init 一定會重啟 shell；壞掉的 shell 也會一直被重啟。所以重啟之間要有間隔。</figcaption>
+</figure>
+<!--/gen:f-rodata-->
+<p>init「一定重啟」的承諾，對壞掉的 shell 也成立。真正的系統會在幾次失敗之後放棄並且留下紀錄，或至少在重啟之間退讓（back off）。myVibeOS 只做最簡單的一半：活不到一秒就先等一秒。</p>
+<div class="ask"><p class="q">只要是 ring 3 的程式都能呼叫 reboot，這樣安全嗎？真正的系統怎麼管？</p>
+<p><strong>不安全：任何程式都能讓整台機器重開。Linux 的 reboot(2) 要求呼叫者有 CAP_SYS_BOOT 這個能力（通常只有 root 有），還要帶兩個「魔術數字」防止誤呼叫；一般使用者要重開機得透過有權限的服務（systemd-logind 會先問政策）。權限的檢查一定在 kernel 裡做：shell 自己不印 reboot 指令沒有用，任何程式都可以直接執行 int 0x80。</strong></p>
+<p>myVibeOS：<code>sys_reboot</code> 沒有檢查，註解寫明這是玩具系統的取捨；它沒有使用者帳號，也就沒有「誰」可以檢查。</p>
+<p>延伸：同樣的問題出現在 sysinfo 與 ps：Linux 讓一般使用者也能讀，但 /proc 底下某些欄位只給同一個使用者看。</p></div>
+
+<h2 id="pitfalls"><span class="no">21.7</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>shell 結束之後沒人讀鍵盤</h3><dl><dt>症狀</dt><dd>打 exit 之後機器沒有反應</dd><dt>後果</dt><dd>按鍵進緩衝區、沒人拿（<a href="#init">21.3</a> 的實驗）</dd><dt>正解</dt><dd>init 收完結束碼就再啟動一個</dd></dl></div>
+<div class="pit"><h3>把 kernel 的 struct 直接抄出去</h3><dl><dt>症狀</dt><dd>名字少了開頭、大小是天文數字</dd><dt>後果</dt><dd>內部長相變成 ABI，還寫出界（<a href="#abi">21.4</a> 的實驗）</dd><dt>正解</dt><dd>另外定義給使用者的結構，一欄一欄填</dd></dl></div>
+<div class="pit"><h3>結構沒清成 0 就抄給使用者</h3><dl><dt>症狀</dt><dd>看起來一切正常</dd><dt>後果</dt><dd>kernel 堆疊上的舊資料洩漏給使用者（推論）</dd><dt>正解</dt><dd>先 zero()，再填，再 copy_to_user</dd></dl></div>
+<div class="pit"><h3>init 失敗就放棄或結束</h3><dl><dt>症狀</dt><dd>一時記憶體不夠，之後再也沒有 shell</dd><dt>後果</dt><dd>機器活著卻無法使用（推論）</dd><dt>正解</dt><dd>暫時的錯誤等一下再試；init 永不返回</dd></dl></div>
+<div class="pit"><h3>壞掉的 shell 無限快速重啟</h3><dl><dt>症狀</dt><dd>畫面被 init 的訊息洗掉</dd><dt>後果</dt><dd>CPU 全花在重啟上（<a href="#rodata">21.6</a> 的實驗加上推論）</dd><dt>正解</dt><dd>活不到一秒就先等一秒</dd></dl></div>
+<div class="pit"><h3>read 把下一個程式的字也拿走</h3><dl><dt>症狀</dt><dd>打字快時子程式等不到輸入；測試時好時壞</dd><dt>後果</dt><dd>按鍵給錯人（<a href="#line">21.5</a>）</dd><dt>正解</dt><dd>read 拿到 Enter 就返回</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">21.8</span>小結與下一步</h2>
+<ul>
+<li>shell 是 ring 3 的 SHELL.ELF；它做的每一件事都經過 system call，換掉它不用重編 kernel（<a href="#split">21.2</a>）。</li>
+<li>pid 0 變成 init：啟動 shell、等的空檔收孤兒、它結束就再啟動，自己永遠不返回（<a href="#init">21.3</a>）。</li>
+<li>給使用者的資料用另外定義的固定格式，先清成 0 再填，個數與指標都不信任（<a href="#abi">21.4</a>）。</li>
+<li>鍵盤會在程式之間交棒，所以 read 拿到 Enter 就停（<a href="#line">21.5</a>）。</li>
+<li>壞掉的 shell 也會被重啟，重啟之間要有間隔（<a href="#rodata">21.6</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：檔案系統還是開機時讀進記憶體的唯讀 RAM disk，關機什麼都留不下；任何程式都能 reboot；shell 不能把參數傳給程式；clear 靠換頁字元。下一章寫 ATA 硬碟驅動：kernel 直接用 I/O port 讀寫硬碟的磁區，FAT 改從硬碟讀，為最後一章「寫進去的檔案重開機之後還在」做準備。</p>
+
+<details class="quiz"><summary>自我測驗 1：shell 在 ring 3 執行 run hello 時，hello 的父行程是誰？hello 結束後誰收它？</summary><p>父行程是 shell（pid 16）：spawn 時 <code>task_current()</code> 是 shell。shell 的 <code>cmd_run</code> 呼叫 <code>wait</code> 收它的結束碼 7。init 不碰它：它不是孤兒。</p></details>
+<details class="quiz"><summary>自我測驗 2：ps 的輸出裡 pid 0 是 ready 而不是 running，為什麼？</summary><p>呼叫 ps 的是 shell：<code>task_snapshot</code> 執行的那一刻，CPU 在 shell 的 kernel 堆疊上，current 是 shell，所以 shell 是 running。pid 0 在 init 的迴圈裡 <code>hlt</code>，被 IRQ0 換下來，排在環上等，所以是 ready。</p></details>
+<details class="quiz"><summary>自我測驗 3：實驗裡 ls 印出 <code>S.TXT 1163153230</code>。1163153230 是怎麼來的？</summary><p>shell 讀 <code>d.size</code>，也就是結構的前 4 bytes。kernel 抄過去的是 <code>struct fat_file</code>，前 4 bytes 是名字的 N、O、T、E（0x4E、0x4F、0x54、0x45）。x86 是小端序，讀成 0x45544F4E = 1163153230。名字欄位從第 5 個 byte 開始，所以是 S.TXT。</p></details>
+<details class="quiz"><summary>自我測驗 4：如果 SHELL.ELF 被刪掉，開機之後會怎樣？</summary><p><code>process_spawn</code> 回 PROC_NOT_FOUND，init 印出 <code>init: cannot start SHELL.ELF; nothing will read the keyboard</code>，停在收孤兒、hlt 的迴圈裡。機器不會 triple fault，也不會 panic，只是沒有東西讀鍵盤。開機測試的部分照常通過。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step20.html">← 前章 Step 20：spawn、wait、讀鍵盤</a>
+  <span class="off">後章 → Step 22：ATA PIO 硬碟驅動（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>1f2e5d3</code>（<code>git show 1f2e5d3:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step21/</code>，實跑日期 2026-12-20，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step21.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
