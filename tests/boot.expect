@@ -88,7 +88,24 @@ ring 3 fault in pid 5: General Protection (#GP), killed
 ring 3 fault in pid 6: Page Fault (#PF), killed
 [test] read of kernel page in ring 3 -> #PF, pid 6 killed
 [test] PASS: user mode
+# Step 16：Stage 1 用 BIOS 的 LBA 擴充讀取（int 0x13 AH=42h）把檔案系統映像讀到 0x60000，kernel 把它當成 RAM disk
+ramdisk: 256 sectors (128 KB) at 0x00060000
+# boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
+fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
+# 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF
+[test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
+# scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
+[test] NOTES.TXT clusters: 2 9 16 23
+[test] read NOTES.TXT: 1600 bytes, last line "30 end of notes"
+# 從 500 起讀 20 bytes：跨過 cluster 2 和 9 的交界，要和整檔讀出來的那一段一樣
+[test] read 20 bytes at offset 500 (crosses a cluster): same as the full read
+# 大小 0 的檔案沒有 cluster（目錄項裡的 cluster 是 0）
+[test] read EMPTY.TXT: 0 bytes
+[test] open NOSUCH.TXT: not found
+[test] PASS: fat
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
+# Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
 syscall: int 0x80 gate (DPL 3): exit write getpid yield
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
@@ -102,21 +119,21 @@ write(2, "x", 1) = -9
 # main 回傳 7：crt0 把它交給 exit，kernel 的 task_wait 收到結束碼
 [test] hello (pid 7) exited with code 7
 [test] PASS: syscall
-# Step 16：Stage 1 用 BIOS 的 LBA 擴充讀取（int 0x13 AH=42h）把檔案系統映像讀到 0x60000，kernel 把它當成 RAM disk
-ramdisk: 256 sectors (128 KB) at 0x00060000
-# boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
-fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
-# 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案
-[test] root directory: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
-# scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
-[test] NOTES.TXT clusters: 2 9 16 23
-[test] read NOTES.TXT: 1600 bytes, last line "30 end of notes"
-# 從 500 起讀 20 bytes：跨過 cluster 2 和 9 的交界，要和整檔讀出來的那一段一樣
-[test] read 20 bytes at offset 500 (crosses a cluster): same as the full read
-# 大小 0 的檔案沒有 cluster（目錄項裡的 cluster 是 0）
-[test] read EMPTY.TXT: 0 bytes
-[test] open NOSUCH.TXT: not found
-[test] PASS: fat
+# Step 17：載入 ELF。每個程式有自己的 page directory（kernel 的那幾格共用，0x40000000 起私有）
+elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments
+# 同一個程式同時跑兩份：value 在同一個虛擬位址，各自寫進自己的 pid、讓出三次，再回傳 value
+counter: value is at 0x40001000
+counter: value is at 0x40001000
+[test] copy 1 (pid 8) exited with code 8
+[test] copy 2 (pid 9) exited with code 9
+# 壞掉的 ELF：magic 不對、段放在 kernel 的位址，都在配任何頁之前就拒絕
+elf: BAD.ELF: not an ELF file (bad magic)
+[test] BAD.ELF rejected
+elf: EVIL.ELF: segment at 0x00100000 is outside user space
+[test] EVIL.ELF rejected
+# 兩份都結束之後，page directory、page table、程式的頁全部還給 PMM
+[test] free frames after the two copies: all returned
+[test] PASS: elf
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -162,17 +179,22 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  running  kernel
-# Step 15：從 shell 執行使用者程式，等它結束、印出結束碼
+# Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 8
+my pid is 10
 hello exited with code 7
 # Step 16：ls 與 cat。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
   EMPTY.TXT        0
   NOTES.TXT     1600
   README.TXT     131
-3 files, 1731 bytes
+# ELF 的大小依工具鏈而不同，只比對名稱
+  HELLO.ELF
+  COUNTER.ELF
+  BAD.ELF
+  EVIL.ELF
+7 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
