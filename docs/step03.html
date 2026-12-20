@@ -255,16 +255,62 @@ qemu-system-x86_64: terminating on signal 15 from pid 3473456 (timeout)</pre></d
 <p>三個細節，都在 <a href="#pmentry">3.7</a> 解釋：<code>[PM]</code> 出現在<strong>第一行</strong>，因為程式從 0xB8000（畫面左上角）開始寫，不知道 BIOS 的游標在哪裡；字串結尾的 <code>\r\n</code> 被畫成兩個符號（♪ 與反白的 ◙），因為直接寫 VGA 記憶體時沒有人解讀控制字元；後面的 <code>3-2)</code> 是 SeaBIOS 版本字串沒被蓋掉的尾巴。real mode 的最後一則訊息在 VGA 上是完整的，少字只發生在 serial。</p>
 
 <h2 id="why"><span class="no">3.2</span>為什麼要離開 real mode</h2>
-<div class="tablewrap"><table>
-<tr><th>考量</th><th>real mode（Step 1–2）</th><th>32-bit protected mode（這一章起）</th></tr>
-<tr><td>能定址多少</td><td>1 MB（段 × 16 + 偏移，見 <a href="pa.html#segoff">預備 A 的 A.4</a>）</td><td>4 GB（32-bit 位址）</td></tr>
-<tr><td>段暫存器放什麼</td><td>乘 16 的基底</td><td>選擇子（selector）：GDT 裡第幾格，基底與上限寫在那一格</td></tr>
-<tr><td>記憶體保護、特權層級</td><td>沒有，任何程式都能寫任何位址</td><td>段有上限與權限，之後還有 paging；kernel 與使用者程式能分開</td></tr>
-<tr><td>預設運算元大小</td><td>16-bit（32-bit 要加 0x66，見 <a href="pa.html#regs">預備 A 的 A.2</a>）</td><td>32-bit</td></tr>
-<tr><td>BIOS 服務（<code>int 0x10</code>、<code>int 0x13</code>）</td><td>可以用</td><td><strong class="bad">不能用</strong>：BIOS 是 16-bit 程式，中斷的處理方式也不同</td></tr>
-<tr><td>C 編譯器</td><td><code>i686-elf-gcc</code> 產生的是 32-bit 程式碼，在這裡跑不了</td><td>可以直接呼叫 C（Step 4）</td></tr>
-</table></div>
-<p>最後一列是這一步真正的理由：Step 4 要開始寫 C，而 cross compiler 產生的是 32-bit 的機器碼。代價是 BIOS 的服務從此用不到，螢幕、磁碟、鍵盤都要自己寫驅動。所以 real mode 的事要在切換前做完；ROADMAP 的 Step 9 也特別提醒，取得記憶體地圖的 <code>int 0x15</code> E820 要在這之前呼叫。</p>
+<!--gen:f-modes-->
+<figure class="fig" id="f-modes">
+<svg viewBox="0 0 900 330" role="img" aria-label="上：real mode 裡段暫存器的值乘 16 再加偏移，就是實體位址，最多到 1 MB 左右；BIOS 服務能用，預設 16-bit。下：protected mode 裡段暫存器放選擇子，CPU 用它去 GDT 讀一格描述符，取出基底、上限與權限，基底加偏移是線性位址，可到 4 GB；BIOS 服務不能用，預設 32-bit，C 編譯器的程式碼能跑">
+<defs><marker id="f-modes-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">real mode（Step 1–2）</text>
+<rect class="s-box r-cpu" x="20" y="40" width="150" height="46" rx="6"/>
+<text class="s-key" x="95" y="60" text-anchor="middle">DS = 0x0000</text>
+<text class="s-sm" x="95" y="77" text-anchor="middle">段暫存器</text>
+<line x1="170" y1="63" x2="214" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modes-ar)"/>
+<rect class="s-box r-cpu" x="216" y="40" width="110" height="46" rx="6"/>
+<text class="s-lbl" x="271" y="60" text-anchor="middle">× 16</text>
+<text class="s-sm" x="271" y="77" text-anchor="middle">固定的算法</text>
+<line x1="326" y1="63" x2="370" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modes-ar)"/>
+<rect class="s-box r-cpu" x="372" y="40" width="150" height="46" rx="6"/>
+<text class="s-key" x="447" y="67.5" text-anchor="middle">+ 偏移 0x7C22</text>
+<line x1="522" y1="63" x2="566" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modes-ar)"/>
+<rect class="s-box r-cpu" x="568" y="40" width="150" height="46" rx="6"/>
+<text class="s-key" x="643" y="60" text-anchor="middle">0x07C22</text>
+<text class="s-sm" x="643" y="77" text-anchor="middle">實體位址（≤ 1 MB 多一點）</text>
+<text class="s-sm" x="740" y="58">BIOS 服務：能用</text>
+<text class="s-sm" x="740" y="76">預設 16-bit</text>
+<text class="s-head" x="20" y="136">protected mode（這一章起）</text>
+<rect class="s-box r-cpu" x="20" y="150" width="150" height="46" rx="6"/>
+<text class="s-key" x="95" y="170" text-anchor="middle">DS = 0x10</text>
+<text class="s-sm" x="95" y="187" text-anchor="middle">選擇子</text>
+<line x1="170" y1="173" x2="214" y2="173" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modes-ar)"/>
+<rect class="s-box r-asm" x="216" y="150" width="150" height="140" rx="6"/>
+<text class="s-lbl" x="291" y="170" text-anchor="middle">GDT（記憶體裡）</text>
+<rect class="s-box" x="226" y="182" width="130" height="28" rx="3"/>
+<text class="s-mono" x="234" y="201">0x00</text>
+<text class="s-sm" x="348" y="201" text-anchor="end">null</text>
+<rect class="s-box" x="226" y="216" width="130" height="28" rx="3"/>
+<text class="s-mono" x="234" y="235">0x08</text>
+<text class="s-sm" x="348" y="235" text-anchor="end">code</text>
+<rect class="s-box r-cpu" x="226" y="250" width="130" height="28" rx="3"/>
+<text class="s-mono" x="234" y="269">0x10</text>
+<text class="s-key" x="348" y="269" text-anchor="end">data</text>
+<line x1="366" y1="264" x2="410" y2="264" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modes-ar)"/>
+<rect class="s-box r-cpu" x="412" y="240" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="492" y="262" text-anchor="middle">基底 0、上限 4 GB</text>
+<text class="s-sm" x="492" y="279" text-anchor="middle">權限：可讀寫</text>
+<line x1="572" y1="265" x2="616" y2="265" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-modes-ar)"/>
+<rect class="s-box r-cpu" x="618" y="240" width="140" height="50" rx="6"/>
+<text class="s-key" x="688" y="262" text-anchor="middle">0 + 偏移</text>
+<text class="s-sm" x="688" y="279" text-anchor="middle">線性位址（≤ 4 GB）</text>
+<text class="s-sm" x="780" y="254">BIOS：不能用</text>
+<text class="s-sm" x="780" y="272">預設 32-bit</text>
+<text class="s-sm" x="20" y="220">CPU 載入段暫存器時</text>
+<text class="s-sm" x="20" y="238">查一次 GDT，結果存在</text>
+<text class="s-sm" x="20" y="256">暫存器內部看不到的欄位</text>
+<text class="s-sm" x="20" y="318">myVibeOS 的 GDT 基底都是 0、上限都是 4 GB（flat model），所以「段」形同虛設，保護留給 Step 10 的 paging。</text>
+</svg>
+<figcaption>圖 3.1 — 最大的差別在段暫存器裡放什麼：real mode 放「乘 16 的數」，protected mode 放「GDT 的第幾格」。這一步真正需要的是最右邊那件事：<code>i686-elf-gcc</code> 產生的 32-bit 程式碼只能在下面那列跑。</figcaption>
+</figure>
+<!--/gen:f-modes-->
+<p>這一步真正的理由是右下角那件事：Step 4 要開始寫 C，而 cross compiler 產生的是 32-bit 的機器碼。代價是 BIOS 的服務從此用不到，螢幕、磁碟、鍵盤都要自己寫驅動，所以 real mode 的事要在切換前做完；ROADMAP 的 Step 9 也特別提醒，取得記憶體地圖的 <code>int 0x15</code> E820 要在這之前呼叫。</p>
 <div class="ask"><p class="q">為什麼 OS 要從 real mode 切到 protected mode？代價是什麼？</p>
 <p><strong>為了 32-bit 的位址空間、記憶體保護與特權層級，</strong>以及能執行 32-bit 編譯器產生的程式碼。real mode 只能定址 1 MB、沒有保護、段暫存器只是乘 16 的基底。</p>
 <p>protected mode 裡段暫存器放的是 GDT 的選擇子，每個段有基底、上限與權限；之後再加上 paging，kernel 才能保護自己、把使用者程式隔開。myVibeOS 用「flat」的 GDT（基底 0、上限 4 GB），等於不靠分段，把保護留給之後的 paging。</p>
@@ -317,7 +363,7 @@ qemu-system-x86_64: terminating on signal 15 from pid 3473456 (timeout)</pre></d
 <text class="s-sm" x="220" y="180" text-anchor="middle">②之前 cli：還沒有 IDT，中斷一來就當機</text>
 <text class="s-sm" x="450" y="250" text-anchor="middle">上排虛線左邊以 16-bit 編碼，右邊與整個下排以 32-bit 編碼；ljmp 本身是 16-bit 指令，跳過去之後 CPU 才用 32-bit 解讀</text>
 </svg>
-<figcaption>圖 3.1 — 切換的順序。③ 和 ljmp 之間一條別的指令都不放：PE 已經是 1，CS 卻還是 real mode 留下來的值。方框可以點。</figcaption>
+<figcaption>圖 3.2 — 切換的順序。③ 和 ljmp 之間一條別的指令都不放：PE 已經是 1，CS 卻還是 real mode 留下來的值。方框可以點。</figcaption>
 </figure>
 
 <h2 id="a20"><span class="no">3.4</span>A20：第 21 條位址線</h2>
@@ -371,9 +417,133 @@ Updated 1 path from the index</pre></div>
 <ol class="marks">
 <li><b>①</b>寫 0x100500 改到了 0x000500：<strong class="bad">位址繞回去了</strong>。但 <code>[PM]</code> 照樣印出來，因為到目前為止所有用到的位址（0x7E00、0x90000 的堆疊、0xB8000）都在 1 MB 以下，第 21 個位元本來就是 0。</li>
 </ol>
-<p>A20 是一段相容性的歷史：8086 只有 20 條位址線，<code>FFFF:FFFF</code> 這種超過 1 MB 的位址會繞回 0 附近（<a href="pa.html#segoff">預備 A 的 A.4</a>），有些舊程式依賴這個行為；80286 有了第 21 條線，IBM 就加了一個開關讓它可以被「關住」，模擬 8086 的繞回。要用 1 MB 以上的記憶體，就得打開它。</p>
+<!--gen:f-a20-->
+<figure class="fig" id="f-a20">
+<svg viewBox="0 0 900 300" role="img" aria-label="FFFF:0510 算出的實體位址是 0x100500，二進位第 20 位是 1。A20 開著時這一位照樣送到記憶體，寫的是 0x100500，0x000500 不變。A20 關著時第 20 位被強制成 0，位址變成 0x000500，寫進去的 0xFF 出現在 0x000500。兩次實跑的 probe 各印出一種結果">
+<defs><marker id="f-a20-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">FFFF:0510 = 0xFFFF0 + 0x510 = 0x100500</text>
+<rect class="s-box r-cpu" x="20" y="40" width="28" height="30" rx="2"/>
+<text class="s-key" x="34" y="60" text-anchor="middle">1</text>
+<rect class="s-box" x="50" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="64" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="80" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="94" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="110" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="124" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="140" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="154" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="170" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="184" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="200" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="214" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="230" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="244" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="260" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="274" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="290" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="304" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="320" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="334" y="60" text-anchor="middle">1</text>
+<rect class="s-box" x="350" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="364" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="380" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="394" y="60" text-anchor="middle">1</text>
+<rect class="s-box" x="410" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="424" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="440" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="454" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="470" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="484" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="500" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="514" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="530" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="544" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="560" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="574" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="590" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="604" y="60" text-anchor="middle">0</text>
+<rect class="s-box" x="620" y="40" width="28" height="30" rx="2"/>
+<text class="s-mono" x="634" y="60" text-anchor="middle">0</text>
+<text class="s-key" x="34" y="88" text-anchor="middle">A20</text>
+<text class="s-sm" x="660" y="60">位元 20 … 0</text>
+<text class="s-lbl" x="20" y="124">A20 開（QEMU 開機就是開的）</text>
+<rect class="s-box r-dev" x="20" y="136" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="115" y="162.5" text-anchor="middle">位元 20 照樣送出</text>
+<line x1="210" y1="158" x2="250" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-a20-ar)"/>
+<rect class="s-box r-cpu" x="252" y="136" width="170" height="44" rx="6"/>
+<text class="s-key" x="337" y="155" text-anchor="middle">0x100500</text>
+<text class="s-sm" x="337" y="172" text-anchor="middle">真正寫到的位址</text>
+<rect class="s-box r-asm" x="20" y="200" width="190" height="34" rx="3"/>
+<text class="s-key" x="30" y="222">0x000500 = 0x00</text>
+<rect class="s-box r-asm" x="232" y="200" width="190" height="34" rx="3"/>
+<text class="s-key" x="242" y="222">0x100500 = 0xFF</text>
+<text class="s-sm" x="20" y="258">probe：兩個位址各自獨立</text>
+<text class="s-lbl" x="460" y="124">A20 關（實驗：port 0x92 bit 1 清成 0）</text>
+<rect class="s-box r-dev" x="460" y="136" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="555" y="162.5" text-anchor="middle">位元 20 被強制成 0</text>
+<line x1="650" y1="158" x2="690" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-a20-ar)"/>
+<rect class="s-box r-cpu" x="692" y="136" width="170" height="44" rx="6"/>
+<text class="s-key" x="777" y="155" text-anchor="middle">0x000500</text>
+<text class="s-sm" x="777" y="172" text-anchor="middle">真正寫到的位址</text>
+<rect class="s-box r-asm" x="460" y="200" width="190" height="34" rx="3"/>
+<text class="s-key" x="470" y="222">0x000500 = 0xFF</text>
+<rect class="s-box" x="672" y="200" width="190" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="682" y="222">0x100500 = 沒被寫到</text>
+<text class="s-sm" x="460" y="258">probe：寫 0x100500 改到了 0x000500</text>
+<text class="s-sm" x="20" y="290">probe 先把 0x000500 設成 0，再往 FFFF:0510 寫 0xFF，最後讀回 0x000500。</text>
+</svg>
+<figcaption>圖 3.3 — A20 就是位址的第 21 條線。關著時 1 MB 以上的位址被折回 0 附近，和 8086 一樣；這一章只用到 1 MB 以下的位址，所以關著也看不出來。</figcaption>
+</figure>
+<!--/gen:f-a20-->
+<p>A20 是一段相容性的歷史：8086 只有 20 條位址線，超過 1 MB 的位址會繞回 0 附近（<a href="pa.html#segoff">預備 A 的 A.4</a>），有些舊程式依賴這個行為；80286 有了第 21 條線，IBM 就加了一個開關讓它可以被「關住」。要用 1 MB 以上的記憶體，就得打開它。</p>
 <figure class="listing" data-src="boot/stage2.S" data-rev="b07b008" data-lines="60-80"><figcaption>boot/stage2.S@b07b008:60–80 — enable_a20：讀 port 0x92，bit 1 沒開才開；同時保證 bit 0 是 0</figcaption><pre><span class="ln" data-n="60"><span class="t-cmt">/* -----------------------------------------------------------------------------</span></span><span class="ln" data-n="61"><span class="t-cmt"> * enable_a20：用「Fast A20 Gate」(I/O port 0x92) 打開 A20 線</span></span><span class="ln" data-n="62"><span class="t-cmt"> *</span></span><span class="ln" data-n="63"><span class="t-cmt"> *   早期 8086 只有 20 條位址線(A0~A19)，第 21 條(A20)不存在；存取超過 1MB</span></span><span class="ln" data-n="64"><span class="t-cmt"> *   的位址會自動「繞回」到低位址。後來為了相容，這條線預設被「關住」。</span></span><span class="ln" data-n="65"><span class="t-cmt"> *   進 Protected Mode 要定址 1MB 以上，所以必須先把 A20 打開。</span></span><span class="ln" data-n="66"><span class="t-cmt"> *</span></span><span class="ln" data-n="67"><span class="t-cmt"> *   開 A20 有三種傳統做法：</span></span><span class="ln" data-n="68"><span class="t-cmt"> *     - 鍵盤控制器 (port 0x64/0x60)：最古老、最囉嗦</span></span><span class="ln" data-n="69"><span class="t-cmt"> *     - Fast A20 Gate (port 0x92)  ：最簡單，QEMU 也支援 ← 本檔用這個</span></span><span class="ln" data-n="70"><span class="t-cmt"> *     - BIOS int 0x15, AX=2401     ：交給 BIOS，但不保證每台都有</span></span><span class="ln" data-n="71"><span class="t-cmt"> * --------------------------------------------------------------------------- */</span></span><span class="ln" data-n="72">enable_a20:</span><span class="ln hot" data-n="73">    inb     <span class="t-num">$0x92</span>, <span class="t-reg">%al</span></span><span class="ln hot" data-n="74">    testb   <span class="t-num">$0x02</span>, <span class="t-reg">%al</span></span><span class="ln hot" data-n="75">    jnz     <span class="t-num">1</span>f                  <span class="t-cmt">/* bit1 已是 1 → A20 早就開了，不用再動 */</span></span><span class="ln hot" data-n="76">    orb     <span class="t-num">$0x02</span>, <span class="t-reg">%al</span>          <span class="t-cmt">/* 設 bit1=1：開啟 A20 */</span></span><span class="ln hot" data-n="77">    andb    <span class="t-num">$0xFE</span>, <span class="t-reg">%al</span>          <span class="t-cmt">/* 清 bit0=0：避免不小心觸發 port 0x92 的「fast reset」 */</span></span><span class="ln hot" data-n="78">    outb    <span class="t-reg">%al</span>, <span class="t-num">$0x92</span></span><span class="ln" data-n="79"><span class="t-num">1</span>:</span><span class="ln" data-n="80">    ret</span></pre></figure>
-<p>第 75 行先檢查 bit 1 是否已經是 1。在 QEMU 上它一開機就是 1（<a href="step01.html#why">Step 1 的 1.2</a> 的 <code>info registers</code> 顯示 <code>A20=1</code>），所以這個函式實際上直接返回；它是為了實體機器寫的。第 77 行清掉 bit 0 很重要：port 0x92 的 bit 0 寫 1 會讓機器立刻重置（fast reset）。註解列出的另外兩種開法（鍵盤控制器、<code>int 0x15</code> AX = 2401h）repo 沒有實作，在不支援 port 0x92 的機器上會失敗而不自知；OSDev 的做法通常是開完再用上面那種 probe 檢查一次。</p>
+<!--gen:f-port92-->
+<figure class="fig" id="f-port92">
+<svg viewBox="0 0 900 220" role="img" aria-label="port 0x92 的 8 個位元裡只用兩個：bit 1 是 A20，寫 1 打開；bit 0 是 fast reset，寫 1 機器立刻重置。enable_a20 先讀 port 0x92，bit 1 已經是 1 就直接返回，QEMU 上走的是這條；否則設 bit 1、清 bit 0 再寫回">
+<defs><marker id="f-port92-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">port 0x92（System Control Port A）</text>
+<rect class="s-box" x="20" y="40" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="43" y="62" text-anchor="middle">7</text>
+<rect class="s-box" x="70" y="40" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="93" y="62" text-anchor="middle">6</text>
+<rect class="s-box" x="120" y="40" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="143" y="62" text-anchor="middle">5</text>
+<rect class="s-box" x="170" y="40" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="193" y="62" text-anchor="middle">4</text>
+<rect class="s-box" x="220" y="40" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="243" y="62" text-anchor="middle">3</text>
+<rect class="s-box" x="270" y="40" width="46" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="293" y="62" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="320" y="40" width="46" height="34" rx="3"/>
+<text class="s-mono" x="343" y="62" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="370" y="40" width="46" height="34" rx="3"/>
+<text class="s-mono" x="393" y="62" text-anchor="middle">0</text>
+<text class="s-key" x="343" y="96" text-anchor="middle">A20</text>
+<text class="s-key" x="393" y="96" text-anchor="middle">reset</text>
+<text class="s-sm" x="20" y="122">bit 1 = 1：打開 A20</text>
+<text class="s-sm" x="20" y="140">bit 0 = 1：機器立刻重置（fast reset）</text>
+<text class="s-sm" x="20" y="158">其他位元這裡不碰，原樣寫回</text>
+<rect class="s-box r-asm" x="460" y="24" width="200" height="38" rx="6"/>
+<text class="s-key" x="560" y="47.5" text-anchor="middle">inb $0x92, %al</text>
+<line x1="560" y1="62" x2="560" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-port92-ar)"/>
+<rect class="s-box r-asm" x="460" y="78" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="560" y="101.5" text-anchor="middle">bit 1 已經是 1？</text>
+<line x1="660" y1="97" x2="700" y2="97" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-port92-ar)"/>
+<text class="s-sm" x="680" y="90" text-anchor="middle">是</text>
+<rect class="s-box r-asm" x="702" y="78" width="178" height="38" rx="6"/>
+<text class="s-lbl" x="791" y="101.5" text-anchor="middle">ret（QEMU 走這條）</text>
+<line x1="560" y1="116" x2="560" y2="130" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-port92-ar)"/>
+<rect class="s-box r-asm" x="460" y="132" width="200" height="38" rx="6"/>
+<text class="s-key" x="560" y="155.5" text-anchor="middle">orb $0x02；andb $0xFE</text>
+<line x1="560" y1="170" x2="560" y2="184" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-port92-ar)"/>
+<rect class="s-box r-asm" x="460" y="186" width="200" height="30" rx="6"/>
+<text class="s-key" x="560" y="205.5" text-anchor="middle">outb %al, $0x92</text>
+<text class="s-sm" x="674" y="156">設 bit 1、清 bit 0</text>
+</svg>
+<figcaption>圖 3.4 — <code>enable_a20</code>（第 72–80 行）在 QEMU 上一進去就返回，它是寫給實體機器的。<code>andb $0xFE</code> 那一步是保命的：少了它，開 A20 的同時可能把機器重置。</figcaption>
+</figure>
+<!--/gen:f-port92-->
+<p>QEMU 一開機 A20 就是開的（<a href="step01.html#why">Step 1 的 1.2</a> 的 <code>info registers</code> 顯示 <code>A20=1</code>）。註解列出的另外兩種開法（鍵盤控制器、<code>int 0x15</code> AX = 2401h）repo 沒有實作，在不支援 port 0x92 的機器上會失敗而不自知；OSDev 的做法通常是開完再用上面那種 probe 檢查一次。</p>
 
 <h2 id="gdt"><span class="no">3.5</span>GDT：用 8 bytes 描述一個段</h2>
 <h3>先跑一次：找到 GDT，看它的 bytes</h3>
@@ -395,7 +565,65 @@ xxd -s 0x78 -l 30 build/stage2.bin</pre></div>
 <li><b>④</b>前 8 bytes 全是 0（null），接著是 code 描述符 <code>ff ff 00 00 00 9a cf 00</code>。</li>
 <li><b>⑤</b>data 描述符 <code>ff ff 00 00 00 92 cf 00</code>，和 code 只差一個 byte。最後 6 bytes 是交給 <code>lgdt</code> 的「表的描述」：<code>17 00</code> = 0x17（23 = 表的大小 24 − 1），<code>78 7e 00 00</code> = 0x00007E78（表的位址）。</li>
 </ol>
-<p>protected mode 裡，段暫存器不再放「乘 16 的數」，而是放<strong>選擇子</strong>：GDT 裡第幾格的 byte 位移（低 3 bits 另有用途，這裡都是 0）。CPU 載入段暫存器時，去 GDT 讀那一格的 8 bytes，從中拼出段的基底、上限與權限，存在暫存器內部看不到的欄位裡（就是 <a href="step01.html#why">Step 1 的 1.2</a> 看到的 CS「段基底」）。</p>
+<p>protected mode 裡，段暫存器放的是<strong>選擇子</strong>：GDT 裡第幾格的 byte 位移。CPU 載入段暫存器時去 GDT 讀那一格，拼出基底、上限與權限，存在暫存器內部看不到的欄位裡（就是 <a href="step01.html#why">Step 1 的 1.2</a> 看到的 CS「段基底」）：</p>
+<!--gen:f-gdtr-->
+<figure class="fig" id="f-gdtr">
+<svg viewBox="0 0 900 300" role="img" aria-label="lgdt 讀 gdt_descriptor 的 6 bytes：17 00 是 limit 0x17，78 7e 00 00 是基底 0x7E78，存進 GDTR。選擇子 0x08 的二進位是 index 1、TI 0、RPL 00，CPU 用 GDTR 的基底加 index 乘 8，讀 0x7E80 的 code 描述符；0x10 是 index 2，讀 0x7E88 的 data 描述符">
+<defs><marker id="f-gdtr-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">gdt_descriptor（0x7E90，6 bytes）</text>
+<rect class="s-box r-asm" x="20" y="38" width="36" height="30" rx="3"/>
+<text class="s-key" x="38" y="58" text-anchor="middle">17</text>
+<rect class="s-box r-asm" x="60" y="38" width="36" height="30" rx="3"/>
+<text class="s-key" x="78" y="58" text-anchor="middle">00</text>
+<rect class="s-box r-asm" x="100" y="38" width="36" height="30" rx="3"/>
+<text class="s-key" x="118" y="58" text-anchor="middle">78</text>
+<rect class="s-box r-asm" x="140" y="38" width="36" height="30" rx="3"/>
+<text class="s-key" x="158" y="58" text-anchor="middle">7e</text>
+<rect class="s-box r-asm" x="180" y="38" width="36" height="30" rx="3"/>
+<text class="s-key" x="198" y="58" text-anchor="middle">00</text>
+<rect class="s-box r-asm" x="220" y="38" width="36" height="30" rx="3"/>
+<text class="s-key" x="238" y="58" text-anchor="middle">00</text>
+<text class="s-sm" x="56" y="86" text-anchor="middle">limit 0x17</text>
+<text class="s-sm" x="176" y="86" text-anchor="middle">基底 0x00007E78</text>
+<line x1="120" y1="96" x2="120" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-gdtr-ar)"/>
+<text class="s-key" x="130" y="114">lgdt</text>
+<rect class="s-box r-cpu" x="20" y="124" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="130" y="143" text-anchor="middle">GDTR</text>
+<text class="s-sm" x="130" y="160" text-anchor="middle">基底 0x7E78、limit 0x17</text>
+<text class="s-head" x="20" y="206">選擇子 0x08 拆開來看</text>
+<rect class="s-box r-cpu" x="20" y="218" width="208" height="30" rx="2"/>
+<text class="s-mono" x="124" y="238" text-anchor="middle">0000000000001</text>
+<text class="s-sm" x="124" y="266" text-anchor="middle">index</text>
+<rect class="s-box r-cpu" x="230" y="218" width="16" height="30" rx="2"/>
+<text class="s-mono" x="238" y="238" text-anchor="middle">0</text>
+<text class="s-sm" x="238" y="266" text-anchor="middle">TI</text>
+<rect class="s-box r-cpu" x="248" y="218" width="32" height="30" rx="2"/>
+<text class="s-mono" x="264" y="238" text-anchor="middle">00</text>
+<text class="s-sm" x="264" y="266" text-anchor="middle">RPL</text>
+<text class="s-sm" x="20" y="290">index = 1 → 位移 1 × 8 = 0x08（低 3 位元這裡都是 0）</text>
+<text class="s-head" x="520" y="26">GDT（0x7E78 起，每格 8 bytes）</text>
+<rect class="s-box" x="520" y="40" width="300" height="46" rx="3"/>
+<text class="s-lbl" x="530" y="60">null（選擇子 0x00）</text>
+<text class="s-mono" x="530" y="78">00 00 00 00 00 00 00 00</text>
+<text class="s-mono" x="810" y="60" text-anchor="end">0x7E78</text>
+<rect class="s-box r-asm" x="520" y="96" width="300" height="46" rx="3"/>
+<text class="s-lbl" x="530" y="116">code（選擇子 0x08）</text>
+<text class="s-mono" x="530" y="134">ff ff 00 00 00 9a cf 00</text>
+<text class="s-mono" x="810" y="116" text-anchor="end">0x7E80</text>
+<rect class="s-box r-asm" x="520" y="152" width="300" height="46" rx="3"/>
+<text class="s-lbl" x="530" y="172">data（選擇子 0x10）</text>
+<text class="s-mono" x="530" y="190">ff ff 00 00 00 92 cf 00</text>
+<text class="s-mono" x="810" y="172" text-anchor="end">0x7E88</text>
+<path d="M240,146 H380 V63 H516" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-gdtr-ar)"/>
+<text class="s-sm" x="390" y="56">基底</text>
+<path d="M290,233 H420 V119 H516" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-gdtr-ar)"/>
+<text class="s-sm" x="430" y="112">基底 + 8</text>
+<text class="s-sm" x="520" y="226">code 和 data 只差一個 byte：9a 與 92</text>
+<text class="s-sm" x="520" y="244">（可執行可讀 vs 可讀寫，見下一張圖）</text>
+</svg>
+<figcaption>圖 3.5 — 選擇子就是「表頭往後第幾個 byte」。CPU 用 GDTR 找到表，用選擇子找到格子，再把那 8 bytes 拆開。</figcaption>
+</figure>
+<!--/gen:f-gdtr-->
 <figure class="fig" id="f-desc">
 <svg viewBox="0 0 900 330" role="img" aria-label="code 描述符的 8 bytes：ff ff 是 limit 低 16 bits，00 00 與 00 是 base 低 24 bits，9a 是 access byte，cf 是旗標與 limit 高 4 bits，00 是 base 最高 8 bits。access 9a 展開成 P=1、DPL=00、S=1、Type=1010；cf 展開成 G=1、D=1、L=0、AVL=0、limit 高 4 bits = 1111">
 <text class="s-head" x="450" y="22" text-anchor="middle">gdt_code（選擇子 0x08）在記憶體裡的 8 bytes</text>
@@ -448,7 +676,7 @@ xxd -s 0x78 -l 30 build/stage2.bin</pre></div>
 <text class="s-lbl" x="450" y="276" text-anchor="middle">base = byte 7、4、3、2 = 0x00000000　　limit = byte 6 的低 4 bits、byte 1、byte 0 = 0xFFFFF</text>
 <text class="s-sm" x="450" y="300" text-anchor="middle">G = 1 表示 limit 以 4 KB 為單位：(0xFFFFF + 1) × 4 KB = 4 GB。base 0、上限 4 GB 的段叫「flat」：段:偏移的結果就等於偏移</text>
 </svg>
-<figcaption>圖 3.2 — code 描述符的 8 bytes 與兩個旗標 byte 的展開。base 與 limit 被拆成好幾塊，是為了和 80286 的舊格式相容。</figcaption>
+<figcaption>圖 3.6 — code 描述符的 8 bytes 與兩個旗標 byte 的展開。base 與 limit 被拆成好幾塊，是為了和 80286 的舊格式相容。</figcaption>
 </figure>
 <figure class="listing" data-src="boot/stage2.S" data-rev="b07b008" data-lines="147-171"><figcaption>boot/stage2.S@b07b008:147–171 — 三個描述符，與交給 lgdt 的 6 bytes</figcaption><pre><span class="ln" data-n="147"><span class="t-kw">.align</span> <span class="t-num">8</span></span><span class="ln" data-n="148">gdt_start:</span><span class="ln" data-n="149">gdt_null:                       <span class="t-cmt">/* 0x00：第一個描述符依規定必須全 0 */</span></span><span class="ln hot" data-n="150">    <span class="t-kw">.quad</span> <span class="t-num">0</span></span><span class="ln" data-n="151"></span><span class="ln" data-n="152">gdt_code:                       <span class="t-cmt">/* 0x08：程式碼區段，base=0、limit=0xFFFFF×4KB=4GB */</span></span><span class="ln" data-n="153">    <span class="t-kw">.word</span> <span class="t-num">0xFFFF</span>                <span class="t-cmt">/*   limit[15:0] */</span></span><span class="ln" data-n="154">    <span class="t-kw">.word</span> <span class="t-num">0x0000</span>                <span class="t-cmt">/*   base[15:0]  */</span></span><span class="ln" data-n="155">    <span class="t-kw">.byte</span> <span class="t-num">0x00</span>                  <span class="t-cmt">/*   base[23:16] */</span></span><span class="ln hot" data-n="156">    <span class="t-kw">.byte</span> <span class="t-num">0x9A</span>                  <span class="t-cmt">/*   access=10011010：P=1,DPL=0,S=1,type=1010(可執行/可讀) */</span></span><span class="ln hot" data-n="157">    <span class="t-kw">.byte</span> <span class="t-num">0xCF</span>                  <span class="t-cmt">/*   flags+limit[19:16]=11001111：G=1(4KB),D=1(32-bit),limit=0xF */</span></span><span class="ln" data-n="158">    <span class="t-kw">.byte</span> <span class="t-num">0x00</span>                  <span class="t-cmt">/*   base[31:24] */</span></span><span class="ln" data-n="159"></span><span class="ln" data-n="160">gdt_data:                       <span class="t-cmt">/* 0x10：資料區段，base=0、limit=4GB */</span></span><span class="ln" data-n="161">    <span class="t-kw">.word</span> <span class="t-num">0xFFFF</span></span><span class="ln" data-n="162">    <span class="t-kw">.word</span> <span class="t-num">0x0000</span></span><span class="ln" data-n="163">    <span class="t-kw">.byte</span> <span class="t-num">0x00</span></span><span class="ln hot" data-n="164">    <span class="t-kw">.byte</span> <span class="t-num">0x92</span>                  <span class="t-cmt">/*   access=10010010：P=1,DPL=0,S=1,type=0010(可讀寫) */</span></span><span class="ln" data-n="165">    <span class="t-kw">.byte</span> <span class="t-num">0xCF</span></span><span class="ln" data-n="166">    <span class="t-kw">.byte</span> <span class="t-num">0x00</span></span><span class="ln" data-n="167">gdt_end:</span><span class="ln" data-n="168"></span><span class="ln" data-n="169">gdt_descriptor:                 <span class="t-cmt">/* lgdt 要的 6-byte 運算元：limit(2 bytes) + base(4 bytes) */</span></span><span class="ln hot" data-n="170">    <span class="t-kw">.word</span> gdt_end - gdt_start - <span class="t-num">1</span>   <span class="t-cmt">/*   limit = 表的總大小 - 1 */</span></span><span class="ln hot" data-n="171">    <span class="t-kw">.long</span> gdt_start                 <span class="t-cmt">/*   base  = GDT 的線性位址（已連結在 0x7E00 之上） */</span></span></pre></figure>
 <p>code 和 data 只差在 access byte 的 Type：code 段可執行、可讀（1010），data 段可讀寫（0010）。兩個都是 base 0、上限 4 GB，所以「段」在 myVibeOS 裡形同虛設，之後的位址都直接是線性位址（例如 VGA 就寫 0xB8000）。第 170 行的 limit 是「表的大小減 1」：上限指的是最後一個可用 byte 的位移，和 real mode 的段上限寫成 0xFFFF（<a href="step01.html#why">Step 1 的 1.2</a> 輸出裡 CS 那一行的第三欄）是同一個慣例。</p>
@@ -474,8 +702,99 @@ CR0=00000011 CR2=00000000 CR3=00000000 CR4=00000000  <span class="mk">⑤</span>
 <li><b>④</b>GDTR：位址 0x7E78、上限 0x17，就是 <code>gdt_descriptor</code> 的內容。</li>
 <li><b>⑤</b>CR0 = 0x11：bit 0（PE）是 1，CPU 在 protected mode。重置時是 <code>60000010</code>，BIOS 開機途中清掉了 bit 30、29（CD、NW，打開快取），我們只動了 bit 0。</li>
 </ol>
+<!--gen:f-cr0-->
+<figure class="fig" id="f-cr0">
+<svg viewBox="0 0 900 200" role="img" aria-label="CR0 這一章碰到的位元：bit 31 PG 分頁，Step 10 才開；bit 30 CD、bit 29 NW 是快取，重置時是 1，BIOS 開機途中清成 0；bit 4 ET 一直是 1；bit 0 PE 由我們設成 1。重置時 CR0 是 0x60000010，切換後是 0x00000011">
+<defs><marker id="f-cr0-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">CR0 裡這一章看得到的 5 個位元</text>
+<text class="s-sm" x="170" y="54" text-anchor="end">位元</text>
+<text class="s-sm" x="170" y="90" text-anchor="end">重置時 0x60000010</text>
+<text class="s-sm" x="170" y="126" text-anchor="end">切換後 0x00000011</text>
+<rect class="s-box r-cpu" x="190" y="34" width="130" height="30" rx="6"/>
+<text class="s-key" x="255" y="53.5" text-anchor="middle">31：PG</text>
+<rect class="s-box" x="190" y="72" width="130" height="28" rx="3"/>
+<text class="s-key" x="255" y="91" text-anchor="middle">0</text>
+<rect class="s-box" x="190" y="108" width="130" height="28" rx="3"/>
+<text class="s-key" x="255" y="127" text-anchor="middle">0</text>
+<text class="s-sm" x="255" y="156" text-anchor="middle">分頁（Step 10）</text>
+<rect class="s-box r-cpu" x="330" y="34" width="130" height="30" rx="6"/>
+<text class="s-key" x="395" y="53.5" text-anchor="middle">30：CD</text>
+<rect class="s-box" x="330" y="72" width="130" height="28" rx="3"/>
+<text class="s-key" x="395" y="91" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="330" y="108" width="130" height="28" rx="3"/>
+<text class="s-key" x="395" y="127" text-anchor="middle">0</text>
+<text class="s-sm" x="395" y="156" text-anchor="middle">關快取</text>
+<rect class="s-box r-cpu" x="470" y="34" width="130" height="30" rx="6"/>
+<text class="s-key" x="535" y="53.5" text-anchor="middle">29：NW</text>
+<rect class="s-box" x="470" y="72" width="130" height="28" rx="3"/>
+<text class="s-key" x="535" y="91" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="470" y="108" width="130" height="28" rx="3"/>
+<text class="s-key" x="535" y="127" text-anchor="middle">0</text>
+<text class="s-sm" x="535" y="156" text-anchor="middle">不寫回</text>
+<rect class="s-box r-cpu" x="610" y="34" width="130" height="30" rx="6"/>
+<text class="s-key" x="675" y="53.5" text-anchor="middle">4：ET</text>
+<rect class="s-box" x="610" y="72" width="130" height="28" rx="3"/>
+<text class="s-key" x="675" y="91" text-anchor="middle">1</text>
+<rect class="s-box" x="610" y="108" width="130" height="28" rx="3"/>
+<text class="s-key" x="675" y="127" text-anchor="middle">1</text>
+<text class="s-sm" x="675" y="156" text-anchor="middle">協處理器類型</text>
+<rect class="s-box r-cpu" x="750" y="34" width="130" height="30" rx="6"/>
+<text class="s-key" x="815" y="53.5" text-anchor="middle">0：PE</text>
+<rect class="s-box" x="750" y="72" width="130" height="28" rx="3"/>
+<text class="s-key" x="815" y="91" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="750" y="108" width="130" height="28" rx="3"/>
+<text class="s-key" x="815" y="127" text-anchor="middle">1</text>
+<text class="s-sm" x="815" y="156" text-anchor="middle">protected mode</text>
+<text class="s-sm" x="190" y="186">CD、NW：BIOS 開機途中清掉（打開快取）　PE：我們在第 49–51 行設的</text>
+</svg>
+<figcaption>圖 3.7 — 我們只動了最右邊那一位。<code>movl %cr0, %eax</code>、<code>orl $1</code>、寫回，是「讀出來、改一位、寫回去」，不碰 BIOS 設好的其他位元。</figcaption>
+</figure>
+<!--/gen:f-cr0-->
 <figure class="listing" data-src="boot/stage2.S" data-rev="b07b008" data-lines="38-58"><figcaption>boot/stage2.S@b07b008:38–58 — _stage2：印訊息、開 A20、cli、lgdt、設 PE、far jump</figcaption><pre><span class="ln" data-n="38">_stage2:</span><span class="ln" data-n="39">    movw    <span class="t-num">$msg_rm</span>, <span class="t-reg">%si</span></span><span class="ln" data-n="40">    call    rm_print            <span class="t-cmt">/* 用 BIOS 印出「最後一則 real-mode 訊息」 */</span></span><span class="ln" data-n="41"></span><span class="ln" data-n="42">    call    enable_a20          <span class="t-cmt">/* ① 開 A20 線 */</span></span><span class="ln" data-n="43"></span><span class="ln hot" data-n="44">    cli                         <span class="t-cmt">/* 切換期間關中斷：此時還沒有 IDT，任何中斷都會直接當機 */</span></span><span class="ln hot" data-n="45">    lgdt    gdt_descriptor      <span class="t-cmt">/* ② 載入 GDT（把表的大小與線性位址告訴 CPU） */</span></span><span class="ln" data-n="46"></span><span class="ln" data-n="47">    <span class="t-cmt">/* ③ 打開 CR0 的 PE 位元(bit0)：這一刻起 CPU 進入 Protected Mode。</span></span><span class="ln" data-n="48"><span class="t-cmt">     *    但此時 CS 仍是舊的 real-mode 值，必須馬上用 far jump 把它換成 32-bit 選擇子。 */</span></span><span class="ln hot" data-n="49">    movl    <span class="t-reg">%cr0</span>, <span class="t-reg">%eax</span></span><span class="ln hot" data-n="50">    orl     <span class="t-num">$0x1</span>, <span class="t-reg">%eax</span></span><span class="ln hot" data-n="51">    movl    <span class="t-reg">%eax</span>, <span class="t-reg">%cr0</span></span><span class="ln" data-n="52"></span><span class="ln" data-n="53">    <span class="t-cmt">/* far jump 一次做三件事：</span></span><span class="ln" data-n="54"><span class="t-cmt">     *   (a) 清空 CPU 的指令 pipeline（裡面可能還有用舊模式解碼的指令）</span></span><span class="ln" data-n="55"><span class="t-cmt">     *   (b) 把 CS 載成 CODE_SEL（32-bit 程式碼區段）</span></span><span class="ln" data-n="56"><span class="t-cmt">     *   (c) 跳到 32-bit 程式碼的進入點</span></span><span class="ln" data-n="57"><span class="t-cmt">     * 少了它，CPU 雖然 PE=1，卻還在用舊的 16-bit CS 執行 → 行為錯亂。 */</span></span><span class="ln hot" data-n="58">    ljmp    <span class="t-num">$CODE_SEL</span>, <span class="t-num">$protected_mode_entry</span></span></pre></figure>
-<p>第 49–51 行設定 PE 之後，CPU 就在 protected mode 了，但 CS 裡還是 real mode 留下來的基底與 16-bit 屬性：CPU 只有在<strong>載入</strong>段暫存器時才查 GDT。<code>ljmp $CODE_SEL, $protected_mode_entry</code> 是一個跨段跳躍，它同時設定 CS 與 EIP，CPU 因此去 GDT 讀第 0x08 格，換上 32-bit 的程式碼段。註解說它還會「清空 pipeline」：處理器可能已經用舊的模式預先解碼了後面的指令，跨段跳躍保證之後的指令都用新的模式解讀。</p>
+<p>第 49–51 行設定 PE 之後，CPU 就在 protected mode 了，但 CS 一個欄位都沒變：</p>
+<!--gen:f-cscache-->
+<figure class="fig" id="f-cscache">
+<svg viewBox="0 0 900 260" role="img" aria-label="三個時間點的 CS。real mode 時 Stage 1 的 ljmp 讓 CS 是 0000、基底 0、上限 0xFFFF、16-bit。設 PE 之後 CS 一個欄位都沒變，CPU 仍用 16-bit 解碼。ljmp $0x08 之後 CPU 查 GDT 第 1 格，CS 變成 0008、基底 0、上限 0xFFFFFFFF、屬性 cf9a、32-bit">
+<defs><marker id="f-cscache-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="390" y="24" text-anchor="middle">選擇子</text>
+<text class="s-sm" x="520" y="24" text-anchor="middle">基底（內部）</text>
+<text class="s-sm" x="650" y="24" text-anchor="middle">上限（內部）</text>
+<text class="s-sm" x="780" y="24" text-anchor="middle">屬性（內部）</text>
+<text class="s-lbl" x="20" y="60">real mode（Stage 1 ljmp $0, $0x7E00 之後）</text>
+<rect class="s-box" x="330" y="42" width="122" height="34" rx="3"/>
+<text class="s-mono" x="391" y="64" text-anchor="middle">0000</text>
+<rect class="s-box" x="460" y="42" width="122" height="34" rx="3"/>
+<text class="s-mono" x="521" y="64" text-anchor="middle">00000000</text>
+<rect class="s-box" x="590" y="42" width="122" height="34" rx="3"/>
+<text class="s-mono" x="651" y="64" text-anchor="middle">0000ffff</text>
+<rect class="s-box" x="720" y="42" width="122" height="34" rx="3"/>
+<text class="s-mono" x="781" y="64" text-anchor="middle">16-bit</text>
+<text class="s-lbl" x="20" y="134">設好 CR0.PE 之後（第 49–51 行）</text>
+<text class="s-sm" x="20" y="154">PE = 1，但 CS 沒人重新載入</text>
+<rect class="s-box" x="330" y="116" width="122" height="34" rx="3"/>
+<text class="s-mono" x="391" y="138" text-anchor="middle">0000</text>
+<rect class="s-box" x="460" y="116" width="122" height="34" rx="3"/>
+<text class="s-mono" x="521" y="138" text-anchor="middle">00000000</text>
+<rect class="s-box" x="590" y="116" width="122" height="34" rx="3"/>
+<text class="s-mono" x="651" y="138" text-anchor="middle">0000ffff</text>
+<rect class="s-box" x="720" y="116" width="122" height="34" rx="3"/>
+<text class="s-mono" x="781" y="138" text-anchor="middle">16-bit</text>
+<text class="s-lbl" x="20" y="208">ljmp $0x08 之後（第 58 行）</text>
+<text class="s-sm" x="20" y="228">CPU 查 GDT[1]，換上 code 段</text>
+<rect class="s-box r-cpu" x="330" y="190" width="122" height="34" rx="3"/>
+<text class="s-key" x="391" y="212" text-anchor="middle">0008</text>
+<rect class="s-box" x="460" y="190" width="122" height="34" rx="3"/>
+<text class="s-mono" x="521" y="212" text-anchor="middle">00000000</text>
+<rect class="s-box r-cpu" x="590" y="190" width="122" height="34" rx="3"/>
+<text class="s-key" x="651" y="212" text-anchor="middle">ffffffff</text>
+<rect class="s-box r-cpu" x="720" y="190" width="122" height="34" rx="3"/>
+<text class="s-key" x="781" y="212" text-anchor="middle">cf9a：32-bit</text>
+<text class="s-sm" x="20" y="250">最後一列是 info registers 實際讀到的值；前兩列是照 real mode 的規則推出來的。</text>
+</svg>
+<figcaption>圖 3.8 — 設 PE 只換了 CPU 的模式，CS 裡快取的還是 real mode 的東西。段暫存器只有在被載入時才查 GDT，CS 只能靠跨段跳躍載入，所以 far jump 一定要緊接在後。</figcaption>
+</figure>
+<!--/gen:f-cscache-->
+<p>註解說 far jump 還會「清空 pipeline」：處理器可能已經用舊的模式預先解碼了後面的指令，跨段跳躍保證之後的指令都用新的模式解讀。</p>
 <h3>再跑一次：拿掉 far jump</h3>
 <p>刪掉第 58 行，先正常跑 5 秒，數一數開機了幾次；再加 <code>-no-reboot</code>（三連錯時直接結束而不重開）和 <code>-d int,cpu_reset</code>（記錄每一個例外）跑一次（最後一行把檔案還原）：</p>
 <div class="cmdblock" data-run="step03/noljmp"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i '/ljmp    \$CODE_SEL, \$protected_mode_entry/d' boot/stage2.S
@@ -498,6 +817,38 @@ Updated 1 path from the index</pre></div>
 <li><b>③</b>處理 #GP 時又出錯，變成 8 號例外（#DF，double fault）。這時 IDTR 還是 real mode 的中斷向量表（位址 0、上限 0x3FF），CPU 把它當成 protected mode 的 IDT 讀，讀到的都不是合法的門。</li>
 <li><b>④</b>處理 double fault 也失敗，就是 <strong>triple fault</strong>：CPU 放棄，整台機器重置。這就是上面重開 23 次的原因。</li>
 </ol>
+<!--gen:f-triple-->
+<figure class="fig" id="f-triple">
+<svg viewBox="0 0 900 220" role="img" aria-label="拿掉 far jump 之後：CPU 帶著 16-bit 的 CS 往下執行，跳到錯的位址，發生 13 號例外 #GP。IDT 還沒建，IDTR 指著 real mode 的中斷向量表，處理 #GP 失敗變成 8 號 #DF；處理 #DF 也失敗就是 triple fault，整台機器重置、BIOS 重新開機，5 秒內重開 23 次">
+<defs><marker id="f-triple-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="72" text-anchor="middle">沒有 ljmp</text>
+<text class="s-sm" x="95" y="89" text-anchor="middle">繼續跑 16-bit 程式碼</text>
+<line x1="170" y1="75" x2="194" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-triple-ar)"/>
+<rect class="s-box r-cpu" x="196" y="50" width="150" height="50" rx="6"/>
+<text class="s-key" x="271" y="72" text-anchor="middle">v=0d：#GP</text>
+<text class="s-sm" x="271" y="89" text-anchor="middle">一般保護錯誤</text>
+<line x1="346" y1="75" x2="370" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-triple-ar)"/>
+<rect class="s-box r-cpu" x="372" y="50" width="150" height="50" rx="6"/>
+<text class="s-key" x="447" y="72" text-anchor="middle">v=08：#DF</text>
+<text class="s-sm" x="447" y="89" text-anchor="middle">處理例外時又出錯</text>
+<line x1="522" y1="75" x2="546" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-triple-ar)"/>
+<rect class="s-box r-cpu" x="548" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="623" y="72" text-anchor="middle">Triple fault</text>
+<text class="s-sm" x="623" y="89" text-anchor="middle">CPU 放棄</text>
+<line x1="698" y1="75" x2="722" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-triple-ar)"/>
+<rect class="s-box r-bios" x="724" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="799" y="72" text-anchor="middle">重置、重開機</text>
+<text class="s-sm" x="799" y="89" text-anchor="middle">5 秒內 23 次</text>
+<path d="M800,100 V140 H95 V102" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-triple-ar)"/>
+<text class="s-sm" x="450" y="156" text-anchor="middle">又從 Stage 1 開始，又在同一個地方出錯</text>
+<text class="s-head" x="20" y="30">-d int,cpu_reset 記下的例外（-no-reboot 那一次）</text>
+<text class="s-sm" x="20" y="196">為什麼一路錯下去：IDT 還沒建（Step 6），IDTR 還指著 real mode 的中斷向量表，CPU 讀到的都不是合法的門。</text>
+<text class="s-sm" x="20" y="214">例外編號與順序是實測的；中間的原因是從程式推的。</text>
+</svg>
+<figcaption>圖 3.9 — 沒有 IDT 的 CPU 遇到任何例外，都會這樣一路錯到 triple fault，表現出來就是「不停重開機」。Step 6 的 IDT 就是為了接住它們。</figcaption>
+</figure>
+<!--/gen:f-triple-->
 <p>例外的編號與順序是實測的；「<code>ret</code> 彈出了錯的位址」與「IDTR 還指著中斷向量表」是從程式與這串例外推出來的，沒有逐條追蹤指令。在 <a href="step06.html">Step 6</a> 建好 IDT 之前，任何一個例外都會這樣一路錯到 triple fault；Step 6 的 IDT 就是為了接住它們，<a href="step07.html">Step 7</a> 則會看到 PIC 沒搬家時，計時器中斷被誤認成 8 號 double fault。</p>
 <div class="ask"><p class="q">設定 CR0.PE 之後為什麼一定要 far jump？</p>
 <p><strong>因為 CS 要重新載入，CPU 才會用 GDT 的 32-bit 程式碼段。</strong>設 PE 只改變 CPU 的模式，CS 內部快取的基底與屬性還是 real mode 的；段暫存器只有在被載入時才查 GDT，而 CS 只能用跨段跳躍（或 <code>iret</code> 之類）載入。far jump 同時讓 CPU 丟掉用舊模式預先解碼的指令。</p>
@@ -508,23 +859,60 @@ Updated 1 path from the index</pre></div>
 <!--norun: 這一節程式的實跑輸出是 3.1 的 serial 輸出與 VGA 畫面-->
 <p>這一段的輸出就是 <a href="#run">3.1</a> 的 <code>[PM]</code> 那一行與 VGA 畫面。程式碼：</p>
 <figure class="listing" data-src="boot/stage2.S" data-rev="b07b008" data-lines="101-135"><figcaption>boot/stage2.S@b07b008:101–135 — 32-bit 的進入點：段暫存器換成 0x10、設 ESP，逐字寫 VGA 與 COM1，然後 hlt</figcaption><pre><span class="ln" data-n="101"><span class="t-kw">.code32</span></span><span class="ln" data-n="102">protected_mode_entry:</span><span class="ln" data-n="103">    <span class="t-cmt">/* far jump 只換了 CS；其餘區段暫存器(ds/es/fs/gs/ss)還是 real-mode 的舊值，</span></span><span class="ln" data-n="104"><span class="t-cmt">     * 必須全部重設成「資料區段選擇子」，之後的記憶體存取與堆疊才正確。 */</span></span><span class="ln hot" data-n="105">    movw    <span class="t-num">$DATA_SEL</span>, <span class="t-reg">%ax</span></span><span class="ln hot" data-n="106">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ds</span></span><span class="ln" data-n="107">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%es</span></span><span class="ln" data-n="108">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%fs</span></span><span class="ln" data-n="109">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%gs</span></span><span class="ln hot" data-n="110">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ss</span></span><span class="ln hot" data-n="111">    movl    <span class="t-num">$0x90000</span>, <span class="t-reg">%esp</span>      <span class="t-cmt">/* 設一個 32-bit 堆疊（往低位址長；0x90000 以下都是可用記憶體）*/</span></span><span class="ln" data-n="112"></span><span class="ln" data-n="113">    <span class="t-cmt">/* 把證明字串同時寫到「VGA 文字緩衝區」與「序列埠」。 */</span></span><span class="ln" data-n="114">    movl    <span class="t-num">$msg_pm</span>, <span class="t-reg">%esi</span></span><span class="ln hot" data-n="115">    movl    <span class="t-num">$0xB8000</span>, <span class="t-reg">%edi</span>      <span class="t-cmt">/* VGA 文字模式緩衝區起點（flat 模式下可直接用線性位址）*/</span></span><span class="ln" data-n="116"><span class="t-num">1</span>:</span><span class="ln" data-n="117">    movb    (<span class="t-reg">%esi</span>), <span class="t-reg">%al</span></span><span class="ln" data-n="118">    testb   <span class="t-reg">%al</span>, <span class="t-reg">%al</span></span><span class="ln" data-n="119">    jz      <span class="t-num">2</span>f</span><span class="ln hot" data-n="120">    movb    <span class="t-reg">%al</span>, (<span class="t-reg">%edi</span>)         <span class="t-cmt">/* VGA：每格 2 bytes，偶數 byte = 字元 */</span></span><span class="ln hot" data-n="121">    movb    <span class="t-num">$0x0F</span>, <span class="t-num">1</span>(<span class="t-reg">%edi</span>)      <span class="t-cmt">/* VGA：奇數 byte = 屬性（0x0F = 亮白字、黑底）*/</span></span><span class="ln" data-n="122">    addl    <span class="t-num">$2</span>, <span class="t-reg">%edi</span></span><span class="ln" data-n="123"></span><span class="ln" data-n="124">    <span class="t-cmt">/* 序列埠輸出：直接把字元寫進 COM1 的 THR。</span></span><span class="ln" data-n="125"><span class="t-cmt">     * 註：QEMU 不必初始化 UART 即可輸出；真實硬體應先設定鮑率/格式並輪詢 LSR 的</span></span><span class="ln" data-n="126"><span class="t-cmt">     *     THR-empty 位元。這裡只是要一個「無圖形介面也擷取得到」的存活證明。 */</span></span><span class="ln hot" data-n="127">    movw    <span class="t-num">$0x3F8</span>, <span class="t-reg">%dx</span></span><span class="ln hot" data-n="128">    outb    <span class="t-reg">%al</span>, <span class="t-reg">%dx</span></span><span class="ln" data-n="129"></span><span class="ln" data-n="130">    incl    <span class="t-reg">%esi</span></span><span class="ln" data-n="131">    jmp     <span class="t-num">1</span>b</span><span class="ln" data-n="132"><span class="t-num">2</span>:</span><span class="ln" data-n="133">    <span class="t-cmt">/* 任務完成，停在這裡等待。Step 4 會從這個 32-bit 進入點接到 C kernel。 */</span></span><span class="ln" data-n="134">    hlt</span><span class="ln" data-n="135">    jmp     <span class="t-num">2</span>b</span></pre></figure>
-<p>幾個重點：</p>
-<div class="tablewrap"><table>
-<tr><th>行</th><th>做什麼</th><th>為什麼</th></tr>
-<tr><td class="num">105–110</td><td>DS、ES、FS、GS、SS 都載入 0x10</td><td>far jump 只換了 CS；其他段暫存器不重新載入，內部快取的還是 real mode 的基底</td></tr>
-<tr><td class="num">111</td><td>ESP = 0x90000</td><td>32-bit 的堆疊。0x90000 往下到 0x7E00 之間都是可用記憶體（<a href="step02.html#map">Step 2 的 2.3</a>）</td></tr>
-<tr><td class="num">115、120–122</td><td>從 0xB8000 起，每個字元寫 2 bytes：字元、屬性 0x0F（亮白字黑底）</td><td>VGA 文字模式的畫面就是這塊記憶體（<a href="step05.html">Step 5</a> 會完整介紹）。程式不知道 BIOS 的游標在哪，所以從左上角寫起，蓋掉了 SeaBIOS 的訊息；<code>\r\n</code> 也被當成一般字元寫進去，畫成 ♪ 與 ◙</td></tr>
-<tr><td class="num">127–128</td><td>把同一個字元寫到 port 0x3F8</td><td>COM1 的資料暫存器。QEMU 不初始化 UART 也能輸出，註解提醒實體機器要先設定鮑率並等待發送暫存器空了；<a href="step05.html">Step 5</a> 補上這些</td></tr>
-<tr><td class="num">134–135</td><td><code>hlt</code> 迴圈</td><td>中斷是關的（第 44 行的 <code>cli</code> 一直沒打開），CPU 停在這裡；Step 4 從這裡接到 C</td></tr>
-</table></div>
-<p>VGA 是「記憶體對應 I/O」（memory-mapped I/O）：寫 0xB8000 不是寫進 RAM，而是寫進顯示卡；COM1 則是「port I/O」：用 <code>outb</code> 這種專門的指令和 I/O 位址空間溝通。x86 兩種都有，後面的驅動兩種都會用到。</p>
+<!--gen:f-pmio-->
+<figure class="fig" id="f-pmio">
+<svg viewBox="0 0 900 300" role="img" aria-label="protected_mode_entry：先把 DS、ES、FS、GS、SS 都載入 0x10、ESP 設成 0x90000。然後每個字元做兩件事：寫進記憶體 0xB8000 起的 VGA 文字緩衝區，每格 2 bytes，字元加屬性 0x0F，這是記憶體對應 I/O；再用 outb 寫到 I/O port 0x3F8，也就是 COM1 的資料暫存器，這是 port I/O">
+<defs><marker id="f-pmio-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="20" width="270" height="50" rx="6"/>
+<text class="s-key" x="155" y="42" text-anchor="middle">DS = ES = FS = GS = SS = 0x10</text>
+<text class="s-sm" x="155" y="59" text-anchor="middle">第 105–110 行：far jump 只換了 CS</text>
+<line x1="155" y1="70" x2="155" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pmio-ar)"/>
+<rect class="s-box r-asm" x="20" y="90" width="270" height="46" rx="6"/>
+<text class="s-key" x="155" y="110" text-anchor="middle">ESP = 0x90000</text>
+<text class="s-sm" x="155" y="127" text-anchor="middle">第 111 行：32-bit 的堆疊</text>
+<line x1="155" y1="136" x2="155" y2="154" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pmio-ar)"/>
+<rect class="s-box r-asm" x="20" y="156" width="270" height="46" rx="6"/>
+<text class="s-lbl" x="155" y="176" text-anchor="middle">每個字元（msg_pm）</text>
+<text class="s-sm" x="155" y="193" text-anchor="middle">第 115–131 行的迴圈</text>
+<path d="M290,168 H370 V60 H398" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pmio-ar)"/>
+<path d="M290,190 H370 V230 H398" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pmio-ar)"/>
+<text class="s-sm" x="378" y="140">兩條路</text>
+<text class="s-head" x="400" y="28">記憶體對應 I/O：movb 寫位址</text>
+<rect class="s-box r-asm" x="400" y="42" width="58" height="34" rx="3"/>
+<text class="s-key" x="429" y="64" text-anchor="middle">'['</text>
+<rect class="s-box r-dev" x="462" y="42" width="58" height="34" rx="3"/>
+<text class="s-key" x="491" y="64" text-anchor="middle">0x0F</text>
+<rect class="s-box r-asm" x="524" y="42" width="58" height="34" rx="3"/>
+<text class="s-key" x="553" y="64" text-anchor="middle">'P'</text>
+<rect class="s-box r-dev" x="586" y="42" width="58" height="34" rx="3"/>
+<text class="s-key" x="615" y="64" text-anchor="middle">0x0F</text>
+<rect class="s-box r-asm" x="648" y="42" width="58" height="34" rx="3"/>
+<text class="s-key" x="677" y="64" text-anchor="middle">'M'</text>
+<rect class="s-box r-dev" x="710" y="42" width="58" height="34" rx="3"/>
+<text class="s-key" x="739" y="64" text-anchor="middle">0x0F</text>
+<text class="s-mono" x="400" y="96">0xB8000</text>
+<text class="s-sm" x="400" y="114">偶數 byte 是字元、奇數 byte 是屬性（亮白字黑底）；寫下去就出現在畫面左上角</text>
+<text class="s-head" x="400" y="198">port I/O：outb 寫 I/O 位址</text>
+<rect class="s-box r-asm" x="400" y="212" width="200" height="40" rx="6"/>
+<text class="s-key" x="500" y="229" text-anchor="middle">outb %al, %dx</text>
+<text class="s-sm" x="500" y="246" text-anchor="middle">DX = 0x3F8</text>
+<line x1="600" y1="232" x2="650" y2="232" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pmio-ar)"/>
+<rect class="s-box r-dev" x="652" y="212" width="228" height="40" rx="6"/>
+<text class="s-lbl" x="766" y="229" text-anchor="middle">COM1 資料暫存器</text>
+<text class="s-sm" x="766" y="246" text-anchor="middle">serial 上的 [PM] 那一行</text>
+<text class="s-sm" x="400" y="276">QEMU 不初始化 UART 也能輸出；實體機器要先設鮑率（Step 5 補上）。</text>
+</svg>
+<figcaption>圖 3.10 — 同一個字元走兩條路出去：VGA 是寫一個記憶體位址，COM1 是寫一個 I/O port。x86 兩種 I/O 都有，後面的驅動兩種都會用到。</figcaption>
+</figure>
+<!--/gen:f-pmio-->
+<p>VGA 是「記憶體對應 I/O」（memory-mapped I/O）：寫 0xB8000 不是寫進 RAM，而是寫進顯示卡。程式不知道 BIOS 的游標在哪，所以從左上角寫起、蓋掉了 SeaBIOS 的訊息，<code>\r\n</code> 也被當成一般字元畫成 ♪ 與 ◙。第 134–135 行的 <code>hlt</code> 迴圈停在這裡：中斷是關的（第 44 行的 <code>cli</code> 一直沒打開），Step 4 從這裡接到 C。</p>
 
 <h2 id="pitfalls"><span class="no">3.8</span>常見錯誤</h2>
 <div class="pitfalls">
 <div class="pit"><h3>設了 PE 卻沒有 far jump</h3><dl><dt>症狀</dt><dd>QEMU 不停重開機</dd><dt>後果</dt><dd>CS 還是 real mode 的，CPU 繼續執行 16-bit 程式碼，#GP → #DF → triple fault</dd><dt>正解</dt><dd>設 PE 的下一條就是 <code>ljmp $CODE_SEL, $進入點</code>（<a href="#farjump">3.6</a>）</dd></dl></div>
 <div class="pit"><h3>切換前沒有 cli</h3><dl><dt>症狀</dt><dd>偶爾在切換時重開機</dd><dt>後果</dt><dd>計時器中斷一來，CPU 用 real mode 的中斷向量表當 IDT，一樣 triple fault</dd><dt>正解</dt><dd><code>lgdt</code> 之前 <code>cli</code>；建好 IDT（Step 6）之前都不要 <code>sti</code></dd></dl></div>
 <div class="pit"><h3>far jump 之後沒重設 DS、SS</h3><dl><dt>症狀</dt><dd>32-bit 程式一讀寫記憶體或碰堆疊就出錯</dd><dt>後果</dt><dd>它們還是 real mode 留下的值</dd><dt>正解</dt><dd>進入點第一件事把 DS、ES、FS、GS、SS 載入 data 選擇子、設 ESP</dd></dl></div>
-<div class="pit"><h3>描述符的位元擺錯</h3><dl><dt>症狀</dt><dd>far jump 當下就 triple fault</dd><dt>後果</dt><dd>例如 D 位元是 0（16-bit 段）、P 位元是 0（不存在）、G 是 0（上限只有 1 MB）</dd><dt>正解</dt><dd>對照 <a href="#f-desc">圖 3.2</a>；用 QEMU 的 <code>info registers</code> 看 CS 的屬性（應該是 <code>cf9a</code>）</dd></dl></div>
+<div class="pit"><h3>描述符的位元擺錯</h3><dl><dt>症狀</dt><dd>far jump 當下就 triple fault</dd><dt>後果</dt><dd>例如 D 位元是 0（16-bit 段）、P 位元是 0（不存在）、G 是 0（上限只有 1 MB）</dd><dt>正解</dt><dd>對照 <a href="#f-desc">圖 3.6</a>；用 QEMU 的 <code>info registers</code> 看 CS 的屬性（應該是 <code>cf9a</code>）</dd></dl></div>
 <div class="pit"><h3>lgdt 的 limit 寫成表的大小</h3><dl><dt>症狀</dt><dd>通常沒事，直到某天用到表的最後一個 byte 之後</dd><dt>後果</dt><dd>limit 是「最後一個 byte 的位移」，多 1 會讓表看起來多一個 byte</dd><dt>正解</dt><dd><code>.word gdt_end - gdt_start - 1</code></dd></dl></div>
 <div class="pit"><h3>寫 port 0x92 時 bit 0 是 1</h3><dl><dt>症狀</dt><dd>一開 A20 機器就重置</dd><dt>後果</dt><dd>bit 0 是 fast reset</dd><dt>正解</dt><dd>寫回去之前 <code>andb $0xFE</code>（<a href="#a20">3.4</a>）</dd></dl></div>
 </div>
