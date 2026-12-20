@@ -33,6 +33,8 @@ struct task {
     uint8_t *stack;               /* kmalloc 來的堆疊底（pid 0 用開機堆疊，這裡是 0）*/
     uint32_t kstack_top;          /* kernel 堆疊頂：換到這個 task 時寫進 TSS 的 esp0（Step 14）*/
     uint32_t runs;                /* 被換進來幾次（觀察用）*/
+    int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
+    int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
 
@@ -40,6 +42,8 @@ void task_init(void);                                  /* 目前的執行流（k
 struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 READY 的 task；heap 不夠回 0 */
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
+void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/
+int  task_wait(uint32_t pid, int32_t *code);          /* 等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid */
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
 struct task *task_current(void);
 int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */

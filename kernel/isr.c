@@ -113,7 +113,7 @@ void isr_handler(struct regs *r) {
         vga_write(", err ");
         print_hex32(r->err_code);
         vga_write(")\n");
-        task_exit();
+        task_exit_with(-1);              /* Step 15：被殺的結束碼是 -1（task_wait 收得到）*/
     }
 
     vga_set_color(VGA_LIGHT_RED, VGA_BLACK);

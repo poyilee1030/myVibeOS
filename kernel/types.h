@@ -12,6 +12,7 @@ typedef unsigned char       uint8_t;    /* 8-bit  無號 */
 typedef unsigned short      uint16_t;   /* 16-bit 無號 */
 typedef unsigned int        uint32_t;   /* 32-bit 無號（i686 上 int = 32-bit）*/
 typedef unsigned long long  uint64_t;   /* 64-bit 無號 */
+typedef int                 int32_t;    /* 32-bit 有號（Step 15：system call 的回傳值，負數 = 錯誤）*/
 
 typedef unsigned int        size_t;     /* 尺寸/索引（32-bit）*/
 

@@ -161,6 +161,17 @@ IRQ 15      /* 次 ATA（spurious IRQ 也走這條）*/
 
 INT_COMMON isr_common, isr_handler      /* CPU 例外 0~31 → kernel/isr.c */
 INT_COMMON irq_common, irq_handler      /* 硬體中斷 32~47 → kernel/irq.c */
+INT_COMMON syscall_common, syscall_handler  /* int 0x80 → kernel/syscall.c（Step 15）*/
+
+/* -----------------------------------------------------------------------------
+ * system call 的 stub（Step 15）：和 IRQ 一樣補 0、推向量，匯流到 syscall_common。
+ *  C 那邊把回傳值寫進 regs->eax，syscall_common 的 popa 把它還原進 eax，iret 回 ring 3。
+ * --------------------------------------------------------------------------- */
+.global syscall_stub
+syscall_stub:
+    pushl   $0
+    pushl   $0x80
+    jmp     syscall_common
 
 /* -----------------------------------------------------------------------------
  * stub 位址表：C 那邊直接迴圈讀表填 IDT，免得寫幾十行 extern 宣告。

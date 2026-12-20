@@ -1,0 +1,45 @@
+/* =============================================================================
+ * ulib.h — 使用者程式的小函式庫：system call 的包裝與印數字（Step 15）
+ * =============================================================================
+ *  沒有 libc。每個 system call 就是一條 int 0x80：號碼放 eax、參數放 ebx、ecx、edx，
+ *  回傳值從 eax 拿（負數 = -errno）。號碼與錯誤碼來自 kernel/syscall_nr.h（編譯時 -Ikernel）。
+ * ========================================================================== */
+#ifndef ULIB_H
+#define ULIB_H
+
+#include "syscall_nr.h"
+
+static inline int syscall3(int n, int a, int b, int c) {
+    int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret) : "a"(n), "b"(a), "c"(b), "d"(c) : "memory");
+    return ret;
+}
+
+static inline int write(int fd, const char *buf, int len) { return syscall3(SYS_WRITE, fd, (int)buf, len); }
+static inline int getpid(void)                            { return syscall3(SYS_GETPID, 0, 0, 0); }
+static inline int yield(void)                             { return syscall3(SYS_YIELD, 0, 0, 0); }
+
+static inline int strlen(const char *s) {
+    int n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static inline void puts(const char *s) {
+    write(1, s, strlen(s));
+}
+
+/* putd：印一個有號整數（負數前面加 -）*/
+static inline void putd(int v) {
+    char buf[12];
+    int i = sizeof(buf);
+    unsigned u = v < 0 ? -(unsigned)v : (unsigned)v;
+    do {
+        buf[--i] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    if (v < 0) buf[--i] = '-';
+    write(1, buf + i, sizeof(buf) - i);
+}
+
+#endif /* ULIB_H */

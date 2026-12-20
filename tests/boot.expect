@@ -88,6 +88,20 @@ ring 3 fault in pid 5: General Protection (#GP), killed
 ring 3 fault in pid 6: Page Fault (#PF), killed
 [test] read of kernel page in ring 3 -> #PF, pid 6 killed
 [test] PASS: user mode
+# Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
+syscall: int 0x80 gate (DPL 3): exit write getpid yield
+# 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
+hello from ring 3
+my pid is 7
+# 不信任使用者的指標：kernel 的位址、沒映射的位址都回 -14（EFAULT），kernel 不會去讀
+write(1, kernel address, 4) = -14
+write(1, unmapped address, 4) = -14
+# 不存在的 system call 號碼回 -38（ENOSYS）；fd 2 還沒有，回 -9（EBADF）
+syscall 99 = -38
+write(2, "x", 1) = -9
+# main 回傳 7：crt0 把它交給 exit，kernel 的 task_wait 收到結束碼
+[test] hello (pid 7) exited with code 7
+[test] PASS: syscall
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -98,6 +112,7 @@ vibeOS> help
   mem     - free frames and heap usage
   sleep   - wait N seconds, not reading keys
   ps      - list the tasks
+  run     - run a user program (run hello)
   reboot  - reset the machine
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
@@ -130,3 +145,8 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  running  kernel
+# Step 15：從 shell 執行使用者程式，等它結束、印出結束碼
+vibeOS> run hello
+hello from ring 3
+my pid is 8
+hello exited with code 7
