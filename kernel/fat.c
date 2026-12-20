@@ -15,7 +15,7 @@
  * ========================================================================== */
 
 #include "fat.h"
-#include "ramdisk.h"
+#include "disk.h"
 #include "print.h"
 #include "vga.h"
 
@@ -34,7 +34,7 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)rd16(p) | ((uint32_t)r
 
 static const uint8_t *read_sector(uint32_t lba) {
     if (lba != sec_cached) {
-        if (ramdisk_read(lba, 1, sec_buf) != 0) {
+        if (disk_read(lba, 1, sec_buf) != 0) {
             sec_cached = 0xFFFFFFFFu;
             return 0;
         }
@@ -68,7 +68,7 @@ int fat_mount(void) {
     if (spc == 0 || (spc & (spc - 1))) return bad("bad sectors per cluster");
     if (nfats == 0 || fatsz == 0 || root_entries == 0 || reserved == 0) return bad("bad BPB");
     if (fatsz > FAT_MAX_SECTORS) return bad("FAT too big for FAT12");
-    if (total > ramdisk_sectors()) return bad("file system larger than the disk");
+    if (total > disk_sectors()) return bad("file system larger than the disk");
 
     root_start  = reserved + nfats * fatsz;
     data_start  = root_start + (root_entries * 32 + SECTOR_SIZE - 1) / SECTOR_SIZE;
@@ -77,7 +77,7 @@ int fat_mount(void) {
     if (nclusters >= 4085) return bad("not FAT12 (too many clusters)");
     if ((nclusters + 1) * 3 / 2 + 2 > fatsz * SECTOR_SIZE) return bad("FAT too small");  /* 最後一項 n = nclusters + 1 要讀 2 bytes */
 
-    if (ramdisk_read(reserved, fatsz, fat_buf) != 0) return bad("cannot read the FAT");
+    if (disk_read(reserved, fatsz, fat_buf) != 0) return bad("cannot read the FAT");
     mounted = 1;
 
     vga_write("fat: FAT12, ");

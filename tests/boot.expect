@@ -90,8 +90,17 @@ ring 3 fault in pid 5: General Protection (#GP), killed
 ring 3 fault in pid 6: Page Fault (#PF), killed
 [test] read of kernel page in ring 3 -> #PF, pid 6 killed
 [test] PASS: user mode
-# Step 16：Stage 1 用 BIOS 的 LBA 擴充讀取（int 0x13 AH=42h）把檔案系統映像讀到 0x60000，kernel 把它當成 RAM disk
-ramdisk: 256 sectors (128 KB) at 0x00060000
+# Step 22：檔案系統不再由 Stage 1 讀進記憶體。kernel 自己用 ATA PIO 讀硬碟：IDENTIFY 拿到型號與磁區數
+# （os.img = 1 + 128 + 256 個磁區，再加 1 個測試用的空磁區 = 386）
+ata: primary master "QEMU HARDDISK", 386 sectors (193 KB), LBA28, polling
+# 讀 LBA 129（檔案系統的第一個磁區，也就是 FAT 的 boot sector）：結尾是 55 aa，OEM 名稱是 mkfat 寫的 VIBEOS。
+# 兩個都對才做下面的寫入測試：認不出是 vibeOS 的硬碟就不寫（不能毀掉別人的資料）
+[test] ata: read LBA 129: boot sector signature 55 aa, OEM name VIBEOS
+# 寫最後一個磁區（LBA 385，檔案系統之外）、cache flush、讀回來比對；QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img 檢查
+[test] ata: wrote LBA 385 and read it back: 512 bytes match
+[test] PASS: ata
+# block device：FAT 看到的是「從 LBA 129 起的 256 個磁區」，它的磁區 0 就是硬碟的 LBA 129
+disk: file system at LBA 129, 256 sectors (128 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF

@@ -1,0 +1,20 @@
+/* =============================================================================
+ * disk.h — block device：檔案系統的那一段磁區（Step 22，取代 Step 16 的 ramdisk.h）
+ * =============================================================================
+ *  FAT 驅動只認這個介面：以 512 bytes 的磁區為單位讀寫，磁區號從 0 起算到 disk_sectors() - 1。
+ *  它的磁區 0 是硬碟的 FS_LBA（layout.h）：這一層負責加上這個位移、擋住超出範圍的存取，
+ *  下面換成什麼硬體（Step 16 的 RAM disk、Step 22 的 ATA 硬碟）FAT 都不用改。
+ * ========================================================================== */
+#ifndef DISK_H
+#define DISK_H
+
+#include "types.h"
+
+#define SECTOR_SIZE 512
+
+int      disk_init(void);                                            /* 確認硬碟夠大、印出位置；成功 0 */
+uint32_t disk_sectors(void);                                         /* 檔案系統有幾個磁區 */
+int      disk_read(uint32_t lba, uint32_t count, void *buf);         /* 成功 0；超出範圍或硬碟出錯 -1 */
+int      disk_write(uint32_t lba, uint32_t count, const void *buf);  /* 同上（Step 23 的 FAT 寫入用）*/
+
+#endif /* DISK_H */

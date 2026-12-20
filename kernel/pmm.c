@@ -29,7 +29,7 @@
 
 #define LOW_RESERVED   0x100000u      /* 第一個 1 MB：整塊不給配置器 */
 #ifndef PMM_LOW_LIMIT                 /* 測試時可以用 -D 往下拉（tests/pmm-high.expect）*/
-#define PMM_LOW_LIMIT  RAMDISK_ADDR   /* 放在 kernel 後面的 bitmap 不准超過這裡：之後是 RAM disk（Step 16），再之後是堆疊 */
+#define PMM_LOW_LIMIT  LOWMEM_LIMIT  /* 放在 kernel 後面的 bitmap 不准超過這裡：之後是堆疊（Step 16–21 這裡是 RAM disk）*/
 #endif
 #define FOUR_GB        0x100000000ull /* 32-bit 位址只到 4 GB；以上的 RAM 這一步不管 */
 #define HIGH_LIMIT     0x400000u      /* 改放 1 MB 以上時，bitmap 要在這之前結束：Step 10 只一對一映射前 4 MB，

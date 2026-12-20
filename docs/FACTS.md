@@ -309,3 +309,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - sleep 測試：`read(0)` 原本把緩衝區現有的都拿走時，丟掉的 scancode 在 0、1 之間跳（Enter 的放開碼有時被讀走）；拿到 Enter 就停之後連跑三次都是 1。
 - 實驗：init 不重啟 → exit 後沒有回應；readdir 抄 `struct fat_file` → `S.TXT 1163153230`、`LINE.ELF1330135877`、總數 724579112；行緩衝區放 `.rodata.line` → `#PF at 0x40001c60 (protection, write, user)`、每秒重啟一次。
 
+## Step 22（2026-12-20，替身工具鏈）
+
+- payload 45068 bytes（替身），比 Step 21 多 2652 bytes。os.img 386 個磁區（197632 bytes）：LBA 0 Stage 1、1–128 kernel、129–384 FAT12、385 寫入測試。
+- QEMU 的 IDENTIFY：型號 "QEMU HARDDISK"、word 60–61 = 386。開機測試 198 行期望。mem 與 Step 21 相同（32462）。
+- 實驗：不等 DRQ → `read LBA 129: boot sector signature 00 00`、FAT 掛載成功但根目錄亂碼；disk_read 不加 FS_LBA → `fat: only 512-byte sectors`。少等 400 ns、不等 BSY、少了 flush 在 QEMU 都測不出來。
+- `scripts/disk-check.py` 通過後把 LBA 385 清回 0（同一個映像再檢查要 kernel 再寫一次）。
+

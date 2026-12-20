@@ -10,7 +10,8 @@
  *    task_init()                  Step 13：kernel_main 變成 pid 0，之後 task_create 的 task 輪流跑
  *    gdt_init()                   Step 14：ring 3 的段與 TSS
  *    syscall_init()               Step 15：int 0x80（DPL 3 的門）
- *    ramdisk_init() / fat_mount() Step 16：Stage 1 讀進來的 FAT12 映像，唯讀
+ *    ata_init() / disk_init()     Step 22：ATA PIO 硬碟驅動；檔案系統留在硬碟上（Step 16–21 是 Stage 1 讀進來的 RAM disk）
+ *    fat_mount()                  Step 16：FAT12，唯讀
  *    elf_selftest()               Step 17：從檔案系統載入 ELF，每個行程自己的 page directory
  *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
  *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
@@ -38,7 +39,9 @@
 #include "gdt.h"
 #include "syscall.h"
 #include "process.h"
-#include "ramdisk.h"
+#include "ata.h"
+#include "layout.h"
+#include "disk.h"
 #include "fat.h"
 #include "uaccess.h"
 #include "elf.h"
@@ -528,6 +531,70 @@ static int syscall_selftest(void) {
     return code == 7;
 }
 
+/* ata_selftest：Step 22 的驗收。① 讀 FS_LBA：FAT 的 boot sector，結尾 55 aa（讀得到、位置也對）
+ *  兩樣都對、而且 OEM 名稱是 VIBEOS，才確定這是我們的映像；不然一個 byte 都不寫。
+ *  ② 寫 SCRATCH_LBA（os.img 的最後一個磁區，make 做出來是 0）：固定的內容，flush，再讀回來比對。
+ *  QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img，確認那些 bytes 真的到了檔案裡 */
+static uint8_t ata_buf[ATA_SECTOR_SIZE], ata_back[ATA_SECTOR_SIZE];
+
+static int ata_selftest(void) {
+    if (ata_read(FS_LBA, 1, ata_buf) != 0) {
+        vga_write("[test] ata: cannot read LBA ");
+        print_dec(FS_LBA);
+        vga_putchar('\n');
+        return 0;
+    }
+    vga_write("[test] ata: read LBA ");
+    print_dec(FS_LBA);
+    vga_write(": boot sector signature ");
+    print_hex8(ata_buf[510]);
+    vga_putchar(' ');
+    print_hex8(ata_buf[511]);
+    const char *oem = "VIBEOS  ";             /* scripts/mkfat.py 寫在 boot sector 第 3–10 byte 的名稱 */
+    int ours = ata_buf[510] == 0x55 && ata_buf[511] == 0xAA;
+    for (uint32_t i = 0; i < 8; i++) {
+        ours &= ata_buf[3 + i] == (uint8_t)oem[i];
+    }
+    vga_write(ours ? ", OEM name VIBEOS\n" : ", not a vibeOS disk: skipping the write test\n");
+    if (!ours) {
+        return 0;                              /* 不是我們的硬碟：一個 byte 都不寫 */
+    }
+
+    for (uint32_t i = 0; i < ATA_SECTOR_SIZE; i++) {
+        ata_buf[i] = (uint8_t)i;
+        ata_back[i] = 0;
+    }
+    const char *head = "vibeOS ATA write test, LBA ";
+    uint32_t n = 0;
+    for (; head[n]; n++) {
+        ata_buf[n] = (uint8_t)head[n];
+    }
+    char digits[10];
+    uint32_t nd = 0;
+    for (uint32_t v = SCRATCH_LBA; nd == 0 || v; v /= 10) {
+        digits[nd++] = (char)('0' + v % 10);
+    }
+    while (nd) {
+        ata_buf[n++] = (uint8_t)digits[--nd];
+    }
+    ata_buf[n] = '\n';
+    int w = ata_write(SCRATCH_LBA, 1, ata_buf);
+    int r = ata_read(SCRATCH_LBA, 1, ata_back);
+    uint32_t same = 0;
+    while (same < ATA_SECTOR_SIZE && ata_back[same] == ata_buf[same]) {
+        same++;
+    }
+    vga_write("[test] ata: wrote LBA ");
+    print_dec(SCRATCH_LBA);
+    vga_write(w ? " failed" : " and read it back: ");
+    if (!w) {
+        print_dec(same);
+        vga_write(r ? " (read failed)" : " bytes match");
+    }
+    vga_putchar('\n');
+    return w == 0 && r == 0 && same == ATA_SECTOR_SIZE;
+}
+
 /* fat_selftest：Step 16 的驗收。列根目錄、看 NOTES.TXT 的 cluster 鏈、整檔讀、從中間讀、讀空檔、找不存在的檔 */
 static int fat_selftest(void) {
     struct fat_file f;
@@ -979,7 +1046,9 @@ void kernel_main(void) {
     vga_write("gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded\n");
     print_result("user mode", usermode_selftest());
 
-    ramdisk_init();                     /* Step 16：Stage 1 已經把 FAT12 映像讀到 RAMDISK_ADDR */
+    ata_init();                         /* Step 22：IDENTIFY 主通道的 master，印出型號與大小 */
+    print_result("ata", ata_selftest());
+    disk_init();                        /* 檔案系統在 FS_LBA 起的 FS_SECTORS 個磁區 */
     print_result("fat", fat_mount() == 0 && fat_selftest());
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
