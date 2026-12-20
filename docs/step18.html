@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 18：CR0.WP 與 copy_from_user</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step17.html">← 前章 Step 17：載入 ELF</a>
+  <span class="off">後章 → Step 19：檔案的 system call：open、read、close（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 18</span><span class="phase">階段六 · shell 進 ring 3、檔案寫回硬碟（選修）</span></div>
+  <h1>Kernel 遵守頁的權限：CR0.WP 與 copy_from_user / copy_to_user</h1>
+  <div class="lede"><p>階段六的目標是把 shell 搬出 kernel，變成一個普通的 ring 3 程式。它需要的每一件事（讀檔案、讀鍵盤、啟動別的程式）都要經過 system call，而這些 system call 大多要<strong>往使用者的記憶體寫東西</strong>：把檔案內容、按鍵、結束碼交給使用者。在加這些 system call 之前，這一章先補一個洞。到 Step 17 為止，kernel 在 ring 0 寫入時根本不看頁的 R/W 位元：ELF 的 text 頁對使用者是唯讀的，kernel 照樣寫得進去。這一章打開 <strong class="k">CR0.WP</strong>，讓 kernel 也遵守唯讀；再把「kernel 碰使用者記憶體」收斂成兩個函式：<strong class="k">copy_from_user</strong> 與 <strong class="k">copy_to_user</strong>，先檢查整段範圍（寫的那一邊還要查 R/W），通過了才複製。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">18.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>新增 CR0.WP 那一行與 uaccess 的開機測試</td></tr>
+<tr><td class="num"><a href="#run">18.1</a></td><td><code>Makefile</code>（修改）</td><td>多編 <code>uaccess.o</code></td></tr>
+<tr><td class="num"><a href="#wp">18.2</a></td><td><code>kernel/paging.c</code>（修改）</td><td>開 CR0.WP；<code>user_range_ok</code> 多一個 <code>write</code> 參數</td></tr>
+<tr><td class="num"><a href="#loader">18.3</a></td><td><code>kernel/elf.c</code>（修改）</td><td>先映射成可寫，讀完再把 text 頁改回唯讀；<code>page_writable</code></td></tr>
+<tr><td class="num"><a href="#uaccess">18.4</a></td><td><code>kernel/paging.h</code>（修改）</td><td><code>user_range_ok</code> 的新參數</td></tr>
+<tr><td class="num"><a href="#uaccess">18.4</a></td><td><code class="new">kernel/uaccess.h</code></td><td>新檔：<code>copy_from_user</code>、<code>copy_to_user</code> 的介面</td></tr>
+<tr><td class="num"><a href="#uaccess">18.4</a></td><td><code class="new">kernel/uaccess.c</code></td><td>新檔：先檢查整段、再複製，不合格回 -EFAULT</td></tr>
+<tr><td class="num"><a href="#write">18.5</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>sys_write</code> 分段抄進 kernel 的緩衝區再印</td></tr>
+<tr><td class="num"><a href="#probe">18.6</a></td><td><code>kernel/isr.h</code>（修改）</td><td><code>isr_set_handler</code> 回傳原本的 handler</td></tr>
+<tr><td class="num"><a href="#probe">18.6</a></td><td><code>kernel/isr.c</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#probe">18.6</a></td><td><code>kernel/kernel.c</code>（修改）</td><td><code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp_probe</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>開機印出 <code>CR0.WP = 1</code>；開機測試讓 kernel 直接寫一頁唯讀的使用者頁，得到 <code>#PF (protection, write, kernel)</code>；<code>copy_to_user</code> 寫唯讀頁、<code>copy_from_user</code> 讀 kernel 的頁、跨進沒映射的頁都回 -14，寫可寫的頁成功；ELF loader 改成先可寫、讀完再收回，hello、counter、<code>run hello</code> 照舊。</dd>
+<dt>誰和誰互動</dt><dd><code>paging_init</code> 設 CR0 的 bit 16 → 之後 ring 0 寫唯讀頁一律 #PF。system call 要讀寫使用者的記憶體時呼叫 <code>copy_from_user</code> / <code>copy_to_user</code>（<code>uaccess.c</code>）→ 它們用 <code>user_range_ok(addr, len, write)</code> 逐頁查目前 CR3 底下的 PDE 與 PTE → 合格才複製。<code>elf_load</code> 第一趟映射成可寫、第二趟讀完用 <code>pd_map</code> 拿掉 text 頁的 W。</dd>
+<dt>這一章不講</dt><dd>copy-on-write 與 fork（WP 是它的前提，但這本書不做 fork）；SMAP / SMEP（禁止 kernel 碰或執行使用者的頁）；用 exception table 修正 #PF 的 <code>copy_from_user</code>；新的 system call（下一章才有 <code>read</code>）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>17602a9</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step18 17602a9
+cd ../myvibeos-step18</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step18</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">18.1</span>kernel 寫唯讀的頁，現在會 #PF 了</h2>
+<h3>先跑一次：建置、開機、看 WP 與 uaccess 的開機測試</h3>
+<div class="cmdblock" data-run="step18/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 45 -k tests/boot.keys tests/boot.expect
+grep -a 'CR0' build/serial.log
+grep -a -A8 '^\[test\] PASS: elf' build/serial.log
+sed -n '/^vibeOS&gt; run hello/,/^hello exited/p' build/serial.log</pre></div>
+<div class="outblock" data-run="step18/boot" data-lines="33,36,57-67,69-77"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/uaccess.o kernel/uaccess.c  <span class="mk">①</span>
+<span class="gap">...</span>
+Built build/stage2.bin (39628 bytes payload, padded to 65536 = 128 sectors)  <span class="mk">②</span>
+<span class="gap">...</span>
+PASS: 143 行期望全部依序出現（tests/boot.expect）
+paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
+paging: CR0.WP = 1 -- ring 0 obeys read-only pages too  <span class="mk">③</span>
+[test] PASS: elf
+[test] user pages: 0x40000000 read-only, 0x40001000 writable
+[test] kernel writes 0x40000000 directly -&gt; #PF (protection, write, kernel)  <span class="mk">④</span>
+[test] copy_to_user(0x40000000, 4) = -14 (read-only page)  <span class="mk">⑤</span>
+[test] copy_to_user(0x40001000, 4) = 0, copy_from_user reads it back  <span class="mk">⑥</span>
+[test] copy_from_user(0x00100000, 4) = -14 (kernel page)  <span class="mk">⑦</span>
+[test] copy_to_user(0x40001ffe, 4) = -14 (runs into an unmapped page)  <span class="mk">⑧</span>
+[test] PASS: uaccess
+<span class="gap">...</span>
+vibeOS&gt; run hello
+elf: HELLO.ELF: entry 0x40000000, 1 PT_LOAD segment
+hello from ring 3
+my pid is 10  <span class="mk">⑨</span>
+write(1, kernel address, 4) = -14  <span class="mk">⑩</span>
+write(1, unmapped address, 4) = -14
+syscall 99 = -38
+write(2, "x", 1) = -9
+hello exited with code 7  <span class="mk">⑪</span></pre></div><p class="outnote">節錄：只列出第 33,36,57–67,69–77 行，完整輸出共 77 行（存檔 docs/_build/runs/step18/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>新的 <code>uaccess.c</code>：kernel 讀寫使用者記憶體的唯一入口（<a href="#uaccess">18.4</a>）。</li>
+<li><b>②</b>payload 39628 bytes，比 Step 17 多了 2960 bytes，大部分是開機測試印的字串。</li>
+<li><b>③</b>開分頁的下一行就打開 CR0.WP：從這裡起，kernel 寫唯讀的頁也會 #PF（<a href="#wp">18.2</a>）。</li>
+<li><b>④</b>開機測試讓 kernel 直接寫一個唯讀的使用者頁：#PF，error code 是「存在、寫入、kernel」。測試換上自己的 handler 接住它（<a href="#probe">18.6</a>）。</li>
+<li><b>⑤</b>同一頁改用 <code>copy_to_user</code> 寫：軟體先擋下，回 -14，CPU 根本沒機會 #PF。</li>
+<li><b>⑥</b>寫可寫的頁成功，再用 <code>copy_from_user</code> 讀回來，值一樣。</li>
+<li><b>⑦</b>從 kernel 的頁（0x100000，沒有 U/S）讀：-14。</li>
+<li><b>⑧</b>從可寫頁的最後 2 bytes 寫 4 bytes：後兩個 byte 跑進沒映射的頁，整段不寫，-14（<a href="#uaccess">18.4</a>）。</li>
+<li><b>⑨</b>hello 照常載入、執行。它的 text 頁在載入時先可寫、讀完才收回（<a href="#loader">18.3</a>）。</li>
+<li><b>⑩</b><code>write</code> 改成分段抄進 kernel 的緩衝區（<a href="#write">18.5</a>），壞指標照樣回 -14。</li>
+<li><b>⑪</b>結束碼 7：Step 15 到 17 的回歸都照舊。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 22 行沒有出現…'paging: CR0.WP = 1 -- ring 0 obeys read-only pages too'</code>）。實作之後第一次就綠了：143 行期望全部依序出現，<code>mem</code> 的空頁框數也沒變，表示新的開機測試建的位址空間全部還回去了。</p>
+<figure class="listing" data-src="tests/boot.expect" data-rev="17602a9" data-lines="139-149"><figcaption>tests/boot.expect@17602a9:139–149 — 期望：uaccess 的開機測試</figcaption><pre><span class="ln" data-n="139"># Step <span class="t-num">18</span>：kernel 碰使用者記憶體。在一份新的位址空間裡映射兩頁使用者頁：<span class="t-num">0x40000000</span> 唯讀、<span class="t-num">0x40001000</span> 可寫</span><span class="ln hot" data-n="140">[test] user pages: <span class="t-num">0x40000000</span> read-only, <span class="t-num">0x40001000</span> writable</span><span class="ln" data-n="141"># kernel 直接寫唯讀的那一頁：CR0.WP = <span class="t-num">1</span>，所以 ring <span class="t-num">0</span> 也 #PF（error code <span class="t-num">3</span>：存在、寫入、kernel）</span><span class="ln hot" data-n="142">[test] kernel writes <span class="t-num">0x40000000</span> directly -&gt; #PF (protection, write, kernel)</span><span class="ln" data-n="143"># copy_to_user 先檢查整段範圍，往使用者寫的那一邊還要 PG_WRITE：唯讀頁回 -<span class="t-num">14</span>（EFAULT），什麼都不寫</span><span class="ln hot" data-n="144">[test] copy_to_user(<span class="t-num">0x40000000</span>, <span class="t-num">4</span>) = -<span class="t-num">14</span> (read-only page)</span><span class="ln hot" data-n="145">[test] copy_to_user(<span class="t-num">0x40001000</span>, <span class="t-num">4</span>) = <span class="t-num">0</span>, copy_from_user reads it back</span><span class="ln" data-n="146"># 使用者給的指標指到 kernel（沒有 PG_USER）、或是後半段跑進沒映射的頁：都回 -<span class="t-num">14</span></span><span class="ln hot" data-n="147">[test] copy_from_user(<span class="t-num">0x00100000</span>, <span class="t-num">4</span>) = -<span class="t-num">14</span> (kernel page)</span><span class="ln hot" data-n="148">[test] copy_to_user(<span class="t-num">0x40001ffe</span>, <span class="t-num">4</span>) = -<span class="t-num">14</span> (runs into an unmapped page)</span><span class="ln" data-n="149">[test] PASS: uaccess</span></pre></figure>
+
+<h2 id="wp"><span class="no">18.2</span>CR0.WP：ring 0 也遵守唯讀</h2>
+<h3>先跑一次：不開 CR0.WP</h3>
+<p>把 <code>paging_init</code> 裡設 WP 的那一行拿掉：</p>
+<div class="cmdblock" data-run="step18/nowp"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's#^    cr0 |= CR0_WP;#    /* 實驗：不開 CR0.WP */#' kernel/paging.c
+grep -q '實驗' kernel/paging.c || { echo 'sed 沒有改到 paging.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+echo 'PASS: uaccess' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+grep -a -E 'CR0.WP|directly|: uaccess' build/x.log | tr -d '\r'
+git checkout kernel/paging.c</pre></div>
+<div class="outblock" data-run="step18/nowp" data-lines="2-4"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">paging: CR0.WP = 0 -- ring 0 obeys read-only pages too  <span class="mk">①</span>
+[test] kernel writes 0x40000000 directly -&gt; no #PF (CR0.WP is off: the write went through)  <span class="mk">②</span>
+[test] FAIL: uaccess  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 2–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step18/nowp.txt）。</p>
+<ol class="marks">
+<li><b>①</b>CR0.WP 讀回來是 0（後半句是寫死的字串，這時候它說的不是事實）。</li>
+<li><b>②</b>kernel 寫一頁 PTE 說唯讀的頁，CPU 沒有任何意見：值寫進去了。這正是 Step 10 到 17 一直以來的狀態。</li>
+<li><b>③</b>uaccess 的開機測試失敗：它要的是那一次 #PF。</li>
+</ol>
+<!--gen:f-cr0-->
+<figure class="fig" id="f-cr0">
+<svg viewBox="0 0 900 250" role="img" aria-label="CR0 暫存器的 32 個位元裡，這本書用到三個：bit 0 PE（Step 3 切進 protected mode）、bit 16 WP（這一章：ring 0 也遵守唯讀）、bit 31 PG（Step 10 開分頁）。其餘位元維持 BIOS 與 CPU 的預設">
+<defs><marker id="f-cr0-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">CR0（32 bits，高位在左）</text>
+<rect class="s-box r-bios" x="20" y="40" width="24.875" height="34" rx="2"/>
+<text class="s-mono" x="32.4375" y="62" text-anchor="middle">PG</text>
+<text class="s-mono" x="32.4375" y="92" text-anchor="middle">31</text>
+<rect class="s-box" x="46.875" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="73.75" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="100.625" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="127.5" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="154.375" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="181.25" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="208.125" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<text class="s-mono" x="220.562" y="92" text-anchor="middle">24</text>
+<rect class="s-box" x="235" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="261.875" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="288.75" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="315.625" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="342.5" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="369.375" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="396.25" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box r-dev" x="423.125" y="40" width="24.875" height="34" rx="2"/>
+<text class="s-mono" x="435.562" y="62" text-anchor="middle">WP</text>
+<text class="s-mono" x="435.562" y="92" text-anchor="middle">16</text>
+<rect class="s-box" x="450" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="476.875" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="503.75" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="530.625" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="557.5" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="584.375" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="611.25" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="638.125" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<text class="s-mono" x="650.562" y="92" text-anchor="middle">8</text>
+<rect class="s-box" x="665" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="691.875" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="718.75" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="745.625" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="772.5" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="799.375" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="826.25" y="40" width="24.875" height="34" rx="2" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="853.125" y="40" width="24.875" height="34" rx="2"/>
+<text class="s-mono" x="865.562" y="62" text-anchor="middle">PE</text>
+<text class="s-mono" x="865.562" y="92" text-anchor="middle">0</text>
+<path d="M32.4375,100 L32.4375,126" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="42.4375" y="130">PG：開分頁（Step 10）　0x80000000</text>
+<path d="M435.562,100 L435.562,160" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="445.562" y="164">WP：ring 0 也遵守唯讀（這一章）　0x00010000</text>
+<path d="M865.562,100 L865.562,194" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="855.562" y="198" text-anchor="end">PE：protected mode（Step 3）　0x00000001</text>
+<text class="s-sm" x="20" y="236">WP 是 Write Protect：0 的時候，R/W 位元只管 ring 3；1 的時候 ring 0 寫唯讀的頁也 #PF。</text>
+</svg>
+<figcaption>圖 18.1 — 開分頁要設 PG，讓 kernel 也遵守唯讀要另外設 WP。兩個是獨立的位元：Step 10 只設了前者。</figcaption>
+</figure>
+<!--/gen:f-cr0-->
+<!--gen:f-wp-->
+<figure class="fig" id="f-wp">
+<svg viewBox="0 0 900 270" role="img" aria-label="寫入一頁的結果取決於三件事：誰在寫（ring 3 或 ring 0）、PTE 的 R/W 位元、CR0.WP。ring 3 寫可寫的頁成功、寫唯讀的頁 #PF，和 WP 無關；ring 0 寫可寫的頁成功；ring 0 寫唯讀的頁，WP = 0 時默默寫進去，WP = 1 時 #PF">
+<defs><marker id="f-wp-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="160" y="30" width="222" height="36" rx="6"/>
+<text class="s-sm" x="271" y="52.5" text-anchor="middle">R/W = 1（可寫）</text>
+<rect class="s-box r-asm" x="390" y="30" width="232" height="36" rx="6"/>
+<text class="s-sm" x="506" y="52.5" text-anchor="middle">R/W = 0，WP = 0</text>
+<rect class="s-box r-asm" x="630" y="30" width="232" height="36" rx="6"/>
+<text class="s-sm" x="746" y="52.5" text-anchor="middle">R/W = 0，WP = 1</text>
+<rect class="s-box r-cpu" x="20" y="80" width="132" height="48" rx="6"/>
+<text class="s-lbl" x="86" y="108.5" text-anchor="middle">ring 3 寫</text>
+<rect class="s-box r-c" x="160" y="80" width="222" height="48" rx="6"/>
+<text class="s-sm" x="271" y="108.5" text-anchor="middle">成功</text>
+<rect class="s-box r-bios" x="390" y="80" width="232" height="48" rx="6"/>
+<text class="s-sm" x="506" y="108.5" text-anchor="middle">#PF（使用者的錯）</text>
+<rect class="s-box r-bios" x="630" y="80" width="232" height="48" rx="6"/>
+<text class="s-sm" x="746" y="108.5" text-anchor="middle">#PF（使用者的錯）</text>
+<rect class="s-box r-cpu" x="20" y="140" width="132" height="48" rx="6"/>
+<text class="s-lbl" x="86" y="168.5" text-anchor="middle">ring 0 寫</text>
+<rect class="s-box r-c" x="160" y="140" width="222" height="48" rx="6"/>
+<text class="s-sm" x="271" y="168.5" text-anchor="middle">成功</text>
+<rect class="s-box r-dev" x="390" y="140" width="232" height="48" rx="6"/>
+<text class="s-sm" x="506" y="168.5" text-anchor="middle">默默寫進去</text>
+<rect class="s-box r-bios" x="630" y="140" width="232" height="48" rx="6"/>
+<text class="s-sm" x="746" y="168.5" text-anchor="middle">#PF（kernel 的錯）</text>
+<text class="s-sm" x="20" y="230">Step 10 到 17 一直在右下角左邊那一格：kernel 寫 ELF 的 text 頁沒出事，是因為 WP 沒開，不是因為那一頁可寫。</text>
+<text class="s-sm" x="20" y="254">開了 WP，kernel 的錯在 CPU 這一層就現形，而不是默默改掉使用者不該被改的頁。</text>
+</svg>
+<figcaption>圖 18.2 — 唯一受 WP 影響的是右下角兩格：kernel 寫唯讀的頁。這一章把它從「默默寫進去」換成「#PF」。</figcaption>
+</figure>
+<!--/gen:f-wp-->
+<figure class="listing" data-src="kernel/paging.c" data-rev="17602a9" data-lines="344-354"><figcaption>kernel/paging.c@17602a9:344–354 — paging_init 的最後：讀 CR0、設 bit 16、寫回去，再讀一次確認</figcaption><pre><span class="ln" data-n="344">    <span class="t-cmt">/* Step 18：CR0 的 bit 16（WP，Write Protect）。沒開時 ring 0 寫入不看 PTE 的 R/W 位元：</span></span><span class="ln" data-n="345"><span class="t-cmt">     * kernel 可以默默寫進使用者唯讀的頁（ELF 的 text 段）。開了之後 ring 0 也要遵守，</span></span><span class="ln" data-n="346"><span class="t-cmt">     * 寫唯讀的頁一樣 #PF——kernel 往使用者記憶體寫一律先經過 copy_to_user 檢查（uaccess.c）。 */</span></span><span class="ln hot" data-n="347">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr0, %0"</span> : <span class="t-str">"=r"</span>(cr0));</span><span class="ln hot" data-n="348">    cr0 |= CR0_WP;</span><span class="ln hot" data-n="349">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %0, %%cr0"</span> : : <span class="t-str">"r"</span>(cr0) : <span class="t-str">"memory"</span>);</span><span class="ln hot" data-n="350">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr0, %0"</span> : <span class="t-str">"=r"</span>(cr0));</span><span class="ln" data-n="351">    vga_write(<span class="t-str">"paging: CR0.WP = "</span>);</span><span class="ln hot" data-n="352">    print_dec((cr0 &amp; CR0_WP) ? <span class="t-num">1</span> : <span class="t-num">0</span>);</span><span class="ln" data-n="353">    vga_write(<span class="t-str">" -- ring 0 obeys read-only pages too\n"</span>);</span><span class="ln" data-n="354">}</span></pre></figure>
+<p>CR0 是控制 CPU 工作模式的暫存器。Step 3 設了 bit 0（PE），進 protected mode；Step 10 設了 bit 31（PG），開分頁。WP 是 bit 16，Intel 手冊叫它 Write Protect：它只決定一件事，ring 0 寫入的時候要不要看 PTE 的 R/W 位元。開機時它是 0，Step 10 沒有碰它，所以到目前為止 R/W 位元只管 ring 3。</p>
+<p>這不是一個罕見的設定。80386 根本沒有 WP 這個位元，supervisor 模式寫任何存在的頁都成功；486 才加上它，而且為了相容預設是 0。早年的 Linux 就因此不能在 386 上用 copy-on-write 保護 kernel 自己的寫入，要另外用軟體檢查。今天的作業系統一律打開它。</p>
+<p>設定的寫法和 Step 10 的 PG 一樣：先讀出 CR0、OR 上那一位、寫回去。不能直接寫一個常數進 CR0，那會把 PE、PG 和其他 CPU 設好的位元一起蓋掉。最後再讀一次確認：如果 CPU 不支援（386）或寫入被忽略，讀回來就會是 0，開機訊息會說實話。</p>
+<div class="ask"><p class="q">CR0.WP 是做什麼的？為什麼 copy-on-write 需要它？</p>
+<p><strong>CR0.WP 控制 supervisor 模式（ring 0–2）寫入時是否遵守頁的唯讀屬性。WP = 0 時 kernel 可以寫任何存在的頁；WP = 1 時 kernel 寫唯讀頁一樣 page fault。copy-on-write 把共用的頁標成唯讀，靠「寫入時 fault」來觸發複製；如果 kernel 替使用者寫（例如 read() 把資料放進使用者的緩衝區）時不 fault，kernel 就會直接寫進共用的頁，另一個行程的資料也被改掉。</strong></p>
+<p>myVibeOS 沒有 copy-on-write，WP 的效果是：kernel 的 bug（直接寫使用者唯讀的頁）在 CPU 這一層就變成 #PF（<a href="#loader">18.3</a> 和 <a href="#uaccess">18.4</a> 的實驗都是例子），而不是默默改掉不該改的頁。</p>
+<p>延伸：x86 後來又加了 CR4.SMEP（kernel 不准執行使用者的頁）與 CR4.SMAP（kernel 平常不准讀寫使用者的頁，只有在 <code>stac</code>/<code>clac</code> 之間准），把「kernel 不小心碰使用者記憶體」的漏洞再收緊一層。</p></div>
+
+<h2 id="loader"><span class="no">18.3</span>開了 WP，第一個倒下的是 ELF loader</h2>
+<h3>先跑一次：loader 照 Step 17 一開始就映射成最後的權限</h3>
+<p>只開 WP、不改 loader：第一趟就把 text 頁映射成唯讀（Step 17 的做法）：</p>
+<div class="cmdblock" data-run="step18/oldloader"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|p-&gt;vaddr + p-&gt;memsz, PG_USER \| PG_WRITE, &amp;nl) != 0) {|p-&gt;vaddr + p-&gt;memsz, PG_USER \| ((p-&gt;flags \&amp; PF_W) ? PG_WRITE : 0), \&amp;nl) != 0) {   /* 實驗：一開始就映射成最後的權限 */|' kernel/elf.c
+grep -q '實驗' kernel/elf.c || { echo 'sed 沒有改到 elf.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+echo 'PASS: syscall' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+grep -a -A6 '^syscall: int 0x80' build/x.log | tr -d '\r'
+git checkout kernel/elf.c</pre></div>
+<div class="outblock" data-run="step18/oldloader" data-lines="2-8"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">syscall: int 0x80 gate (DPL 3): exit write getpid yield  <span class="mk">①</span>
+#PF at 0x40000000 (protection, write, kernel): not handled  <span class="mk">②</span>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000003  eip=0x0000F670  <span class="mk">③</span>
+  eax=0x40000000  ebx=0x00000000  ecx=0x00000000  edx=0x40001000
+  esi=0x00000002  edi=0x40000000  ebp=0x00000002  esp=0x0008FC40  <span class="mk">④</span>
+  cs =0x00000008  eflags=0x00000002
+Unrecoverable fault. System halted.  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 2–8 行，完整輸出共 9 行（存檔 docs/_build/runs/step18/oldloader.txt）。</p>
+<ol class="marks">
+<li><b>①</b>system call 的門裝好，接著要從檔案系統載入 HELLO.ELF。</li>
+<li><b>②</b>loader 寫 0x40000000 就 #PF：存在、寫入、kernel。寫的人是 kernel 自己。</li>
+<li><b>③</b>eip 0xF670 在 <code>elf_load</code> 裡：反組譯是 <code>movl $0x0,(%eax)</code>，第二趟把新頁清 0 的迴圈。連 <code>fat_read</code> 都還沒走到。</li>
+<li><b>④</b>eax 與 edi 都是 0x40000000：正在清的那一頁，PTE 說唯讀。</li>
+<li><b>⑤</b>ring 0 的 #PF 沒有人修，整台停下：一個合法的程式都載不進來。</li>
+</ol>
+<!--gen:f-loader-->
+<figure class="fig" id="f-loader">
+<svg viewBox="0 0 900 330" role="img" aria-label="ELF loader 處理 text 頁的三個時刻：第一趟用目前的位址空間映射成 P U W（可寫）；第二趟切到新行程的 CR3，清 0、用 fat_read 把 text 讀進去；讀完把 text 頁的 W 拿掉、invlpg，之後 ring 0 和 ring 3 都只能讀它。data 頁與堆疊頁一路都是 P U W">
+<defs><marker id="f-loader-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">0x40000000（text 頁）的 PTE 低 3 位</text>
+<rect class="s-box r-asm" x="20" y="40" width="270" height="40" rx="6"/>
+<text class="s-sm" x="155" y="64.5" text-anchor="middle">① 第一趟：配頁、映射</text>
+<rect class="s-box r-dev" x="20" y="92" width="270" height="52" rx="6"/>
+<text class="s-key" x="155" y="115" text-anchor="middle">P U W</text>
+<text class="s-sm" x="155" y="132" text-anchor="middle">目前的 CR3，不寫使用者的頁</text>
+<rect class="s-box r-asm" x="310" y="40" width="270" height="40" rx="6"/>
+<text class="s-sm" x="445" y="64.5" text-anchor="middle">② 第二趟：清 0、讀進來</text>
+<rect class="s-box r-dev" x="310" y="92" width="270" height="52" rx="6"/>
+<text class="s-key" x="445" y="115" text-anchor="middle">P U W</text>
+<text class="s-sm" x="445" y="132" text-anchor="middle">CR3 = 新行程的，關中斷</text>
+<line x1="294" y1="118" x2="306" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loader-ar)"/>
+<rect class="s-box r-asm" x="600" y="40" width="270" height="40" rx="6"/>
+<text class="s-sm" x="735" y="64.5" text-anchor="middle">③ 讀完：拿掉 W</text>
+<rect class="s-box r-c" x="600" y="92" width="270" height="52" rx="6"/>
+<text class="s-key" x="735" y="115" text-anchor="middle">P U –</text>
+<text class="s-sm" x="735" y="132" text-anchor="middle">pd_map 改 PTE、invlpg</text>
+<line x1="584" y1="118" x2="596" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loader-ar)"/>
+<text class="s-sm" x="20" y="180">0x40001000（data 頁）、0x403FF000（堆疊頁）：一路都是 P U W，③ 不動它們。</text>
+<text class="s-lbl" x="20" y="210">為什麼不在 ① 就映射成 P U –（Step 17 的做法）？</text>
+<text class="s-sm" x="20" y="236">WP 開著的話，② 的第一個寫入（把頁清 0）就在 kernel 裡 #PF：loader 自己被自己的權限擋下。</text>
+<text class="s-sm" x="20" y="260">為什麼 ③ 要 invlpg？② 寫入時 CPU 把「可寫」的翻譯放進 TLB；不清掉的話，</text>
+<text class="s-sm" x="20" y="284">改了 PTE 之後 CPU 仍可能照 TLB 裡的舊翻譯讓寫入通過，直到 TLB 被換掉為止。</text>
+<text class="s-sm" x="20" y="314">③ 之後 CR3 換回 kernel 的，整個 TLB 也會清掉；invlpg 是不依賴這件事的寫法。</text>
+</svg>
+<figcaption>圖 18.3 — 權限分兩段給：寫進去的時候可寫，交給使用者之前才收回。這是 kernel 開了 WP 之後裝東西進唯讀頁的標準做法。</figcaption>
+</figure>
+<!--/gen:f-loader-->
+<figure class="listing" data-src="kernel/elf.c" data-rev="17602a9" data-lines="121-131"><figcaption>kernel/elf.c@17602a9:121–131 — 第一趟：每一段都先映射成可寫</figcaption><pre><span class="ln hot" data-n="121">    <span class="t-cmt">/* ③ 第一趟：配頁、映射。Step 18：先全部映射成可寫（kernel 要把資料讀進去），⑤ 再把 text 改回唯讀 */</span></span><span class="ln" data-n="122">    nl.n = <span class="t-num">0</span>;</span><span class="ln" data-n="123">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; h.phnum; i++) {</span><span class="ln" data-n="124">        <span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *p = &amp;ph[i];</span><span class="ln" data-n="125">        <span class="t-kw">if</span> (p-&gt;type != PT_LOAD || p-&gt;memsz == <span class="t-num">0</span>) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="126">        <span class="t-kw">if</span> (map_range(pd, p-&gt;vaddr, p-&gt;vaddr + p-&gt;memsz, PG_USER | PG_WRITE, &amp;nl) != <span class="t-num">0</span>) {</span><span class="ln" data-n="127">            fail(f, <span class="t-str">"out of memory"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="128">            <span class="t-kw">return</span> ELF_NO_MEMORY;</span><span class="ln" data-n="129">        }</span><span class="ln" data-n="130">    }</span><span class="ln hot" data-n="131">    <span class="t-kw">if</span> (map_range(pd, USER_STACK_PAGE, USER_STACK_PAGE + PAGE_SIZE, PG_USER | PG_WRITE, &amp;nl) != <span class="t-num">0</span>) {</span></pre></figure>
+<figure class="listing" data-src="kernel/elf.c" data-rev="17602a9" data-lines="149-162"><figcaption>kernel/elf.c@17602a9:149–162 — 第二趟讀完之後：沒被可寫段蓋到的頁拿掉 W</figcaption><pre><span class="ln hot" data-n="149">    <span class="t-cmt">/* ⑤ Step 18：資料讀完了，不可寫的段改回唯讀（沒有被可寫的段蓋到的頁才改）。</span></span><span class="ln" data-n="150"><span class="t-cmt">     * 目前的 CR3 就是 pd，pd_map 會順便 invlpg，TLB 裡「可寫」的舊翻譯不會留下來。 */</span></span><span class="ln hot" data-n="151">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; h.phnum &amp;&amp; ok; i++) {</span><span class="ln" data-n="152">        <span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *p = &amp;ph[i];</span><span class="ln hot" data-n="153">        <span class="t-kw">if</span> (p-&gt;type != PT_LOAD || p-&gt;memsz == <span class="t-num">0</span> || (p-&gt;flags &amp; PF_W)) <span class="t-kw">continue</span>;</span><span class="ln" data-n="154">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> v = p-&gt;vaddr &amp; ~<span class="t-num">0xFFFu</span>; v &lt; p-&gt;vaddr + p-&gt;memsz; v += PAGE_SIZE) {</span><span class="ln hot" data-n="155">            <span class="t-kw">uint32_t</span> pte = pd_lookup(pd, v);</span><span class="ln hot" data-n="156">            <span class="t-kw">if</span> (!page_writable(ph, h.phnum, v) &amp;&amp; pd_map(pd, v, pte, pte &amp; <span class="t-num">0xFFF</span> &amp; ~PG_WRITE) != <span class="t-num">0</span>) {</span><span class="ln" data-n="157">                ok = <span class="t-num">0</span>;</span><span class="ln" data-n="158">            }</span><span class="ln" data-n="159">        }</span><span class="ln" data-n="160">    }</span><span class="ln hot" data-n="161">    paging_switch(task_current()-&gt;cr3);</span><span class="ln hot" data-n="162">    irq_restore(irq);</span></pre></figure>
+<p>Step 17 的 loader 依賴一個沒說出口的前提：kernel 寫得進唯讀的頁。它在 elf.c 裡留了一句註解「要開 WP 的話，這裡得先映射成可寫、讀完再拿掉 PG_WRITE」，這一章就照著做。第一趟不管段的 flags，一律映射成 <code>PG_USER | PG_WRITE</code>；第二趟在新行程的位址空間裡清 0、讀進來之後，把不可寫的段（沒有 PF_W 的）逐頁改回唯讀。這時候目前的 CR3 就是新的那一份，<code>pd_map</code> 會順便 <code>invlpg</code>：第二趟寫入時 TLB 裡留下的是「可寫」的翻譯，不清掉的話，使用者程式第一次執行時可能還能寫自己的 text。</p>
+<p>時間上有一小段 text 頁對 ring 3 是可寫的，但那時候這個行程還沒有任何一條指令跑過，而且整個第二趟關著中斷：沒有人能利用這段空窗。</p>
+<!--gen:f-share-->
+<figure class="fig" id="f-share">
+<svg viewBox="0 0 900 250" role="img" aria-label="如果 text 段與 data 段落在同一頁（例如 text 到 0x40000F00、data 從 0x40000F00 起），那一頁被可寫的 data 段蓋到，page_writable 回 1，③ 不拿掉它的 W；只有完全沒被可寫段蓋到的頁才改成唯讀。elf.ld 把 data 對齊到下一頁，正是為了不讓兩段共用一頁">
+<defs><marker id="f-share-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">假想的 ELF：text 和 data 擠在同一頁</text>
+<rect class="s-box" x="20" y="40" width="860" height="56" rx="4" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="24" y="44" width="560" height="48" rx="6"/>
+<text class="s-sm" x="304" y="72.5" text-anchor="middle">text 段（r-x）</text>
+<rect class="s-box r-dev" x="588" y="44" width="288" height="48" rx="6"/>
+<text class="s-sm" x="732" y="72.5" text-anchor="middle">data 段（rw-）</text>
+<text class="s-mono" x="20" y="114">0x40000000</text>
+<text class="s-mono" x="588" y="114">0x40000F00</text>
+<text class="s-mono" x="800" y="114">0x40001000</text>
+<text class="s-sm" x="20" y="150">page_writable(ph, n, 0x40000000)：有一個 PF_W 的段和 [0x40000000, 0x40001000) 重疊 → 1 → 這一頁留著 W。</text>
+<text class="s-sm" x="20" y="176">代價：text 那部分也可寫了，使用者程式可以改自己的程式碼。不留的話，data 寫不進去，程式一跑就 #PF。</text>
+<text class="s-sm" x="20" y="210">user/elf.ld 的 . = ALIGN(0x1000) 讓 data 從下一頁開始：兩段不共用任何一頁，各自的權限才分得開。</text>
+<text class="s-sm" x="20" y="234">Linux 的做法一樣：段的權限以頁為單位，連結器把不同權限的段放進不同的頁。</text>
+</svg>
+<figcaption>圖 18.4 — 權限的單位是頁，不是段。兩段共用一頁時只能取比較寬的那一個。</figcaption>
+</figure>
+<!--/gen:f-share-->
+<figure class="listing" data-src="kernel/elf.c" data-rev="17602a9" data-lines="50-61"><figcaption>kernel/elf.c@17602a9:50–61 — page_writable：有沒有可寫的段和這一頁重疊</figcaption><pre><span class="ln hot" data-n="50"><span class="t-cmt">/* page_writable：page 這一頁有沒有被某個可寫（PF_W）的 PT_LOAD 段蓋到。</span></span><span class="ln" data-n="51"><span class="t-cmt"> *  兩段共用一頁時（例如 data 段沒對齊到下一頁），那一頁要留著可寫，不然 data 寫不進去。 */</span></span><span class="ln hot" data-n="52"><span class="t-kw">static</span> <span class="t-kw">int</span> page_writable(<span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *ph, <span class="t-kw">uint32_t</span> n, <span class="t-kw">uint32_t</span> page) {</span><span class="ln" data-n="53">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln" data-n="54">        <span class="t-kw">const</span> <span class="t-kw">struct</span> elf_phdr *p = &amp;ph[i];</span><span class="ln hot" data-n="55">        <span class="t-kw">if</span> (p-&gt;type == PT_LOAD &amp;&amp; p-&gt;memsz &amp;&amp; (p-&gt;flags &amp; PF_W) &amp;&amp;</span><span class="ln hot" data-n="56">            page &lt; p-&gt;vaddr + p-&gt;memsz &amp;&amp; page + PAGE_SIZE &gt; p-&gt;vaddr) {</span><span class="ln hot" data-n="57">            <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="58">        }</span><span class="ln" data-n="59">    }</span><span class="ln" data-n="60">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="61">}</span></pre></figure>
+<p>為什麼不直接拿掉「text 段的每一頁」的 W？因為權限的單位是頁，段的邊界不一定對齊頁。如果 data 段從 text 的最後一頁中間開始，那一頁拿掉 W 之後 data 就寫不進去了。<code>page_writable</code> 檢查有沒有任何可寫的段和這一頁重疊，有就留著。COUNTER 與 HELLO 用的 <code>user/elf.ld</code> 把 data 對齊到下一頁，所以實際上兩段從不共用一頁；這個函式處理的是「別人做的 ELF」。</p>
+
+<h2 id="uaccess"><span class="no">18.4</span>copy_from_user 與 copy_to_user</h2>
+<h3>先跑一次：copy_to_user 不檢查 R/W</h3>
+<p>把 <code>copy_to_user</code> 的檢查改成和讀一樣，只查 present 與 U/S：</p>
+<div class="cmdblock" data-run="step18/nowcheck"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|if (!user_range_ok(udst, len, 1)) {|if (!user_range_ok(udst, len, 0)) {   /* 實驗：往使用者寫也不查 PG_WRITE */|' kernel/uaccess.c
+grep -q '實驗' kernel/uaccess.c || { echo 'sed 沒有改到 uaccess.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+echo 'PASS: uaccess' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+grep -a -A7 '^\[test\] user pages' build/x.log | tr -d '\r'
+git checkout kernel/uaccess.c</pre></div>
+<div class="outblock" data-run="step18/nowcheck" data-lines="2-8"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">[test] user pages: 0x40000000 read-only, 0x40001000 writable
+#PF at 0x40000000 (protection, write, kernel): not handled  <span class="mk">①</span>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000003  eip=0x0000FAB5  <span class="mk">②</span>
+  eax=0x40000001  ebx=0x00000018  ecx=0x40000004  edx=0xC008FFAC  <span class="mk">③</span>
+  esi=0x00000004  edi=0x00000004  ebp=0x0008FFC8  esp=0x0008FF40
+  cs =0x00000008  eflags=0x00000002
+Unrecoverable fault. System halted.  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 2–8 行，完整輸出共 9 行（存檔 docs/_build/runs/step18/nowcheck.txt）。</p>
+<ol class="marks">
+<li><b>①</b>測試的第 ② 步：<code>copy_to_user</code> 寫唯讀的 0x40000000。軟體的檢查放行，複製迴圈開始寫，CPU 擋下：WP = 1。</li>
+<li><b>②</b>eip 0xFAB5 是 <code>copy_to_user</code> 的 <code>mov %bl,-0x1(%eax)</code>：逐 byte 寫入的那一條。</li>
+<li><b>③</b>eax 是 0x40000001：剛寫完第一個 byte、指標往前推了一格，ebx 的低 8 位 0x18 是 0xC0FFEE18 的第一個 byte。</li>
+<li><b>④</b>於是 kernel 停機。如果這是一個 system call，一個使用者程式只要給一個指向自己 text 的指標，就能讓整台機器停下來。</li>
+</ol>
+<!--gen:f-layers-->
+<figure class="fig" id="f-layers">
+<svg viewBox="0 0 900 330" role="img" aria-label="kernel 往使用者記憶體寫的兩層防線：第一層是軟體，copy_to_user 先用 user_range_ok 查每一頁的 P、U、W，不合格就回 -EFAULT，system call 正常返回；第二層是硬體，CR0.WP 打開時，kernel 若繞過第一層直接寫唯讀的頁，CPU 在 ring 0 觸發 #PF，kernel 停機。實驗把第一層的 W 檢查拿掉，就是走到第二層">
+<defs><marker id="f-layers-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="210" height="52" rx="6"/>
+<text class="s-lbl" x="125" y="63" text-anchor="middle">sys_xxx(regs)</text>
+<text class="s-sm" x="125" y="80" text-anchor="middle">要寫回使用者的指標</text>
+<rect class="s-box r-c" x="280" y="40" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="410" y="63" text-anchor="middle">copy_to_user(udst, src, len)</text>
+<text class="s-sm" x="410" y="80" text-anchor="middle">第一層：user_range_ok(…, write = 1)</text>
+<rect class="s-box r-c" x="600" y="40" width="280" height="52" rx="6"/>
+<text class="s-lbl" x="740" y="63" text-anchor="middle">回 -EFAULT</text>
+<text class="s-sm" x="740" y="80" text-anchor="middle">一個 byte 都沒寫；system call 照常返回</text>
+<line x1="234" y1="66" x2="276" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<line x1="544" y1="66" x2="596" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<text class="s-sm" x="560" y="34">不合格</text>
+<rect class="s-box r-dev" x="280" y="150" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="410" y="173" text-anchor="middle">逐 byte 寫進使用者的頁</text>
+<text class="s-sm" x="410" y="190" text-anchor="middle">檢查通過才走到這裡</text>
+<line x1="410" y1="96" x2="410" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<text class="s-sm" x="420" y="128">合格</text>
+<rect class="s-box r-bios" x="600" y="150" width="280" height="52" rx="6"/>
+<text class="s-lbl" x="740" y="173" text-anchor="middle">CPU：CR0.WP = 1、PTE 的 R/W = 0</text>
+<text class="s-sm" x="740" y="190" text-anchor="middle">第二層：#PF（protection, write, kernel）</text>
+<line x1="544" y1="176" x2="596" y2="176" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-layers-ar)"/>
+<text class="s-sm" x="548" y="222">只有第一層漏了（bug）才會走到這裡</text>
+<rect class="s-box r-bios" x="600" y="240" width="280" height="44" rx="6"/>
+<text class="s-sm" x="740" y="266.5" text-anchor="middle">kernel 停機（ring 0 的 #PF 沒人修）</text>
+<line x1="740" y1="206" x2="740" y2="236" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<text class="s-sm" x="20" y="250">第一層把使用者的錯變成一個錯誤碼；</text>
+<text class="s-sm" x="20" y="274">第二層把 kernel 的錯變成一次當機，</text>
+<text class="s-sm" x="20" y="298">而不是一個默默被改掉的唯讀頁。</text>
+</svg>
+<figcaption>圖 18.5 — copy_to_user 擋使用者，CR0.WP 擋 kernel 自己。少了第一層，使用者能讓 kernel 停機；少了第二層，kernel 的 bug 不會被發現。</figcaption>
+</figure>
+<!--/gen:f-layers-->
+<figure class="listing" data-src="kernel/uaccess.c" data-rev="17602a9" data-lines="13-35"><figcaption>kernel/uaccess.c@17602a9:13–35 — uaccess.c：檢查整段，合格才複製</figcaption><pre><span class="ln" data-n="13"><span class="t-kw">int</span> copy_from_user(<span class="t-kw">void</span> *dst, <span class="t-kw">uint32_t</span> usrc, <span class="t-kw">uint32_t</span> len) {</span><span class="ln hot" data-n="14">    <span class="t-kw">if</span> (!user_range_ok(usrc, len, <span class="t-num">0</span>)) {</span><span class="ln hot" data-n="15">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="16">    }</span><span class="ln" data-n="17">    <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *s = (<span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *)usrc;</span><span class="ln" data-n="18">    <span class="t-kw">uint8_t</span> *d = dst;</span><span class="ln hot" data-n="19">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; len; i++) {</span><span class="ln hot" data-n="20">        d[i] = s[i];</span><span class="ln" data-n="21">    }</span><span class="ln" data-n="22">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="23">}</span><span class="ln" data-n="24"></span><span class="ln" data-n="25"><span class="t-kw">int</span> copy_to_user(<span class="t-kw">uint32_t</span> udst, <span class="t-kw">const</span> <span class="t-kw">void</span> *src, <span class="t-kw">uint32_t</span> len) {</span><span class="ln hot" data-n="26">    <span class="t-kw">if</span> (!user_range_ok(udst, len, <span class="t-num">1</span>)) {   <span class="t-cmt">/* 往使用者寫：每一頁都要可寫 */</span></span><span class="ln hot" data-n="27">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="28">    }</span><span class="ln" data-n="29">    <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *s = src;</span><span class="ln" data-n="30">    <span class="t-kw">uint8_t</span> *d = (<span class="t-kw">uint8_t</span> *)udst;</span><span class="ln hot" data-n="31">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; len; i++) {</span><span class="ln hot" data-n="32">        d[i] = s[i];</span><span class="ln" data-n="33">    }</span><span class="ln" data-n="34">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="35">}</span></pre></figure>
+<p>兩個函式長得幾乎一樣，差在 <code>user_range_ok</code> 的第三個參數。它們把「檢查」和「使用」綁在一起：呼叫的人拿不到一個「檢查過的指標」，只拿得到「已經複製好的資料」或一個錯誤碼。Step 15 的 <code>sys_write</code> 是自己先呼叫 <code>user_range_ok</code>、再自己解參考指標；兩步分開寫，就會有某個新的 system call 忘了第一步，或是檢查 <code>buf</code> 卻讀了 <code>buf + 1</code>。從這一章起，system call 裡不准出現 <code>*(使用者給的指標)</code>，下一章的 <code>open</code>、<code>read</code> 都照這個規矩。</p>
+<!--gen:f-bits-->
+<figure class="fig" id="f-bits">
+<svg viewBox="0 0 900 280" role="img" aria-label="PDE 與 PTE 的低 3 位是 P（bit 0）、R/W（bit 1）、U/S（bit 2）。user_range_ok 用一個遮罩 need 檢查：讀的時候 need = P | U = 0x5，寫的時候 need = P | W | U = 0x7。PDE 與 PTE 都要包含 need 的每一位，和 CPU 自己檢查 ring 3 存取時的規則一樣">
+<defs><marker id="f-bits-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">PDE / PTE 的低 3 位</text>
+<rect class="s-box r-dev" x="20" y="40" width="82" height="44" rx="6"/>
+<text class="s-key" x="61" y="59" text-anchor="middle">U/S</text>
+<text class="s-sm" x="61" y="76" text-anchor="middle">bit 2</text>
+<rect class="s-box r-bios" x="110" y="40" width="82" height="44" rx="6"/>
+<text class="s-key" x="151" y="59" text-anchor="middle">R/W</text>
+<text class="s-sm" x="151" y="76" text-anchor="middle">bit 1</text>
+<rect class="s-box r-c" x="200" y="40" width="82" height="44" rx="6"/>
+<text class="s-key" x="241" y="59" text-anchor="middle">P</text>
+<text class="s-sm" x="241" y="76" text-anchor="middle">bit 0</text>
+<rect class="s-box r-asm" x="20" y="104" width="250" height="44" rx="6"/>
+<text class="s-sm" x="145" y="130.5" text-anchor="middle">copy_from_user（讀）</text>
+<rect class="s-box r-c" x="290" y="104" width="220" height="44" rx="6"/>
+<text class="s-mono" x="400" y="123" text-anchor="middle">need = P | U</text>
+<text class="s-sm" x="400" y="140" text-anchor="middle">0x5</text>
+<rect class="s-box" x="530" y="104" width="350" height="44" rx="6"/>
+<text class="s-sm" x="705" y="130.5" text-anchor="middle">唯讀與可寫的使用者頁都行</text>
+<rect class="s-box r-asm" x="20" y="160" width="250" height="44" rx="6"/>
+<text class="s-sm" x="145" y="186.5" text-anchor="middle">copy_to_user（寫）</text>
+<rect class="s-box r-c" x="290" y="160" width="220" height="44" rx="6"/>
+<text class="s-mono" x="400" y="179" text-anchor="middle">need = P | W | U</text>
+<text class="s-sm" x="400" y="196" text-anchor="middle">0x7</text>
+<rect class="s-box" x="530" y="160" width="350" height="44" rx="6"/>
+<text class="s-sm" x="705" y="186.5" text-anchor="middle">只有可寫的使用者頁</text>
+<text class="s-sm" x="20" y="244">兩層都要查：Step 10 起 PDE 一律開 W、Step 14 起使用者區的 PDE 開 U，所以實際上擋下來的都是 PTE；</text>
+<text class="s-sm" x="20" y="268">但 CPU 是兩層取比較嚴的那一層，軟體的檢查照抄同一條規則，以後 PDE 收緊了也不會漏。</text>
+</svg>
+<figcaption>圖 18.6 — Step 15 的 user_range_ok 只查 P 和 U，夠讀不夠寫。這一章加一個參數，寫的時候多查 R/W。</figcaption>
+</figure>
+<!--/gen:f-bits-->
+<figure class="listing" data-src="kernel/paging.c" data-rev="17602a9" data-lines="108-136"><figcaption>kernel/paging.c@17602a9:108–136 — user_range_ok：need 遮罩，讀查 P U、寫查 P U W</figcaption><pre><span class="ln" data-n="108"></span><span class="ln" data-n="109"><span class="t-cmt">/* user_range_ok（Step 15）：[addr, addr + len) 是不是每一頁都存在、而且 ring 3 可以用。</span></span><span class="ln" data-n="110"><span class="t-cmt"> *  system call 拿到使用者的指標，先問這個函式再去讀。要擋的有三種：</span></span><span class="ln" data-n="111"><span class="t-cmt"> *    加法溢位（addr + len 繞回 0 附近）、kernel 的頁（沒有 PG_USER）、沒映射的頁。</span></span><span class="ln" data-n="112"><span class="t-cmt"> *  PDE 與 PTE 的 U/S 都要是 1（和 CPU 的檢查一樣，Step 14）。len = 0 也要求 addr 本身合理。</span></span><span class="ln hot" data-n="113"><span class="t-cmt"> *  Step 18：write = 1（kernel 要往使用者的記憶體寫）時，PDE 與 PTE 的 R/W 也都要是 1。</span></span><span class="ln hot" data-n="114"><span class="t-cmt"> *  CR0.WP 開了之後，漏了這個檢查的話 kernel 會自己 #PF；沒開的話會默默寫進唯讀的頁。 */</span></span><span class="ln hot" data-n="115"><span class="t-kw">int</span> user_range_ok(<span class="t-kw">uint32_t</span> addr, <span class="t-kw">uint32_t</span> len, <span class="t-kw">int</span> write) {</span><span class="ln" data-n="116">    <span class="t-kw">uint32_t</span> end = addr + len;</span><span class="ln" data-n="117">    <span class="t-kw">if</span> (end &lt; addr) {</span><span class="ln" data-n="118">        <span class="t-kw">return</span> <span class="t-num">0</span>;                                   <span class="t-cmt">/* 溢位 */</span></span><span class="ln" data-n="119">    }</span><span class="ln" data-n="120">    <span class="t-kw">uint32_t</span> last = len ? end - <span class="t-num">1</span> : addr;</span><span class="ln" data-n="121">    <span class="t-kw">const</span> <span class="t-kw">uint32_t</span> *pd = (<span class="t-kw">const</span> <span class="t-kw">uint32_t</span> *)read_cr3();   <span class="t-cmt">/* Step 17：查「目前這個行程」的表，不是 kernel 那一份 */</span></span><span class="ln hot" data-n="122">    <span class="t-kw">uint32_t</span> need = PG_PRESENT | PG_USER | (write ? PG_WRITE : <span class="t-num">0</span>);</span><span class="ln" data-n="123">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> v = addr &amp; <span class="t-num">0xFFFFF000u</span>; ; v += PAGE_SIZE) {</span><span class="ln" data-n="124">        <span class="t-kw">uint32_t</span> pde = pd[PD_INDEX(v)];</span><span class="ln hot" data-n="125">        <span class="t-kw">if</span> ((pde &amp; need) != need) {</span><span class="ln" data-n="126">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="127">        }</span><span class="ln" data-n="128">        <span class="t-kw">uint32_t</span> pte = ((<span class="t-kw">uint32_t</span> *)FRAME(pde))[PT_INDEX(v)];</span><span class="ln hot" data-n="129">        <span class="t-kw">if</span> ((pte &amp; need) != need) {</span><span class="ln" data-n="130">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="131">        }</span><span class="ln" data-n="132">        <span class="t-kw">if</span> (v &gt;= (last &amp; <span class="t-num">0xFFFFF000u</span>)) {</span><span class="ln hot" data-n="133">            <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="134">        }</span><span class="ln" data-n="135">    }</span><span class="ln" data-n="136">}</span></pre></figure>
+<p>檢查本身和 Step 15 一樣逐頁走：先擋加法溢位，再對範圍裡的每一頁查 PDE 和 PTE。改的只有遮罩：<code>need</code> 讀的時候是 P | U，寫的時候多一個 W。CPU 在 ring 3 存取時是兩層取比較嚴的那一層，所以軟體也兩層都查。</p>
+<!--gen:f-range-->
+<figure class="fig" id="f-range">
+<svg viewBox="0 0 900 346" role="img" aria-label="開機測試的位址空間：0x00100000 是 kernel 的頁（沒有 U）、0x40000000 唯讀、0x40001000 可寫、0x40002000 沒有映射。四個呼叫：copy_to_user 寫 0x40000000 被擋（-14）；寫 0x40001000 成功（0）；從 0x40001FFE 寫 4 bytes，前兩個在可寫頁、後兩個跑進沒映射的頁，整段被擋（-14），一個 byte 都沒寫；copy_from_user 讀 0x00100000 被擋（-14）">
+<defs><marker id="f-range-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">測試的位址空間（uaccess_selftest 建的那一份）</text>
+<rect class="s-box r-asm" x="300" y="40" width="138" height="46" rx="6"/>
+<text class="s-sm" x="369" y="60" text-anchor="middle">kernel 的頁</text>
+<text class="s-sm" x="369" y="77" text-anchor="middle">P – W</text>
+<text class="s-mono" x="300" y="102">0x00100000</text>
+<rect class="s-box r-c" x="446" y="40" width="138" height="46" rx="6"/>
+<text class="s-sm" x="515" y="60" text-anchor="middle">唯讀</text>
+<text class="s-sm" x="515" y="77" text-anchor="middle">P U –</text>
+<text class="s-mono" x="446" y="102">0x40000000</text>
+<rect class="s-box r-dev" x="592" y="40" width="138" height="46" rx="6"/>
+<text class="s-sm" x="661" y="60" text-anchor="middle">可寫</text>
+<text class="s-sm" x="661" y="77" text-anchor="middle">P U W</text>
+<text class="s-mono" x="592" y="102">0x40001000</text>
+<rect class="s-box" x="738" y="40" width="138" height="46" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="807" y="67.5" text-anchor="middle">沒有映射</text>
+<text class="s-mono" x="738" y="102">0x40002000</text>
+<text class="s-mono" x="20" y="138">copy_to_user(0x40000000, 4)</text>
+<text class="s-sm" x="20" y="156">-14：唯讀頁</text>
+<rect class="s-box" x="300" y="128" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="446" y="128" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="592" y="128" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="738" y="128" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="446" y="133" width="16.56" height="20" rx="3"/>
+<text class="s-mono" x="20" y="184">copy_to_user(0x40001000, 4)</text>
+<text class="s-sm" x="20" y="202">0：成功</text>
+<rect class="s-box" x="300" y="174" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="446" y="174" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="592" y="174" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="738" y="174" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="592" y="179" width="16.56" height="20" rx="3"/>
+<text class="s-mono" x="20" y="230">copy_to_user(0x40001FFE, 4)</text>
+<text class="s-sm" x="20" y="248">-14：後半跑進沒映射的頁</text>
+<rect class="s-box" x="300" y="220" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="446" y="220" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="592" y="220" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="738" y="220" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="713.44" y="225" width="33.12" height="20" rx="3"/>
+<text class="s-mono" x="20" y="276">copy_from_user(0x00100000, 4)</text>
+<text class="s-sm" x="20" y="294">-14：沒有 U</text>
+<rect class="s-box" x="300" y="266" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="446" y="266" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="592" y="266" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="738" y="266" width="138" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="300" y="271" width="16.56" height="20" rx="3"/>
+<text class="s-sm" x="20" y="332">第三個呼叫有一半是合法的：檢查以「整段」為單位，任何一頁不合格就整段不做，不留半套資料。</text>
+</svg>
+<figcaption>圖 18.7 — copy 系列函式的檢查單位是整段範圍：每一頁都合格才開始複製。</figcaption>
+</figure>
+<!--/gen:f-range-->
+<p>開機測試的四個呼叫剛好覆蓋四種情況：唯讀頁、可寫頁、kernel 的頁，以及「一半合法」的範圍。最後一種最容易寫錯：只檢查起點的那一頁，0x40001FFE 會被放行，複製到第三個 byte 時跑進沒映射的頁，在 kernel 裡 #PF。<code>user_range_ok</code> 從起點所在的頁一路查到終點所在的頁，任何一頁不合格就整段不做，所以 0x40001000 那一頁的最後兩個 byte 也沒被寫到。</p>
+<div class="ask"><p class="q">kernel 要把資料寫回使用者的緩衝區（例如 read），要檢查哪些事？</p>
+<p><strong>位址範圍要整段在使用者空間（不能指到 kernel，起點加長度不能溢位）；每一頁都要存在、使用者可存取、而且可寫。檢查和複製要包在同一個函式裡（copy_to_user），失敗回 -EFAULT，不讓 kernel 在 ring 0 page fault。多核心時檢查之後頁表可能被改，所以 Linux 只用 access_ok 查範圍，真正的權限交給硬體：複製時 fault 就查 exception table 回 -EFAULT。</strong></p>
+<p>myVibeOS 的 <code>copy_to_user</code> 用 <code>user_range_ok(udst, len, 1)</code> 逐頁查 P、U、W；實驗拿掉 W 的檢查，CR0.WP 讓 kernel 在 <code>copy_to_user</code> 裡 #PF 停機。</p>
+<p>延伸：Linux 的 <code>copy_to_user</code> 回傳的是「沒複製到的 bytes 數」，0 才是全部成功；呼叫者再把非 0 換成 -EFAULT。</p></div>
+
+<h2 id="write"><span class="no">18.5</span>sys_write：先抄進 kernel，再印</h2>
+<!--norun: 實跑結果是 18.1 的 hello（壞指標照樣回 -14）-->
+<!--gen:f-chunk-->
+<figure class="fig" id="f-chunk">
+<svg viewBox="0 0 900 290" role="img" aria-label="sys_write(fd, buf, 300)：每次用 copy_from_user 抄 128 bytes 進 kernel 堆疊上的 chunk，再印到螢幕；三次分別是 128、128、44 bytes。如果第三段跑進沒映射的頁，copy_from_user 回 -EFAULT，sys_write 回傳已經印出去的 256；第一段就失敗才回 -14">
+<defs><marker id="f-chunk-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">使用者的 buf（300 bytes）</text>
+<rect class="s-box r-dev" x="20" y="40" width="277.6" height="40" rx="6"/>
+<text class="s-sm" x="158.8" y="64.5" text-anchor="middle">第 1 段 128</text>
+<rect class="s-box r-dev" x="301.6" y="40" width="277.6" height="40" rx="6"/>
+<text class="s-sm" x="440.4" y="64.5" text-anchor="middle">第 2 段 128</text>
+<rect class="s-box r-dev" x="583.2" y="40" width="92.8" height="40" rx="6"/>
+<text class="s-sm" x="629.6" y="64.5" text-anchor="middle">44</text>
+<rect class="s-box r-c" x="20" y="150" width="290" height="52" rx="6"/>
+<text class="s-lbl" x="165" y="173" text-anchor="middle">char chunk[128]</text>
+<text class="s-sm" x="165" y="190" text-anchor="middle">kernel 堆疊上</text>
+<rect class="s-box r-asm" x="400" y="150" width="200" height="52" rx="6"/>
+<text class="s-lbl" x="500" y="173" text-anchor="middle">vga_putchar × n</text>
+<text class="s-sm" x="500" y="190" text-anchor="middle">螢幕與 COM1</text>
+<line x1="158.8" y1="84" x2="165" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunk-ar)"/>
+<line x1="440.4" y1="84" x2="165" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunk-ar)"/>
+<line x1="629.6" y1="84" x2="165" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunk-ar)"/>
+<line x1="314" y1="176" x2="396" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunk-ar)"/>
+<text class="s-sm" x="696" y="56">每一段先 copy_from_user</text>
+<text class="s-sm" x="696" y="78">（檢查 → 複製），再印</text>
+<text class="s-sm" x="20" y="238">中途失敗：回傳已經印出去的 bytes 數（256），和 Linux 一樣；一個都沒印才回 -14。</text>
+<text class="s-sm" x="20" y="262">hello 的兩個壞指標都在第一段就失敗，所以照舊印 -14。</text>
+</svg>
+<figcaption>圖 18.8 — kernel 不在使用者的記憶體上做事：先抄進自己的緩衝區，再從那裡印。</figcaption>
+</figure>
+<!--/gen:f-chunk-->
+<figure class="listing" data-src="kernel/syscall.c" data-rev="17602a9" data-lines="32-55"><figcaption>kernel/syscall.c@17602a9:32–55 — sys_write：每 128 bytes 抄一次</figcaption><pre><span class="ln" data-n="32"><span class="t-kw">static</span> int32_t sys_write(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="33">    <span class="t-kw">uint32_t</span> fd = r-&gt;ebx, buf = r-&gt;ecx, len = r-&gt;edx;</span><span class="ln" data-n="34">    <span class="t-kw">if</span> (fd != <span class="t-num">1</span>) {</span><span class="ln" data-n="35">        <span class="t-kw">return</span> -EBADF;                 <span class="t-cmt">/* 只有 1（標準輸出 = VGA 與序列埠）*/</span></span><span class="ln hot" data-n="36">    }</span><span class="ln" data-n="37">    <span class="t-kw">if</span> (len &gt; <span class="t-num">4096</span>) {</span><span class="ln" data-n="38">        <span class="t-kw">return</span> -EINVAL;</span><span class="ln" data-n="39">    }</span><span class="ln" data-n="40">    <span class="t-cmt">/* Step 18：一段一段抄進 kernel 堆疊上的緩衝區再印，不直接讀使用者的記憶體。</span></span><span class="ln" data-n="41"><span class="t-cmt">     * 中途某一段抄不到（後面跑進沒映射的頁）：回傳已經寫出去的數量，一個都沒寫才回 -EFAULT（和 Linux 一樣）。 */</span></span><span class="ln hot" data-n="42">    <span class="t-kw">char</span> chunk[<span class="t-num">128</span>];</span><span class="ln" data-n="43">    <span class="t-kw">uint32_t</span> done = <span class="t-num">0</span>;</span><span class="ln hot" data-n="44">    <span class="t-kw">while</span> (done &lt; len) {</span><span class="ln hot" data-n="45">        <span class="t-kw">uint32_t</span> n = len - done &lt; <span class="t-kw">sizeof</span> chunk ? len - done : <span class="t-kw">sizeof</span> chunk;</span><span class="ln hot" data-n="46">        <span class="t-kw">if</span> (copy_from_user(chunk, buf + done, n) != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="47">            <span class="t-kw">return</span> done ? (int32_t)done : -EFAULT;</span><span class="ln" data-n="48">        }</span><span class="ln" data-n="49">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln hot" data-n="50">            vga_putchar(chunk[i]);</span><span class="ln" data-n="51">        }</span><span class="ln hot" data-n="52">        done += n;</span><span class="ln" data-n="53">    }</span><span class="ln" data-n="54">    <span class="t-kw">return</span> (int32_t)len;</span><span class="ln" data-n="55">}</span></pre></figure>
+<p>Step 15 的 <code>sys_write</code> 查完範圍，就直接把使用者的位址當成 <code>char *</code> 逐字印。現在它用一塊 128 bytes 的 kernel 緩衝區，每次抄一段、印一段。緩衝區放在 kernel 堆疊上，不能太大：每個 task 的 kernel 堆疊只有 4 KB（Step 13），system call 的框架、<code>vga_putchar</code> 的呼叫鏈都在裡面。</p>
+<p>分段之後多出一個問題：前兩段都成功了，第三段抄不到怎麼辦？已經印到螢幕上的字收不回來。這裡照 Linux 的慣例：回傳已經寫出去的數量，讓使用者程式看到「寫了 256 bytes」，它下一次再從第 257 個 byte 寫，就會拿到 -EFAULT。只有一個 byte 都沒寫出去時才直接回錯誤。hello 的兩個壞指標都在第一段就失敗，所以輸出和 Step 15 一模一樣。</p>
+<p>長度上限 4096 照舊：使用者可以要求印 4 GB，kernel 會在 system call 裡（中斷關著）待到天荒地老。</p>
+
+<h2 id="probe"><span class="no">18.6</span>怎麼測一次 kernel 的 #PF</h2>
+<!--norun: 實跑結果是 18.1 的 kernel writes 0x40000000 directly 那一行-->
+<p>要驗證「WP 開了之後 kernel 寫唯讀頁會 #PF」，最直接的做法是讓 kernel 寫一次。問題是 ring 0 的 #PF 會讓整台停下，後面的測試和 shell 全部跑不到。Step 10 已經有答案：例外 handler 回 1，<code>isr_handler</code> 就直接返回，CPU 重新執行出事的那條指令。需求分頁就是這樣做的。</p>
+<!--gen:f-probe-->
+<figure class="fig" id="f-probe">
+<svg viewBox="0 0 900 340" role="img" aria-label="uaccess_selftest 讓 kernel 直接寫唯讀頁：CPU 觸發 #PF（error code 3），isr_handler 查到 14 號的 handler是測試暫時換上的 wp_probe；wp_probe 檢查是 kernel、而且是 0x40000000，記下 error code，用 pd_map 把那一頁改成可寫，回 1；isr_handler 直接返回，iret 回到那條寫入重新執行，這次成功。測試再把 handler 換回 page_fault、把頁改回唯讀">
+<defs><marker id="f-probe-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="10" y="30" width="180" height="34" rx="6"/>
+<text class="s-sm" x="100" y="51.5" text-anchor="middle">uaccess_selftest</text>
+<path d="M100,66 L100,320" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-cpu" x="240" y="30" width="180" height="34" rx="6"/>
+<text class="s-sm" x="330" y="51.5" text-anchor="middle">CPU</text>
+<path d="M330,66 L330,320" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-asm" x="430" y="30" width="180" height="34" rx="6"/>
+<text class="s-sm" x="520" y="51.5" text-anchor="middle">isr_handler</text>
+<path d="M520,66 L520,320" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-asm" x="650" y="30" width="180" height="34" rx="6"/>
+<text class="s-sm" x="740" y="51.5" text-anchor="middle">wp_probe</text>
+<path d="M740,66 L740,320" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<line x1="100" y1="92" x2="324" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-sm" x="110" y="86">寫 *(0x40000000)</text>
+<line x1="330" y1="130" x2="514" y2="130" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-sm" x="340" y="124">#PF，err = 3，CR2 = 0x40000000</text>
+<line x1="520" y1="168" x2="734" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-sm" x="530" y="162">exc_handlers[14] = wp_probe</text>
+<rect class="s-box r-c" x="650" y="190" width="220" height="34" rx="6"/>
+<text class="s-sm" x="760" y="211.5" text-anchor="middle">記下 err；pd_map 加上 W</text>
+<line x1="740" y1="244" x2="526" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-sm" x="530" y="238">回 1：修好了</text>
+<line x1="520" y1="274" x2="336" y2="274" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-sm" x="340" y="268">iret</text>
+<line x1="330" y1="304" x2="106" y2="304" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-sm" x="110" y="298">重新執行那條寫入：成功</text>
+</svg>
+<figcaption>圖 18.9 — 例外 handler 回 1，CPU 就重新執行出事的指令。測試靠這個把「kernel 寫唯讀頁會 #PF」變成一行可以比對的輸出，而不是當機。</figcaption>
+</figure>
+<!--/gen:f-probe-->
+<figure class="listing" data-src="kernel/kernel.c" data-rev="17602a9" data-lines="677-691"><figcaption>kernel/kernel.c@17602a9:677–691 — wp_probe：只接測試要的那一次，其餘交還原本的 handler</figcaption><pre><span class="ln" data-n="677"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span>          wp_pd;</span><span class="ln" data-n="678"><span class="t-kw">static</span> <span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> wp_err = NO_FAULT;</span><span class="ln" data-n="679"><span class="t-kw">static</span> exc_handler_t     wp_old;           <span class="t-cmt">/* 原本的 #PF handler（paging.c 的 page_fault）*/</span></span><span class="ln" data-n="680"></span><span class="ln hot" data-n="681"><span class="t-kw">static</span> <span class="t-kw">int</span> wp_probe(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="682">    <span class="t-kw">uint32_t</span> addr;</span><span class="ln hot" data-n="683">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"mov %%cr2, %0"</span> : <span class="t-str">"=r"</span>(addr));</span><span class="ln hot" data-n="684">    <span class="t-kw">if</span> (wp_err != NO_FAULT || (r-&gt;cs &amp; <span class="t-num">3</span>) || (addr &amp; ~<span class="t-num">0xFFFu</span>) != UA_RO) {</span><span class="ln hot" data-n="685">        <span class="t-kw">return</span> wp_old ? wp_old(r) : <span class="t-num">0</span>;     <span class="t-cmt">/* 不是測試要的那一次：照原本的路處理 */</span></span><span class="ln" data-n="686">    }</span><span class="ln hot" data-n="687">    wp_err = r-&gt;err_code;</span><span class="ln" data-n="688">    <span class="t-kw">uint32_t</span> pte = pd_lookup(wp_pd, UA_RO);</span><span class="ln hot" data-n="689">    pd_map(wp_pd, UA_RO, pte, (pte &amp; <span class="t-num">0xFFF</span>) | PG_WRITE);   <span class="t-cmt">/* 修好：改成可寫（pd_map 會 invlpg）*/</span></span><span class="ln hot" data-n="690">    <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="691">}</span></pre></figure>
+<figure class="listing" data-src="kernel/kernel.c" data-rev="17602a9" data-lines="720-735"><figcaption>kernel/kernel.c@17602a9:720–735 — uaccess_selftest 的核心：切到測試的位址空間、換 handler、寫一次、換回來</figcaption><pre><span class="ln" data-n="720">    <span class="t-kw">uint32_t</span> val = <span class="t-num">0xC0FFEE18</span>, back = <span class="t-num">0</span>, junk = <span class="t-num">0</span>;</span><span class="ln hot" data-n="721">    <span class="t-kw">uint32_t</span> irq = irq_save();               <span class="t-cmt">/* 切到 pd 的這段時間不能被換走（schedule 會換回別人的 CR3）*/</span></span><span class="ln hot" data-n="722">    paging_switch(pd);</span><span class="ln" data-n="723">    wp_pd = pd;                                                     <span class="t-cmt">/* ① */</span></span><span class="ln hot" data-n="724">    wp_old = isr_set_handler(<span class="t-num">14</span>, wp_probe);</span><span class="ln hot" data-n="725">    *(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)UA_RO = <span class="t-num">0x11111111u</span>;</span><span class="ln hot" data-n="726">    isr_set_handler(<span class="t-num">14</span>, wp_old);</span><span class="ln" data-n="727">    <span class="t-kw">uint32_t</span> pte = pd_lookup(pd, UA_RO);</span><span class="ln hot" data-n="728">    pd_map(pd, UA_RO, pte, pte &amp; <span class="t-num">0xFFF</span> &amp; ~PG_WRITE);                <span class="t-cmt">/* 改回唯讀 */</span></span><span class="ln hot" data-n="729">    <span class="t-kw">int</span> r_ro   = copy_to_user(UA_RO, &amp;val, <span class="t-num">4</span>);                      <span class="t-cmt">/* ② */</span></span><span class="ln" data-n="730">    <span class="t-kw">int</span> r_rw   = copy_to_user(UA_RW, &amp;val, <span class="t-num">4</span>);                      <span class="t-cmt">/* ③ */</span></span><span class="ln" data-n="731">    <span class="t-kw">int</span> r_back = copy_from_user(&amp;back, UA_RW, <span class="t-num">4</span>);</span><span class="ln" data-n="732">    <span class="t-kw">int</span> r_kern = copy_from_user(&amp;junk, <span class="t-num">0x00100000u</span>, <span class="t-num">4</span>);             <span class="t-cmt">/* ④ */</span></span><span class="ln hot" data-n="733">    <span class="t-kw">int</span> r_edge = copy_to_user(UA_RW + PAGE_SIZE - <span class="t-num">2</span>, &amp;val, <span class="t-num">4</span>);</span><span class="ln hot" data-n="734">    paging_switch(task_current()-&gt;cr3);</span><span class="ln" data-n="735">    irq_restore(irq);</span></pre></figure>
+<p>測試用 <code>isr_set_handler</code> 暫時把 14 號的 handler 換成 <code>wp_probe</code>，這一章讓它回傳原本的 handler，換回來時才知道原本是誰。<code>wp_probe</code> 很挑：只接「kernel、寫在 0x40000000、而且是第一次」的 #PF，記下 error code，用 <code>pd_map</code> 把那一頁改成可寫再回 1；其他的 #PF 一律轉交原本的 <code>page_fault</code>，不吞掉真正的錯誤。CPU 重新執行那條寫入，這次頁是可寫的，寫入成功，測試繼續。換回 handler 之後，那一頁再改回唯讀，後面 <code>copy_to_user</code> 才有唯讀頁可以測。</p>
+<p>整段關著中斷：切到測試的 CR3 之後，如果被計時器換到別的 task，<code>schedule</code> 會把 CR3 換成那個 task 的；換回來時 <code>paging_switch(task_current()-&gt;cr3)</code> 是 kernel 的那一份，0x40000000 就不是測試的頁了。<code>wp_old</code> 也只在這段時間裡有效。</p>
+<div class="ask"><p class="q">page fault handler 處理完之後，CPU 從哪裡繼續？哪些機制利用這一點？</p>
+<p><strong>#PF 是 fault 類的例外：CPU 推上堆疊的返回位址是出事的那一條指令本身，不是下一條。handler 修好原因（把頁映射進來、改權限）之後 iret，CPU 會重新執行那條指令，程式完全不知道發生過什麼。需求分頁、swap、copy-on-write、堆疊自動長大、mmap 的檔案都靠這一點。修不好的話，kernel 送 SIGSEGV 給使用者程式，或是在 kernel 自己出錯時 oops / panic。</strong></p>
+<p>myVibeOS 用了兩次：Step 10 的需求分頁（0xD0000000 那一區），以及這一章的 <code>wp_probe</code>（改成可寫，讓那條寫入重來一次）。</p>
+<p>延伸：trap 類的例外（例如 int3、into）推的是下一條指令，所以返回之後不會重複執行。</p></div>
+
+<h2 id="toctou"><span class="no">18.7</span>先檢查、再複製：前提是什麼</h2>
+<!--gen:f-toctou-->
+<figure class="fig" id="f-toctou">
+<svg viewBox="0 0 900 300" role="img" aria-label="先檢查再用（check then use）的時間差：CPU 0 的 system call 檢查完使用者的範圍，到真的複製之前，如果同一個行程的另一條執行緒在 CPU 1 上把那一頁解除映射，CPU 0 的複製就在 kernel 裡 #PF。myVibeOS 只有一顆 CPU、使用者程式只有一條執行緒，這段時間沒有人能改它的頁表，所以成立；Linux 改成直接複製、#PF 時查 exception table 跳到修正碼回 -EFAULT">
+<defs><marker id="f-toctou-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">多核心、多執行緒的 kernel 會遇到的事（myVibeOS 不會）</text>
+<rect class="s-box r-cpu" x="20" y="44" width="110" height="36" rx="6"/>
+<text class="s-sm" x="75" y="66.5" text-anchor="middle">CPU 0</text>
+<rect class="s-box r-cpu" x="20" y="104" width="110" height="36" rx="6"/>
+<text class="s-sm" x="75" y="126.5" text-anchor="middle">CPU 1</text>
+<rect class="s-box r-c" x="150" y="44" width="220" height="36" rx="6"/>
+<text class="s-sm" x="260" y="66.5" text-anchor="middle">檢查範圍：都合格</text>
+<rect class="s-box r-bios" x="560" y="44" width="320" height="36" rx="6"/>
+<text class="s-sm" x="720" y="66.5" text-anchor="middle">複製：那一頁已經不在 → kernel #PF</text>
+<rect class="s-box r-dev" x="380" y="104" width="260" height="36" rx="6"/>
+<text class="s-sm" x="510" y="126.5" text-anchor="middle">同一個行程的另一條執行緒：munmap</text>
+<line x1="374" y1="62" x2="556" y2="62" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-toctou-ar)"/>
+<line x1="510" y1="100" x2="600" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-toctou-ar)"/>
+<path d="M150,170 L880,170" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-toctou-ar)"/>
+<text class="s-sm" x="820" y="190">時間</text>
+<text class="s-sm" x="20" y="222">myVibeOS 為什麼可以先查再抄：一顆 CPU；使用者程式只有一條執行緒；</text>
+<text class="s-sm" x="20" y="246">system call 期間沒有別人會改這個行程的頁表（pd_destroy 只發生在它結束之後）。</text>
+<text class="s-sm" x="20" y="276">Linux：access_ok 只查位址範圍，真正的存取交給 #PF；出事的指令列在 exception table，handler 跳到修正碼。</text>
+</svg>
+<figcaption>圖 18.10 — 檢查和使用之間有一段時間，這段時間裡世界可能變了（TOCTOU）。前提成立就先查再抄，不成立就讓硬體在使用的那一刻查。</figcaption>
+</figure>
+<!--/gen:f-toctou-->
+<p><code>copy_from_user</code> 先問頁表、再讀記憶體，這兩件事中間有一段時間。如果這段時間裡有人把那一頁拿走，檢查就白做了：這類錯誤叫 TOCTOU（time of check to time of use）。在 myVibeOS 裡，有能力改一個行程頁表的只有兩個地方：loader（行程還沒開始跑）和 <code>pd_destroy</code>（行程已經結束、結束碼被收走之後）。行程自己在 system call 裡的時候，它還活著、只有一條執行緒，也就沒有人能替它解除映射。這個前提要寫下來：哪天加了執行緒或 <code>munmap</code>，就得換一種做法。</p>
+<p>Linux 的做法是不事先查頁表。<code>access_ok</code> 只確認範圍落在使用者空間（便宜，而且之後不會變），真正的複製用一小段組語做，這段組語的每一條存取指令都登記在 exception table 裡。複製途中 #PF，handler 先查出事的 eip 在不在表上：在的話就不是 kernel 的 bug，而是使用者給了壞指標，跳到表上記的修正碼，回傳還沒複製的 bytes 數。檢查和使用變成同一個動作，時間差就消失了。</p>
+<div class="ask"><p class="q">什麼是 TOCTOU？在 kernel 處理 system call 參數時會怎麼出現？</p>
+<p><strong>time of check to time of use：檢查某個條件和使用它之間，條件被別人改了。kernel 裡常見的兩種：檢查使用者的指標之後、使用之前，另一條執行緒把那一頁 unmap（kernel 存取時 fault，或存取到新映射的東西）；kernel 從使用者記憶體讀兩次同一個值（double fetch），第一次檢查、第二次使用，使用者在中間改掉它。對策：把參數一次複製進 kernel 再檢查與使用；存取使用者記憶體時讓硬體檢查、用 exception table 修正。</strong></p>
+<p>myVibeOS：一顆 CPU、單執行緒的使用者程式，system call 期間沒有人能改它的頁表，所以「先查再抄」成立；而且 system call 一律先 <code>copy_from_user</code> 進 kernel 的緩衝區，之後只用 kernel 的那一份，不會 double fetch。</p></div>
+
+<h2 id="pitfalls"><span class="no">18.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>開了 WP 卻沒改 loader</h3><dl><dt>症狀</dt><dd>載入第一個 ELF 就 #PF（protection, write, kernel），整台停下</dd><dt>後果</dt><dd>loader 寫自己剛映射成唯讀的頁（<a href="#loader">18.3</a> 的實驗）</dd><dt>正解</dt><dd>先映射成可寫，讀完再拿掉 W、invlpg</dd></dl></div>
+<div class="pit"><h3>copy_to_user 只查 P 和 U</h3><dl><dt>症狀</dt><dd>使用者給一個指向自己 text 的指標，kernel 停機</dd><dt>後果</dt><dd>軟體放行、硬體在 ring 0 擋下（<a href="#uaccess">18.4</a> 的實驗）</dd><dt>正解</dt><dd>寫的那一邊多查 R/W；PDE 與 PTE 都查</dd></dl></div>
+<div class="pit"><h3>只檢查起點那一頁</h3><dl><dt>症狀</dt><dd>跨頁的緩衝區偶爾讓 kernel #PF</dd><dt>後果</dt><dd>範圍的後半段可能沒映射或唯讀</dd><dt>正解</dt><dd>從起點的頁查到終點的頁；先擋加法溢位</dd></dl></div>
+<div class="pit"><h3>直接寫常數進 CR0</h3><dl><dt>症狀</dt><dd>設完 WP 下一條指令就當機</dd><dt>後果</dt><dd>PE、PG 被一起清掉（推論）</dd><dt>正解</dt><dd>讀出來、OR 上 bit 16、寫回去，再讀一次確認</dd></dl></div>
+<div class="pit"><h3>改了 PTE 沒 invlpg</h3><dl><dt>症狀</dt><dd>拿掉 W 之後，同一個位址還寫得進去</dd><dt>後果</dt><dd>TLB 裡還留著可寫的翻譯（推論；Step 10 的 unmap 實驗是同一件事）</dd><dt>正解</dt><dd>改目前 CR3 底下的 PTE 一律 invlpg（<code>pd_map</code> 會做）</dd></dl></div>
+<div class="pit"><h3>system call 裡直接解參考使用者指標</h3><dl><dt>症狀</dt><dd>某個新的 system call 讓 kernel 讀到 kernel 的資料，或 #PF</dd><dt>後果</dt><dd>忘了檢查、或檢查的和用的不是同一段</dd><dt>正解</dt><dd>只走 <code>copy_from_user</code> / <code>copy_to_user</code></dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">18.9</span>小結與下一步</h2>
+<ul>
+<li>CR0.WP（bit 16）讓 ring 0 寫入也遵守 PTE 的 R/W；沒開時 kernel 寫唯讀頁不會有任何反應（<a href="#wp">18.2</a>）。</li>
+<li>loader 要寫唯讀的 text 頁：先映射成可寫、讀完再收回，並 invlpg；權限以頁為單位，被可寫段蓋到的頁要留著 W（<a href="#loader">18.3</a>）。</li>
+<li>kernel 碰使用者記憶體只走 <code>copy_from_user</code> / <code>copy_to_user</code>：整段檢查、合格才複製，寫的那一邊多查 W；WP 是第二道防線（<a href="#uaccess">18.4</a>）。</li>
+<li><code>sys_write</code> 先抄進 kernel 的緩衝區再印，中途失敗回傳已寫的數量（<a href="#write">18.5</a>）。</li>
+<li>例外 handler 回 1 就重新執行那條指令；測試用它接住一次 kernel 的 #PF（<a href="#probe">18.6</a>）。</li>
+<li>先查再抄的前提是：檢查到複製之間沒有人能改頁表；多核心的 kernel 改用 exception table（<a href="#toctou">18.7</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：還沒有任何 system call 用到 <code>copy_to_user</code>（開機測試之外）；使用者程式仍然只有 exit、write、getpid、yield；沒有 SMAP / SMEP，kernel 的程式碼如果不小心直接解參考使用者指標，CPU 不會擋讀取。下一章加上檔案的 system call：<code>open</code>、<code>read</code>、<code>close</code>，每個行程有自己的 fd 表，<code>read</code> 用的就是這一章的 <code>copy_to_user</code>。</p>
+
+<details class="quiz"><summary>自我測驗 1：WP = 1 之後，ring 3 寫唯讀頁的行為有變嗎？</summary><p>沒有。ring 3 寫唯讀頁本來就 #PF（error code 7：存在、寫入、user），和 WP 無關，Step 14 起就是這樣。WP 只影響 supervisor 模式（ring 0）的寫入；<a href="#f-wp">圖 18.2</a> 裡受影響的只有右下角兩格。</p></details>
+<details class="quiz"><summary>自我測驗 2：loader 第三步拿掉 W 的時候，為什麼要在切回 kernel 的 CR3 之前做？</summary><p>改的是新行程的 page table，什麼時候改都行；但只有在目前的 CR3 就是那一份時，<code>pd_map</code> 才會 <code>invlpg</code>，清掉第二趟寫入時留在 TLB 裡的可寫翻譯。切回 kernel 的 CR3 也會清掉整個 TLB，所以放在後面其實也不會出錯，只是要依賴「換 CR3 會清 TLB」這件事；放在前面則不依賴它。</p></details>
+<details class="quiz"><summary>自我測驗 3：copy_to_user(0x40001FFE, 4) 為什麼一個 byte 都沒寫？</summary><p><code>user_range_ok</code> 先查完整段：起點 0x40001FFE 在可寫的 0x40001000 那一頁，終點 0x40002001 在沒映射的 0x40002000 那一頁，第二頁不合格就回 0，<code>copy_to_user</code> 直接回 -EFAULT，複製迴圈根本沒開始。如果改成「邊抄邊查」，就會先寫進兩個 byte 才發現問題。</p></details>
+<details class="quiz"><summary>自我測驗 4：wp_probe 為什麼要把不是它要的 #PF 轉交 wp_old，而不是直接回 0？</summary><p>回 0 表示「修不了」，<code>isr_handler</code> 就會印出現場停機，原本的 <code>page_fault</code>（例如需求分頁、印出原因）不會被呼叫。測試期間若剛好有別的 #PF，轉交才能維持原本的行為；而且 <code>wp_probe</code> 只想接一次特定的錯，不該改變系統對其他錯誤的處理。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step17.html">← 前章 Step 17：載入 ELF</a>
+  <span class="off">後章 → Step 19：檔案的 system call：open、read、close（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>17602a9</code>（<code>git show 17602a9:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step18/</code>，實跑日期 2026-12-20，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step18.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
