@@ -38,7 +38,7 @@
 | Step 15 | 完成 | 中文約 3640 字；8 張 SVG（產生器 tools/svg_step15.py，rsvg-convert 看過，深色底）；TOOLS_SHIM |
 | Step 16 | 完成 | 中文約 3520 字；9 張 SVG（產生器 tools/svg_step16.py，rsvg-convert 看過，深色底）；TOOLS_SHIM |
 | Step 17 | 完成 | 中文約 3340 字；9 張 SVG（產生器 tools/svg_step17.py，rsvg-convert 看過，深色底）；TOOLS_SHIM；階段五完成 |
-| Step 18 | 完成 | 中文約 4460 字；10 張 SVG（產生器 tools/svg_step18.py，cairosvg 轉 PNG 看過）；TOOLS_SHIM |
+| Step 18 | 完成 | 中文約 4860 字；10 張 SVG（產生器 tools/svg_step18.py，cairosvg 轉 PNG 看過）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 

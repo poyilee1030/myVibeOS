@@ -20,22 +20,25 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <h2 id="run">kernel 寫唯讀的頁，現在會 #PF 了</h2>
 <h3>先跑一次：建置、開機、看 WP 與 uaccess 的開機測試</h3>
 @@C run=step18/boot@@
-@@O run=step18/boot lines=33,36,57-67,69-77 marks=33,36,59,62,63,64,65,66,72,73,77@@
+@@O run=step18/boot lines=33,36,57-79 marks=33,36,59,61,63,64,65,66,67,68,69,74,75,79@@
 <ol class="marks">
 <li>新的 <code>uaccess.c</code>：kernel 讀寫使用者記憶體的唯一入口（@@S:uaccess@@）。</li>
-<li>payload 39628 bytes，比 Step 17 多了 2960 bytes，大部分是開機測試印的字串。</li>
+<li>payload 40684 bytes，比 Step 17 多了 4016 bytes，大部分是開機測試印的字串。</li>
 <li>開分頁的下一行就打開 CR0.WP：從這裡起，kernel 寫唯讀的頁也會 #PF（@@S:wp@@）。</li>
+<li>載入 COUNTER.ELF 但不執行，看三種頁的 PTE：text 沒有 W、data 與堆疊有。loader 先全部映射成可寫、讀完才收回（@@S:loader@@）。</li>
 <li>開機測試讓 kernel 直接寫一個唯讀的使用者頁：#PF，error code 是「存在、寫入、kernel」。測試換上自己的 handler 接住它（@@S:probe@@）。</li>
 <li>同一頁改用 <code>copy_to_user</code> 寫：軟體先擋下，回 -14，CPU 根本沒機會 #PF。</li>
 <li>寫可寫的頁成功，再用 <code>copy_from_user</code> 讀回來，值一樣。</li>
 <li>從 kernel 的頁（0x100000，沒有 U/S）讀：-14。</li>
 <li>從可寫頁的最後 2 bytes 寫 4 bytes：後兩個 byte 跑進沒映射的頁，整段不寫，-14（@@S:uaccess@@）。</li>
-<li>hello 照常載入、執行。它的 text 頁在載入時先可寫、讀完才收回（@@S:loader@@）。</li>
-<li><code>write</code> 改成分段抄進 kernel 的緩衝區（@@S:write@@），壞指標照樣回 -14。</li>
+<li>經過一般的 system call 入口呼叫 <code>write</code>：可寫頁最後 4 bytes 的 "abcd" 印出來了，後面沒映射的那一半沒印，回傳 4（@@S:write@@）。</li>
+<li>長度 0 的 <code>write</code> 也檢查指標：給 kernel 的位址照樣 -14。</li>
+<li>hello 照常載入、執行：它的 text 頁同樣是先可寫、讀完才收回。</li>
+<li><code>write</code> 改成分段抄進 kernel 的緩衝區之後，壞指標照樣回 -14，輸出和 Step 15 一樣。</li>
 <li>結束碼 7：Step 15 到 17 的回歸都照舊。</li>
 </ol>
-<p>期望是先寫的（紅：<code>FAIL: 期望第 22 行沒有出現…'paging: CR0.WP = 1 -- ring 0 obeys read-only pages too'</code>）。實作之後第一次就綠了：143 行期望全部依序出現，<code>mem</code> 的空頁框數也沒變，表示新的開機測試建的位址空間全部還回去了。</p>
-@@L path=tests/boot.expect lines=139-149 hot=140,142,144,145,147,148 cap="期望：uaccess 的開機測試"@@
+<p>期望是先寫的（紅：<code>FAIL: 期望第 22 行沒有出現…'paging: CR0.WP = 1 -- ring 0 obeys read-only pages too'</code>）。實作之後第一次就綠了。自審又找到三個測試沒蓋到的地方，各自先補一行期望、確認紅了再修：loader 有沒有真的把 text 收回成唯讀（沒收回的話其他測試照樣全綠）、<code>write</code> 的緩衝區跨進壞頁時少印了前面合法的部分（紅：<code>printed "" and returned -14</code>）、長度 0 時不再檢查指標（紅：<code>= 0</code>）。最後 146 行期望全部依序出現，<code>mem</code> 的空頁框數也沒變，表示開機測試建的位址空間全部還回去了。</p>
+@@L path=tests/boot.expect lines=139-155 hot=141,144,146,147,149,150,152,154 cap="期望：uaccess 的開機測試"@@
 
 <h2 id="wp">CR0.WP：ring 0 也遵守唯讀</h2>
 <h3>先跑一次：不開 CR0.WP</h3>
@@ -148,12 +151,12 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <h3>先跑一次：loader 照 Step 17 一開始就映射成最後的權限</h3>
 <p>只開 WP、不改 loader：第一趟就把 text 頁映射成唯讀（Step 17 的做法）：</p>
 @@C run=step18/oldloader@@
-@@O run=step18/oldloader lines=2-8 marks=2,3,4,6,8@@
+@@O run=step18/oldloader lines=2-8 marks=2,3,4,5,8@@
 <ol class="marks">
 <li>system call 的門裝好，接著要從檔案系統載入 HELLO.ELF。</li>
 <li>loader 寫 0x40000000 就 #PF：存在、寫入、kernel。寫的人是 kernel 自己。</li>
-<li>eip 0xF670 在 <code>elf_load</code> 裡：反組譯是 <code>movl $0x0,(%eax)</code>，第二趟把新頁清 0 的迴圈。連 <code>fat_read</code> 都還沒走到。</li>
-<li>eax 與 edi 都是 0x40000000：正在清的那一頁，PTE 說唯讀。</li>
+<li>eip 0xF9F0 在 <code>elf_load</code> 裡：反組譯是 <code>movl $0x0,(%eax)</code>，第二趟把新頁清 0 的迴圈。連 <code>fat_read</code> 都還沒走到。</li>
+<li>eax 是 0x40000000：正在清的那一頁，PTE 說唯讀。</li>
 <li>ring 0 的 #PF 沒有人修，整台停下：一個合法的程式都載不進來。</li>
 </ol>
 <!--gen:f-loader-->
@@ -189,9 +192,10 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 </figure>
 <!--/gen:f-loader-->
 @@L path=kernel/elf.c lines=121-131 hot=121,126,131 cap="第一趟：每一段都先映射成可寫"@@
-@@L path=kernel/elf.c lines=149-162 hot=149,151,153,155,156,161,162 cap="第二趟讀完之後：沒被可寫段蓋到的頁拿掉 W"@@
+@@L path=kernel/elf.c lines=149-165 hot=149,154,155,157,162,163,165 cap="第二趟讀完之後：沒被可寫段蓋到的頁拿掉 W"@@
 <p>Step 17 的 loader 依賴一個沒說出口的前提：kernel 寫得進唯讀的頁。它在 elf.c 裡留了一句註解「要開 WP 的話，這裡得先映射成可寫、讀完再拿掉 PG_WRITE」，這一章就照著做。第一趟不管段的 flags，一律映射成 <code>PG_USER | PG_WRITE</code>；第二趟在新行程的位址空間裡清 0、讀進來之後，把不可寫的段（沒有 PF_W 的）逐頁改回唯讀。這時候目前的 CR3 就是新的那一份，<code>pd_map</code> 會順便 <code>invlpg</code>：第二趟寫入時 TLB 裡留下的是「可寫」的翻譯，不清掉的話，使用者程式第一次執行時可能還能寫自己的 text。</p>
 <p>時間上有一小段 text 頁對 ring 3 是可寫的，但那時候這個行程還沒有任何一條指令跑過，而且整個第二趟關著中斷：沒有人能利用這段空窗。</p>
+<p>這一步有個麻煩：漏掉它不會讓任何東西壞掉。text 頁一直可寫，程式照樣跑、結束碼照樣對，所有既有的測試全綠。所以開機測試多了一行（@@S:run@@ 的 <code>COUNTER.ELF after loading</code>）：只載入、不執行，直接查三種頁的 PTE。自審時把 ⑤ 整段停掉試過：其他測試全過，只有這一行變成 <code>text 0x40000000 P U W</code>、uaccess 失敗。</p>
 <!--gen:f-share-->
 <figure class="fig" id="f-share">
 <svg viewBox="0 0 900 250" role="img" aria-label="如果 text 段與 data 段落在同一頁（例如 text 到 0x40000F00、data 從 0x40000F00 起），那一頁被可寫的 data 段蓋到，page_writable 回 1，③ 不拿掉它的 W；只有完全沒被可寫段蓋到的頁才改成唯讀。elf.ld 把 data 對齊到下一頁，正是為了不讓兩段共用一頁">
@@ -223,7 +227,7 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 @@O run=step18/nowcheck lines=2-8 marks=3,4,5,8@@
 <ol class="marks">
 <li>測試的第 ② 步：<code>copy_to_user</code> 寫唯讀的 0x40000000。軟體的檢查放行，複製迴圈開始寫，CPU 擋下：WP = 1。</li>
-<li>eip 0xFAB5 是 <code>copy_to_user</code> 的 <code>mov %bl,-0x1(%eax)</code>：逐 byte 寫入的那一條。</li>
+<li>eip 0xFE05 是 <code>copy_to_user</code> 的 <code>mov %bl,-0x1(%eax)</code>：逐 byte 寫入的那一條。</li>
 <li>eax 是 0x40000001：剛寫完第一個 byte、指標往前推了一格，ebx 的低 8 位 0x18 是 0xC0FFEE18 的第一個 byte。</li>
 <li>於是 kernel 停機。如果這是一個 system call，一個使用者程式只要給一個指向自己 text 的指標，就能讓整台機器停下來。</li>
 </ol>
@@ -299,7 +303,7 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <figcaption>@@FIG:f-bits@@ — Step 15 的 user_range_ok 只查 P 和 U，夠讀不夠寫。這一章加一個參數，寫的時候多查 R/W。</figcaption>
 </figure>
 <!--/gen:f-bits-->
-@@L path=kernel/paging.c lines=108-136 hot=113,114,115,122,125,129,133 cap="user_range_ok：need 遮罩，讀查 P U、寫查 P U W"@@
+@@L path=kernel/paging.c lines=109-136 hot=113,114,115,122,125,129,133 cap="user_range_ok：need 遮罩，讀查 P U、寫查 P U W"@@
 <p>檢查本身和 Step 15 一樣逐頁走：先擋加法溢位，再對範圍裡的每一頁查 PDE 和 PTE。改的只有遮罩：<code>need</code> 讀的時候是 P | U，寫的時候多一個 W。CPU 在 ring 3 存取時是兩層取比較嚴的那一層，所以軟體也兩層都查。</p>
 <!--gen:f-range-->
 <figure class="fig" id="f-range">
@@ -364,7 +368,7 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <!--norun: 實跑結果是 18.1 的 hello（壞指標照樣回 -14）-->
 <!--gen:f-chunk-->
 <figure class="fig" id="f-chunk">
-<svg viewBox="0 0 900 290" role="img" aria-label="sys_write(fd, buf, 300)：每次用 copy_from_user 抄 128 bytes 進 kernel 堆疊上的 chunk，再印到螢幕；三次分別是 128、128、44 bytes。如果第三段跑進沒映射的頁，copy_from_user 回 -EFAULT，sys_write 回傳已經印出去的 256；第一段就失敗才回 -14">
+<svg viewBox="0 0 900 312" role="img" aria-label="sys_write(fd, buf, 300)：每次用 copy_from_user 抄 128 bytes 進 kernel 堆疊上的 chunk，再印到螢幕；三次分別是 128、128、44 bytes。如果第三段跑進沒映射的頁，copy_from_user 回 -EFAULT，sys_write 回傳已經印出去的 256；第一段就失敗才回 -14">
 <defs><marker id="f-chunk-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <text class="s-head" x="20" y="26">使用者的 buf（300 bytes）</text>
 <rect class="s-box r-dev" x="20" y="40" width="277.6" height="40" rx="6"/>
@@ -386,14 +390,16 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <text class="s-sm" x="696" y="56">每一段先 copy_from_user</text>
 <text class="s-sm" x="696" y="78">（檢查 → 複製），再印</text>
 <text class="s-sm" x="20" y="238">中途失敗：回傳已經印出去的 bytes 數（256），和 Linux 一樣；一個都沒印才回 -14。</text>
-<text class="s-sm" x="20" y="262">hello 的兩個壞指標都在第一段就失敗，所以照舊印 -14。</text>
+<text class="s-sm" x="20" y="262">每一段另外在頁的邊界截斷（圖裡的 buf 沒有跨頁）：抄不到的那一段一定從壞的那一頁開始。</text>
+<text class="s-sm" x="20" y="286">hello 的兩個壞指標都在第一段就失敗，所以照舊印 -14。</text>
 </svg>
 <figcaption>@@FIG:f-chunk@@ — kernel 不在使用者的記憶體上做事：先抄進自己的緩衝區，再從那裡印。</figcaption>
 </figure>
 <!--/gen:f-chunk-->
-@@L path=kernel/syscall.c lines=32-55 hot=36,42,44,45,46,47,50,52 cap="sys_write：每 128 bytes 抄一次"@@
+@@L path=kernel/syscall.c lines=33-64 hot=38,44,45,46,50,51,52,55,56,59 cap="sys_write：每段最多 128 bytes、不跨頁"@@
 <p>Step 15 的 <code>sys_write</code> 查完範圍，就直接把使用者的位址當成 <code>char *</code> 逐字印。現在它用一塊 128 bytes 的 kernel 緩衝區，每次抄一段、印一段。緩衝區放在 kernel 堆疊上，不能太大：每個 task 的 kernel 堆疊只有 4 KB（Step 13），system call 的框架、<code>vga_putchar</code> 的呼叫鏈都在裡面。</p>
 <p>分段之後多出一個問題：前兩段都成功了，第三段抄不到怎麼辦？已經印到螢幕上的字收不回來。這裡照 Linux 的慣例：回傳已經寫出去的數量，讓使用者程式看到「寫了 256 bytes」，它下一次再從第 257 個 byte 寫，就會拿到 -EFAULT。只有一個 byte 都沒寫出去時才直接回錯誤。hello 的兩個壞指標都在第一段就失敗，所以輸出和 Step 15 一模一樣。</p>
+<p>第一版只照 128 bytes 切段，自審時發現一個漏洞：一段是「全有或全無」，如果一段跨過頁的邊界、後半在壞頁，前半合法的 bytes 也跟著不印。開機測試的 <code>write(1, 0x40001ffc, 8)</code> 就是這個情況：第一版印出空字串、回 -14，Linux 會印出前 4 bytes、回 4。改法是每一段在下一個頁邊界就截斷（<code>room</code>），抄不到的那一段一定從壞的那一頁開始。同一次自審也補回 Step 15 的一個行為：長度 0 的 <code>write</code> 照樣檢查指標本身（第一版的迴圈一次都不跑，直接回 0）。</p>
 <p>長度上限 4096 照舊：使用者可以要求印 4 GB，kernel 會在 system call 裡（中斷關著）待到天荒地老。</p>
 
 <h2 id="probe">怎麼測一次 kernel 的 #PF</h2>
@@ -433,8 +439,8 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <figcaption>@@FIG:f-probe@@ — 例外 handler 回 1，CPU 就重新執行出事的指令。測試靠這個把「kernel 寫唯讀頁會 #PF」變成一行可以比對的輸出，而不是當機。</figcaption>
 </figure>
 <!--/gen:f-probe-->
-@@L path=kernel/kernel.c lines=677-691 hot=681,683,684,685,687,689,690 cap="wp_probe：只接測試要的那一次，其餘交還原本的 handler"@@
-@@L path=kernel/kernel.c lines=720-735 hot=721,722,724,725,726,728,729,733,734 cap="uaccess_selftest 的核心：切到測試的位址空間、換 handler、寫一次、換回來"@@
+@@L path=kernel/kernel.c lines=685-695 hot=685,687,688,689,691,693,694 cap="wp_probe：只接測試要的那一次，其餘交還原本的 handler"@@
+@@L path=kernel/kernel.c lines=759-774 hot=760,761,763,764,765,767,768,772,773 cap="uaccess_selftest 的核心：切到測試的位址空間、換 handler、寫一次、換回來"@@
 <p>測試用 <code>isr_set_handler</code> 暫時把 14 號的 handler 換成 <code>wp_probe</code>，這一章讓它回傳原本的 handler，換回來時才知道原本是誰。<code>wp_probe</code> 很挑：只接「kernel、寫在 0x40000000、而且是第一次」的 #PF，記下 error code，用 <code>pd_map</code> 把那一頁改成可寫再回 1；其他的 #PF 一律轉交原本的 <code>page_fault</code>，不吞掉真正的錯誤。CPU 重新執行那條寫入，這次頁是可寫的，寫入成功，測試繼續。換回 handler 之後，那一頁再改回唯讀，後面 <code>copy_to_user</code> 才有唯讀頁可以測。</p>
 <p>整段關著中斷：切到測試的 CR3 之後，如果被計時器換到別的 task，<code>schedule</code> 會把 CR3 換成那個 task 的；換回來時 <code>paging_switch(task_current()-&gt;cr3)</code> 是 kernel 的那一份，0x40000000 就不是測試的頁了。<code>wp_old</code> 也只在這段時間裡有效。</p>
 <div class="ask"><p class="q">page fault handler 處理完之後，CPU 從哪裡繼續？哪些機制利用這一點？</p>

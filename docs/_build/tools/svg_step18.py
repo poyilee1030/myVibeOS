@@ -190,7 +190,7 @@ def f_range():
 
 # ---------------------------------------------------------------- sys_write 分段抄
 def f_chunk():
-    f = Fig("f-chunk", 290, "sys_write(fd, buf, 300)：每次用 copy_from_user 抄 128 bytes 進 kernel 堆疊上的 chunk，再印到螢幕；"
+    f = Fig("f-chunk", 312, "sys_write(fd, buf, 300)：每次用 copy_from_user 抄 128 bytes 進 kernel 堆疊上的 chunk，再印到螢幕；"
             "三次分別是 128、128、44 bytes。如果第三段跑進沒映射的頁，copy_from_user 回 -EFAULT，"
             "sys_write 回傳已經印出去的 256；第一段就失敗才回 -14")
     f.text(20, 26, "使用者的 buf（300 bytes）", "s-head")
@@ -211,7 +211,8 @@ def f_chunk():
     f.text(696, 56, "每一段先 copy_from_user", "s-sm")
     f.text(696, 78, "（檢查 → 複製），再印", "s-sm")
     f.text(20, 238, "中途失敗：回傳已經印出去的 bytes 數（256），和 Linux 一樣；一個都沒印才回 -14。", "s-sm")
-    f.text(20, 262, "hello 的兩個壞指標都在第一段就失敗，所以照舊印 -14。", "s-sm")
+    f.text(20, 262, "每一段另外在頁的邊界截斷（圖裡的 buf 沒有跨頁）：抄不到的那一段一定從壞的那一頁開始。", "s-sm")
+    f.text(20, 286, "hello 的兩個壞指標都在第一段就失敗，所以照舊印 -14。", "s-sm")
     return figure(f, "kernel 不在使用者的記憶體上做事：先抄進自己的緩衝區，再從那裡印。")
 
 
