@@ -1,0 +1,17 @@
+# tests/pmm-high.expect — ROADMAP 待辦二：bitmap 放不下「kernel 結束到堆疊之間」時，改放 1 MB 以上。
+# 真的要 4 GB 的機器、或 kernel 長到 0x60000 以後才會發生；這裡把「堆疊底」這條線往下拉到 0x8000
+#（比 kernel 的開頭 0x7E00 還低一點），bitmap 一定放不下，用預設的 128 MiB 就能走到那條路：
+#     make clean && make EXTRA_CFLAGS=-DPMM_LOW_LIMIT=0x8000 && scripts/qemu-check.sh tests/pmm-high.expect
+# 由 .github/workflows/boot.yml 在正常的開機測試之後跑。
+#
+# 1 MB 以上第一個可用頁框是 0x100000；4092 bytes 的 bitmap 佔 1 頁，那一頁要標成用掉
+pmm: bitmap 4092 bytes at 0x00100000 (above 1 MB, 1 frame reserved)
+pmm: 32479 free frames (126 MB) of 32736
+# 所以配置器給出去的第一頁往後挪一頁
+[test] alloc 3 frames: 0x00101000 0x00102000 0x00103000
+[test] PASS: pmm
+# 分頁、heap 的頁也都從 0x101000 起拿；bitmap 那一頁在一對一映射的 4 MB 裡，開分頁之後照樣讀得到
+paging: page directory at 0x00101000
+[test] PASS: paging
+[test] PASS: heap
+shell: type help for a list of commands.
