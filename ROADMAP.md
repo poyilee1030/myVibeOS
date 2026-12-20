@@ -181,11 +181,13 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 > 再把 user mode 從 system call 拆出來（ring 3 與 TSS 是 `int 0x80` 的前提），檔案系統放在後面，
 > 最後用 ELF 載入把四步串起來：從檔案系統讀出使用者程式、放進它自己的位址空間、在 ring 3 跑、用 system call 跟 kernel 說話。
 
-- [ ] **PR #13 — 多工與排程（context switch、PCB、round-robin）**　`L`（不可分割：沒有 context switch 就沒有排程可驗證）
+- [x] **PR #13 — 多工與排程（context switch、PCB、round-robin）**　`L`（不可分割：沒有 context switch 就沒有排程可驗證）
   - **三大觀念**：①PCB（行程控制塊：pid、狀態、存起來的 esp、自己的 kernel stack）　②context switch：存 callee-saved 暫存器與 esp、換成另一個 task 的 esp、還原、`ret` 到它上次停下的地方　③round-robin：PIT 每 tick 扣時間片，用完就在 IRQ0 返回之前換下一個 task（搶佔式）；`task_yield()` 是自願讓出
   - **設計**：kernel thread（全部共用 kernel 的位址空間，第 17 步才分開）。PCB 與 4 KB 的 kernel stack 都從 heap 拿；新 task 的堆疊先「假造」成剛被 switch 出去的樣子，第一次被換進來時 `ret` 到 trampoline（`sti` → 呼叫進入函式 → 回來就 `task_exit`）。開機的 kernel_main 變成 pid 0（之後的 shell）。IRQ0 的 handler 只扣時間片、設「需要重排」；`irq_handler` **送完 EOI 之後**才呼叫 `schedule()`。結束的 task 變成 zombie，由別的 task 回收堆疊（不能在自己的堆疊上釋放自己的堆疊）。shell 加 `ps`。
   - **常見錯誤**：在送 EOI 之前就 switch（換過去的 task 可能很久才回到 irq_handler，這段時間 PIC 不送 IRQ0，排程停擺）；新 task 的假堆疊排列和 switch 的 pop 順序不一致（第一次換進去就跳到亂碼）；新 task 第一次執行時沒有 `sti`（從 IRQ0 裡換進來，IF=0，從此收不到中斷）；task 在自己的堆疊上 `kfree` 自己的堆疊；排程佇列在中斷裡被改到一半（改佇列時要關中斷）。
   - **驗收**：兩個 task 各迴圈 3 次、每次記一個字母再 `task_yield()`，記錄是 `ABABAB`；兩個從不讓出的 task 只靠計時器搶佔也都跑得到；結束的 task 被回收、`ps` 只剩 shell、heap 回到原本的大小。
+  - **決策（PR #13）**：`struct task` 的 esp 放第一個欄位（`switch.S` 直接用 `(%eax)`）；所有 task 串成一個環，新 task 插在 pid 0 之前，建立順序 = 輪到的順序。`task_switch` 只推 ebp、ebx、esi、edi（cdecl 的 callee-saved），其餘狀態在呼叫者或中斷框架裡。新 task 的假堆疊由高往低是 trampoline、0×4；trampoline 自己 `sti`。時間片 5 tick（50 ms），`sched_tick` 只設旗標，`irq_handler` 在 EOI 之後呼叫 `schedule()`。zombie 由下一次 `schedule` 裡的 `reap` 回收（不包括目前的 task）。單一 CPU 的鎖是 `irq_save`/`irq_restore`（放在 io.h）：排程的環、heap 的三個入口、鍵盤的斷點、`ps` 的快照。shell 加 `ps`。自審：`ps` 原本邊走環邊印，改成先關中斷抄快照；`task_exit` 找不到可跑的 task 時印出原因再停。
+  - **驗收**：`tasks: pid 0 = kernel (boot stack), round-robin, time slice 5 ticks`；`yield order: ABABAB`；C、D 從不讓出、30 個 tick 內都跑到（實驗：各被換進來 2 次）；回收之後剩 1 個 task、heap 合併回一塊（長到 4 頁，`mem` 是 32469 個空頁框、16272 bytes）；`ps` 只列 `0 running kernel`。實驗：先 schedule 後 EOI → `pic0: irr=01 isr=01`、EIP 停在 task_c；trampoline 不 `sti` → EFL=0x12；假堆疊排錯一格 → triple fault 重開機。
 
 - [ ] **PR #14 — User mode：ring 3 與 TSS**　`M–L`
   - **三大觀念**：①特權等級：CS 的低 2 位是 CPL，GDT 加 DPL=3 的 code / data 描述符　②TSS：ring 3 被中斷時 CPU 從 TSS 的 `esp0`/`ss0` 拿 kernel 堆疊（每次 context switch 都要更新 `esp0`）　③用 `iret` 「返回」到 ring 3：手動推 `ss`、`esp`、`eflags`、`cs`、`eip`

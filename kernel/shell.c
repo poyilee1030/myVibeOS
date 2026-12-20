@@ -23,6 +23,7 @@
 #include "heap.h"
 #include "print.h"
 #include "io.h"
+#include "task.h"
 
 /* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
 static char wait_char(void) {
@@ -105,6 +106,44 @@ static void cmd_sleep(int argc, char **argv) {
     vga_write(lost == 1 ? " scancode dropped\n" : " scancodes dropped\n");
 }
 
+/* pad：先印空白，讓接著印的東西佔滿 width 欄（靠右對齊用；width 以內才補）*/
+static void pad(uint32_t len, uint32_t width) {
+    for (; len < width; len++) {
+        vga_putchar(' ');
+    }
+}
+
+static uint32_t dec_len(uint32_t v) {
+    uint32_t n = 1;
+    while (v >= 10) {
+        v /= 10;
+        n++;
+    }
+    return n;
+}
+
+/* ps：列出每個 task（Step 13）。先關中斷抄一份快照再印，不邊走環邊印（見 task_snapshot）*/
+#define PS_MAX 16
+static void cmd_ps(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    struct task_info info[PS_MAX];
+    uint32_t n = task_snapshot(info, PS_MAX);
+    vga_write("  PID  STATE    NAME\n");
+    for (uint32_t i = 0; i < n; i++) {
+        pad(dec_len(info[i].pid), 5);        /* pid 靠右對齊在 5 欄 */
+        print_dec(info[i].pid);
+        vga_write("  ");
+        const char *st = task_state_name(info[i].state);
+        uint32_t len = 0;
+        while (st[len]) len++;
+        vga_write(st);
+        pad(len, 9);                         /* 狀態欄寬 9 */
+        vga_write(info[i].name);
+        vga_putchar('\n');
+    }
+}
+
 static void cmd_mem(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -153,6 +192,7 @@ static const struct command commands[] = {
     { "uptime", "time since boot (PIT ticks)",     cmd_uptime },
     { "mem",    "free frames and heap usage",      cmd_mem },
     { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
+    { "ps",     "list the tasks",                  cmd_ps },
     { "reboot", "reset the machine",               cmd_reboot },
 };
 #define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))

@@ -1,15 +1,17 @@
 /* =============================================================================
- * kernel.c — kernel 進入點（Step 12：互動式 shell）
+ * kernel.c — kernel 進入點（Step 13：多工）
  * =============================================================================
- *  這一步把前面的零件組成終端機：開機自我測試之後，進入互動式 shell。
+ *  開機自我測試之後進入互動式 shell。Step 13 起，kernel_main 本身是 pid 0，排程器可以在 IRQ0
+ *  把 CPU 換給別的 task（自我測試建了四個：兩個合作、兩個只能被搶佔）。
  *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
  *    pmm_init()                   Step 9：E820 地圖 → 4 KB 頁框的配置器
  *    paging_init()                Step 10：頁表、一對一映射前 4 MB、CR3、CR0.PG
  *    heap_init()                  Step 11：heap 放在 0xE0000000，kmalloc / kfree
+ *    task_init()                  Step 13：kernel_main 變成 pid 0，之後 task_create 的 task 輪流跑
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
- *  驗證方式：Step 9、10、11 的自我測試照跑（回歸），最後進入 shell；
- *  tests/boot.keys 打 help、echo（含多個空白與 Backspace）、uptime、mem 與不存在的指令。
+ *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
+ *  搶佔與回收，tests/boot.keys 最後打 ps。
  * ========================================================================== */
 
 #include "vga.h"
@@ -24,6 +26,7 @@
 #include "heap.h"
 #include "shell.h"
 #include "pic.h"
+#include "task.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -278,13 +281,99 @@ static int spurious_selftest(void) {
         && irq_spurious_count(7) == 1 && irq_spurious_count(15) == 1;
 }
 
+/* -----------------------------------------------------------------------------
+ * tasks_selftest：Step 13 的驗收
+ *  ① 合作式：A、B 各迴圈 3 次，每次在 order[] 記一個字母再 task_yield()。環上的順序是
+ *     kernel → A → B → kernel …，kernel 自己什麼都不記、一直讓出，所以記錄應該是 ABABAB。
+ *  ② 搶佔式：C、D 是無窮迴圈、從不讓出。kernel 也不讓出、只盯著 tick 數 30 個 tick；
+ *     兩個計數器都前進了，就表示 IRQ0 真的把 CPU 從不肯放手的 task 手上搶走了。
+ *  ③ 回收：A、B 自己結束、C、D 被殺，都變成 zombie；kernel 讓出一次，schedule 裡的 reap 回收它們。
+ * --------------------------------------------------------------------------- */
+static char order[8];
+static volatile uint32_t order_n;
+static volatile uint32_t count_c, count_d;
+
+static void coop(char letter) {
+    for (int i = 0; i < 3; i++) {
+        if (order_n < sizeof(order) - 1) {
+            order[order_n++] = letter;
+        }
+        task_yield();
+    }
+}
+static void task_a(void) { coop('A'); }
+static void task_b(void) { coop('B'); }
+static void task_c(void) { for (;;) count_c++; }
+static void task_d(void) { for (;;) count_d++; }
+
+static int tasks_selftest(void) {
+    int ok = 1;
+    uint32_t blocks0, free0, pages0;
+    heap_report(&blocks0, &free0, &pages0);
+
+    struct task *a = task_create("A", task_a);
+    struct task *b = task_create("B", task_b);
+    if (!a || !b) {
+        vga_write("[test] task_create failed\n");
+        return 0;
+    }
+    uint32_t pa = a->pid, pb = b->pid;
+    vga_write("[test] created A (pid ");
+    print_dec(pa);
+    vga_write("), B (pid ");
+    print_dec(pb);
+    vga_write(")\n");
+    while (task_alive(pa) || task_alive(pb)) {
+        task_yield();
+    }
+    order[order_n] = 0;
+    vga_write("[test] yield order: ");
+    vga_write(order);
+    vga_putchar('\n');
+    ok &= (order_n == 6 && order[0] == 'A' && order[1] == 'B' && order[2] == 'A' &&
+           order[3] == 'B' && order[4] == 'A' && order[5] == 'B');
+
+    struct task *c = task_create("C", task_c);
+    struct task *d = task_create("D", task_d);
+    if (!c || !d) {
+        vga_write("[test] task_create failed\n");
+        return 0;
+    }
+    uint32_t pc = c->pid, pd = d->pid;
+    uint32_t t0 = pit_ticks();
+    while (pit_ticks() - t0 < 30) {
+        /* 不讓出：只有 IRQ0 的搶佔能讓 C、D 跑 */
+    }
+    uint32_t cc = count_c, cd = count_d;
+    vga_write("[test] preempt: C (pid ");
+    print_dec(pc);
+    vga_write(") and D (pid ");
+    print_dec(pd);
+    vga_write(cc && cd ? ") never yield, both counted in 30 ticks\n" : ") never yield, NOT both counted\n");
+    ok &= (cc != 0 && cd != 0);
+
+    task_kill(pc);
+    task_kill(pd);
+    task_yield();                        /* schedule → reap：回收 A、B、C、D */
+    uint32_t left = task_count();
+    vga_write("[test] killed C and D; after reaping ");
+    print_dec(left);
+    vga_write(left == 1 ? " task left\n" : " tasks left\n");
+    ok &= (left == 1);
+
+    uint32_t blocks1, free1, pages1;
+    ok &= (heap_report(&blocks1, &free1, &pages1) == 0);
+    ok &= (blocks1 == 1);               /* 4 份 PCB 與堆疊都還回去、合併成一塊 */
+    return ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
-    vga_write("vibeOS -- interactive shell (Step 12)\n");
+    vga_write("vibeOS -- multitasking (Step 13)\n");
     vga_set_color(VGA_DARK_GREY, VGA_BLACK);
-    vga_write("=====================================\n");
+    vga_write("================================\n");
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     idt_init();
@@ -318,5 +407,11 @@ void kernel_main(void) {
 
     heap_init();                        /* heap 在 0xE0000000，先映射一頁 */
     print_result("heap", heap_selftest());
+
+    task_init();                        /* kernel_main 自己變成 pid 0 */
+    vga_write("tasks: pid 0 = kernel (boot stack), round-robin, time slice ");
+    print_dec(TASK_SLICE);
+    vga_write(" ticks\n");
+    print_result("tasks", tasks_selftest());
     shell_run();                        /* 互動式 shell：不會返回 */
 }

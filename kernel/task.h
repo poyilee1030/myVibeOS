@@ -1,0 +1,62 @@
+/* =============================================================================
+ * task.h — 多工：task（PCB）、context switch、round-robin 排程（Step 13）
+ * =============================================================================
+ *  task = 一條可以被暫停、之後從停下的地方接著跑的執行流。這一步的 task 都是 kernel thread：
+ *  全部共用 kernel 的位址空間（Step 17 才讓每個程式有自己的 page directory），各自有一塊 kernel 堆疊。
+ *
+ *  換 task 的時機只有兩個：
+ *    task_yield()  自願讓出（合作式）
+ *    IRQ0          時間片用完，irq_handler 送完 EOI 之後呼叫 schedule()（搶佔式）
+ * ========================================================================== */
+#ifndef TASK_H
+#define TASK_H
+
+#include "types.h"
+
+#define TASK_STACK_SIZE 4096u   /* 每個 task 的 kernel 堆疊（從 heap 拿）*/
+#define TASK_SLICE      5u      /* 時間片：幾個 PIT tick（PIT_HZ = 100 → 50 ms）*/
+#define TASK_MAX_NAME   12
+
+enum task_state {
+    TASK_RUNNING,   /* 正在 CPU 上跑（同一時間只有一個）*/
+    TASK_READY,     /* 可以跑，排隊等輪到它 */
+    TASK_ZOMBIE,    /* 結束了，等別的 task 回收它的堆疊與 PCB */
+};
+
+/* PCB（Process Control Block）。esp 必須是第一個欄位：switch.S 用 (%eax) 直接存取它。 */
+struct task {
+    uint32_t esp;                 /* 被換下來時的堆疊指標：callee-saved 暫存器與返回位址都存在那裡 */
+    uint32_t pid;
+    enum task_state state;
+    char name[TASK_MAX_NAME];
+    void (*entry)(void);          /* 第一次被換進來時要呼叫的函式 */
+    uint8_t *stack;               /* kmalloc 來的堆疊底（pid 0 用開機堆疊，這裡是 0）*/
+    uint32_t runs;                /* 被換進來幾次（觀察用）*/
+    struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
+};
+
+void task_init(void);                                  /* 目前的執行流（kernel_main）登記成 pid 0 */
+struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 READY 的 task；heap 不夠回 0 */
+void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
+void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
+int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
+struct task *task_current(void);
+int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */
+uint32_t task_count(void);                             /* 環上有幾個 task（含還沒回收的 zombie）*/
+uint32_t task_switches(void);                          /* 開機以來 context switch 的次數 */
+const char *task_state_name(enum task_state s);
+/* 給 ps：關著中斷把環上每個 task 的 pid、狀態、名字抄一份（最多 max 個），回傳抄了幾個。
+ * 不能邊走環邊印：印字時中斷開著，IRQ0 可能在中途 reap 掉下一個 PCB。 */
+struct task_info {
+    uint32_t pid;
+    enum task_state state;
+    char name[TASK_MAX_NAME];
+};
+uint32_t task_snapshot(struct task_info *out, uint32_t max);
+
+/* 給 PIT 與 irq.c 用 */
+void sched_tick(void);                                 /* IRQ0 每 tick 呼叫：扣時間片，用完就設「需要重排」*/
+int  sched_need_resched(void);
+void schedule(void);                                   /* 選下一個 READY 的 task 並換過去（呼叫時中斷要關著）*/
+
+#endif /* TASK_H */

@@ -14,6 +14,7 @@
 #include "irq.h"
 #include "idt.h"
 #include "pic.h"
+#include "task.h"
 
 /* isr_stubs.S 匯出的表：16 個 IRQ stub 的位址（做法同 isr_stub_table）*/
 extern uint32_t irq_stub_table[16];
@@ -85,4 +86,11 @@ void irq_handler(struct regs *r) {
     /* EOI 統一在這裡送，裝置 handler 不必自己記得。順序上「先處理、後 EOI」：
      * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。 */
     pic_send_eoi(irq);
+
+    /* Step 13：時間片用完就在這裡換 task。一定要在 EOI 之後：換過去的 task 可能要很久才會
+     * 回到這一層、走到 iret，若 EOI 還沒送，這段時間 PIC 認為 IRQ0 還在服務中、不再送 tick，
+     * 排程就停了。被換下來的 task 的中斷框架留在它自己的堆疊上，換回來時從這裡接著返回、iret。 */
+    if (sched_need_resched()) {
+        schedule();
+    }
 }

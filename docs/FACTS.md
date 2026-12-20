@@ -246,3 +246,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 - 新實跑 step01/bda（a12b06b，系統 as/ld，本機跑）：BDA 0x413 = 0x027F（639 KB）、0x40E = 0x9FC0（EBDA 從 0x9FC00 起）、0x7DFE = 55 aa。
 - 圖由 docs/_build/tools/svg_step01.py 產生（共用 tools/svgkit.py），寫進原稿的 <!--gen:id--> 標記之間。
+
+## Step 13（2026-12-20，替身工具鏈）
+
+- payload 22564 bytes（替身），48 個磁區（24576）以內。`struct task` 40 bytes（kmalloc 湊成 48）。
+- 自我測試：A pid 1、B pid 2、C pid 3、D pid 4；30 個 tick 內 C、D 各被換進來 2 次、kernel 開機以來 6 次。
+- heap：4 個 task 各 48+16 與 4096+16 bytes，共 16704 > 12272，長到 4 頁；回收後一塊 16368，shell 行緩衝區之後 16272；空頁框 32469。
+- 實驗：先 schedule 後 EOI → `pic0: irr=01 imr=fc isr=01`、`EIP=00007f80 EFL=00000202`；trampoline 不 sti → `EFL=00000012`；task_c 在 0x7f80（替身）。
