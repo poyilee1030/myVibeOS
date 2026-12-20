@@ -71,7 +71,7 @@ CHAPTERS = [
          title="互動式 shell：行編輯、指令解析與指令表", rev="9ee6b97"),
     dict(key="step13", file="step13.html", num="13", badge="STEP 13", phase=PHASE5,
          label="Step 13", short="多工與排程",
-         title="多工：PCB、context switch 與 round-robin 排程", rev="8de5666", tools=TOOLS_SHIM),
+         title="多工：PCB、context switch 與 round-robin 排程", rev="ad2ebd7", tools=TOOLS_SHIM),
     dict(key="step14", file="step14.html", num="14", badge="STEP 14", phase=PHASE5,
          label="Step 14", short="User mode 與 TSS",
          title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="a1d4d62", tools=TOOLS_SHIM),

@@ -271,7 +271,7 @@ def f_eoi():
             f.text(x0 + 240, y + 46, "一直是 1：之後的 IRQ0 只能在 IRR 排隊", "s-sm")
     lane(60, "EOI → schedule", True)
     lane(200, "schedule → EOI", False)
-    f.text(20, 314, "實驗：pic0: irr=01 imr=fc isr=01，EIP 停在 task_c，EFL=0x202（IF=1，中斷是開的，卡住的是 PIC）", "s-sm")
+    f.text(20, 314, "實驗：pic0: irr=01 imr=fc isr=01，EIP 停在 task_c，EFL 的 IF 位 = 1（中斷是開的，卡住的是 PIC）", "s-sm")
     return figure(f, "PIC 在收到 EOI 之前，不會再送同一條（以及更低優先權的）IRQ。換 task 之前不送 EOI，等於把計時器關掉了。")
 
 
