@@ -134,6 +134,9 @@ void vga_putchar(char c) {
     case '\b':                                  /* 退格：游標左移一格（不抹除字元）*/
         if (cursor_col > 0) cursor_col--;
         break;
+    case '\f':                                  /* Step 21：換頁 = 清畫面（ring 3 的 shell 的 clear 只能用 write）*/
+        vga_clear();
+        return;
     case '\t':                                  /* Tab：跳到下一個 8 的倍數欄位 */
         cursor_col = (cursor_col + 8) & ~((size_t)7);
         break;

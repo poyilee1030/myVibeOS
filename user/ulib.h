@@ -23,6 +23,10 @@ static inline int read(int fd, char *buf, int len)        { return syscall3(SYS_
 static inline int close(int fd)                           { return syscall3(SYS_CLOSE, fd, 0, 0); }
 static inline int spawn(const char *name)                 { return syscall3(SYS_SPAWN, (int)name, 0, 0); }   /* Step 20 */
 static inline int wait(int pid, int *code)                { return syscall3(SYS_WAIT, pid, (int)code, 0); }
+static inline int readdir(int i, struct dirent *d)        { return syscall3(SYS_READDIR, i, (int)d, 0); }   /* Step 21 */
+static inline int sysinfo(struct sysinfo *info)           { return syscall3(SYS_SYSINFO, (int)info, 0, 0); }
+static inline int ps(struct psent *list, int max)         { return syscall3(SYS_PS, (int)list, max, 0); }
+static inline int reboot(void)                            { return syscall3(SYS_REBOOT, 0, 0, 0); }
 
 static inline int strlen(const char *s) {
     int n = 0;

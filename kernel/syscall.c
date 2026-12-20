@@ -25,6 +25,10 @@
 #include "keyboard.h"
 #include "paging.h"
 #include "vga.h"
+#include "fat.h"
+#include "heap.h"
+#include "pit.h"
+#include "io.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -107,7 +111,9 @@ static int32_t read_console(uint32_t ubuf, uint32_t len) {
     char buf[64];
     uint32_t n = 0;
     buf[n++] = (char)c;
-    while (n < len && n < sizeof buf && (c = keyboard_getchar()) >= 0) {
+    /* Step 21：拿到 Enter 就停（終端機的「一行一行」模式）。後面的按鍵留在緩衝區給下一次 read，
+     * 可能是別的程式：shell 讀完「run echoline」那一行之後，接著打的字是 echoline 的 */
+    while (n < len && n < sizeof buf && buf[n - 1] != '\n' && (c = keyboard_getchar()) >= 0) {
         buf[n++] = (char)c;
     }
     return copy_to_user(ubuf, buf, n) == 0 ? (int32_t)n : -EFAULT;
@@ -156,6 +162,89 @@ static int32_t sys_close(struct regs *r) {
     return file_close(task_current(), (int)r->ebx);
 }
 
+/* Step 21：shell 搬到 ring 3 之後，ls、uptime、mem、sleep、ps、reboot 要的東西都只能經過 system call 拿。
+ * 共同的寫法：先在 kernel 堆疊上把要給的結構整個清成 0，一欄一欄填，再 copy_to_user 整塊抄出去。
+ * 清 0 不是多餘的：沒填到的 byte（例如名字後面）原本是 kernel 堆疊上的舊資料，會跟著抄給使用者。
+ * 也不直接把 kernel 自己的 struct（fat_file、task_info）抄出去：那會把 kernel 內部的長相變成 ABI。 */
+static void zero(void *p, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        ((char *)p)[i] = 0;
+    }
+}
+
+static void copy_name(char *dst, const char *src, uint32_t max) {
+    for (uint32_t i = 0; i + 1 < max && src[i]; i++) {
+        dst[i] = src[i];
+    }
+}
+
+static int32_t sys_readdir(struct regs *r) {
+    struct fat_file f;
+    struct dirent d;
+    zero(&d, sizeof d);
+    int found = fat_dir(r->ebx, &f);
+    if (found) {
+        d.size = f.size;
+        copy_name(d.name, f.name, sizeof d.name);
+    }
+    if (copy_to_user(r->ecx, &d, sizeof d) != 0) {
+        return -EFAULT;
+    }
+    return found;
+}
+
+static int32_t sys_sysinfo(struct regs *r) {
+    struct sysinfo info;
+    struct kbd_stats ks;
+    uint32_t free_blocks;
+    zero(&info, sizeof info);
+    info.ticks = pit_ticks();
+    info.hz = PIT_HZ;
+    info.free_frames = pmm_free_count();
+    info.heap_ok = heap_walk(&info.heap_blocks, &free_blocks, &info.heap_free, &info.heap_pages) == 0;
+    keyboard_stats(&ks);
+    info.kbd_dropped = ks.dropped;
+    return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
+}
+
+#define PS_MAX 16
+static int32_t sys_ps(struct regs *r) {
+    uint32_t ubuf = r->ebx, max = r->ecx;
+    if (max > PS_MAX) {
+        max = PS_MAX;
+    }
+    if (!user_range_ok(ubuf, max * sizeof(struct psent), 1)) {
+        return -EFAULT;                /* 先確定整段放得下，不要抄到一半才失敗 */
+    }
+    struct task_info info[PS_MAX];
+    uint32_t n = task_snapshot(info, max);
+    for (uint32_t i = 0; i < n; i++) {
+        struct psent e;
+        zero(&e, sizeof e);
+        e.pid = info[i].pid;
+        copy_name(e.state, task_state_name(info[i].state), sizeof e.state);
+        copy_name(e.name, info[i].name, sizeof e.name);
+        copy_to_user(ubuf + i * sizeof e, &e, sizeof e);   /* 上面檢查過整段：不會失敗 */
+    }
+    return (int32_t)n;
+}
+
+/* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。
+ * 任何使用者程式都能呼叫：這是玩具系統；Linux 要求呼叫者有 CAP_SYS_BOOT 的權限。 */
+static int32_t sys_reboot(struct regs *r) {
+    (void)r;
+    vga_write("rebooting...\n");
+    for (uint32_t tries = 0; (inb(0x64) & 0x02) && tries < 100000; tries++) {
+        /* 先等 8042 的輸入緩衝區空了（狀態 bit 1 = 0）；沒有 8042 的機器上 bit 1 永遠是 1，所以有上限 */
+    }
+    outb(0x64, 0xFE);
+    vga_write("reboot: the keyboard controller did not reset the CPU\n");
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+    __builtin_unreachable();
+}
+
 static const syscall_fn table[SYS_COUNT] = {
     [SYS_EXIT]   = sys_exit,
     [SYS_WRITE]  = sys_write,
@@ -166,6 +255,10 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_CLOSE]  = sys_close,
     [SYS_SPAWN]  = sys_spawn,
     [SYS_WAIT]   = sys_wait,
+    [SYS_READDIR] = sys_readdir,
+    [SYS_SYSINFO] = sys_sysinfo,
+    [SYS_PS]     = sys_ps,
+    [SYS_REBOOT] = sys_reboot,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

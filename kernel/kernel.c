@@ -1,7 +1,7 @@
 /* =============================================================================
  * kernel.c — kernel 進入點（Step 13：多工）
  * =============================================================================
- *  開機自我測試之後進入互動式 shell。Step 13 起，kernel_main 本身是 pid 0，排程器可以在 IRQ0
+ *  開機自我測試之後變成 init（Step 21：shell 在 ring 3）。Step 13 起，kernel_main 本身是 pid 0，排程器可以在 IRQ0
  *  把 CPU 換給別的 task（自我測試建了四個：兩個合作、兩個只能被搶佔）。
  *    idt / irq / pit / keyboard   Step 6–8 的中斷、計時器、鍵盤（不變）
  *    pmm_init()                   Step 9：E820 地圖 → 4 KB 頁框的配置器
@@ -15,7 +15,7 @@
  *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
  *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
  *    spawn_selftest()             Step 20：SPAWN.ELF 在 ring 3 啟動、等待別的程式；它留下的孤兒由 pid 0 收
- *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
+ *    init_run()                   Step 21：pid 0 變成 init，啟動 SHELL.ELF（ring 3）、等它、再啟動；收孤兒（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
  *  搶佔與回收，tests/boot.keys 最後打 ps。
@@ -31,7 +31,7 @@
 #include "print.h"
 #include "paging.h"
 #include "heap.h"
-#include "shell.h"
+#include "init.h"
 #include "pic.h"
 #include "task.h"
 #include "gdt.h"
@@ -949,12 +949,12 @@ void kernel_main(void) {
     print_result("fat", fat_mount() == 0 && fat_selftest());
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
     print_result("uaccess", uaccess_selftest());   /* Step 18：CR0.WP、copy_from_user / copy_to_user */
     print_result("files", files_selftest());       /* Step 19：open、read、close、fd 表 */
     print_result("spawn", spawn_selftest());       /* Step 20：spawn、wait、孤兒交給 pid 0 */
-    shell_run();                        /* 互動式 shell：不會返回 */
+    init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }
