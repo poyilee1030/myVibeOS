@@ -17,6 +17,9 @@
 #define TASK_STACK_SIZE 4096u   /* 每個 task 的 kernel 堆疊（從 heap 拿）*/
 #define TASK_SLICE      5u      /* 時間片：幾個 PIT tick（PIT_HZ = 100 → 50 ms）*/
 #define TASK_MAX_NAME   12
+#define TASK_MAX_FILES  8       /* 每個行程的 fd 表：0–7，0、1、2 是主控台（Step 19）*/
+
+struct file;
 
 enum task_state {
     TASK_RUNNING,   /* 正在 CPU 上跑（同一時間只有一個）*/
@@ -38,6 +41,7 @@ struct task {
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
     uint32_t cr3;                 /* 這個 task 的 page directory（實體位址）；0 = kernel 那一份（Step 17）*/
     uint32_t arg;                 /* 給 entry 的參數（Step 17：使用者程式的進入點）*/
+    struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 不用（主控台）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
 

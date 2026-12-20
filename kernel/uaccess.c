@@ -22,6 +22,18 @@ int copy_from_user(void *dst, uint32_t usrc, uint32_t len) {
     return 0;
 }
 
+int copy_str_from_user(char *dst, uint32_t usrc, uint32_t max) {
+    for (uint32_t i = 0; i < max; i++) {
+        if (copy_from_user(&dst[i], usrc + i, 1) != 0) {   /* 每個 byte 都查：字串可能跨進壞頁 */
+            return -EFAULT;
+        }
+        if (dst[i] == 0) {
+            return (int)i;
+        }
+    }
+    return -ENAMETOOLONG;
+}
+
 int copy_to_user(uint32_t udst, const void *src, uint32_t len) {
     if (!user_range_ok(udst, len, 1)) {   /* 往使用者寫：每一頁都要可寫 */
         return -EFAULT;

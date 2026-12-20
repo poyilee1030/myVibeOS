@@ -63,7 +63,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
               build/syscall.o build/process.o \
               build/ramdisk.o build/fat.o build/elf.o \
-              build/uaccess.o
+              build/uaccess.o build/file.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
@@ -136,7 +136,7 @@ build/ring3.bin: build/ring3.elf
 # Step 15：C 寫的使用者程式；-Ikernel 拿 syscall_nr.h
 # Step 17：改連結成 ELF（user/elf.ld：text 與 data 兩個 PT_LOAD），放進檔案系統，不再編進 kernel
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
-USER_ELFS = build/hello.elf build/counter.elf
+USER_ELFS = build/hello.elf build/counter.elf build/files.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -179,7 +179,7 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf
 	@mkdir -p build
 	python3 scripts/mkfat.py fs $@ $(RAMDISK_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
-		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf
+		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

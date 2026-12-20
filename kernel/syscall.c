@@ -20,6 +20,7 @@
 #include "task.h"
 #include "uaccess.h"
 #include "pmm.h"
+#include "file.h"
 #include "vga.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
@@ -32,8 +33,8 @@ static int32_t sys_exit(struct regs *r) {
 
 static int32_t sys_write(struct regs *r) {
     uint32_t fd = r->ebx, buf = r->ecx, len = r->edx;
-    if (fd != 1) {
-        return -EBADF;                 /* 只有 1（標準輸出 = VGA 與序列埠）*/
+    if (fd != 1 && fd != 2) {
+        return -EBADF;                 /* 1（標準輸出）與 2（標準錯誤，Step 19）都是主控台：VGA 與序列埠；檔案還不能寫 */
     }
     if (len > 4096) {
         return -EINVAL;
@@ -74,11 +75,32 @@ static int32_t sys_yield(struct regs *r) {
     return 0;
 }
 
+/* Step 19：檔案。檔名先抄進 kernel（有長度上限），之後只用 kernel 的那一份 */
+static int32_t sys_open(struct regs *r) {
+    char name[NAME_MAX + 1];
+    int n = copy_str_from_user(name, r->ebx, sizeof name);
+    if (n < 0) {
+        return n;                      /* -EFAULT 或 -ENAMETOOLONG */
+    }
+    return file_open(task_current(), name);
+}
+
+static int32_t sys_read(struct regs *r) {
+    return file_read(task_current(), (int)r->ebx, r->ecx, r->edx);
+}
+
+static int32_t sys_close(struct regs *r) {
+    return file_close(task_current(), (int)r->ebx);
+}
+
 static const syscall_fn table[SYS_COUNT] = {
     [SYS_EXIT]   = sys_exit,
     [SYS_WRITE]  = sys_write,
     [SYS_GETPID] = sys_getpid,
     [SYS_YIELD]  = sys_yield,
+    [SYS_OPEN]   = sys_open,
+    [SYS_READ]   = sys_read,
+    [SYS_CLOSE]  = sys_close,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

@@ -15,11 +15,21 @@
 #define SYS_WRITE   1     /* write(fd, buf, len)     回傳寫了幾個 byte */
 #define SYS_GETPID  2     /* getpid()                回傳自己的 pid */
 #define SYS_YIELD   3     /* yield()                 讓出 CPU，回傳 0 */
-#define SYS_COUNT   4
+#define SYS_OPEN    4     /* open(name)              回傳 fd（Step 19）*/
+#define SYS_READ    5     /* read(fd, buf, len)      回傳讀了幾個 byte，檔尾 0（Step 19）*/
+#define SYS_CLOSE   6     /* close(fd)               回傳 0（Step 19）*/
+#define SYS_COUNT   7
 
+#define ENOENT      2     /* 沒有這個檔案（Step 19）*/
+#define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
 #define EBADF       9     /* 沒有這個 fd */
+#define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EINVAL      22    /* 參數不合理 */
+#define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/
+#define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
 #define ENOSYS      38    /* 沒有這個 system call */
+
+#define NAME_MAX    12    /* 8.3 檔名最多 12 個字（"ABCDEFGH.TXT"），不含結尾的 0（Step 19）*/
 
 #endif /* SYSCALL_NR_H */

@@ -17,4 +17,9 @@
 int copy_from_user(void *dst, uint32_t usrc, uint32_t len);       /* 使用者 → kernel；0 或 -EFAULT */
 int copy_to_user(uint32_t udst, const void *src, uint32_t len);   /* kernel → 使用者；0 或 -EFAULT */
 
+/* 使用者的字串（以 0 結尾）→ kernel 的 dst（Step 19）。最多看 max 個 byte（含結尾的 0）：
+ * 回傳字串長度；途中碰到不能讀的頁 -EFAULT；max 個 byte 裡沒有 0 -ENAMETOOLONG。
+ * 長度事先不知道，不能先檢查「整段」：一個 byte 一個 byte 檢查、複製，碰到 0 就停。 */
+int copy_str_from_user(char *dst, uint32_t usrc, uint32_t max);
+
 #endif /* UACCESS_H */

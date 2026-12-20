@@ -95,7 +95,7 @@ ramdisk: 256 sectors (128 KB) at 0x00060000
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -108,16 +108,16 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] PASS: fat
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
 # 不信任使用者的指標：kernel 的位址、沒映射的位址都回 -14（EFAULT），kernel 不會去讀
 write(1, kernel address, 4) = -14
 write(1, unmapped address, 4) = -14
-# 不存在的 system call 號碼回 -38（ENOSYS）；fd 2 還沒有，回 -9（EBADF）
+# 不存在的 system call 號碼回 -38（ENOSYS）；fd 5 沒開，回 -9（EBADF）（Step 19 起 0、1、2 都是主控台，原本測的 fd 2 改成 5）
 syscall 99 = -38
-write(2, "x", 1) = -9
+write(5, "x", 1) = -9
 # main 回傳 7：crt0 把它交給 exit，kernel 的 task_wait 收到結束碼
 [test] hello (pid 7) exited with code 7
 [test] PASS: syscall
@@ -153,6 +153,32 @@ elf: EVIL.ELF: segment at 0x00100000 is outside user space
 # 長度 0 也要檢查指標本身（Step 15 起的行為）
 [test] write(1, 0x00100000, 0) = -14
 [test] PASS: uaccess
+# Step 19：檔案的 system call。FILES.ELF（user/files.c）用 open、read、close 讀 NOTES.TXT，再試各種錯誤；下面 files: 開頭的都是它自己印的
+# 0、1、2 是主控台，open 給最小的空號：3。檔名不分大小寫
+files: open("notes.txt") = 3
+# 每次讀 100 bytes：開檔物件記住位移，16 次讀完 1600 bytes，第 17 次在檔尾回 0
+files: read 100 bytes at a time: 16 reads, 1600 bytes, then 0 at the end of the file
+files: last line "30 end of notes"
+# 錯誤碼：沒有這個檔案 -2（ENOENT）、名字超過 8.3 的 12 個字 -36（ENAMETOOLONG）、檔名的指標指到 kernel -14
+files: open("nosuch.txt") = -2
+files: open("averylongname.txt") = -36
+files: open(kernel address) = -14
+# 沒開的 fd -9（EBADF）；read 要把資料寫進使用者的緩衝區，緩衝區在唯讀的 text 頁 -14（Step 18 的 copy_to_user）
+files: read(7, buf, 10) = -9
+files: open("readme.txt") = 4, read into the read-only text page = -14
+# fd 表 8 格（0–7）：再開三個是 5、6、7，第四個 -24（EMFILE）
+files: open three more: 5 6 7, then -24
+# 關掉 3 再關一次 -9；下一個 open 拿回最小的空號 3
+files: close(3) = 0, close(3) again = -9
+files: open("readme.txt") = 3
+# fd 2（標準錯誤）也是主控台：這一行是 write(2, …) 印的，回傳值是 bytes 數
+files: this line went to fd 2 (stderr)
+files: write(2, ...) = 39
+# read 也照 write 的規矩：長度 0 或已經到檔尾，指標還是要合理（給 kernel 的位址 -14）
+files: read(3, kernel address, 0) = -14
+# 程式結束時沒關的 fd（3 到 7）由 kernel 關掉：heap 回到原本的區塊數與空著的 bytes
+[test] FILES.ELF (pid 10) exited with code 0; heap blocks and free bytes as before
+[test] PASS: files
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -201,7 +227,7 @@ vibeOS> ps
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 10
+my pid is 11
 hello exited with code 7
 # Step 16：ls 與 cat。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -213,7 +239,8 @@ vibeOS> ls
   COUNTER.ELF
   BAD.ELF
   EVIL.ELF
-7 files, 
+  FILES.ELF
+8 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
