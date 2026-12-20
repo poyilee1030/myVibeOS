@@ -33,17 +33,25 @@ int process_spawn(const char *name, uint32_t *pid) {
         return PROC_NOT_FOUND;
     }
     int slot = -1;
+    uint32_t irq = irq_save();         /* 找空格與佔住它之間不能被別的 task 插隊 */
     for (int i = 0; i < MAX_PROCS && slot < 0; i++) {
         if (procs[i].pid == 0) slot = i;
     }
+    if (slot >= 0) {
+        procs[slot].pid = 0xFFFFFFFFu; /* 先佔住這一格 */
+    }
+    irq_restore(irq);
     uint32_t pd = slot < 0 ? 0 : pd_create();
     if (!pd) {
+        if (slot >= 0) procs[slot].pid = 0;
         return PROC_NO_MEMORY;
     }
     uint32_t entry, nseg;
-    if (elf_load(&f, pd, &entry, &nseg) != 0) {
+    int r = elf_load(&f, pd, &entry, &nseg);
+    if (r != 0) {
         pd_destroy(pd);                /* 載到一半失敗：已經配的頁一起還 */
-        return PROC_BAD_ELF;
+        procs[slot].pid = 0;
+        return r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
     }
     vga_write("elf: ");
     vga_write(f.name);
@@ -53,7 +61,6 @@ int process_spawn(const char *name, uint32_t *pid) {
     print_dec(nseg);
     vga_write(nseg == 1 ? " PT_LOAD segment\n" : " PT_LOAD segments\n");
 
-    procs[slot].pid = 0xFFFFFFFFu;     /* 先佔住這一格 */
     struct task *t = task_spawn_in(f.name, user_entry, 1, pd, entry);
     if (!t) {
         procs[slot].pid = 0;
@@ -85,5 +92,5 @@ int process_run(const char *name, uint32_t *pid, int32_t *code) {
     if (r != 0) {
         return r;
     }
-    return process_wait(*pid, code) == 0 ? 0 : PROC_NO_MEMORY;
+    return process_wait(*pid, code) == 0 ? 0 : PROC_NOT_FOUND;   /* 剛建好的行程找不到：不該發生 */
 }

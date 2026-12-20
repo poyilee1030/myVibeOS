@@ -42,8 +42,10 @@ struct elf_phdr {                   /* Elf32_Phdr */
 #define USER_STACK_TOP 0x40400000u /* 使用者堆疊頁（0x403FF000）的頂：enter_user 的 esp */
 
 /* 讀檔案 f、驗證、把每個 PT_LOAD 段放進 pd 這個位址空間（配頁、映射、複製、清 .bss），也替它配好堆疊頁。
- * 成功回 0，*entry = 進入點、*segments = 載了幾段；失敗印出原因、回 -1。失敗時已經映射的頁留在 pd 裡，
- * 呼叫的人用 pd_destroy 一起收回。 */
+ * 成功回 0，*entry = 進入點、*segments = 載了幾段；失敗印出原因、回 ELF_BAD 或 ELF_NO_MEMORY。
+ * 失敗時已經映射的頁留在 pd 裡，呼叫的人用 pd_destroy 一起收回。 */
+#define ELF_BAD        (-1)         /* 不是能執行的 ELF（任何一個欄位不合格）*/
+#define ELF_NO_MEMORY  (-2)         /* 頁框不夠 */
 int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *segments);
 
 #endif /* ELF_H */

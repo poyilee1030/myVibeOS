@@ -611,15 +611,16 @@ static int elf_selftest(void) {
     uint32_t pid[2];
     int32_t code[2];
     int ok = 1;
-    if (process_spawn("COUNTER.ELF", &pid[0]) != 0 || process_spawn("COUNTER.ELF", &pid[1]) != 0) {
-        vga_write("[test] cannot start COUNTER.ELF\n");
-        return 0;
+    int started = 0;
+    while (started < 2 && process_spawn("COUNTER.ELF", &pid[started]) == 0) {
+        started++;
     }
-    for (int i = 0; i < 2; i++) {      /* 兩份都建好了才開始等：等第一份的時候，兩份輪流跑 */
-        if (process_wait(pid[i], &code[i]) != 0) {
-            vga_write("[test] wait failed\n");
-            return 0;
-        }
+    for (int i = 0; i < started; i++) {   /* 兩份都建好了才開始等：等第一份的時候，兩份輪流跑 */
+        if (process_wait(pid[i], &code[i]) != 0) ok = 0;
+    }
+    if (started < 2 || !ok) {             /* 已經跑起來的那一份也等完、收回，才結束測試 */
+        vga_write("[test] cannot run two copies of COUNTER.ELF\n");
+        return 0;
     }
     for (int i = 0; i < 2; i++) {
         vga_write("[test] copy ");

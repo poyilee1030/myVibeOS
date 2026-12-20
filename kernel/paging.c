@@ -57,6 +57,8 @@ static void zero_page(uint32_t phys) {
 
 /* get_table_in：pd 這份 page directory 裡，virt 所在的那一張 page table；沒有就向 PMM 要一頁新建（create=1 時）。
  *  Step 17 起不只一份 page directory，所以多一個參數；get_table 是 kernel 自己那一份。 */
+static void share_kernel_pde(uint32_t index, uint32_t pde);
+
 static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
     uint32_t *pde = &pd[PD_INDEX(virt)];
     if (*pde & PG_PRESENT) {
@@ -72,6 +74,9 @@ static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
     }
     zero_page(pt);
     *pde = pt | PG_PRESENT | PG_WRITE;         /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
+    if (pd == page_directory) {
+        share_kernel_pde(PD_INDEX(virt), *pde);   /* Step 17：kernel 新長出來的 page table，每個行程也要看得到 */
+    }
     return (uint32_t *)pt;
 }
 
@@ -152,6 +157,22 @@ uint32_t virt_to_phys(uint32_t virt) {
  * --------------------------------------------------------------------------- */
 #define USER_PDE_FIRST  PD_INDEX(USER_SPACE_START)
 #define USER_PDE_END    PD_INDEX(USER_SPACE_END)
+#define MAX_PDS         16
+
+/* 還活著的行程 page directory。kernel 之後若在 kernel 區新建一張 page table（heap 長大、需求分頁），
+ * pd_create 當時抄的 PDE 裡沒有它：在這裡補進每一份，不然那個行程的 CR3 底下 kernel 會碰到空的 PDE。 */
+static uint32_t live_pds[MAX_PDS];
+
+static void share_kernel_pde(uint32_t index, uint32_t pde) {
+    if (index >= USER_PDE_FIRST && index < USER_PDE_END) {
+        return;                                /* 使用者區的 PDE（Step 14 的測試）不分給別人 */
+    }
+    for (uint32_t i = 0; i < MAX_PDS; i++) {
+        if (live_pds[i]) {
+            ((uint32_t *)live_pds[i])[index] = pde;
+        }
+    }
+}
 
 uint32_t paging_kernel_pd(void) {
     return (uint32_t)page_directory;
@@ -171,7 +192,11 @@ void paging_switch(uint32_t pd) {
 }
 
 uint32_t pd_create(void) {
-    uint32_t pd = pmm_alloc_frame();
+    uint32_t slot = 0;
+    while (slot < MAX_PDS && live_pds[slot]) {
+        slot++;
+    }
+    uint32_t pd = slot < MAX_PDS ? pmm_alloc_frame() : 0;
     if (pd == 0 || pd >= IDENTITY_LIMIT) {
         if (pd) pmm_free_frame(pd);
         return 0;
@@ -180,6 +205,7 @@ uint32_t pd_create(void) {
     for (uint32_t i = 0; i < 1024; i++) {
         n[i] = (i >= USER_PDE_FIRST && i < USER_PDE_END) ? 0 : page_directory[i];
     }
+    live_pds[slot] = pd;
     return pd;
 }
 
@@ -206,6 +232,9 @@ uint32_t pd_lookup(uint32_t pd, uint32_t virt) {
 
 uint32_t pd_destroy(uint32_t pd) {
     uint32_t *d = (uint32_t *)pd, freed = 0;
+    for (uint32_t i = 0; i < MAX_PDS; i++) {
+        if (live_pds[i] == pd) live_pds[i] = 0;
+    }
     for (uint32_t i = USER_PDE_FIRST; i < USER_PDE_END; i++) {
         if (!(d[i] & PG_PRESENT)) {
             continue;

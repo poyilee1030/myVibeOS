@@ -27,7 +27,7 @@
 #define USER_STACK_PAGE 0x403FF000u     /* 使用者堆疊那一頁：段不能碰到它（以上）*/
 
 /* 印「elf: 檔名: 原因」（原因中間可以夾一個十六進位的數字）、回 -1 */
-static int fail(const struct fat_file *f, const char *why, int has_v, uint32_t v, const char *more) {
+static int fail(const struct fat_file *f, const char *why, int has_v, uint32_t v, const char *more) {   /* 回 ELF_BAD */
     vga_write("elf: ");
     vga_write(f->name);
     vga_write(": ");
@@ -37,28 +37,30 @@ static int fail(const struct fat_file *f, const char *why, int has_v, uint32_t v
         vga_write(more);
     }
     vga_putchar('\n');
-    return -1;
+    return ELF_BAD;
 }
 
-static uint32_t new_pages[MAX_NEW_PAGES];   /* 這次新配、還沒清 0 的頁（虛擬位址）*/
-static uint32_t n_new;
+struct new_list {                         /* 這次新配、還沒清 0 的頁（虛擬位址）；放在呼叫者的堆疊上，兩個 task 同時載入也不會互踩 */
+    uint32_t page[MAX_NEW_PAGES];
+    uint32_t n;
+};
 
 /* 確保 [lo, hi) 的每一頁在 pd 裡都有映射；新配的記下來，第二趟清 0。已經有的（兩段共用一頁）只補權限 */
-static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags) {
+static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags, struct new_list *nl) {
     for (uint32_t v = lo & ~0xFFFu; v < hi; v += PAGE_SIZE) {
         uint32_t pte = pd_lookup(pd, v);
         if (pte & PG_PRESENT) {
             if (pd_map(pd, v, pte, (pte | flags) & 0xFFF) != 0) return -1;
             continue;
         }
-        if (n_new == MAX_NEW_PAGES) return -1;
+        if (nl->n == MAX_NEW_PAGES) return -1;
         uint32_t frame = pmm_alloc_frame();
         if (!frame) return -1;
         if (pd_map(pd, v, frame, flags) != 0) {
             pmm_free_frame(frame);
             return -1;
         }
-        new_pages[n_new++] = v;
+        nl->page[nl->n++] = v;
     }
     return 0;
 }
@@ -66,6 +68,7 @@ static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags) {
 int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *segments) {
     struct elf_header h;
     struct elf_phdr ph[MAX_PHDRS];
+    struct new_list nl;
 
     /* ① 標頭 */
     if (fat_read(f, 0, &h, sizeof h) != (int)sizeof h ||
@@ -101,23 +104,29 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
     if (!entry_ok) return fail(f, "entry point ", 1, h.entry, " is not in an executable segment");
 
     /* ③ 第一趟：配頁、映射（text 唯讀、data 可寫；ring 3 都能用）*/
-    n_new = 0;
+    nl.n = 0;
     for (uint32_t i = 0; i < h.phnum; i++) {
         const struct elf_phdr *p = &ph[i];
         if (p->type != PT_LOAD || p->memsz == 0) continue;
         uint32_t flags = PG_USER | ((p->flags & PF_W) ? PG_WRITE : 0);
-        if (map_range(pd, p->vaddr, p->vaddr + p->memsz, flags) != 0) return fail(f, "out of memory", 0, 0, "");
+        if (map_range(pd, p->vaddr, p->vaddr + p->memsz, flags, &nl) != 0) {
+            fail(f, "out of memory", 0, 0, "");
+            return ELF_NO_MEMORY;
+        }
     }
-    if (map_range(pd, USER_STACK_PAGE, USER_STACK_PAGE + PAGE_SIZE, PG_USER | PG_WRITE) != 0) {
-        return fail(f, "out of memory", 0, 0, "");   /* 使用者堆疊：使用者區的最後一頁，esp 從 0x40400000 往下長 */
+    if (map_range(pd, USER_STACK_PAGE, USER_STACK_PAGE + PAGE_SIZE, PG_USER | PG_WRITE, &nl) != 0) {
+        fail(f, "out of memory", 0, 0, "");   /* 使用者堆疊：使用者區的最後一頁，esp 從 0x40400000 往下長 */
+        return ELF_NO_MEMORY;
     }
 
     /* ④ 第二趟：切到新的位址空間，清 0、讀進來 */
     int ok = 1;
     uint32_t irq = irq_save();
     paging_switch(pd);
-    for (uint32_t i = 0; i < n_new; i++) {
-        uint32_t *w = (uint32_t *)new_pages[i];
+    /* text 的頁對 ring 3 是唯讀的，kernel 照樣寫得進去：CR0.WP 沒開時 ring 0 不看 R/W 位元（paging_init 沒開它）。
+     * 要開 WP 的話，這裡得先映射成可寫、讀完再拿掉 PG_WRITE。 */
+    for (uint32_t i = 0; i < nl.n; i++) {
+        uint32_t *w = (uint32_t *)nl.page[i];
         for (uint32_t k = 0; k < PAGE_SIZE / 4; k++) w[k] = 0;
     }
     for (uint32_t i = 0; i < h.phnum && ok; i++) {
