@@ -22,6 +22,7 @@
 #include "heap.h"
 #include "io.h"
 #include "vga.h"
+#include "gdt.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -46,6 +47,7 @@ void task_init(void) {
     task0.state = TASK_RUNNING;
     copy_name(task0.name, "kernel");
     task0.next  = &task0;               /* 環上只有自己 */
+    task0.kstack_top = 0x90000;         /* stage2 設的開機堆疊頂 */
     current     = &task0;
     slice       = TASK_SLICE;
 }
@@ -70,6 +72,7 @@ struct task *task_create(const char *name, void (*fn)(void)) {
     copy_name(t->name, name);
     t->entry = fn;
     t->stack = stack;
+    t->kstack_top = (uint32_t)(stack + TASK_STACK_SIZE);
     t->runs  = 0;
 
     /* 假造「剛被 task_switch 換下來」的堆疊（由高往低）：返回位址、ebp、ebx、esi、edi */
@@ -134,6 +137,7 @@ void schedule(void) {
     next->runs++;
     switches++;
     current = next;
+    tss_set_kernel_stack(next->kstack_top);   /* Step 14：next 若在 ring 3 被中斷，CPU 要換到 next 自己的 kernel 堆疊 */
     task_switch(&prev->esp, next->esp);
     /* prev 下一次被換回來時，從這裡接著跑：還原它自己的 IF */
     irq_restore(flags);

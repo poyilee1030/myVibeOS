@@ -18,7 +18,9 @@
  *  - 跳到共同的 isr_common：存暫存器 → 切 kernel 資料段 → call C → 還原 → iret。
  *
  * 【進 isr_common 之後，堆疊由高位址往低位址長這樣】（與 isr.h 的 struct regs 對應）
- *      eflags   ← CPU 自動推（ring0 內不會推 useresp/ss）
+ *      ss       ← 只有從 ring 3 進來時 CPU 才推這兩格（先換到 TSS 的 ss0:esp0，Step 14）
+ *      useresp
+ *      eflags   ← CPU 自動推
  *      cs
  *      eip
  *      err_code ← CPU 推（或 stub 補 0）

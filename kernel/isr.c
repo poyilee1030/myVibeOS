@@ -15,6 +15,7 @@
  * ========================================================================== */
 
 #include "isr.h"
+#include "task.h"
 #include "idt.h"
 #include "vga.h"
 
@@ -47,6 +48,19 @@ static void print_hex32(uint32_t v) {
     vga_write("0x");
     for (int shift = 28; shift >= 0; shift -= 4) {
         vga_putchar(digits[(v >> shift) & 0xF]);
+    }
+}
+
+/* 十進位（印 pid 用；這個檔案的 print_hex32 是自己的版本，所以不 include print.h）*/
+static void print_udec(uint32_t v) {
+    char buf[10];
+    int n = 0;
+    do {
+        buf[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (n) {
+        vga_putchar(buf[--n]);
     }
 }
 
@@ -84,6 +98,24 @@ void isr_handler(struct regs *r) {
         return;
     }
 
+    /* Step 14：出事的是 ring 3 的程式（被打斷時的 CS 低 2 位 = 3），而且是它自己的錯（fault）：
+     * 只結束這個 task，kernel 照常跑。task_exit 不會返回，這個中斷框架連同堆疊之後由 reap 回收。
+     * NMI、machine check、double fault 是硬體或 kernel 的事，剛好發生在 ring 3 也不能怪它：照舊走下面的路。 */
+    uint32_t n = r->int_no & 31;
+    int fault = !(n == 1 || n == 2 || n == 3 || n == 4 || n == 8 || n == 18);  /* 除錯、NMI、trap、#DF、#MC 不算程式的錯 */
+    if ((r->cs & 3) == 3 && fault) {
+        vga_write("ring 3 fault in pid ");
+        print_udec(task_current()->pid);
+        vga_write(": ");
+        vga_write(exc_name[r->int_no & 31]);
+        vga_write(", killed (eip ");
+        print_hex32(r->eip);
+        vga_write(", err ");
+        print_hex32(r->err_code);
+        vga_write(")\n");
+        task_exit();
+    }
+
     vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
     vga_write("EXC ");
     print_hex32(r->int_no);
@@ -110,7 +142,7 @@ void isr_handler(struct regs *r) {
     print_reg("esi", r->esi); print_reg("  edi", r->edi);
     /* pusha 存的 esp 指向例外框架本身（int_no 處），對讀 dump 的人沒意義；
      * 被中斷程式當下的 esp 要再跳過 int_no/err_code/eip/cs/eflags 共 20 bytes。
-     * （ring0 內例外沒有特權切換，CPU 不推 useresp/ss；有 user mode 後這裡要改。）*/
+     * （走到這裡的一定是 ring 0 的例外：ring 3 的在上面就結束掉了，所以沒有 useresp/ss 這兩格。）*/
     print_reg("  ebp", r->ebp); print_reg("  esp", r->esp + 20);
     vga_putchar('\n');
     vga_write("  ");

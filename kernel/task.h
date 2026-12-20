@@ -31,6 +31,7 @@ struct task {
     char name[TASK_MAX_NAME];
     void (*entry)(void);          /* 第一次被換進來時要呼叫的函式 */
     uint8_t *stack;               /* kmalloc 來的堆疊底（pid 0 用開機堆疊，這裡是 0）*/
+    uint32_t kstack_top;          /* kernel 堆疊頂：換到這個 task 時寫進 TSS 的 esp0（Step 14）*/
     uint32_t runs;                /* 被換進來幾次（觀察用）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };

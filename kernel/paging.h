@@ -14,7 +14,7 @@
 /* PDE / PTE 低 12 bits 的旗標（兩種項目共用這三個）*/
 #define PG_PRESENT   0x001   /* bit 0 P：這一項有效；0 的話一碰就 #PF */
 #define PG_WRITE     0x002   /* bit 1 R/W：1 = 可寫 */
-#define PG_USER      0x004   /* bit 2 U/S：1 = ring 3 也能用（我們都在 ring 0，先不開）*/
+#define PG_USER      0x004   /* bit 2 U/S：1 = ring 3 也能用（Step 14 起，PDE 與 PTE 都要開）*/
 
 #define IDENTITY_LIMIT  0x400000u    /* 一對一映射到這裡為止（4 MB = 一張 page table）*/
 #define DEMAND_START    0xD0000000u  /* 需求分頁區：這個範圍裡第一次碰到的頁，#PF handler 當場配一頁 */

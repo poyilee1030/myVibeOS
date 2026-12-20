@@ -253,3 +253,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 自我測試：A pid 1、B pid 2、C pid 3、D pid 4；30 個 tick 內 C、D 各被換進來 2 次、kernel 開機以來 6 次。
 - heap：4 個 task 各 48+16 與 4096+16 bytes，共 16704 > 12272，長到 4 頁；回收後一塊 16368，shell 行緩衝區之後 16272；空頁框 32469。
 - 實驗：先 schedule 後 EOI → `pic0: irr=01 imr=fc isr=01`、EIP=0x7f80、EFL 的 IF=1；trampoline 不 sti → IF=0；task_c 在 0x7f80（替身）。EFL 的算術旗標（PF、AF）每次跑都不同（0x202／0x206、0x12／0x02），章裡只講 IF。
+
+## Step 14（2026-12-20，替身工具鏈）
+
+- payload 25020 bytes（替身），62 個磁區（31744）；`build/ring3.bin` 67 bytes，main 在 0x40000014、`cli` 在 0x40000039、讀 0x100000 在 0x4000003c。
+- monitor：`CS =001b 00000000 ffffffff 00cffa00`、`SS =0023 ... 00cff300`、`TR =0028 0000e6a0 00000067 00008900`、CPL=3、EIP=0x40000022。
+- 空頁框 32468（比 Step 13 少 1：0x40000000 那一區的 page table）。
+- 實驗：esp0 不更新 → #GP eip=0x0008FF2D（之前一次跑出 #PF at 0x02000000、eip 0x8FF2F：結果會變，章裡只說「跳進堆疊」）；cs 推 0x18 → #GP err=0x18。

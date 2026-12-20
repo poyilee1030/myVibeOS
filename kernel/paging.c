@@ -80,6 +80,9 @@ int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
         return -1;
     }
     table[PT_INDEX(virt)] = FRAME(phys) | (flags & 0xFFF) | PG_PRESENT;
+    /* Step 14：ring 3 要用的頁，PDE 也要開 PG_USER。CPU 檢查權限時兩層都看，取比較嚴的那一層：
+     * PTE 寫了 user、PDE 沒寫，ring 3 一樣會 #PF。PDE 一旦開了就不收回（那一區的 PTE 自己決定）。 */
+    page_directory[PD_INDEX(virt)] |= (flags & PG_USER);
     /* 這一頁之前可能映射到別的地方，TLB 裡還留著舊的翻譯：清掉它（沒映射過的頁清了也無妨）*/
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
     return 0;
