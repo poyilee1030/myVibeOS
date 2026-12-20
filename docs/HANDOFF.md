@@ -36,6 +36,7 @@
 | Step 13 | 完成 | 中文約 4430 字；9 張 SVG（產生器 tools/svg_step13.py，rsvg-convert 看過）；替身工具鏈寫成（TOOLS_SHIM），還沒用真工具鏈重跑 |
 | Step 14 | 完成 | 中文約 3530 字；9 張 SVG（產生器 tools/svg_step14.py，rsvg-convert 看過）；TOOLS_SHIM |
 | Step 15 | 完成 | 中文約 3640 字；8 張 SVG（產生器 tools/svg_step15.py，rsvg-convert 看過，深色底）；TOOLS_SHIM |
+| Step 16 | 完成 | 中文約 3520 字；9 張 SVG（產生器 tools/svg_step16.py，rsvg-convert 看過，深色底）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 

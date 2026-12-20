@@ -1,0 +1,95 @@
+i686-elf-gcc -Ikernel -c -o build/boot.o boot/boot.S
+i686-elf-ld --no-warn-rwx-segments -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/kernel.o kernel/kernel.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/vga.o kernel/vga.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/serial.o kernel/serial.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/idt.o kernel/idt.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/isr.o kernel/isr.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/isr_stubs.o kernel/isr_stubs.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/pic.o kernel/pic.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/irq.o kernel/irq.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/pit.o kernel/pit.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/keyboard.o kernel/keyboard.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/print.o kernel/print.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/pmm.o kernel/pmm.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/paging.o kernel/paging.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/heap.o kernel/heap.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/shell.o kernel/shell.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/task.o kernel/task.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/switch.o kernel/switch.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/gdt.o kernel/gdt.c
+i686-elf-as -o build/ring3.o user/ring3.S
+i686-elf-ld --no-warn-rwx-segments -T user/user.ld -o build/ring3.elf build/ring3.o
+i686-elf-objcopy -O binary build/ring3.elf build/ring3.bin
+i686-elf-as -o build/crt0.o user/crt0.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_hello.o user/hello.c
+i686-elf-ld --no-warn-rwx-segments -T user/user.ld -o build/hello.elf build/crt0.o build/user_hello.o
+i686-elf-objcopy -O binary build/hello.elf build/hello.bin
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/user_blob.o kernel/user_blob.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/syscall.o kernel/syscall.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/process.o kernel/process.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/ramdisk.o kernel/ramdisk.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/fat.o kernel/fat.c
+i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o build/keyboard.o build/print.o build/pmm.o build/paging.o build/heap.o build/shell.o build/task.o build/switch.o build/gdt.o build/user_blob.o build/syscall.o build/process.o build/ramdisk.o build/fat.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (33000 bytes payload, padded to 65536 = 128 sectors)
+python3 scripts/mkfat.py fs build/fs.img 256
+mkfat: EMPTY.TXT         0 bytes  clusters -
+mkfat: NOTES.TXT      1600 bytes  clusters 2 9 16 23
+mkfat: README.TXT      131 bytes  clusters 30
+mkfat: build/fs.img: 256 sectors, 249 clusters, data from sector 7
+cat build/boot.bin build/stage2.bin build/fs.img > build/os.img
+Built build/os.img (197120 bytes total)
+PASS: 119 行期望全部依序出現（tests/boot.expect）
+ramdisk: 256 sectors (128 KB) at 0x00060000
+fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
+[test] root directory: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
+[test] NOTES.TXT clusters: 2 9 16 23
+[test] read NOTES.TXT: 1600 bytes, last line "30 end of notes"
+[test] read 20 bytes at offset 500 (crosses a cluster): same as the full read
+[test] read EMPTY.TXT: 0 bytes
+[test] open NOSUCH.TXT: not found
+[test] PASS: fat
+shell: type help for a list of commands.
+vibeOS> ls
+  EMPTY.TXT        0
+  NOTES.TXT     1600
+  README.TXT     131
+3 files, 1731 bytes
+vibeOS> cat notes.txt
+01 how a file is found on this disk
+02 the boot sector holds the BPB: sizes of everything else
+03 after the boot sector come two copies of the FAT
+04 then the root directory: 64 entries of 32 bytes
+05 then the data area, counted in clusters from 2
+06 a directory entry gives the name, the size and the first cluster
+07 the FAT entry of a cluster gives the next cluster of the file
+08 0xFF8 or more means this was the last cluster
+09 each FAT12 entry is 12 bits, so two entries share 3 bytes
+10 an even entry takes the low 12 bits of its 16-bit word
+11 an odd entry takes the high 12 bits of its 16-bit word
+12 mkfat spreads the clusters of a file on purpose
+13 the k-th cluster it hands out is 2 + (7 * k mod 249)
+14 so this file is not stored in one piece
+15 a reader that only reads forward from the first cluster fails
+16 a reader that follows the FAT gets every line in order
+17 the last cluster of a file is only partly used
+18 the size in the directory entry says where the file ends
+19 a name starting with 0xE5 is a deleted entry: skip it
+20 a name starting with 0x00 means no more entries after it
+21 an entry with the volume label bit set is not a file
+22 names are 8.3, upper case, padded with spaces
+23 so notes.txt is stored as NOTES   TXT
+24 this disk is read-only: the kernel never writes to it
+25 the whole image sits in memory at 0x60000
+26 stage 1 put it there with BIOS LBA reads before protected mode
+27 the kernel reads it like a disk, 512 bytes at a time
+28 next step: run programs stored here as ELF files
+29 if you can read line 30, the FAT chain was followed
+30 end of notes
+vibeOS> cat nosuch.txt
+cat: nosuch.txt: no such file
+vibeOS>
