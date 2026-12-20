@@ -19,6 +19,8 @@
  *  ① int 0x13 是 BIOS 的磁碟服務。AH=41h 問有沒有擴充、AH=42h 照 DAP（磁碟位址封包）讀、AH=00h 重置。
  *  ② LBA 定址：磁區從 0 起連續編號（LBA 0 就是 bootloader 自己），不用再換算磁柱/磁頭/磁區。
  *  ③ 開機磁碟號碼不要寫死 0x80——BIOS 已經把正確值放在 DL，直接用它。
+ *  代價：BIOS 一定要有 LBA 擴充（QEMU 的 SeaBIOS 與近二十多年的硬碟開機都有；從軟碟開機通常沒有，
+ *  這時 Stage 1 印出 no BIOS LBA extensions 停機）。
  * =============================================================================
  */
 
@@ -61,6 +63,8 @@ _start:
     jc      no_lba
     cmpw    $0xAA55, %bx
     jne     no_lba
+    testw   $1, %cx             /* CX 的 bit 0：支援 AH=42h 這一組（用 DAP 存取）*/
+    jz      no_lba
 
     /* --- ② Stage 2 + kernel：LBA 1 起，到 0x07E0:0000 = 0x7E00 --- */
     movw    $1, %ax
@@ -92,27 +96,36 @@ read_fail:
 /* -----------------------------------------------------------------------------
  * read_lba：從 LBA AX 起讀 CX 個磁區到 DX:0000，一次最多 CHUNK 個
  *   每一次：把這次的數量、段、LBA 填進 DAP，int 0x13 AH=42h（DS:SI = DAP）。
+ *   一次不跨 64 KB 邊界（kernel 從 0x7E00 起，第三次會碰到 0x10000：那次只讀 1 個磁區）。
  *   失敗就重置磁碟再試，同一次最多試 3 次；還是失敗就印錯誤停機。
  *   pusha/popa 包住 int 0x13：BIOS 可能弄髒暫存器；popa 不動旗標，CF 留得住。
  * --------------------------------------------------------------------------- */
 read_lba:
 1:  testw   %cx, %cx
     jz      9f                  /* 讀完了 */
-    movw    %cx, %bx            /* BX = 這次讀幾個 = min(CX, CHUNK) */
+    movw    %cx, %bx            /* BX = 這次讀幾個 = min(CX, CHUNK, 到下一個 64 KB 邊界還有幾個磁區) */
     cmpw    $CHUNK, %bx
     jbe     2f
     movw    $CHUNK, %bx
-2:  movw    %bx, dap_count
+2:  movw    %dx, %si            /* 段每 0x1000 跨一個 64 KB 邊界；有些 BIOS 用 ISA DMA，一次傳輸不能跨過它 */
+    andw    $0x0FFF, %si
+    negw    %si
+    addw    $0x1000, %si        /* SI = 到邊界還有幾個 16-byte 段 */
+    shrw    $5, %si             /*    = 幾個磁區（一個磁區 32 段）*/
+    cmpw    %si, %bx
+    jbe     3f
+    movw    %si, %bx
+3:  movb    $3, retry_count
+4:  movw    %bx, dap_count      /* 每次（包括重試）都重填：讀失敗時 BIOS 會把 dap_count 改成實際讀到的數量 */
     movw    %dx, dap_seg
     movw    %ax, dap_lba        /* LBA 的高位一直是 0（我們的磁碟只有幾百個磁區）*/
-    movb    $3, retry_count
-3:  pusha
+    pusha
     movw    $dap, %si
     movb    $0x42, %ah          /* AH=42h：Extended Read */
     movb    boot_drive, %dl
     int     $0x13
     popa
-    jnc     4f                  /* CF=0 → 這次讀成功 */
+    jnc     5f                  /* CF=0 → 這次讀成功 */
     decb    retry_count
     jz      read_fail
     pusha
@@ -120,8 +133,8 @@ read_lba:
     movb    boot_drive, %dl
     int     $0x13
     popa
-    jmp     3b
-4:  addw    %bx, %ax            /* 下一次從哪個 LBA 讀 */
+    jmp     4b
+5:  addw    %bx, %ax            /* 下一次從哪個 LBA 讀 */
     subw    %bx, %cx            /* 還剩幾個 */
     shlw    $5, %bx             /* 讀了 BX 個磁區 = BX × 512 bytes = BX × 32 個 16-byte 段 */
     addw    %bx, %dx            /* 目的地的段往前推 */

@@ -75,7 +75,7 @@ int fat_mount(void) {
     if (data_start >= total) return bad("no data area");
     nclusters   = (total - data_start) / spc;
     if (nclusters >= 4085) return bad("not FAT12 (too many clusters)");
-    if ((nclusters + 2) * 3 / 2 > fatsz * SECTOR_SIZE) return bad("FAT too small");
+    if ((nclusters + 1) * 3 / 2 + 2 > fatsz * SECTOR_SIZE) return bad("FAT too small");  /* 最後一項 n = nclusters + 1 要讀 2 bytes */
 
     if (ramdisk_read(reserved, fatsz, fat_buf) != 0) return bad("cannot read the FAT");
     mounted = 1;
@@ -112,6 +112,7 @@ static int cluster_ok(uint16_t c) {
 static void entry_to_file(const uint8_t *e, struct fat_file *f) {
     int k = 0;
     for (int i = 0; i < 8 && e[i] != ' '; i++) f->name[k++] = (char)e[i];
+    if (f->name[0] == 0x05) f->name[0] = (char)0xE5;   /* 真的以 0xE5 開頭的名字存成 0x05（0xE5 已經代表刪除）*/
     if (e[8] != ' ') {
         f->name[k++] = '.';
         for (int i = 8; i < 11 && e[i] != ' '; i++) f->name[k++] = (char)e[i];
@@ -157,6 +158,7 @@ int fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len) {
     if (len > f->size - off) len = f->size - off;      /* 最後一個 cluster 只用到檔案大小為止 */
 
     uint32_t csize = spc * SECTOR_SIZE;
+    if ((f->size + csize - 1) / csize > nclusters) return -1;   /* 目錄項說的大小比整個磁碟還大：壞了 */
     uint16_t c = f->cluster;
     for (uint32_t skip = off / csize; skip; skip--) {  /* 照 FAT 走到 off 所在的 cluster */
         if (!cluster_ok(c)) return -1;

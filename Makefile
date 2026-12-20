@@ -68,9 +68,12 @@ HEADERS     = $(wildcard kernel/*.h)
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
 #   STAGE2_SECTORS  stage2.bin 補零到剛好這麼多磁區（boot.S 讀這麼多到 0x7E00）
 #   RAMDISK_SECTORS 檔案系統映像的大小（boot.S 接著讀到 RAMDISK_ADDR）
-layout = $(shell sed -n 's/^\#define $(1)  *\([0-9][0-9]*\).*/\1/p' kernel/layout.h)
+layout = $(shell sed -n 's/^.define $(1)  *\([0-9][0-9]*\).*/\1/p' kernel/layout.h)
 STAGE2_SECTORS  := $(call layout,KERNEL_SECTORS)
 RAMDISK_SECTORS := $(call layout,RAMDISK_SECTORS)
+ifeq ($(and $(STAGE2_SECTORS),$(RAMDISK_SECTORS)),)
+$(error cannot read KERNEL_SECTORS / RAMDISK_SECTORS from kernel/layout.h)
+endif
 
 # Step 16：fs/ 目錄 → FAT12 映像（scripts/mkfat.py，只用 Python 標準函式庫）
 FS_IMG     = build/fs.img
@@ -165,7 +168,8 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 # -----------------------------------------------------------------------------
 # 磁碟映像：Stage 1 ++ (Stage 2 + kernel) ++ FAT12 檔案系統（Step 16）
 # -----------------------------------------------------------------------------
-$(FS_IMG): scripts/mkfat.py $(FS_FILES) kernel/layout.h
+# 也依賴 fs 目錄本身：刪掉一個檔案時目錄的修改時間會變，映像才會重做
+$(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h
 	@mkdir -p build
 	python3 scripts/mkfat.py fs $@ $(RAMDISK_SECTORS)
 

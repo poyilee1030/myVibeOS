@@ -58,7 +58,7 @@ def main():
     nclusters = total - data_start
     if not (STRIDE < nclusters < 4085) or nclusters % STRIDE == 0:
         sys.exit(f"mkfat: {nclusters} data clusters does not fit this layout")
-    if (nclusters + 2) * 3 // 2 > FAT_SECTORS * SECTOR:
+    if (nclusters + 1) * 3 // 2 + 2 > FAT_SECTORS * SECTOR:     # 最後一項要讀 2 bytes
         sys.exit("mkfat: FAT does not fit in one sector")
 
     img = bytearray(total * SECTOR)
@@ -70,6 +70,8 @@ def main():
                b"\xe5" + dirent(b"OLDFILE TXT", ATTR_ARCHIVE, 0, 0)[1:]]
     k = 0
     for fname in sorted(os.listdir(src)):
+        if fname.startswith(".") or not os.path.isfile(os.path.join(src, fname)):
+            continue                                   # .gitkeep 之類、子目錄：不放進映像
         data = open(os.path.join(src, fname), "rb").read()
         n = (len(data) + SECTOR - 1) // SECTOR
         chain = []
