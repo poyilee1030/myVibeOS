@@ -28,11 +28,11 @@
 | Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
 | 收尾 | 完成 | CLAUDE.md、ROADMAP、退役 check-docs.py、test_check.py、全書驗收、PR |
-| Step 8 | 完成 | 中文約 4790 字；9 張 SVG＋VGA 截圖（rsvg-convert 看過，沒在瀏覽器看）；替身工具鏈 |
-| Step 9 | 完成 | 中文約 4270 字；8 張 SVG（rsvg-convert 看過）；產生器 tools/svg_step09.py；替身工具鏈 |
-| Step 10 | 完成 | 中文約 5900 字；10 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step10.py；替身工具鏈 |
-| Step 11 | 完成 | 中文約 5050 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step11.py；替身工具鏈 |
-| Step 12 | 完成 | 中文約 3950 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；ROADMAP 階段一到四全部完成；替身工具鏈 |
+| Step 8 | 完成 | 中文約 4790 字；9 張 SVG＋VGA 截圖（rsvg-convert 看過，沒在瀏覽器看）；輸出已用真工具鏈重跑（2026-12-20） |
+| Step 9 | 完成 | 中文約 4270 字；8 張 SVG（rsvg-convert 看過）；產生器 tools/svg_step09.py；輸出已用真工具鏈重跑（2026-12-20） |
+| Step 10 | 完成 | 中文約 5900 字；10 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step10.py；輸出已用真工具鏈重跑（2026-12-20） |
+| Step 11 | 完成 | 中文約 5050 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step11.py；輸出已用真工具鏈重跑（2026-12-20） |
+| Step 12 | 完成 | 中文約 3950 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；ROADMAP 階段一到四全部完成；輸出已用真工具鏈重跑（2026-12-20） |
 
 ## 新章 checklist（Step 8 起）
 

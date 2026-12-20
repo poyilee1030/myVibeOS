@@ -20,7 +20,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 @@C run=step12/boot@@
 @@O run=step12/boot lines=23,26-47 marks=23,26,27,28,35,36,37,38,40,42,44,46,47@@
 <ol class="marks">
-<li>payload 17824 bytes，超過 Step 9 的 32 個磁區（16384 bytes），改成 48 個（@@S:loop@@ 之後的建置說明）。</li>
+<li>payload 17920 bytes，超過 Step 9 的 32 個磁區（16384 bytes），改成 48 個（@@S:loop@@ 之後的建置說明）。</li>
 <li>52 行期望全部依序出現：Step 7 到 11 的回歸行，加上 shell 的部分。</li>
 <li>自我測試都過了之後，kernel 進入 shell，不會再返回。</li>
 <li>提示字元 <code>vibeOS&gt; </code> 後面是 boot.keys 打的字：shell 一邊收、一邊印出來。</li>
@@ -133,7 +133,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 32 → 48 | run
 @@L path=kernel/shell.c lines=27-34,198-234 hot=30,31,199,206,208,209,211,212,216,223,226,231,232 cap="wait_char 與 shell_run：等字、編輯、Enter 之後交給 run_line"@@
 <p>整個 shell 是兩層迴圈：外層一圈是一行（印提示字元、收一行、執行），內層一圈是一個字元。指令在第 232 行被呼叫，還在主迴圈裡，不在任何中斷 handler 裡。這是 ROADMAP 這一步特別點名的常見錯誤：如果在 IRQ1 裡直接執行指令，指令執行時 CPU 還在處理鍵盤中斷，同一條 IRQ 線上的下一個按鍵要等它結束（PIC 還沒收到 EOI），指令一久就掉按鍵；指令裡要是又等鍵盤（例如等使用者確認），就永遠等不到。</p>
 <p>第 199 行的行緩衝區從 heap 拿，拿一次用到底，每一行重用同一塊。<code>mem</code> 看到的「2 blocks」就是它。這也是整本書第一個在開機之後還長期存在的 heap 配置。</p>
-<p>因為 payload 長到 17824 bytes，這一步把 Stage 1 讀的磁區數從 32 改成 48（Makefile 與 boot.S 兩處，Step 9 加過一次）。讀到 0x7E00 + 48 × 512 = 0xDE00 為止，還在 BIOS 磁碟讀取不能跨越的 64 KB 邊界（0x10000）之前。按鍵也變多了，CI 的開機測試時限從 12 秒改成 25 秒。</p>
+<p>因為 payload 長到 17920 bytes，這一步把 Stage 1 讀的磁區數從 32 改成 48（Makefile 與 boot.S 兩處，Step 9 加過一次）。讀到 0x7E00 + 48 × 512 = 0xDE00 為止，還在 BIOS 磁碟讀取不能跨越的 64 KB 邊界（0x10000）之前。按鍵也變多了，CI 的開機測試時限從 12 秒改成 25 秒。</p>
 <div class="ask"><p class="q">為什麼 shell 的指令不在鍵盤中斷 handler 裡執行？</p>
 <p><strong>中斷 handler 要短：它執行時同一條 IRQ（甚至更低優先的 IRQ）被擋住，時間一長就會掉按鍵、計時器少算；handler 也不能等待別的中斷（例如再等一個按鍵），否則會卡死。所以中斷只把原始資料（scancode）放進緩衝區，主迴圈再慢慢翻譯、編輯、執行。</strong>這是典型的「上半部（top half）/ 下半部（bottom half）」分工。</p>
 <p>在 myVibeOS 裡，IRQ1 只把 scancode 放進 64 格的環狀緩衝區（Step 8），<code>shell_run</code> 在主迴圈裡用 <code>keyboard_getchar</code> 取字元、沒有就 <code>hlt</code>；指令執行期間打的字會留在緩衝區，回到提示字元後依序處理。</p>

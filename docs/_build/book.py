@@ -16,8 +16,8 @@ PHASE2 = "階段二 · 基本輸出與輸入"
 PHASE3 = "階段三 · 記憶體管理"
 PHASE4 = "階段四 · 終端機"
 
-# 實跑輸出用的工具鏈。Step 0–7 用 Step 0 從原始碼編的 cross-compiler；
-# Step 8 起在沒有那套工具的環境寫成，改用 scripts/host-toolchain.sh 的替身（系統 gcc 包成 i686-elf-*）。
+# 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
+# 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
 TOOLS_CROSS = "QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45"
 TOOLS_SHIM = ("QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*"
               "（<code>scripts/host-toolchain.sh</code>）")
@@ -55,19 +55,19 @@ CHAPTERS = [
          title="PIC remap 與 PIT 計時器：第一個硬體中斷", rev="a1a3f28"),
     dict(key="step08", file="step08.html", num="8", badge="STEP 08", phase=PHASE2,
          label="Step 8", short="PS/2 鍵盤",
-         title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="5610584", tools=TOOLS_SHIM),
+         title="PS/2 鍵盤：IRQ1、scancode 與環狀緩衝區", rev="5610584"),
     dict(key="step09", file="step09.html", num="9", badge="STEP 09", phase=PHASE3,
          label="Step 9", short="E820 與 PMM",
-         title="E820 記憶體地圖與實體記憶體管理（PMM）", rev="af1e44d", tools=TOOLS_SHIM),
+         title="E820 記憶體地圖與實體記憶體管理（PMM）", rev="af1e44d"),
     dict(key="step10", file="step10.html", num="10", badge="STEP 10", phase=PHASE3,
          label="Step 10", short="分頁 Paging",
-         title="分頁：兩層頁表、一對一映射與 page fault", rev="e4cfd88", tools=TOOLS_SHIM),
+         title="分頁：兩層頁表、一對一映射與 page fault", rev="e4cfd88"),
     dict(key="step11", file="step11.html", num="11", badge="STEP 11", phase=PHASE3,
          label="Step 11", short="Heap 與 kmalloc",
-         title="Heap：kmalloc、區塊標頭與碎片", rev="073909c", tools=TOOLS_SHIM),
+         title="Heap：kmalloc、區塊標頭與碎片", rev="073909c"),
     dict(key="step12", file="step12.html", num="12", badge="STEP 12", phase=PHASE4,
          label="Step 12", short="互動式 Shell",
-         title="互動式 shell：行編輯、指令解析與指令表", rev="9ee6b97", tools=TOOLS_SHIM),
+         title="互動式 shell：行編輯、指令解析與指令表", rev="9ee6b97"),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

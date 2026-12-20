@@ -33,11 +33,11 @@
 | Step 5 | c49dd25 | |
 | Step 6 | 338e072 | |
 | Step 7 | a1a3f28 | |
-| Step 8 | 5610584 | PR #17 的 squash commit；替身工具鏈 |
-| Step 9 | af1e44d | PR #19 的 squash commit；替身工具鏈 |
-| Step 10 | e4cfd88 | PR #21 的 squash commit；替身工具鏈 |
-| Step 11 | 073909c | PR #23 的 squash commit；替身工具鏈 |
-| Step 12 | 9ee6b97 | PR #25 的 squash commit；替身工具鏈 |
+| Step 8 | 5610584 | PR #17 的 squash commit；寫的時候用替身，輸出 2026-12-20 用真工具鏈重跑 |
+| Step 9 | af1e44d | PR #19 的 squash commit；寫的時候用替身，輸出 2026-12-20 用真工具鏈重跑 |
+| Step 10 | e4cfd88 | PR #21 的 squash commit；寫的時候用替身，輸出 2026-12-20 用真工具鏈重跑 |
+| Step 11 | 073909c | PR #23 的 squash commit；寫的時候用替身，輸出 2026-12-20 用真工具鏈重跑 |
+| Step 12 | 9ee6b97 | PR #25 的 squash commit；寫的時候用替身，輸出 2026-12-20 用真工具鏈重跑 |
 
 ## 名詞首見處（章、小節）
 
@@ -231,3 +231,13 @@
 - （已寫進 Step 1、Step 3）serial 少最後 3 個 bytes 的現象：每次都是最後一個可見字元＋CRLF。
 - QEMU `-nographic` 的輸出開頭有 ESC 控制碼（`ESC c`、`ESC [?7l`、`ESC [2J`）與 iPXE 的 `Press Ctrl-B ...\r<空白>\r` 自我擦除行；run.py 的正規化會讓這行變空白。
 - `timeout 4` 的 Step 7 只來得及印到 tick=300（QEMU + SeaBIOS 開機約 1 秒）。
+
+## Step 8–12 改用真工具鏈重跑（2026-12-20）
+
+CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的兩支）到 Step 12 的全部實跑：
+- pa、Step 0–7：.txt 只有 QEMU 被 timeout 結束時印的 pid 不同，其餘逐字相同 → 沒換檔。
+- Step 8–12：五個釘選 commit 都 make 成功、qemu-check 全過。payload（真 / 替身）：
+  Step 8 7797 / 7637（剩 395）、Step 9 10247 / 10183、Step 10 12506 / 12410、Step 11 15804 / 15836（剩 580）、Step 12 17920 / 17824。
+- 其他變化：Step 9 int15 的 #CP eip 0x8057（替身 0x8069）、ebx 0x7E00；Step 10 tlb／wp 的 #PF eip 0x83A5／0x82CB；
+  gcc 警告的引號變成 ASCII 的 '…'；Step 8 irq 389 次、Step 12 uptime 965 ticks（時間本來就每次不同）。
+- 頁框 bitmap 的位置（payload 結尾的下一頁）兩套工具鏈相同，VGA 截圖沿用。

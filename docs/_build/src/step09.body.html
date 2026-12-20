@@ -23,7 +23,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 @@C run=step09/boot@@
 @@O run=step09/boot lines=20,23-40 marks=20,23,24,28,31,32,33,34,35,36,37,40@@
 <ol class="marks">
-<li>payload 10183 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（@@S:build@@）。</li>
+<li>payload 10247 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（@@S:build@@）。</li>
 <li>15 行期望全部依序出現。</li>
 <li>BIOS 回了 7 筆。這 7 筆是 Stage 2 在 real mode 時存在 0x500 的，C 現在才來讀。</li>
 <li>真正的大塊 RAM：1 MB 到 0x07FDFFFF。128 MiB 是 0x08000000，最後 128 KB 被 BIOS 保留。</li>
@@ -189,7 +189,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 @@C run=step09/int15@@
 @@O run=step09/int15 marks=1@@
 <ol class="marks">
-<li>沒有進 BIOS，而是進了我們自己 IDT 的第 0x15 格（21 號）。Step 6 替這一格取的名字是 <code>Control Protection (#CP)</code>，所以 handler 印出一個從來沒發生過的「CET 例外」。<code>eip=0x8059</code> 是 kernel_main 裡 <code>int</code> 那條指令的下一條（反組譯確認過：<code>int $0x15</code> 在 0x8057，佔 2 bytes）。</li>
+<li>沒有進 BIOS，而是進了我們自己 IDT 的第 0x15 格（21 號）。Step 6 替這一格取的名字是 <code>Control Protection (#CP)</code>，所以 handler 印出一個從來沒發生過的「CET 例外」。<code>eip=0x8057</code> 是 kernel_main 裡 <code>int $0x15</code> 的下一條指令：軟體中斷推上堆疊的返回位址是下一條指令，<code>int $0x15</code> 佔 2 bytes，所以它本身在 0x8055。</li>
 </ol>
 <figure class="fig" id="f-pmint">
 <svg viewBox="0 0 900 220" role="img" aria-label="同一條 int 0x15 指令。real mode：CPU 查 0 號位址起的 IVT，第 0x15 格是 BIOS 的段:偏移，跳進 BIOS 的 E820 程式。protected mode：CPU 查 IDTR 指的 IDT，第 0x15 格是我們的 isr21 stub，C 的 handler 印出 Control Protection 並停機">
@@ -570,7 +570,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 @@O run=step09/build marks=1,4@@
 <ol class="marks">
 <li>沒有那個參數，gcc 對 <code>*(uint32_t *)0x500</code> 報 <code>-Warray-bounds</code>：它預設 4 KB 以下的位址是「NULL 指標加上一點位移」，不可能有物件。這在一般程式是好心的提醒，在裸機上 0x500 是真的記憶體，所以 Makefile 把這個假設關掉（第 33–35 行的註解）。這是開發時真的遇到的警告，不是為了這一章做出來的。</li>
-<li>改回 16 個磁區，<code>stage2.bin</code> 的 10183 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
+<li>改回 16 個磁區，<code>stage2.bin</code> 的 10247 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
 </ol>
 @@L path=Makefile lines=30-35 hot=33,34,35 cap="CFLAGS：--param=min-pagesize=0 的理由寫在上面兩行"@@
 @@L path=boot/boot.S lines=30-37 hot=34,35,37 cap="KERNEL_SECTORS 改成 32：仍在第一條磁軌、仍不跨 64 KB 邊界"@@

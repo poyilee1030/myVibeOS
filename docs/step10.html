@@ -230,7 +230,7 @@ cd ../myvibeos-step10</pre></div>
 <div class="cmdblock" data-run="step10/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
 scripts/qemu-check.sh -t 8 -k tests/boot.keys tests/boot.expect
 sed -n '/^paging/,$p' build/serial.log</pre></div>
-<div class="outblock" data-run="step10/boot" data-lines="21,24-36"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">Built build/stage2.bin (12410 bytes payload, padded to 16384 = 32 sectors)  <span class="mk">①</span>
+<div class="outblock" data-run="step10/boot" data-lines="21,24-36"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">Built build/stage2.bin (12506 bytes payload, padded to 16384 = 32 sectors)  <span class="mk">①</span>
 <span class="gap">...</span>
 PASS: 24 行期望全部依序出現（tests/boot.expect）  <span class="mk">②</span>
 paging: page directory at 0x00100000  <span class="mk">③</span>
@@ -246,7 +246,7 @@ paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on  <span class="mk">⑤</span
 Echo mode: type anything (Step 12 turns this into a shell).
 paging ok  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：只列出第 21,24–36 行，完整輸出共 36 行（存檔 docs/_build/runs/step10/boot.txt）。</p>
 <ol class="marks">
-<li><b>①</b>payload 12410 bytes，Step 9 改成的 32 個磁區（16384 bytes）還放得下。</li>
+<li><b>①</b>payload 12506 bytes，Step 9 改成的 32 個磁區（16384 bytes）還放得下。</li>
 <li><b>②</b>24 行期望全部依序出現，包括 Step 9 的 E820 與 PMM 自我測試（回歸）。</li>
 <li><b>③</b>page directory 是 PMM 配出的第一頁：Step 9 說過第一頁一定是 1 MB 之後的 0x00100000。</li>
 <li><b>④</b>前 4 MB 一對一映射，用掉第二頁 0x00101000 當 page table。1024 項 × 4 KB = 4 MB，一張表剛好。</li>
@@ -337,7 +337,7 @@ paging ok  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：�
 grep -a -E '^[0-9a-f]{16}-' build/mon.log
 grep -a -o -E 'CR0=[0-9a-f]+ CR2=[0-9a-f]+ CR3=[0-9a-f]+' build/mon.log
 grep -a -E '^[0-9a-f]{16}: ' build/mon.log</pre></div>
-<div class="outblock" data-run="step10/mem" data-lines="1-9"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">0000000000000000-0000000000400000 0000000000400000 -rw  <span class="mk">①</span>
+<div class="outblock" data-run="step10/mem" data-lines="1-9"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">0000000000000000-0000000000400000 0000000000400000 -rw  <span class="mk">①</span>
 00000000c0001000-00000000c0002000 0000000000001000 -rw  <span class="mk">②</span>
 00000000d0000000-00000000d0001000 0000000000001000 -rw  <span class="mk">③</span>
 CR0=80000011 CR2=d0000000 CR3=00100000  <span class="mk">④</span>
@@ -739,10 +739,10 @@ make &gt; /dev/null 2&gt;&amp;1
 timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
 grep -a -E '^paging: CR3|^#PF|^EXC' build/serial.log
 git checkout kernel/kernel.c kernel/paging.c</pre></div>
-<div class="outblock" data-run="step10/wp" data-lines="1-4"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[test] map 0xc0000000 -&gt; 0x00102000, write 0xcafebabe, read back via 0x00102000: 0xcafebabe  <span class="mk">①</span>
+<div class="outblock" data-run="step10/wp" data-lines="1-4"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">[test] map 0xc0000000 -&gt; 0x00102000, write 0xcafebabe, read back via 0x00102000: 0xcafebabe  <span class="mk">①</span>
 paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
 #PF at 0xc0000000 (protection, write, kernel): not handled  <span class="mk">②</span>
-EXC 0x0000000E: Page Fault (#PF)  err=0x00000003  eip=0x000082E3  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step10/wp.txt）。</p>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000003  eip=0x000082CB  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step10/wp.txt）。</p>
 <ol class="marks">
 <li><b>①</b>唯讀頁照樣寫得進去，讀回 0xcafebabe：CR0.WP = 0 時，ring 0 的寫入不看 R/W。</li>
 <li><b>②</b>打開 WP 之後，同一條寫入變成 #PF：「protection」表示頁存在但權限不對。</li>
@@ -761,7 +761,7 @@ timeout 5 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -
 tail -n 2 build/serial.log
 grep -a -E 'check_exception|Triple fault' build/qemu.log
 git checkout kernel/paging.c</pre></div>
-<div class="outblock" data-run="step10/noident" data-lines="1-6"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">paging: page directory at 0x00100000
+<div class="outblock" data-run="step10/noident" data-lines="1-6"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">paging: page directory at 0x00100000
 paging: identity-mapped 0x00000000 - 0x003fffff (1024 pages, page table at 0x00000000)  <span class="mk">①</span>
 check_exception old: 0xffffffff new 0xe  <span class="mk">②</span>
 check_exception old: 0xe new 0xe  <span class="mk">③</span>
@@ -921,8 +921,8 @@ make &gt; /dev/null 2&gt;&amp;1
 timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
 grep -a '^\[tlb\]' build/serial.log
 git checkout kernel/kernel.c kernel/paging.c</pre></div>
-<div class="outblock" data-run="step10/tlb" data-lines="1-3"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">[tlb] read 0xc0000000 after unmap: #PF at 0xc0000000 (not-present, read, kernel): not handled  <span class="mk">①</span>
-EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x000083C5  <span class="mk">②</span>
+<div class="outblock" data-run="step10/tlb" data-lines="1-3"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">[tlb] read 0xc0000000 after unmap: #PF at 0xc0000000 (not-present, read, kernel): not handled  <span class="mk">①</span>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x000083A5  <span class="mk">②</span>
 [tlb] read 0xc0000000 after unmap: 0xcafebabe  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 1–3 行，完整輸出共 4 行（存檔 docs/_build/runs/step10/tlb.txt）。</p>
 <ol class="marks">
 <li><b>①</b>有 invlpg：讀已解除的頁就 #PF。錯誤碼 0 = 不存在、讀、kernel；不在需求分頁區，所以 handler 說修不了。</li>
@@ -1114,7 +1114,7 @@ EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x000083C5  <span class="m
   <a href="step09.html">← 前章 Step 9：E820 與 PMM</a>
   <a href="step11.html">後章 → Step 11：Heap 與 kmalloc</a>
 </nav>
-<footer class="colophon">本章節錄取自 commit <code>e4cfd88</code>（<code>git show e4cfd88:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step10/</code>，實跑日期 2026-12-19，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step10.body.html</code> 產生。</footer>
+<footer class="colophon">本章節錄取自 commit <code>e4cfd88</code>（<code>git show e4cfd88:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step10/</code>，實跑日期 2026-12-20，QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45）。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step10.body.html</code> 產生。</footer>
 </div>
 </body>
 </html>

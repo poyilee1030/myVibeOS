@@ -17,7 +17,7 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 @@C run=step11/boot@@
 @@O run=step11/boot lines=22,25-38 marks=22,25,26,27,28,29,30,31,32,33,34,35,36,38@@
 <ol class="marks">
-<li>payload 15836 bytes，離 32 個磁區（16384 bytes）只剩 548 bytes：下一章的 shell 一定放不下，到時要再加磁區。</li>
+<li>payload 15804 bytes，離 32 個磁區（16384 bytes）只剩 580 bytes：下一章的 shell 一定放不下，到時要再加磁區。</li>
 <li>35 行期望全部依序出現，包括 Step 9 的 PMM 與 Step 10 的分頁自我測試。</li>
 <li>heap 一開始映射 1 頁，整頁是一個空塊：4096 − 16 = 4080 bytes。</li>
 <li>三塊連續排列、位址都是 16 的倍數。三個位址的間隔是 0x20 與 0x80，不是 10 與 100：每塊有 16 bytes 標頭，資料區又湊成 16 的倍數。</li>
@@ -456,7 +456,7 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <li>標頭在資料旁邊，越界寫入會蓋掉下一塊的 magic（@@S:overflow@@）；對齊靠每一塊都整齊（@@S:align@@）。</li>
 <li>不夠時向 PMM 要頁、map_page 接在尾端；heap 的頁框不必相鄰、也不必在 4 MB 裡（@@S:grow@@）。</li>
 </ul>
-<p><strong>目前限制</strong>：heap 只長不縮；最多 4 MB；kfree 要從頭走一遍，區塊多了會慢；沒有鎖，不能在中斷 handler 裡用。stage2 的 payload 已經 15836 bytes，接近 32 個磁區的上限。ROADMAP 的 Step 12 把前面全部組起來：主迴圈從鍵盤緩衝區讀字、行編輯（含 backspace）、解析指令、查指令表執行，一行輸入的緩衝區與指令的參數就從這一章的 <code>kmalloc</code> 拿。K&amp;R《The C Programming Language》第 8.7 節的儲存配置器，是這一章 first-fit 加合併的經典原型。</p>
+<p><strong>目前限制</strong>：heap 只長不縮；最多 4 MB；kfree 要從頭走一遍，區塊多了會慢；沒有鎖，不能在中斷 handler 裡用。stage2 的 payload 已經 15804 bytes，接近 32 個磁區的上限。ROADMAP 的 Step 12 把前面全部組起來：主迴圈從鍵盤緩衝區讀字、行編輯（含 backspace）、解析指令、查指令表執行，一行輸入的緩衝區與指令的參數就從這一章的 <code>kmalloc</code> 拿。K&amp;R《The C Programming Language》第 8.7 節的儲存配置器，是這一章 first-fit 加合併的經典原型。</p>
 
 <details class="quiz"><summary>自我測驗 1：在這個 heap 裡 kmalloc(33)，實際用掉多少 bytes？內部碎片多大？</summary><p>33 湊成 48，加上 16 bytes 標頭，共用掉 64 bytes。內部碎片是 48 − 33 = 15 bytes（不算標頭）。</p></details>
 <details class="quiz"><summary>自我測驗 2：heap 是一塊 4080 的空塊時，連續 kmalloc(16) 三次，第三次拿到的位址是多少？</summary><p>每塊 16 + 16 = 32 bytes：0xe0000010、0xe0000030、0xe0000050。</p></details>

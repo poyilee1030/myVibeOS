@@ -234,7 +234,7 @@ cd ../myvibeos-step09</pre></div>
 <div class="cmdblock" data-run="step09/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
 scripts/qemu-check.sh -t 8 -k tests/boot.keys tests/boot.expect
 sed -n '/^e820/,$p' build/serial.log</pre></div>
-<div class="outblock" data-run="step09/boot" data-lines="20,23-40"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">Built build/stage2.bin (10183 bytes payload, padded to 16384 = 32 sectors)  <span class="mk">①</span>
+<div class="outblock" data-run="step09/boot" data-lines="20,23-40"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">Built build/stage2.bin (10247 bytes payload, padded to 16384 = 32 sectors)  <span class="mk">①</span>
 <span class="gap">...</span>
 PASS: 15 行期望全部依序出現（tests/boot.expect）  <span class="mk">②</span>
 e820: 7 entries from BIOS (saved at 0x500 by stage2)  <span class="mk">③</span>
@@ -255,7 +255,7 @@ pmm: 32480 free frames (126 MB) of 32736  <span class="mk">⑦</span>
 Echo mode: type anything (Step 12 turns this into a shell).
 pmm ok  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：只列出第 20,23–40 行，完整輸出共 40 行（存檔 docs/_build/runs/step09/boot.txt）。</p>
 <ol class="marks">
-<li><b>①</b>payload 10183 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（<a href="#build">9.11</a>）。</li>
+<li><b>①</b>payload 10247 bytes，超過 Step 8 的 16 個磁區（8192 bytes），所以這一步改成 32 個磁區（<a href="#build">9.11</a>）。</li>
 <li><b>②</b>15 行期望全部依序出現。</li>
 <li><b>③</b>BIOS 回了 7 筆。這 7 筆是 Stage 2 在 real mode 時存在 0x500 的，C 現在才來讀。</li>
 <li><b>④</b>真正的大塊 RAM：1 MB 到 0x07FDFFFF。128 MiB 是 0x08000000，最後 128 KB 被 BIOS 保留。</li>
@@ -369,7 +369,7 @@ pmm ok  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：只�
 <p><code>xp</code> 讀實體記憶體：<code>/1dw</code> 是 1 個十進位的 32-bit word，<code>/6xw</code> 是 6 個十六進位的 word。0x508 是第 0 筆，0x568 = 0x508 + 4 × 24 是第 4 筆：</p>
 <div class="cmdblock" data-run="step09/raw"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">(sleep 3; printf 'xp /1dw 0x500\nxp /6xw 0x508\nxp /6xw 0x568\nquit\n') | qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log -monitor stdio &gt; build/mon.log 2&gt;&amp;1
 grep -a ': 0x\|^0*5[0-9a-f][0-9a-f]:' build/mon.log</pre></div>
-<div class="outblock" data-run="step09/raw" data-lines="1-5"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">0000000000000500:          7  <span class="mk">①</span>
+<div class="outblock" data-run="step09/raw" data-lines="1-5"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">0000000000000500:          7  <span class="mk">①</span>
 0000000000000508: 0x00000000 0x00000000 0x0009fc00 0x00000000  <span class="mk">②</span>
 0000000000000518: 0x00000001 0x00000001  <span class="mk">③</span>
 0000000000000568: 0x07fe0000 0x00000000 0x00020000 0x00000000  <span class="mk">④</span>
@@ -428,11 +428,11 @@ make &gt; /dev/null 2&gt;&amp;1
 timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
 grep -a -A1 '^EXC' build/serial.log
 git checkout kernel/kernel.c</pre></div>
-<div class="outblock" data-run="step09/int15" data-lines="1-3"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">EXC 0x00000015: Control Protection (#CP)  err=0x00000000  eip=0x00008069  <span class="mk">①</span>
-  eax=0x00000000  ebx=0x00000000  ecx=0x00000280  edx=0x000003D5
+<div class="outblock" data-run="step09/int15" data-lines="1-3"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">EXC 0x00000015: Control Protection (#CP)  err=0x00000000  eip=0x00008057  <span class="mk">①</span>
+  eax=0x00000000  ebx=0x00007E00  ecx=0x00000280  edx=0x000003D5
 Updated 1 path from the index</pre></div>
 <ol class="marks">
-<li><b>①</b>沒有進 BIOS，而是進了我們自己 IDT 的第 0x15 格（21 號）。Step 6 替這一格取的名字是 <code>Control Protection (#CP)</code>，所以 handler 印出一個從來沒發生過的「CET 例外」。<code>eip=0x8059</code> 是 kernel_main 裡 <code>int</code> 那條指令的下一條（反組譯確認過：<code>int $0x15</code> 在 0x8057，佔 2 bytes）。</li>
+<li><b>①</b>沒有進 BIOS，而是進了我們自己 IDT 的第 0x15 格（21 號）。Step 6 替這一格取的名字是 <code>Control Protection (#CP)</code>，所以 handler 印出一個從來沒發生過的「CET 例外」。<code>eip=0x8057</code> 是 kernel_main 裡 <code>int $0x15</code> 的下一條指令：軟體中斷推上堆疊的返回位址是下一條指令，<code>int $0x15</code> 佔 2 bytes，所以它本身在 0x8055。</li>
 </ol>
 <figure class="fig" id="f-pmint">
 <svg viewBox="0 0 900 220" role="img" aria-label="同一條 int 0x15 指令。real mode：CPU 查 0 號位址起的 IVT，第 0x15 格是 BIOS 的段:偏移，跳進 BIOS 的 E820 程式。protected mode：CPU 查 IDTR 指的 IDT，第 0x15 格是我們的 isr21 stub，C 的 handler 印出 Control Protection 並停機">
@@ -460,7 +460,7 @@ Updated 1 path from the index</pre></div>
 grep -a -E '^  \[3\]|^pmm: ' build/serial.log
 timeout 4 qemu-system-x86_64 -m 5G -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
 grep -a -E '^e820|^  \[|^pmm: ' build/serial.log</pre></div>
-<div class="outblock" data-run="step09/mem512" data-lines="1-14"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">  [3] 0x00100000 - 0x1ffdffff  usable  <span class="mk">①</span>
+<div class="outblock" data-run="step09/mem512" data-lines="1-14"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">  [3] 0x00100000 - 0x1ffdffff  usable  <span class="mk">①</span>
 pmm: bitmap 16380 bytes at 0x0000b000; first 1 MB reserved
 pmm: 130784 free frames (510 MB) of 131040  <span class="mk">②</span>
 e820: 8 entries from BIOS (saved at 0x500 by stage2)
@@ -603,7 +603,7 @@ make &gt; /dev/null 2&gt;&amp;1
 timeout 4 qemu-system-x86_64 -drive format=raw,file=build/os.img -display none -serial file:build/serial.log &gt; /dev/null 2&gt;&amp;1
 grep -a -E '^pmm: [0-9]|^\[test\]' build/serial.log
 git checkout kernel/pmm.c</pre></div>
-<div class="outblock" data-run="step09/nolow" data-lines="1-7"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">pmm: 32639 free frames (127 MB) of 32736  <span class="mk">①</span>
+<div class="outblock" data-run="step09/nolow" data-lines="1-7"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">pmm: 32639 free frames (127 MB) of 32736  <span class="mk">①</span>
 [test] alloc 3 frames: 0x00000000 0x00001000 0x00002000  <span class="mk">②</span>
 [test] free 0x00001000, alloc again -&gt; 0x00001000 (reused)  <span class="mk">③</span>
 [test] double free of 0x00001000 rejected
@@ -841,15 +841,15 @@ git checkout Makefile
 sed -i 's/^STAGE2_SECTORS = 32$/STAGE2_SECTORS = 16/' Makefile
 make -B 2&gt;&amp;1 | grep -A1 "^ERROR"
 git checkout Makefile</pre></div>
-<div class="outblock" data-run="step09/build" data-lines="1-6"><div class="tag">實際輸出（2026-12-19）</div><pre class="out">kernel/pmm.c:117:18: warning: array subscript 0 is outside array bounds of ‘volatile uint32_t[0]’ {aka ‘volatile unsigned int[]’} [-Warray-bounds=]  <span class="mk">①</span>
-kernel/pmm.c:60:13: warning: array subscript 0 is outside array bounds of ‘const struct e820_entry[0]’ [-Warray-bounds=]
+<div class="outblock" data-run="step09/build" data-lines="1-6"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">kernel/pmm.c:117:18: warning: array subscript 0 is outside array bounds of 'volatile uint32_t[0]' {aka 'volatile unsigned int[]'} [-Warray-bounds=]  <span class="mk">①</span>
+kernel/pmm.c:60:13: warning: array subscript 0 is outside array bounds of 'const struct e820_entry[0]' [-Warray-bounds=]
 Updated 1 path from the index
-ERROR: stage2 image is 10183 bytes &gt; 8192 (STAGE2_SECTORS=16).  <span class="mk">②</span>
+ERROR: stage2 image is 10247 bytes &gt; 8192 (STAGE2_SECTORS=16).  <span class="mk">②</span>
        Bump STAGE2_SECTORS in Makefile and KERNEL_SECTORS in boot/boot.S.
 Updated 1 path from the index</pre></div>
 <ol class="marks">
 <li><b>①</b>沒有那個參數，gcc 對 <code>*(uint32_t *)0x500</code> 報 <code>-Warray-bounds</code>：它預設 4 KB 以下的位址是「NULL 指標加上一點位移」，不可能有物件。這在一般程式是好心的提醒，在裸機上 0x500 是真的記憶體，所以 Makefile 把這個假設關掉（第 33–35 行的註解）。這是開發時真的遇到的警告，不是為了這一章做出來的。</li>
-<li><b>②</b>改回 16 個磁區，<code>stage2.bin</code> 的 10183 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
+<li><b>②</b>改回 16 個磁區，<code>stage2.bin</code> 的 10247 bytes 塞不進 8192，Step 4 加的檢查直接讓建置失敗，訊息也說了要同時改哪兩個地方。</li>
 </ol>
 <figure class="listing" data-src="Makefile" data-rev="af1e44d" data-lines="30-35"><figcaption>Makefile@af1e44d:30–35 — CFLAGS：--param=min-pagesize=0 的理由寫在上面兩行</figcaption><pre><span class="ln" data-n="30"><span class="t-cmt"># freestanding：無作業系統、無標準函式庫、無 crt0</span></span><span class="ln" data-n="31"><span class="t-cmt">#   -ffreestanding  不假設有 hosted 環境（不會自動連 libc、不認 main 為特殊）</span></span><span class="ln" data-n="32"><span class="t-cmt">#   -O2 -Wall -Wextra  最佳化 + 開警告</span></span><span class="ln hot" data-n="33"><span class="t-cmt">#   --param=min-pagesize=0  （Step 9）gcc 12 起預設把 4 KB 以下的位址當成「NULL 附近、不會有物件」，</span></span><span class="ln hot" data-n="34"><span class="t-cmt">#                           讀 0x500 的 E820 地圖會報 -Warray-bounds；裸機的低位址是真的記憶體，關掉這個假設</span></span><span class="ln hot" data-n="35">CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=<span class="t-num">0</span></span></pre></figure>
 <figure class="listing" data-src="boot/boot.S" data-rev="af1e44d" data-lines="30-37"><figcaption>boot/boot.S@af1e44d:30–37 — KERNEL_SECTORS 改成 32：仍在第一條磁軌、仍不跨 64 KB 邊界</figcaption><pre><span class="ln" data-n="30"><span class="t-cmt">/* --- 可調參數：改這裡就能載入更大的 kernel ---------------------------------</span></span><span class="ln" data-n="31"><span class="t-cmt"> * ⚠️ KERNEL_SECTORS 必須涵蓋「Stage 2 trampoline + C kernel」連結後的實際大小。</span></span><span class="ln" data-n="32"><span class="t-cmt"> *    這個數字必須和 Makefile 的 STAGE2_SECTORS 一致（Makefile 會把映像補零到這麼多磁區）。</span></span><span class="ln" data-n="33"><span class="t-cmt"> *    kernel 變大、超過這個磁區數時，兩邊要一起調大。</span></span><span class="ln hot" data-n="34"><span class="t-cmt"> *    （32 磁區 = 16KB；從磁區 2 起讀到磁區 33，仍在第一條磁軌內（QEMU 每軌 63 磁區），</span></span><span class="ln hot" data-n="35"><span class="t-cmt"> *      載入範圍 0x7E00–0xBDFF 也沒有跨過 64KB 段邊界 0x10000。）</span></span><span class="ln" data-n="36"><span class="t-cmt"> */</span></span><span class="ln hot" data-n="37"><span class="t-kw">.set</span> KERNEL_SECTORS, <span class="t-num">32</span>         <span class="t-cmt">/* 要讀幾個磁區（Step 6：8→16；Step 9：16→32）*/</span></span></pre></figure>
@@ -887,7 +887,7 @@ Updated 1 path from the index</pre></div>
   <a href="step08.html">← 前章 Step 8：PS/2 鍵盤</a>
   <a href="step10.html">後章 → Step 10：分頁 Paging</a>
 </nav>
-<footer class="colophon">本章節錄取自 commit <code>af1e44d</code>（<code>git show af1e44d:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step09/</code>，實跑日期 2026-12-19，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step09.body.html</code> 產生。</footer>
+<footer class="colophon">本章節錄取自 commit <code>af1e44d</code>（<code>git show af1e44d:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step09/</code>，實跑日期 2026-12-20，QEMU 8.2.2、i686-elf-gcc 15.2.0、GNU binutils 2.45）。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step09.body.html</code> 產生。</footer>
 </div>
 </body>
 </html>
