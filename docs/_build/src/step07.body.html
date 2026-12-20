@@ -32,14 +32,107 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 
 <h2 id="why">硬體中斷：裝置有事時通知 CPU</h2>
 <p>CPU 要知道「鍵盤被按了」「時間到了」，有兩種做法：</p>
-<div class="tablewrap"><table>
-<tr><th>考量</th><th>輪詢（polling）</th><th>中斷（interrupt）</th></tr>
-<tr><td>怎麼做</td><td>CPU 一直去讀裝置的狀態暫存器（像 Step 5 等 UART 的 THR 空了）</td><td>裝置拉一條線，CPU 執行完目前這條指令就跳去處理</td></tr>
-<tr><td>CPU 閒著時</td><td>還在空轉讀狀態</td><td>可以 <code>hlt</code> 睡覺，有中斷才醒（這一章的主迴圈）</td></tr>
-<tr><td>反應時間</td><td>取決於多久讀一次</td><td>幾乎立刻</td></tr>
-<tr><td>代價</td><td>簡單、沒有並行問題</td><td>要有 IDT、PIC、stub、EOI；主程式和 handler 共用資料要小心（@@S:pit@@ 的 <code>volatile</code>）</td></tr>
-</table></div>
-<p>IBM PC 上，裝置的中斷線不是直接接到 CPU，而是接到 8259 PIC：它把 16 條線（IRQ 0–15）排優先權、轉成一個向量號碼交給 CPU，CPU 再照 IDT 找處理程式。ROADMAP 把 PIC 和 PIT 合成同一步，理由寫得很清楚：PIT 本身很小，而它正是驗證 PIC remap 成功的第一個 IRQ，兩者天生綁在一起。</p>
+<!--gen:f-poll-->
+<figure class="fig" id="f-poll">
+<svg viewBox="0 0 900 250" role="img" aria-label="上：輪詢，CPU 一直讀裝置的狀態暫存器，資料到了要等下一次讀才發現，閒著時也在空轉。下：中斷，CPU 執行 hlt 睡著，裝置拉一條線，CPU 做完目前的指令就跳去處理，處理完回來再睡">
+<defs><marker id="f-poll-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="24">時間 →</text>
+<text class="s-lbl" x="20" y="64">輪詢</text>
+<rect class="s-box r-c" x="140" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="165" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="200" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="225" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="260" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="285" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="320" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="345" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="380" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="405" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="440" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="465" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="500" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="525" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="560" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="585" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="620" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="645" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="680" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="705" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="740" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="765" y="64" text-anchor="middle">讀狀態</text>
+<rect class="s-box r-c" x="800" y="46" width="50" height="28" rx="3"/>
+<text class="s-sm" x="825" y="64" text-anchor="middle">讀狀態</text>
+<line x1="432" y1="36" x2="432" y2="84" stroke="var(--c-dev)" stroke-width="2"/>
+<text class="s-sm" x="436" y="98">資料到了</text>
+<text class="s-sm" x="440" y="112">← 下一次讀才發現；沒事時也一直在讀</text>
+<text class="s-lbl" x="20" y="174">中斷</text>
+<rect class="s-box" x="140" y="156" width="290" height="28" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="285" y="174" text-anchor="middle">hlt：CPU 睡著</text>
+<line x1="432" y1="146" x2="432" y2="194" stroke="var(--c-dev)" stroke-width="2"/>
+<text class="s-key" x="436" y="208">IRQ</text>
+<rect class="s-box r-asm" x="436" y="156" width="120" height="28" rx="3"/>
+<text class="s-sm" x="496" y="174" text-anchor="middle">handler</text>
+<rect class="s-box" x="560" y="156" width="320" height="28" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="720" y="174" text-anchor="middle">回來，再 hlt</text>
+<text class="s-sm" x="20" y="240">代價：要有 IDT、PIC、stub、EOI；主程式和 handler 共用的資料要小心（下面 PIT 一節的 volatile）。</text>
+</svg>
+<figcaption>@@FIG:f-poll@@ — 輪詢是 CPU 一直問「有沒有事」，中斷是裝置有事才叫醒 CPU。這一章的主迴圈就是下面那一列：<code>hlt</code> 睡到計時器叫醒。</figcaption>
+</figure>
+<!--/gen:f-poll-->
+<p>IBM PC 上，裝置的中斷線不是直接接到 CPU，而是接到兩顆串接的 8259 PIC：它們把 16 條線（IRQ 0–15）排優先權、轉成一個向量號碼交給 CPU，CPU 再照 IDT 找處理程式。</p>
+<!--gen:f-cascade-->
+<figure class="fig" id="f-cascade">
+<svg viewBox="0 0 900 330" role="img" aria-label="主 PIC 的 8 條輸入線 IRQ0 到 7：IRQ0 接 PIT 計時器、IRQ1 接鍵盤、IRQ2 接從 PIC 的輸出。從 PIC 的 IRQ8 到 15。主 PIC 的輸出接 CPU 的 INTR 腳。主 PIC 的 port 是 0x20 與 0x21，從 PIC 是 0xA0 與 0xA1。remap 之後主 PIC 送向量 0x20 加線號，從 PIC 送 0x28 加線號">
+<defs><marker id="f-cascade-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="330" y="40" width="250" height="200" rx="6"/>
+<text class="s-lbl" x="455" y="62" text-anchor="middle" font-weight="700">主 PIC（8259）</text>
+<text class="s-mono" x="455" y="80" text-anchor="middle">command 0x20、data 0x21</text>
+<text class="s-mono" x="342" y="98">IRQ0</text>
+<text class="s-sm" x="390" y="98">PIT 計時器（這一章）</text>
+<text class="s-mono" x="342" y="116">IRQ1</text>
+<text class="s-sm" x="390" y="116">鍵盤（Step 8）</text>
+<text class="s-mono" x="342" y="134">IRQ2</text>
+<text class="s-sm" x="390" y="134">← 從 PIC 接在這裡</text>
+<text class="s-mono" x="342" y="152">IRQ3</text>
+<text class="s-sm" x="390" y="152">COM2</text>
+<text class="s-mono" x="342" y="170">IRQ4</text>
+<text class="s-sm" x="390" y="170">COM1</text>
+<text class="s-mono" x="342" y="188">IRQ5–7</text>
+<text class="s-sm" x="390" y="188">…</text>
+<text class="s-key" x="455" y="236" text-anchor="middle">向量 0x20–0x27</text>
+<rect class="s-box r-dev" x="20" y="100" width="250" height="200" rx="6"/>
+<text class="s-lbl" x="145" y="122" text-anchor="middle" font-weight="700">從 PIC（8259）</text>
+<text class="s-mono" x="145" y="140" text-anchor="middle">command 0xA0、data 0xA1</text>
+<text class="s-mono" x="32" y="158">IRQ8</text>
+<text class="s-sm" x="80" y="158">RTC</text>
+<text class="s-mono" x="32" y="176">…</text>
+<text class="s-sm" x="80" y="176"></text>
+<text class="s-mono" x="32" y="194">IRQ12</text>
+<text class="s-sm" x="80" y="194">PS/2 滑鼠</text>
+<text class="s-mono" x="32" y="212">IRQ14</text>
+<text class="s-sm" x="80" y="212">主 IDE</text>
+<text class="s-mono" x="32" y="230">IRQ15</text>
+<text class="s-sm" x="80" y="230">副 IDE</text>
+<text class="s-mono" x="32" y="248"></text>
+<text class="s-sm" x="80" y="248"></text>
+<text class="s-key" x="145" y="296" text-anchor="middle">向量 0x28–0x2F</text>
+<path d="M270,170 H300 V130 H326" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cascade-ar)"/>
+<text class="s-key" x="278" y="190">INT</text>
+<rect class="s-box r-cpu" x="680" y="110" width="200" height="60" rx="6"/>
+<text class="s-lbl" x="780" y="137" text-anchor="middle">CPU</text>
+<text class="s-sm" x="780" y="154" text-anchor="middle">INTR 腳；IF = 1 才收</text>
+<line x1="580" y1="140" x2="678" y2="140" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cascade-ar)"/>
+<text class="s-sm" x="590" y="132">INT＋向量號碼</text>
+<rect class="s-box r-dev" x="680" y="230" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="780" y="252" text-anchor="middle">PIT（8254）</text>
+<text class="s-sm" x="780" y="269" text-anchor="middle">channel 0 輸出</text>
+<path d="M680,255 H650 V96 H582" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cascade-ar)"/>
+<text class="s-sm" x="20" y="316">線號是 QEMU／PC 的慣例配置；這一章只開 IRQ0，其他線全部遮罩。</text>
+</svg>
+<figcaption>@@FIG:f-cascade@@ — 16 條 IRQ 線分在兩顆晶片上：從 PIC 的輸出接到主 PIC 的 IRQ2，主 PIC 再接 CPU。這個串接是 EOI 要送兩次、開從機的線要連 IRQ2 一起開的原因。</figcaption>
+</figure>
+<!--/gen:f-cascade-->
+<p>ROADMAP 把 PIC 和 PIT 合成同一步，理由寫得很清楚：PIT 本身很小，而它正是驗證 PIC remap 成功的第一個 IRQ，兩者天生綁在一起。</p>
 
 <h2 id="journey">全景：一次 tick 的旅程</h2>
 <p class="legend"><span class="dev">周邊硬體</span><span class="cpu">CPU 自己做的事</span><span class="asm">我們寫的組語</span><span class="cc">我們寫的 C</span></p>
@@ -117,7 +210,72 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 </figure>
 @@L path=kernel/pic.c lines=31-40 hot=31,32,33,34,36,37,38 cap="兩顆 PIC 的 port，與 ICW1、ICW4、EOI 三個命令值"@@
 @@L path=kernel/pic.c lines=49-66 hot=50,53,54,56,57,59,60,64,65 cap="pic_remap：兩顆各走完 ICW1–ICW4，最後全部遮罩"@@
-<p>8259 沒有「只改向量」的命令，要改就得重新初始化：對 command port 送 ICW1（0x11：開始初始化、後面會有 ICW4）之後，這顆 PIC 會把接下來寫到 data port 的三個 byte 依序當成 ICW2（向量基底）、ICW3（主從怎麼接）、ICW4（8086 模式）。所以順序一步都不能亂。主 PIC 的 ICW3 是位元遮罩（0x04 = bit 2，IRQ2 接了從機），從 PIC 的 ICW3 是號碼（2，「我接在主機的第 2 腳」），兩邊格式不同。每一步之間的 <code>io_wait</code> 對 port 0x80 寫一個 byte，耗掉約 1 µs，讓舊硬體來得及處理；QEMU 不需要，註解說是為了養成習慣。</p>
+<!--gen:f-icw-->
+<figure class="fig" id="f-icw">
+<svg viewBox="0 0 900 310" role="img" aria-label="pic_remap 的初始化序列：對兩顆 PIC 的 command port 寫 ICW1 0x11，之後寫到 data port 的三個 byte 依序是 ICW2 向量基底，主 0x20、從 0x28；ICW3 主從怎麼接，主是 0x04 表示 IRQ2 接了從機，從是 0x02 表示自己接在主機第 2 腳；ICW4 0x01 是 8086 模式。做完 data port 變回遮罩暫存器，兩顆都寫 0xFF 全部遮罩">
+<defs><marker id="f-icw-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="190" y="24" text-anchor="middle">主 PIC</text>
+<text class="s-head" x="310" y="24" text-anchor="middle">從 PIC</text>
+<rect class="s-box r-c" x="20" y="36" width="100" height="40" rx="6"/>
+<text class="s-key" x="70" y="53" text-anchor="middle">ICW1</text>
+<text class="s-sm" x="70" y="70" text-anchor="middle">command</text>
+<rect class="s-box r-dev" x="140" y="36" width="100" height="40" rx="6"/>
+<text class="s-key" x="190" y="53" text-anchor="middle">0x11</text>
+<text class="s-sm" x="190" y="70" text-anchor="middle">0x20</text>
+<rect class="s-box r-dev" x="260" y="36" width="100" height="40" rx="6"/>
+<text class="s-key" x="310" y="53" text-anchor="middle">0x11</text>
+<text class="s-sm" x="310" y="70" text-anchor="middle">0xA0</text>
+<text class="s-sm" x="376" y="61">開始初始化、後面會有 ICW4</text>
+<line x1="70" y1="76" x2="70" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-icw-ar)"/>
+<rect class="s-box r-c" x="20" y="86" width="100" height="40" rx="6"/>
+<text class="s-key" x="70" y="103" text-anchor="middle">ICW2</text>
+<text class="s-sm" x="70" y="120" text-anchor="middle">data</text>
+<rect class="s-box r-dev" x="140" y="86" width="100" height="40" rx="6"/>
+<text class="s-key" x="190" y="103" text-anchor="middle">0x20</text>
+<text class="s-sm" x="190" y="120" text-anchor="middle">0x21</text>
+<rect class="s-box r-dev" x="260" y="86" width="100" height="40" rx="6"/>
+<text class="s-key" x="310" y="103" text-anchor="middle">0x28</text>
+<text class="s-sm" x="310" y="120" text-anchor="middle">0xA1</text>
+<text class="s-sm" x="376" y="111">向量基底</text>
+<line x1="70" y1="126" x2="70" y2="134" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-icw-ar)"/>
+<rect class="s-box r-c" x="20" y="136" width="100" height="40" rx="6"/>
+<text class="s-key" x="70" y="153" text-anchor="middle">ICW3</text>
+<text class="s-sm" x="70" y="170" text-anchor="middle">data</text>
+<rect class="s-box r-dev" x="140" y="136" width="100" height="40" rx="6"/>
+<text class="s-key" x="190" y="153" text-anchor="middle">0x04</text>
+<text class="s-sm" x="190" y="170" text-anchor="middle">0x21</text>
+<rect class="s-box r-dev" x="260" y="136" width="100" height="40" rx="6"/>
+<text class="s-key" x="310" y="153" text-anchor="middle">0x02</text>
+<text class="s-sm" x="310" y="170" text-anchor="middle">0xA1</text>
+<text class="s-sm" x="376" y="161">主：IRQ2 接從機（bit 2）　從：我在第 2 腳</text>
+<line x1="70" y1="176" x2="70" y2="184" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-icw-ar)"/>
+<rect class="s-box r-c" x="20" y="186" width="100" height="40" rx="6"/>
+<text class="s-key" x="70" y="203" text-anchor="middle">ICW4</text>
+<text class="s-sm" x="70" y="220" text-anchor="middle">data</text>
+<rect class="s-box r-dev" x="140" y="186" width="100" height="40" rx="6"/>
+<text class="s-key" x="190" y="203" text-anchor="middle">0x01</text>
+<text class="s-sm" x="190" y="220" text-anchor="middle">0x21</text>
+<rect class="s-box r-dev" x="260" y="186" width="100" height="40" rx="6"/>
+<text class="s-key" x="310" y="203" text-anchor="middle">0x01</text>
+<text class="s-sm" x="310" y="220" text-anchor="middle">0xA1</text>
+<text class="s-sm" x="376" y="211">8086 模式</text>
+<line x1="70" y1="226" x2="70" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-icw-ar)"/>
+<rect class="s-box r-c" x="20" y="236" width="100" height="40" rx="6"/>
+<text class="s-key" x="70" y="253" text-anchor="middle">遮罩</text>
+<text class="s-sm" x="70" y="270" text-anchor="middle">data</text>
+<rect class="s-box r-dev" x="140" y="236" width="100" height="40" rx="6"/>
+<text class="s-key" x="190" y="253" text-anchor="middle">0xFF</text>
+<text class="s-sm" x="190" y="270" text-anchor="middle">0x21</text>
+<rect class="s-box r-dev" x="260" y="236" width="100" height="40" rx="6"/>
+<text class="s-key" x="310" y="253" text-anchor="middle">0xFF</text>
+<text class="s-sm" x="310" y="270" text-anchor="middle">0xA1</text>
+<text class="s-sm" x="376" y="261">初始化完 data port = IMR，先全關</text>
+<text class="s-sm" x="20" y="298">8259 沒有「只改向量」的命令：要改就得重新走完 ICW1–ICW4，順序一步都不能錯。每步之間 io_wait 寫一次 port 0x80 等一拍。</text>
+</svg>
+<figcaption>@@FIG:f-icw@@ — ICW1 之後，PIC 把接下來寫到 data port 的三個 byte 依序當成 ICW2、ICW3、ICW4。ICW2 就是 remap 本身：從 8 搬到 0x20。</figcaption>
+</figure>
+<!--/gen:f-icw-->
+<p>注意兩邊的 ICW3 格式不同：主 PIC 的是位元遮罩（0x04 = bit 2），從 PIC 的是號碼（2）。<code>io_wait</code> 對 port 0x80 寫一個 byte、耗掉約 1 µs，讓舊硬體來得及處理；QEMU 不需要，註解說是為了養成習慣。</p>
 <h3>再跑一次：不做 remap</h3>
 <p>把 <code>irq_install</code> 裡的 <code>pic_remap()</code> 註解掉（最後一行把檔案還原）：</p>
 @@C run=step07/noremap@@
@@ -140,15 +298,50 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <li>主迴圈開始等 tick，之後什麼都沒印。</li>
 <li>4 秒後 <code>ticks</code> 是 1：<strong class="bad">計時器只跳了一下</strong>，和 <code>pic.c</code> 註解寫的症狀完全相同。PIC 收不到 EOI，以為 IRQ0 還在服務中，同等級與更低優先權的中斷全部擋住。</li>
 </ol>
+<!--gen:f-eoi-->
+<figure class="fig" id="f-eoi">
+<svg viewBox="0 0 900 270" role="img" aria-label="上：有 EOI，IRQ0 進來時 PIC 把服務中暫存器 ISR 的 bit 0 設成 1，handler 結束送 EOI 清掉，下一個 IRQ0 才送得進來，ticks 一直加。下：拿掉 EOI，ISR 的 bit 0 一直是 1，PIC 以為 IRQ0 還在處理中，之後的 IRQ0 全部擋住，4 秒後 ticks 是 1">
+<defs><marker id="f-eoi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="60">有 EOI</text>
+<rect class="s-box r-dev" x="170" y="40" width="46" height="28" rx="3"/>
+<text class="s-sm" x="193" y="58" text-anchor="middle">IRQ0</text>
+<rect class="s-box r-c" x="220" y="40" width="90" height="28" rx="3"/>
+<text class="s-sm" x="265" y="58" text-anchor="middle">ticks++</text>
+<rect class="s-box r-c" x="314" y="40" width="44" height="28" rx="3"/>
+<text class="s-key" x="336" y="58" text-anchor="middle">EOI</text>
+<rect class="s-box r-dev" x="406" y="40" width="46" height="28" rx="3"/>
+<text class="s-sm" x="429" y="58" text-anchor="middle">IRQ0</text>
+<rect class="s-box r-c" x="456" y="40" width="90" height="28" rx="3"/>
+<text class="s-sm" x="501" y="58" text-anchor="middle">ticks++</text>
+<rect class="s-box r-c" x="550" y="40" width="44" height="28" rx="3"/>
+<text class="s-key" x="572" y="58" text-anchor="middle">EOI</text>
+<rect class="s-box r-dev" x="642" y="40" width="46" height="28" rx="3"/>
+<text class="s-sm" x="665" y="58" text-anchor="middle">IRQ0</text>
+<rect class="s-box r-c" x="692" y="40" width="90" height="28" rx="3"/>
+<text class="s-sm" x="737" y="58" text-anchor="middle">ticks++</text>
+<rect class="s-box r-c" x="786" y="40" width="44" height="28" rx="3"/>
+<text class="s-key" x="808" y="58" text-anchor="middle">EOI</text>
+<text class="s-sm" x="20" y="90">ISR bit 0：1 → EOI 清成 0 → 下一個才進得來</text>
+<text class="s-lbl" x="20" y="160">拿掉 EOI</text>
+<rect class="s-box r-dev" x="170" y="140" width="46" height="28" rx="3"/>
+<text class="s-sm" x="193" y="158" text-anchor="middle">IRQ0</text>
+<rect class="s-box r-c" x="220" y="140" width="90" height="28" rx="3"/>
+<text class="s-sm" x="265" y="158" text-anchor="middle">ticks++</text>
+<rect class="s-box" x="406" y="140" width="46" height="28" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="429" y="158" text-anchor="middle">IRQ0</text>
+<rect class="s-box" x="642" y="140" width="46" height="28" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="665" y="158" text-anchor="middle">IRQ0</text>
+<text class="s-sm" x="20" y="190">ISR bit 0：設成 1 之後沒人清，PIC 擋住之後所有的 IRQ0</text>
+<text class="s-sm" x="20" y="24">時間 →（每 10 ms 一個 IRQ0）</text>
+<text class="s-sm" x="20" y="238">實跑：4 秒後 monitor 讀 ticks = 1。正確的版本 info pic 看到 isr=00：每次都有 EOI。</text>
+<text class="s-sm" x="20" y="258">IRQ 8–15 要對從 PIC 和主 PIC 各送一次：主 PIC 看到的是「IRQ2 在服務中」，也要清。</text>
+</svg>
+<figcaption>@@FIG:f-eoi@@ — PIC 記得「哪一條線還在處理中」，不送 EOI 它就不會放下一個進來。症狀就是「計時器只跳一下」。</figcaption>
+</figure>
+<!--/gen:f-eoi-->
 @@L path=kernel/pic.c lines=73-97 hot=74,75,77,85,86,88,93,96 cap="EOI：IRQ 8–15 主從都要送；開關遮罩：開從 PIC 的線要連 cascade 線一起開"@@
 @@L path=kernel/irq.c lines=33-42 hot=36,37,40,41 cap="irq_set_handler：註冊時先填表再開線，解除時先關線再清表"@@
-<p>兩個規矩各有一個細節：</p>
-<div class="tablewrap"><table>
-<tr><th>規矩</th><th>細節</th><th>為什麼</th></tr>
-<tr><td>處理完要送 EOI</td><td>IRQ 8–15 要對從 PIC 和主 PIC 各送一次</td><td>從 PIC 的中斷是經過主 PIC 的 IRQ2 送上來的，主 PIC 看到的是「IRQ2 在服務中」，也要清</td></tr>
-<tr><td>沒人接的線要關著</td><td>開從 PIC 的線時，主 PIC 的 IRQ2 也要開</td><td>不然從機的訊號到不了 CPU（<code>pic_clear_mask</code> 第 86 行）</td></tr>
-<tr><td>註冊的順序</td><td>先填 <code>handlers[irq]</code> 再開遮罩；解除時反過來</td><td>讓「開著的線」永遠有人接，不會有中斷進來卻找不到 handler 的空窗</td></tr>
-</table></div>
+<p>兩個規矩各有一個細節，都來自 @@F:f-cascade@@ 的串接：IRQ 8–15 的 EOI 要對從 PIC 和主 PIC 各送一次；開從 PIC 的線時，主 PIC 的 IRQ2 也要開（<code>pic_clear_mask</code> 第 86 行）。另外 <code>irq_set_handler</code> 註冊時先填 <code>handlers[irq]</code> 再開遮罩、解除時反過來，讓「開著的線」永遠有人接。</p>
 <div class="ask"><p class="q">EOI 是什麼？忘了送會怎樣？</p>
 <p><strong>EOI（End Of Interrupt）是告訴 PIC「這個中斷處理完了」的命令。</strong>PIC 把正在服務的 IRQ 記在 ISR 暫存器裡，沒收到 EOI 就不會再送同等級或更低優先權的中斷。對 8259 來說，就是在 handler 結尾對 command port 寫 0x20；來自從 PIC 的 IRQ 8–15 要主從各送一次。</p>
 <p>我把 EOI 拿掉試過：開機 4 秒後讀計數器，值是 1，計時器只跳了一次就再也不動。myVibeOS 把 EOI 統一放在 <code>irq_handler</code> 最後送，裝置的 handler 不必記得。</p>
@@ -163,7 +356,42 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <li>除數是 16-bit，寫 0 代表 65536，這是最慢的 18.2065 Hz：DOS 時代「每秒 18.2 次」的計時器就是這樣來的。</li>
 </ol>
 @@L path=kernel/pit.c lines=26-64 hot=26,29,34,40,44,52,53,54,56,59,60,61,63 cap="PIT 的 port 與命令、volatile 計數器、IRQ0 handler、pit_init 夾住除數的範圍、先低後高寫進 channel 0"@@
-<p>PIT 裡有一顆 1193182 Hz 的震盪器（IBM PC 拿 NTSC 電視的 14.31818 MHz 晶體除以 12 省成本得來的），channel 0 從除數往下數，數到 0 就對 IRQ0 發一次訊號並重新載入。命令 0x34 選 channel 0、mode 2（rate generator，週期性中斷的標準模式）、「先低 byte 再高 byte」的存取方式，所以第 60–61 行的順序不能反。<code>pit_init</code> 還把除數夾在 1 到 65536 之間：直接截成 16 bits 的話，<code>hz</code> 太小會設出完全錯誤又不報錯的頻率，<code>hz = 0</code> 更會除以零。</p>
+<!--gen:f-pit-->
+<figure class="fig" id="f-pit">
+<svg viewBox="0 0 900 300" role="img" aria-label="PIT 裡的震盪器 1193182 Hz，channel 0 每個脈衝把計數器減一，從除數 11931 數到 0 就在 IRQ0 發一次訊號並重新載入，所以 IRQ0 是 1193182 除以 11931 約 100.007 Hz。除數是 16-bit，寫 0 代表 65536，最慢 18.2065 Hz。命令 0x34 展開是 channel 00、存取方式 11 先低後高、mode 010 rate generator、binary 0">
+<defs><marker id="f-pit-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="120" y="55" text-anchor="middle">震盪器</text>
+<text class="s-sm" x="120" y="72" text-anchor="middle">1193182 Hz</text>
+<line x1="220" y1="58" x2="278" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pit-ar)"/>
+<rect class="s-box r-dev" x="280" y="30" width="240" height="56" rx="6"/>
+<text class="s-lbl" x="400" y="55" text-anchor="middle">channel 0：11931 → 0</text>
+<text class="s-sm" x="400" y="72" text-anchor="middle">每個脈衝減 1，到 0 重新載入</text>
+<line x1="520" y1="58" x2="578" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pit-ar)"/>
+<rect class="s-box r-dev" x="580" y="30" width="300" height="56" rx="6"/>
+<text class="s-lbl" x="730" y="55" text-anchor="middle">IRQ0：100.0069 Hz</text>
+<text class="s-sm" x="730" y="72" text-anchor="middle">1193182 ÷ 11931（整數除法）</text>
+<text class="s-sm" x="20" y="112">除數是 16-bit：寫 0 代表 65536 → 1193182 ÷ 65536 = 18.2065 Hz（DOS 時代每秒 18.2 次的計時器）</text>
+<text class="s-head" x="20" y="148">命令 0x34 = 0011 0100，寫到 port 0x43</text>
+<rect class="s-box r-dev" x="20" y="160" width="90" height="36" rx="6"/>
+<text class="s-key" x="65" y="182.5" text-anchor="middle">00</text>
+<text class="s-sm" x="65" y="214" text-anchor="middle">channel 0</text>
+<rect class="s-box r-dev" x="210" y="160" width="90" height="36" rx="6"/>
+<text class="s-key" x="255" y="182.5" text-anchor="middle">11</text>
+<text class="s-sm" x="255" y="214" text-anchor="middle">先低 byte 再高 byte</text>
+<rect class="s-box r-dev" x="400" y="160" width="110" height="36" rx="6"/>
+<text class="s-key" x="455" y="182.5" text-anchor="middle">010</text>
+<text class="s-sm" x="455" y="214" text-anchor="middle">mode 2：rate generator</text>
+<rect class="s-box r-dev" x="610" y="160" width="70" height="36" rx="6"/>
+<text class="s-key" x="645" y="182.5" text-anchor="middle">0</text>
+<text class="s-sm" x="645" y="214" text-anchor="middle">binary</text>
+<text class="s-key" x="20" y="246">接著對 port 0x40 寫兩次：11931 = 0x2E9B → 先 0x9B、再 0x2E（pit.c 第 59–61 行）</text>
+<text class="s-sm" x="20" y="270">這顆 1193182 Hz 的晶體來自 IBM PC：NTSC 電視的 14.31818 MHz 除以 12，省一顆零件。</text>
+</svg>
+<figcaption>@@FIG:f-pit@@ — PIT 就是一個從除數往下數的計數器：除數越大，中斷越慢。要 100 Hz，就讓它每數 11931 下叫一次。</figcaption>
+</figure>
+<!--/gen:f-pit-->
+<p><code>pit_init</code> 還把除數夾在 1 到 65536 之間：直接截成 16 bits 的話，<code>hz</code> 太小會設出完全錯誤又不報錯的頻率，<code>hz = 0</code> 更會除以零。</p>
 <h3>再跑一次：拿掉 volatile</h3>
 <p>第 31–33 行的註解說：「沒有 volatile 的話 -O2 會把主迴圈裡的讀取快取進暫存器，迴圈就永遠看不到新值。」把第 34 行的 <code>volatile</code> 拿掉試試（最後一行把檔案還原）：</p>
 @@C run=step07/novolatile@@
@@ -173,7 +401,40 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <li>照樣 PASS：<strong>和註解預測的不一樣</strong>。</li>
 <li>原因在這一行：主迴圈每一圈都 <code>call pit_ticks</code>，一個定義在另一個 <code>.c</code> 檔裡的函式。編譯 <code>kernel.c</code> 時 gcc 看不到 <code>pit_ticks</code> 的內容，只能假設它會去讀記憶體、而且呼叫之間記憶體可能被改過，所以每一圈都真的重新讀了一次。</li>
 </ol>
-<p>所以在目前的寫法下，<code>volatile</code> 不是讓這個程式能動的原因，但它仍然是對的：只要 <code>pit_ticks</code> 被 inline（例如改寫成標頭裡的 <code>static inline</code>，或用 <code>-flto</code> 跨檔最佳化），編譯器就看得見「這個值在迴圈裡沒被改」，註解說的事就會發生。這裡的實驗只證明了「在這組條件下拿掉它沒有差別」，不是註解錯了。</p>
+<!--gen:f-volatile-->
+<figure class="fig" id="f-volatile">
+<svg viewBox="0 0 900 280" role="img" aria-label="左：目前的寫法，主迴圈每一圈 call pit_ticks，pit_ticks 定義在 pit.c，編譯 kernel.c 時 gcc 看不到它的內容，只能每一圈都呼叫、真的去讀記憶體，所以拿掉 volatile 也照樣 PASS。右：如果 pit_ticks 被 inline，gcc 看得到迴圈裡沒人改 ticks，可能把讀取搬到迴圈外，只讀一次，迴圈就永遠等不到新值；volatile 禁止這件事">
+<defs><marker id="f-volatile-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">現在：pit_ticks 在另一個 .c 檔</text>
+<rect class="s-box r-c" x="20" y="36" width="380" height="46" rx="6"/>
+<text class="s-mono" x="210" y="56" text-anchor="middle">kernel.c 主迴圈：hlt；t = pit_ticks();</text>
+<text class="s-sm" x="210" y="73" text-anchor="middle">編譯 kernel.c 時看不到 pit_ticks 的內容</text>
+<line x1="210" y1="82" x2="210" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-volatile-ar)"/>
+<rect class="s-box r-c" x="20" y="112" width="380" height="46" rx="6"/>
+<text class="s-key" x="210" y="132" text-anchor="middle">call 8f40 &lt;pit_ticks&gt;</text>
+<text class="s-sm" x="210" y="149" text-anchor="middle">objdump：每一圈都真的呼叫（0x80E1）</text>
+<line x1="210" y1="158" x2="210" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-volatile-ar)"/>
+<rect class="s-box r-dev" x="20" y="188" width="380" height="40" rx="6"/>
+<text class="s-lbl" x="210" y="212.5" text-anchor="middle">每一圈都重讀記憶體裡的 ticks</text>
+<text class="s-sm" x="20" y="254">拿掉 volatile：照樣 tick=100…500、PASS（實跑）</text>
+<text class="s-head" x="480" y="24">如果被 inline（static inline 或 -flto）</text>
+<rect class="s-box r-c" x="480" y="36" width="400" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="680" y="56" text-anchor="middle">迴圈裡直接讀 ticks</text>
+<text class="s-sm" x="680" y="73" text-anchor="middle">gcc 看得到：迴圈裡沒有人寫它</text>
+<line x1="680" y1="82" x2="680" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-volatile-ar)"/>
+<rect class="s-box r-c" x="480" y="112" width="400" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="680" y="132" text-anchor="middle">可能把讀取搬到迴圈外，只讀一次</text>
+<text class="s-sm" x="680" y="149" text-anchor="middle">存在暫存器裡</text>
+<line x1="680" y1="158" x2="680" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-volatile-ar)"/>
+<rect class="s-box r-dev" x="480" y="188" width="400" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="680" y="212.5" text-anchor="middle">handler 改了記憶體，迴圈永遠看不到</text>
+<text class="s-sm" x="480" y="254">volatile：每次讀都要真的去讀記憶體</text>
+<text class="s-sm" x="20" y="274">右邊是註解預測的情況，沒有實跑；volatile 讓程式不依賴「剛好跨了檔案」。</text>
+</svg>
+<figcaption>@@FIG:f-volatile@@ — <code>volatile</code> 現在不是讓程式能動的原因，跨檔的函式呼叫才是。但寫法一變（inline），沒有它的程式就會卡住，所以它仍然要加。</figcaption>
+</figure>
+<!--/gen:f-volatile-->
+<p>這裡的實驗只證明了「在這組條件下拿掉它沒有差別」，不是註解錯了。</p>
 <div class="ask"><p class="q">中斷處理程式和主程式共用的變數，為什麼要宣告成 <code>volatile</code>？</p>
 <p><strong>因為編譯器只看得到自己這條執行流程，不知道中斷會在任何時候改這個變數。</strong>沒有 <code>volatile</code>，它可以把讀到的值留在暫存器裡重複使用，迴圈就永遠看不到 handler 寫進去的新值。<code>volatile</code> 要求每次存取都真的去讀寫記憶體。</p>
 <p>我在 myVibeOS 上試過拿掉它，結果照常運作：主迴圈是透過另一個檔案裡的 <code>pit_ticks()</code> 讀值，跨檔的函式呼叫本身就讓編譯器每次重讀。所以這個 bug 會在函式被 inline 或開了 LTO 之後才出現，屬於「改了不相關的地方才壞」的那一類，正因如此更該一開始就寫對。</p>
@@ -202,18 +463,89 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <li><code>ticks</code> 停在 1：只收到第一個中斷。</li>
 <li>CPU 停在 <code>hlt</code>（<code>HLT=1</code>，EIP 是 <code>hlt</code> 的下一條 0x80E1），EFLAGS = 0x93，其中 IF（bit 9，0x200）是 0。interrupt gate 進門時清了 IF，<code>ret</code> 沒有把 EFLAGS 彈回去，IF 就一直是 0；主迴圈的 <code>hlt</code> 從此等不到任何中斷，整台機器睡死。</li>
 </ol>
+<!--gen:f-irqret-->
+<figure class="fig" id="f-irqret">
+<svg viewBox="0 0 900 270" role="img" aria-label="主迴圈在 hlt，IF 等於 1。第一個 IRQ0 進來，interrupt gate 進門時把 IF 清成 0，handler 讓 ticks 變 1。iret 會把推上堆疊的 EFLAGS 彈回來，IF 恢復成 1，下一個 tick 進得來。ret 只彈 EIP，IF 停在 0，CPU 回到 hlt 之後再也沒有中斷能叫醒它：4 秒後 ticks 是 1、EFLAGS 是 0x93，bit 9 是 0">
+<defs><marker id="f-irqret-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="160" height="50" rx="6"/>
+<text class="s-key" x="100" y="62" text-anchor="middle">hlt（IF = 1）</text>
+<text class="s-sm" x="100" y="79" text-anchor="middle">主迴圈等中斷</text>
+<line x1="180" y1="65" x2="218" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-irqret-ar)"/>
+<rect class="s-box r-cpu" x="220" y="40" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="310" y="62" text-anchor="middle">IRQ0 進門</text>
+<text class="s-sm" x="310" y="79" text-anchor="middle">interrupt gate：IF ← 0</text>
+<line x1="400" y1="65" x2="438" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-irqret-ar)"/>
+<rect class="s-box r-c" x="440" y="40" width="150" height="50" rx="6"/>
+<text class="s-key" x="515" y="62" text-anchor="middle">ticks = 1</text>
+<text class="s-sm" x="515" y="79" text-anchor="middle">handler</text>
+<path d="M590,65 H620 V40 H648" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-irqret-ar)"/>
+<path d="M590,65 H620 V140 H648" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-irqret-ar)"/>
+<rect class="s-box r-asm" x="650" y="16" width="230" height="50" rx="6"/>
+<text class="s-key" x="765" y="38" text-anchor="middle">iret：彈回 EFLAGS</text>
+<text class="s-sm" x="765" y="55" text-anchor="middle">IF = 1 → 下一個 tick 進得來</text>
+<rect class="s-box r-asm" x="650" y="116" width="230" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="765" y="138" text-anchor="middle">ret：只彈 EIP</text>
+<text class="s-sm" x="765" y="155" text-anchor="middle">IF 停在 0</text>
+<line x1="765" y1="166" x2="765" y2="192" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-irqret-ar)"/>
+<rect class="s-box r-cpu" x="560" y="194" width="320" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="720" y="213" text-anchor="middle">回到 hlt，再也沒有中斷叫醒它</text>
+<text class="s-sm" x="720" y="230" text-anchor="middle">4 秒後 ticks = 1</text>
+<text class="s-sm" x="20" y="140">monitor 讀到的 CPU：</text>
+<text class="s-key" x="20" y="160">EIP=000080e1 EFL=00000093 HLT=1</text>
+<text class="s-sm" x="20" y="184">0x93 = 1001 0011：bit 9（IF，0x200）是 0</text>
+<text class="s-sm" x="20" y="256">這是 Step 6 的預告：那一章 IF 本來就是 0，ret 看不出差別。</text>
+</svg>
+<figcaption>@@FIG:f-irqret@@ — interrupt gate 進門時關掉 IF，只有 <code>iret</code> 會把它還回去。用 <code>ret</code> 返回，第一個中斷就是最後一個。</figcaption>
+</figure>
+<!--/gen:f-irqret-->
 
 <h2 id="main">kernel_main：初始化順序與 hlt 主迴圈</h2>
 <!--norun: 實跑結果是 7.1 的輸出-->
 @@L path=kernel/kernel.c lines=45-60 hot=45,46,49,52,59 cap="順序：IDT 與例外 → PIC remap 與 IRQ gate → PIT → 最後才 sti"@@
 @@L path=kernel/kernel.c lines=74-87 hot=76,77,79 cap="主迴圈：hlt 睡到有中斷，醒來讀一次 tick，滿整秒就印"@@
-<div class="tablewrap"><table>
-<tr><th>寫法</th><th>為什麼</th></tr>
-<tr><td><code>sti</code> 放在所有初始化之後</td><td>IDT 要先有 IRQ 的 gate、PIC 要先搬家並遮罩、PIT 要先設好；任何一步沒完成就開中斷，第一個 tick 就會進到錯的地方（@@S:pic@@ 的實驗）</td></tr>
-<tr><td>迴圈裡先 <code>hlt</code></td><td>沒有中斷時 CPU 停下來，不空轉；每個 tick 都會把它叫醒一次</td></tr>
-<tr><td><code>uint32_t t = pit_ticks();</code> 讀一次存下來</td><td>比較和列印用同一個值；直接用兩次 <code>pit_ticks()</code>，中間可能被中斷改掉，印出來的數字和判斷用的不一致</td></tr>
-<tr><td>handler 只做 <code>ticks++</code></td><td>印字很慢，放在中斷裡會拖住所有其他中斷；「中斷收資料、主迴圈慢慢處理」是 Step 12 shell 的事件模型雛形</td></tr>
-</table></div>
+<!--gen:f-main-->
+<figure class="fig" id="f-main">
+<svg viewBox="0 0 900 300" role="img" aria-label="kernel_main 的順序：IDT 與 32 個例外、PIC remap 並填 IDT 32 到 47、PIT 設好並開 IRQ0 的遮罩，全部完成才 sti。主迴圈：hlt 睡到有中斷，醒來讀一次 pit_ticks 存進 t，t 到了下一個整秒就印一行，再回去 hlt。handler 只做 ticks 加一，印字留給主迴圈">
+<defs><marker id="f-main-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="30" width="200" height="50" rx="6"/>
+<text class="s-key" x="120" y="52" text-anchor="middle">idt_init、isr_install</text>
+<text class="s-sm" x="120" y="69" text-anchor="middle">例外 0–31</text>
+<line x1="220" y1="55" x2="238" y2="55" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-main-ar)"/>
+<rect class="s-box r-c" x="240" y="30" width="200" height="50" rx="6"/>
+<text class="s-key" x="340" y="52" text-anchor="middle">irq_install</text>
+<text class="s-sm" x="340" y="69" text-anchor="middle">PIC remap、IDT 32–47、全部遮罩</text>
+<line x1="440" y1="55" x2="458" y2="55" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-main-ar)"/>
+<rect class="s-box r-c" x="460" y="30" width="200" height="50" rx="6"/>
+<text class="s-key" x="560" y="52" text-anchor="middle">pit_init(100)</text>
+<text class="s-sm" x="560" y="69" text-anchor="middle">除數 11931、開 IRQ0 的遮罩</text>
+<line x1="660" y1="55" x2="678" y2="55" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-main-ar)"/>
+<rect class="s-box r-c" x="680" y="30" width="200" height="50" rx="6"/>
+<text class="s-key" x="780" y="52" text-anchor="middle">sti</text>
+<text class="s-sm" x="780" y="69" text-anchor="middle">最後才打開總開關</text>
+<text class="s-sm" x="20" y="108">任何一步沒完成就 sti：第一個 tick 就進到錯的地方（不 remap 的實驗印出 Double Fault）。</text>
+<rect class="s-box r-c" x="20" y="160" width="180" height="46" rx="6"/>
+<text class="s-key" x="110" y="180" text-anchor="middle">hlt</text>
+<text class="s-sm" x="110" y="197" text-anchor="middle">睡到有中斷</text>
+<line x1="200" y1="183" x2="238" y2="183" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-main-ar)"/>
+<rect class="s-box r-c" x="240" y="160" width="220" height="46" rx="6"/>
+<text class="s-key" x="350" y="180" text-anchor="middle">t = pit_ticks()</text>
+<text class="s-sm" x="350" y="197" text-anchor="middle">讀一次，比較和列印用同一個</text>
+<line x1="460" y1="183" x2="498" y2="183" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-main-ar)"/>
+<rect class="s-box r-c" x="500" y="160" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="600" y="180" text-anchor="middle">滿 100 個 tick？</text>
+<text class="s-sm" x="600" y="197" text-anchor="middle">是就印 tick=…</text>
+<path d="M600,206 V234 H110 V208" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-main-ar)"/>
+<rect class="s-box r-c" x="720" y="160" width="160" height="46" rx="6"/>
+<text class="s-key" x="800" y="180" text-anchor="middle">pit_irq0</text>
+<text class="s-sm" x="800" y="197" text-anchor="middle">只做 ticks++</text>
+<path d="M800,160 V136 H110 V158" fill="none" stroke="var(--c-dev)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="460" y="150" text-anchor="middle">每 10 ms 叫醒 hlt 一次</text>
+<text class="s-sm" x="20" y="268">中斷記下事件、主迴圈慢慢處理：印字很慢，放在 handler 裡會拖住其他中斷。</text>
+<text class="s-sm" x="20" y="288">Step 8 的鍵盤、Step 12 的 shell 都是這個分工（Linux 叫 top half / bottom half）。</text>
+</svg>
+<figcaption>@@FIG:f-main@@ — 上排的順序是硬規矩，<code>sti</code> 一定在最後。下排的迴圈裡，handler 只負責「記下來」，其餘都是主迴圈的事。</figcaption>
+</figure>
+<!--/gen:f-main-->
 <div class="ask"><p class="q">中斷處理程式裡為什麼要盡量少做事？</p>
 <p><strong>因為處理中斷期間，同一條線（以及 interrupt gate 進門時，所有可遮罩中斷）都被擋住了。</strong>handler 越久，其他裝置的中斷等得越久，甚至遺失；在 handler 裡呼叫不可重入的函式（例如印字的驅動）還可能和被打斷的主程式衝突。</p>
 <p>myVibeOS 的計時器 handler 只做 <code>ticks++</code>，EOI 由共同的 <code>irq_handler</code> 送；主迴圈用 <code>hlt</code> 等中斷，醒來讀計數器、滿 100 個 tick 才印一行。我量到的結果是 5 秒內剛好印出 100、200…500。這種「中斷記下事件、主迴圈處理」的分工，之後鍵盤會用 ring buffer 做同樣的事。</p>

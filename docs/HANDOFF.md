@@ -1,6 +1,6 @@
 # 交接文件（寫作用，不進教材）
 
-**現在在做什麼**：Step 0–7 + 預備 A 已寫完（分支 `docs-textbook-v2`，PR 已開）。
+**現在在做什麼**：全書 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
 **下一步**：每個新 step 照 incremental-html-textbook 加一章（見下方「新章 checklist」）。
 
 ## 使用者的決定（2026-11-18）
@@ -26,7 +26,7 @@
 | Step 4 | 完成 | 中文約 3150 字；9 張 SVG（2026-12-20 補 7 張，產生器 tools/svg_step04.py） |
 | Step 5 | 完成 | 中文約 3080 字；9 張 SVG＋VGA 截圖（2026-12-20 補 7 張，產生器 tools/svg_step05.py） |
 | Step 6 | 完成 | 中文約 3590 字；9 張 SVG（2026-12-20 補 7 張，產生器 tools/svg_step06.py） |
-| Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
+| Step 7 | 完成 | 中文約 3480 字；10 張 SVG（2026-12-20 補 8 張，產生器 tools/svg_step07.py）；回填 Step 3 一句（承諾修正） |
 | 收尾 | 完成 | CLAUDE.md、ROADMAP、退役 check-docs.py、test_check.py、全書驗收、PR |
 | Step 8 | 完成 | 中文約 4790 字；9 張 SVG＋VGA 截圖（rsvg-convert 看過，沒在瀏覽器看）；輸出已用真工具鏈重跑（2026-12-20） |
 | Step 9 | 完成 | 中文約 4270 字；8 張 SVG（rsvg-convert 看過）；產生器 tools/svg_step09.py；輸出已用真工具鏈重跑（2026-12-20） |
