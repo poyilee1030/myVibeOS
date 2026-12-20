@@ -31,26 +31,60 @@ static struct file *lookup(struct task *t, int fd) {
     return t->files[fd];
 }
 
-int file_open(struct task *t, const char *name) {
+/* Step 23：每個目錄項現在被幾個 fd 開著（所有行程加起來）。開著的檔案不准刪、不准清空：
+ * 每個 fd 有自己那一份 struct fat_file，刪掉之後它還指著已經還回去的 cluster */
+#define MAX_ENTRIES 512
+static uint8_t open_count[MAX_ENTRIES];
+
+static int is_open(const char *name) {
     struct fat_file ff;
-    if (fat_open(name, &ff) != 0) {
-        return -ENOENT;
-    }
+    return fat_open(name, &ff) == 0 && ff.entry < MAX_ENTRIES && open_count[ff.entry];
+}
+
+int file_open(struct task *t, const char *name, uint32_t flags) {
+    struct fat_file ff;
     int fd = FD_FIRST;
     while (fd < (int)TASK_MAX_FILES && t->files[fd]) {
         fd++;                          /* 最小的空號 */
     }
     if (fd == (int)TASK_MAX_FILES) {
-        return -EMFILE;
+        return -EMFILE;                /* 先看有沒有空號、先配好記憶體：不要先建檔（或清空檔案）才失敗 */
     }
     struct file *f = kmalloc(sizeof *f);
     if (!f) {
         return -ENOMEM;
     }
+    int err = 0;
+    if (flags & O_CREATE) {
+        if (is_open(name)) {
+            err = -EBUSY;              /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
+        } else {
+            int r = fat_create(name, &ff);
+            err = r == 0 ? 0 : r == -2 ? -EINVAL : r == -3 ? -ENOSPC : -EIO;
+        }
+    } else if (fat_open(name, &ff) != 0) {
+        err = -ENOENT;
+    }
+    if (err == 0 && ff.entry >= MAX_ENTRIES) {
+        err = -EIO;
+    }
+    if (err) {
+        kfree(f);
+        return err;
+    }
     f->f = ff;
     f->off = 0;
+    open_count[ff.entry]++;
     t->files[fd] = f;
     return fd;
+}
+
+int file_unlink(const char *name) {
+    if (is_open(name)) {
+        return -EBUSY;
+    }
+    int r = fat_unlink(name);
+    return r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
 }
 
 int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
@@ -65,6 +99,7 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     uint32_t done = 0;
     while (done < len) {
         uint32_t n = len - done < READ_CHUNK ? len - done : READ_CHUNK;
+        fat_refresh(&f->f);            /* Step 23：別的 fd 可能寫過：大小與第一個 cluster 以目錄項為準 */
         int got = fat_read(&f->f, f->off, buf, n);
         if (got < 0) {
             return done ? (int)done : -EIO;      /* FAT 壞了：之前讀到的先交出去 */
@@ -81,12 +116,49 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     return (int)done;
 }
 
+/* Step 23：寫檔案。一段一段抄進 kernel（copy_from_user），從目前的位移寫下去、推進位移 */
+int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    uint8_t buf[READ_CHUNK];
+    if (copy_from_user(buf, ubuf, 0) != 0) {
+        return -EFAULT;
+    }
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t n = len - done < READ_CHUNK ? len - done : READ_CHUNK;
+        if (copy_from_user(buf, ubuf + done, n) != 0) {
+            return done ? (int)done : -EFAULT;
+        }
+        if (fat_refresh(&f->f) != 0) {
+            return done ? (int)done : -EIO;
+        }
+        int put = fat_write(&f->f, f->off, buf, n);
+        if (put > 0) {
+            f->off += (uint32_t)put;
+            done += (uint32_t)put;
+        }
+        if (put != (int)n) {           /* 磁碟滿了或寫失敗：已經寫的先算數 */
+            if (done) {
+                return (int)done;
+            }
+            return fat_free_clusters() == 0 ? -ENOSPC : -EIO;
+        }
+    }
+    return (int)done;
+}
+
 int file_close(struct task *t, int fd) {
     struct file *f = lookup(t, fd);
     if (!f) {
         return -EBADF;                 /* 沒開、或關過了：不能 kfree 第二次 */
     }
     t->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
+    if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
+        open_count[f->f.entry]--;
+    }
     kfree(f);
     return 0;
 }

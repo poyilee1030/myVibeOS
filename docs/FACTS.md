@@ -316,3 +316,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 實驗：不等 DRQ → `read LBA 129: boot sector signature 00 00`、FAT 掛載成功但根目錄亂碼；disk_read 不加 FS_LBA → `fat: only 512-byte sectors`。少等 400 ns、不等 BSY、少了 flush 在 QEMU 都測不出來。
 - `scripts/disk-check.py` 通過後把 LBA 385 清回 0（同一個映像再檢查要 kernel 再寫一次）。
 
+## Step 23（2026-12-20，替身工具鏈）
+
+- payload 51108 bytes（替身）。SHELL.ELF 13264 bytes，text 0x203c 超過 2 頁（mem 的頁框數因此不比對）；WFILE.ELF 5884 bytes。
+- pid：WFILE 16、SHELL 17、run hello 18、run echoline 19、exit 後的新 shell 20。開機測試 228 行、重開機 8 行；本地 `-t 100`。
+- 刪掉 BIG.TXT 之後空 cluster 121（替身；依 ELF 大小而不同）。ls 13 個檔案、62506 bytes。
+- 實驗：noopencheck（不更新、不檢查開著）→ abcde、unlink 0、creat 6、leaked；onefat → DIFFER（讀回仍然一樣）。寫 12 位元項目蓋掉隔壁的實驗在這個映像看不出來（隔壁剛好是空的），沒有放進章。
+

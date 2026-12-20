@@ -83,14 +83,18 @@ jobs:
       - name: Boot in QEMU (headless) and check serial output
         run: |
           if [ -f tests/boot.keys ]; then
-            scripts/qemu-check.sh -t 75 -k tests/boot.keys tests/boot.expect
+            scripts/qemu-check.sh -t 100 -k tests/boot.keys tests/boot.expect
           else
             scripts/qemu-check.sh -t 10 tests/boot.expect
           fi
 
       # Step 22：QEMU 關掉之後在主機上讀 os.img：kernel 寫的那個磁區真的在檔案裡
       - name: Check on the host that the kernel wrote to the disk image
-        run: python3 scripts/disk-check.py build/os.img
+        run: python3 scripts/disk-check.py build/disk.img
+
+      # Step 23：同一份 disk.img 再開一次：第一次在 shell 裡寫的 KEEP.TXT 還在
+      - name: Boot the same disk image again and read the file written before
+        run: scripts/qemu-check.sh -r -t 40 -k tests/reboot.keys -l build/serial-reboot.log tests/reboot.expect
 
       # ROADMAP 待辦二：bitmap 放不下堆疊以下時改放 1 MB 以上。正常的映像走不到那條路，
       # 把「堆疊底」往下拉到 0x8000 重新建一次（見 tests/pmm-high.expect 的說明）。

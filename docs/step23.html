@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 23：可寫入的 FAT12</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step22.html">← 前章 Step 22：ATA 硬碟驅動</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 23</span><span class="phase">階段六 · shell 進 ring 3、檔案寫回硬碟（選修）</span></div>
+  <h1>可寫入的 FAT12：建檔、寫入、刪檔，重開機之後還在</h1>
+  <div class="lede"><p>Step 22 讓 kernel 能寫硬碟的磁區，但檔案系統還只會讀。這一章讓 FAT12 寫入：<strong class="k">建檔</strong>（在根目錄找一個空的目錄項）、<strong class="k">寫入</strong>（找空的 cluster、接成鏈、寫資料、兩份 FAT 都改、最後改目錄項的大小）、<strong class="k">刪檔</strong>（目錄項標成刪除、cluster 還回去）。寫入的<strong class="k">順序</strong>決定了做到一半斷電時會壞成什麼樣子。shell 多了 <code>echo … &gt; 檔名</code> 與 <code>rm</code>；測試在第一次開機寫一個檔案，關掉 QEMU、接著開同一顆硬碟，它還在。這是階段六、也是這本書的最後一章。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">23.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>新增 FAT 寫入、WFILE.ELF、shell 的 echo &gt; 與 rm 的期望；pid 往後一號</td></tr>
+<tr><td class="num"><a href="#run">23.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>打 echo &gt;、cat、rm、ls</td></tr>
+<tr><td class="num"><a href="#layout">23.2</a></td><td><code>kernel/fat.h</code>（修改）</td><td>寫入的介面；<code>struct fat_file</code> 多記目錄項的位置</td></tr>
+<tr><td class="num"><a href="#write">23.3</a></td><td><code>kernel/fat.c</code>（修改）</td><td><code>fat_set</code>、<code>fat_flush</code>、配 cluster、建檔、寫入、刪檔</td></tr>
+<tr><td class="num"><a href="#write">23.3</a></td><td><code>kernel/kernel.c</code>（修改）</td><td><code>fatw_selftest</code>、<code>wfile_selftest</code></td></tr>
+<tr><td class="num"><a href="#fds">23.4</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td><code>O_CREATE</code>、<code>SYS_UNLINK</code>、EBUSY、ENOSPC</td></tr>
+<tr><td class="num"><a href="#fds">23.4</a></td><td><code>kernel/file.h</code>（修改）</td><td><code>file_open</code> 的 flags、<code>file_write</code>、<code>file_unlink</code></td></tr>
+<tr><td class="num"><a href="#fds">23.4</a></td><td><code>kernel/file.c</code>（修改）</td><td>建檔、寫檔、開著幾個、每次讀寫之前更新</td></tr>
+<tr><td class="num"><a href="#fds">23.4</a></td><td><code>kernel/syscall.c</code>（修改）</td><td>write 到檔案、<code>sys_unlink</code></td></tr>
+<tr><td class="num"><a href="#fds">23.4</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>creat</code>、<code>unlink</code></td></tr>
+<tr><td class="num"><a href="#fds">23.4</a></td><td><code class="new">user/wfile.c</code></td><td>新檔：ring 3 的寫檔測試</td></tr>
+<tr><td class="num"><a href="#names">23.6</a></td><td><code>user/shell.c</code>（修改）</td><td><code>echo … &gt; 檔名</code>、<code>rm</code></td></tr>
+<tr><td class="num"><a href="#reboot">23.7</a></td><td><code class="new">tests/reboot.keys</code></td><td>新檔：第二次開機打 cat keep.txt 與 ls</td></tr>
+<tr><td class="num"><a href="#reboot">23.7</a></td><td><code class="new">tests/reboot.expect</code></td><td>新檔：第二次開機的期望</td></tr>
+<tr><td class="num"><a href="#reboot">23.7</a></td><td><code>scripts/qemu-check.sh</code>（修改）</td><td>每次從 os.img 複製 disk.img 來開；<code>-r</code> 接著開同一個</td></tr>
+<tr><td class="num"><a href="#reboot">23.7</a></td><td><code>scripts/disk-check.py</code>（修改）</td><td>預設檢查 disk.img</td></tr>
+<tr><td class="num"><a href="#reboot">23.7</a></td><td><code>.github/workflows/boot.yml</code>（修改）</td><td>第二次開機；timeout 加長</td></tr>
+<tr><td class="num"><a href="#reboot">23.7</a></td><td><code>Makefile</code>（修改）</td><td>WFILE.ELF；make run 開複本、make run-again</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>kernel 建 BIG.TXT、分兩次寫 1300 bytes（3 個 cluster）、讀回一致、兩份 FAT 一致、刪掉後空 cluster 數回到原本；ring 3 的 WFILE.ELF 用兩個 fd 寫同一個檔，開著的時候刪不掉；shell 的 <code>echo hello disk &gt; hello.txt</code>、<code>cat</code>、<code>rm</code> 都對；第二次開機 <code>cat keep.txt</code> 印出 <code>still here</code>。</dd>
+<dt>誰和誰互動</dt><dd>shell 的 <code>echo … &gt;</code> → <code>creat</code>（<code>open</code> 帶 <code>O_CREATE</code>）→ <code>file_open</code> → <code>fat_create</code>；<code>write</code>（fd ≥ 3）→ <code>file_write</code> → <code>fat_refresh</code> → <code>fat_write</code> → <code>alloc_cluster</code>、<code>fat_set</code>、<code>disk_write</code>、<code>fat_flush</code>、<code>update_entry</code>。<code>rm</code> → <code>unlink</code> → <code>file_unlink</code>（開著就拒絕）→ <code>fat_unlink</code>。下面是 Step 22 的 <code>disk_write</code> → <code>ata_write</code>。</dd>
+<dt>這一章不講</dt><dd>子目錄（只有根目錄）；長檔名（VFAT）；時間戳記；日誌（journal）與 fsck；寫入快取（每一次都寫穿到硬碟）；檔案的權限。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>55080d0</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step23 55080d0
+cd ../myvibeos-step23</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step23</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">23.1</span>寫進去、關掉、再開</h2>
+<h3>先跑一次：建置、開機寫檔、第二次開機讀檔</h3>
+<div class="cmdblock" data-run="step23/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 100 -k tests/boot.keys tests/boot.expect
+tr -d '\r' &lt; build/serial.log &gt; build/s.log
+sed -n '/^\[test\] fat write: BIG/,/^\[test\] PASS: fat write/p' build/s.log
+sed -n '/^wfile: creat/,/^\[test\] PASS: wfile/p' build/s.log
+sed -n '/^vibeOS&gt; echo hello disk/,/^13 files/p' build/s.log
+scripts/qemu-check.sh -r -t 40 -k tests/reboot.keys -l build/serial-reboot.log tests/reboot.expect
+tr -d '\r' &lt; build/serial-reboot.log | sed -n '/^vibeOS&gt; cat keep.txt/,/^still here/p'</pre></div>
+<div class="outblock" data-run="step23/boot" data-lines="38,77-118"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">Built build/stage2.bin (51108 bytes payload, padded to 65536 = 128 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+PASS: 228 行期望全部依序出現（tests/boot.expect）
+[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same  <span class="mk">②</span>
+[test] fat write: the two FAT copies on the disk agree  <span class="mk">③</span>
+[test] fat unlink: BIG.TXT is gone, free clusters back to 121  <span class="mk">④</span>
+[test] PASS: fat write
+wfile: creat("t.txt") = 3, open("t.txt") = 4
+wfile: write(3, "0123456789") = 10, then write(4, "abcde") = 5
+wfile: T.TXT now reads "abcde56789" (10 bytes)  <span class="mk">⑤</span>
+wfile: while it is open: unlink = -16, creat = -16  <span class="mk">⑥</span>
+wfile: after closing it: unlink = 0, open = -2
+wfile: creat("vibeos") = -22 (the volume label), creat("bad*.txt") = -22
+[test] WFILE.ELF (pid 16) exited with code 0; free clusters as before  <span class="mk">⑦</span>
+[test] PASS: wfile
+vibeOS&gt; echo hello disk &gt; hello.txt
+vibeOS&gt; cat hello.txt
+hello disk  <span class="mk">⑧</span>
+vibeOS&gt; echo still here &gt; keep.txt
+vibeOS&gt; rm hello.txt
+vibeOS&gt; cat hello.txt
+cat: hello.txt: no such file  <span class="mk">⑨</span>
+vibeOS&gt; rm hello.txt
+rm: hello.txt: no such file
+vibeOS&gt; echo x &gt; bad*name.txt
+echo: cannot create bad*name.txt (-22)  <span class="mk">⑩</span>
+vibeOS&gt; ls
+  EMPTY.TXT        0
+  NOTES.TXT     1600
+  README.TXT     131
+  HELLO.ELF     5132
+  COUNTER.ELF   8700
+  BAD.ELF       5132
+  EVIL.ELF      5132
+  FILES.ELF     6480
+  SPAWN.ELF     6060
+  ECHOLINE.ELF  4980
+  SHELL.ELF    13264
+  WFILE.ELF     5884
+  KEEP.TXT        11  <span class="mk">⑪</span>
+13 files, 62506 bytes
+PASS: 8 行期望全部依序出現（tests/reboot.expect）  <span class="mk">⑫</span>
+vibeOS&gt; cat keep.txt
+still here  <span class="mk">⑬</span></pre></div><p class="outnote">節錄：只列出第 38,77–118 行，完整輸出共 118 行（存檔 docs/_build/runs/step23/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 51108 bytes，比 Step 22 多 6040 bytes：FAT 的寫入、file 層、兩個測試。</li>
+<li><b>②</b>kernel 自己寫的 BIG.TXT：兩次寫、1300 bytes、3 個 cluster，重新打開讀回來一樣（<a href="#write">23.3</a>）。</li>
+<li><b>③</b>硬碟上的兩份 FAT 都讀出來，和記憶體裡的一樣（<a href="#copies">23.5</a>）。</li>
+<li><b>④</b>刪掉之後找不到它，空的 cluster 回到開始的數字（替身工具鏈是 121）。</li>
+<li><b>⑤</b>ring 3：兩個 fd 寫同一個檔，第二個從位移 0 蓋掉前 5 個 byte，讀出來是 abcde56789（<a href="#fds">23.4</a>）。</li>
+<li><b>⑥</b>開著的時候刪不掉，也不能用 creat 清空：-16（EBUSY）。</li>
+<li><b>⑦</b>名字和卷標 VIBEOS 一樣、或有 * 號：-22（<a href="#names">23.6</a>）。</li>
+<li><b>⑧</b>shell 的 <code>echo hello disk &gt; hello.txt</code> 建檔寫入，<code>cat</code> 讀得回來。</li>
+<li><b>⑨</b><code>rm hello.txt</code> 之後再 cat：沒有這個檔。</li>
+<li><b>⑩</b>名字不合 8.3 規則，shell 印出 creat 的錯誤碼。</li>
+<li><b>⑪</b>ls：KEEP.TXT 11 bytes（still here 加換行），HELLO.TXT 不見了，一共 13 個檔案。</li>
+<li><b>⑫</b>第二次開機，接著開同一個 disk.img（<a href="#reboot">23.7</a>）。</li>
+<li><b>⑬</b>第一次開機寫的 KEEP.TXT 還在。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 69 行沒有出現…'[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same'</code>）。實作之後 kernel 的測試一次就過，紅的是期望本身排錯了位置（shell 那一段要在 run echoline 之後）。自審找到兩個重要的問題：開著的檔案可以被刪掉或清空，以及同一個檔案的兩個 fd 各拿著一份舊的大小與 cluster。這兩個先寫了 WFILE.ELF 的期望，拿掉修正確認是紅的（讀出 <code>abcde</code>、空 cluster 少了），才修。其他還有：建檔時看不到卷標與子目錄、unlink 的錯誤碼、建檔前先配記憶體、<code>make run</code> 改開複本。</p>
+
+<h2 id="layout"><span class="no">23.2</span>寫一個檔案要改三個地方</h2>
+<!--norun: 實跑結果是 23.1 的 fat write 三行與 shell 的 echo、cat-->
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 330" role="img" aria-label="echo hello disk &gt; hello.txt 走過的每一層：shell 呼叫 creat、write、close；kernel 的 file.c 管 fd 與「開著的檔案」；fat.c 配 cluster、寫資料、寫兩份 FAT、改目錄項；disk.c 加上分割區的位移；ata.c 用 I/O port 寫進硬碟並 flush">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="41" text-anchor="middle">SHELL.ELF（ring 3）</text>
+<text class="s-sm" x="280" y="58" text-anchor="middle">creat("hello.txt")、write、close</text>
+<rect class="s-box r-c" x="20" y="80" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="101" text-anchor="middle">syscall.c</text>
+<text class="s-sm" x="280" y="118" text-anchor="middle">open 帶 O_CREATE；write 的 fd ≥ 3 是檔案；unlink</text>
+<line x1="280" y1="70" x2="280" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="20" y="140" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="161" text-anchor="middle">file.c</text>
+<text class="s-sm" x="280" y="178" text-anchor="middle">fd 表、開著幾個、每次寫之前從目錄項更新</text>
+<line x1="280" y1="130" x2="280" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="20" y="200" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="221" text-anchor="middle">fat.c</text>
+<text class="s-sm" x="280" y="238" text-anchor="middle">fat_create、fat_write、fat_unlink</text>
+<line x1="280" y1="190" x2="280" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-cpu" x="20" y="260" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="281" text-anchor="middle">disk.c → ata.c</text>
+<text class="s-sm" x="280" y="298" text-anchor="middle">+129、outsw、CACHE FLUSH（Step 22）</text>
+<line x1="280" y1="250" x2="280" y2="258" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="580" y="60">這一章新寫的是中間三層：</text>
+<text class="s-sm" x="580" y="84">syscall、file、fat 的寫入。</text>
+<text class="s-sm" x="580" y="252">最下面一層是 Step 22 的驅動，</text>
+<text class="s-sm" x="580" y="276">一行都沒改。</text>
+</svg>
+<figcaption>圖 23.1 — 從 shell 打一行 echo 到硬碟上的磁區，中間只有五層，每一層只管一件事。</figcaption>
+</figure>
+<!--/gen:f-path-->
+<!--gen:f-layout-->
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 250" role="img" aria-label="這個 FAT12 檔案系統的 256 個磁區：磁區 0 是 boot sector（BPB），磁區 1 是第一份 FAT，磁區 2 是第二份 FAT，磁區 3 到 6 是根目錄（64 項、每項 32 bytes），磁區 7 起是資料區，一個 cluster 一個磁區，cluster 2 就是磁區 7">
+<defs><marker id="f-layout-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="70" height="56" rx="6"/>
+<text class="s-lbl" x="55" y="55" text-anchor="middle">boot</text>
+<text class="s-sm" x="55" y="72" text-anchor="middle">磁區 0</text>
+<rect class="s-box r-bios" x="90" y="30" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="130" y="55" text-anchor="middle">FAT 1</text>
+<text class="s-sm" x="130" y="72" text-anchor="middle">磁區 1</text>
+<rect class="s-box r-bios" x="170" y="30" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="210" y="55" text-anchor="middle">FAT 2</text>
+<text class="s-sm" x="210" y="72" text-anchor="middle">磁區 2</text>
+<rect class="s-box r-c" x="250" y="30" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="340" y="55" text-anchor="middle">根目錄</text>
+<text class="s-sm" x="340" y="72" text-anchor="middle">磁區 3–6</text>
+<rect class="s-box r-dev" x="430" y="30" width="450" height="56" rx="6"/>
+<text class="s-lbl" x="655" y="55" text-anchor="middle">資料區：cluster 2–250</text>
+<text class="s-sm" x="655" y="72" text-anchor="middle">磁區 7–255</text>
+<text class="s-sm" x="20" y="128">寫一個檔案要動三個地方：資料區的 cluster、兩份 FAT、根目錄的那一項（大小、第一個 cluster）</text>
+<text class="s-sm" x="20" y="154">FAT 的第 n 項 = cluster n 的下一個：0 是空的、0xFFF 是最後一個</text>
+<text class="s-sm" x="20" y="180">目錄項第一個 byte：0x00 之後都沒用過、0xE5 刪掉了</text>
+</svg>
+<figcaption>圖 23.2 — 讀只看這張圖的三塊；寫要把三塊一起改對，而且順序要對。</figcaption>
+</figure>
+<!--/gen:f-layout-->
+<p>讀檔只要照著目錄項找到第一個 cluster、照著 FAT 一路走下去（Step 16）。寫檔要把同樣三塊一起改：資料寫進 cluster，FAT 記下這些 cluster 的順序，目錄項記下第一個 cluster 與大小。三塊在磁碟上的不同磁區，不可能同時寫完，所以要決定先寫哪一個（<a href="#write">23.3</a>）。</p>
+<figure class="listing" data-src="kernel/fat.h" data-rev="55080d0" data-lines="14-36"><figcaption>kernel/fat.h@55080d0:14–36 — fat.h：多記目錄項的位置；寫入的介面</figcaption><pre><span class="ln" data-n="14"><span class="t-kw">struct</span> fat_file {</span><span class="ln" data-n="15">    <span class="t-kw">char</span>     name[<span class="t-num">13</span>];                 <span class="t-cmt">/* "NOTES.TXT"（8.3 去掉填充的空白，最多 12 個字 + 0）*/</span></span><span class="ln" data-n="16">    <span class="t-kw">uint32_t</span> size;                     <span class="t-cmt">/* bytes */</span></span><span class="ln" data-n="17">    <span class="t-kw">uint16_t</span> cluster;                  <span class="t-cmt">/* 第一個 cluster；大小 0 的檔案是 0 */</span></span><span class="ln hot" data-n="18">    <span class="t-kw">uint16_t</span> entry;                    <span class="t-cmt">/* Step 23：在根目錄的第幾項（寫入時要回去改大小與第一個 cluster）*/</span></span><span class="ln" data-n="19">};</span><span class="ln" data-n="20"></span><span class="ln" data-n="21"><span class="t-kw">int</span>      fat_mount(<span class="t-kw">void</span>);                                  <span class="t-cmt">/* 檢查 BPB、讀進 FAT。成功 0，不認得就 -1 */</span></span><span class="ln" data-n="22"><span class="t-kw">int</span>      fat_dir(<span class="t-kw">uint32_t</span> index, <span class="t-kw">struct</span> fat_file *f);      <span class="t-cmt">/* 根目錄的第 index 個檔案（從 0 起）。有 1、沒有了 0 */</span></span><span class="ln" data-n="23"><span class="t-kw">int</span>      fat_open(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">struct</span> fat_file *f);   <span class="t-cmt">/* 找檔案，不分大小寫。找到 0、沒有 -1 */</span></span><span class="ln" data-n="24"><span class="t-kw">int</span>      fat_read(<span class="t-kw">const</span> <span class="t-kw">struct</span> fat_file *f, <span class="t-kw">uint32_t</span> off, <span class="t-kw">void</span> *buf, <span class="t-kw">uint32_t</span> len);</span><span class="ln" data-n="25">                                                           <span class="t-cmt">/* 從 off 起讀最多 len bytes，回傳讀了幾個；FAT 壞了 -1 */</span></span><span class="ln" data-n="26"><span class="t-kw">uint16_t</span> fat_next(<span class="t-kw">uint16_t</span> cluster);                       <span class="t-cmt">/* FAT 裡這個 cluster 的下一個 */</span></span><span class="ln" data-n="27"></span><span class="ln hot" data-n="28"><span class="t-cmt">/* Step 23：寫入。都是「寫穿」：回傳的時候資料、FAT（兩份）、目錄項都已經寫到硬碟上 */</span></span><span class="ln hot" data-n="29"><span class="t-kw">int</span>      fat_create(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">struct</span> fat_file *f);  <span class="t-cmt">/* 建檔；已經有就清成 0 bytes。0；名字不合 8.3 -2；目錄滿 -3；寫失敗 -1 */</span></span><span class="ln hot" data-n="30"><span class="t-kw">int</span>      fat_write(<span class="t-kw">struct</span> fat_file *f, <span class="t-kw">uint32_t</span> off, <span class="t-kw">const</span> <span class="t-kw">void</span> *buf, <span class="t-kw">uint32_t</span> len);</span><span class="ln" data-n="31">                                                           <span class="t-cmt">/* 從 off（≤ 大小）起寫 len bytes，需要就配 cluster。回傳寫了幾個；一個都沒寫成 -1 */</span></span><span class="ln hot" data-n="32"><span class="t-kw">int</span>      fat_unlink(<span class="t-kw">const</span> <span class="t-kw">char</span> *name);                     <span class="t-cmt">/* 刪檔：目錄項標成刪除、cluster 還回去。0；沒有這個檔 -1；寫失敗 -2 */</span></span><span class="ln hot" data-n="33"><span class="t-kw">int</span>      fat_refresh(<span class="t-kw">struct</span> fat_file *f);                  <span class="t-cmt">/* 從目錄項重新讀大小與第一個 cluster（別的 fd 可能改過）*/</span></span><span class="ln" data-n="34"><span class="t-kw">uint32_t</span> fat_cluster_bytes(<span class="t-kw">void</span>);                          <span class="t-cmt">/* 一個 cluster 幾個 bytes */</span></span><span class="ln hot" data-n="35"><span class="t-kw">int</span>      fat_copies_agree(<span class="t-kw">void</span>);                           <span class="t-cmt">/* 硬碟上每一份 FAT 都和記憶體裡的一樣：1 */</span></span><span class="ln" data-n="36"><span class="t-kw">uint32_t</span> fat_free_clusters(<span class="t-kw">void</span>);                          <span class="t-cmt">/* FAT 裡值是 0 的 cluster 有幾個 */</span></span></pre></figure>
+<!--gen:f-nibble-->
+<figure class="fig" id="f-nibble">
+<svg viewBox="0 0 900 280" role="img" aria-label="FAT12 的兩個項目擠在 3 個 byte：偶數項 n 用 byte n×1.5 的 16 位元字的低 12 位，奇數項用高 12 位，兩項共用中間那個 byte。寫偶數項只能改低 12 位、保留高 4 位；寫奇數項只能改高 12 位、保留低 4 位。整個 16 位元字蓋掉會毀了隔壁那一項">
+<defs><marker id="f-nibble-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">3 個 byte = 2 個項目</text>
+<rect class="s-box r-c" x="20" y="36" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="110" y="57" text-anchor="middle">byte 3k</text>
+<text class="s-sm" x="110" y="74" text-anchor="middle">偶數項的低 8 位</text>
+<rect class="s-box r-bios" x="210" y="36" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="300" y="57" text-anchor="middle">byte 3k+1</text>
+<text class="s-sm" x="300" y="74" text-anchor="middle">偶數項 4 位 | 奇數項 4 位</text>
+<rect class="s-box r-asm" x="400" y="36" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="490" y="57" text-anchor="middle">byte 3k+2</text>
+<text class="s-sm" x="490" y="74" text-anchor="middle">奇數項的高 8 位</text>
+<text class="s-sm" x="20" y="120">寫偶數項 n：w = (w &amp; 0xF000) | v</text>
+<text class="s-sm" x="20" y="144">寫奇數項 n：w = (w &amp; 0x000F) | (v &lt;&lt; 4)</text>
+<text class="s-sm" x="20" y="180">w 是從 byte n + n/2 起讀的 16 位元字（小端序）</text>
+<text class="s-sm" x="20" y="216">忘了 &amp; 0xF000 或 &amp; 0x000F：隔壁那一項的 4 位被清成 0，它的鏈從中間斷掉</text>
+<text class="s-sm" x="20" y="240">隔壁剛好是空的 cluster 時看不出來（這一章的映像裡就是這樣）</text>
+</svg>
+<figcaption>圖 23.3 — 讀 FAT12 要拆、寫 FAT12 要拼：中間那個 byte 一半是別人的。</figcaption>
+</figure>
+<!--/gen:f-nibble-->
+<figure class="listing" data-src="kernel/fat.c" data-rev="55080d0" data-lines="205-246"><figcaption>kernel/fat.c@55080d0:205–246 — fat.c：改一項、寫回每一份、配一個、還一條鏈</figcaption><pre><span class="ln" data-n="205"><span class="t-cmt">/* FAT12 的第 n 項設成 v：和讀一樣從 byte n × 1.5 起的 16 位元字，但只改屬於自己的 12 位，</span></span><span class="ln" data-n="206"><span class="t-cmt"> * 另外 4 位是隔壁那一項的，要原樣留著 */</span></span><span class="ln" data-n="207"><span class="t-kw">static</span> <span class="t-kw">void</span> fat_set(<span class="t-kw">uint16_t</span> n, <span class="t-kw">uint16_t</span> v) {</span><span class="ln hot" data-n="208">    <span class="t-kw">uint32_t</span> off = n + n / <span class="t-num">2</span>;</span><span class="ln hot" data-n="209">    <span class="t-kw">uint16_t</span> w = rd16(fat_buf + off);</span><span class="ln" data-n="210">    <span class="t-kw">if</span> (n &amp; <span class="t-num">1</span>) {</span><span class="ln hot" data-n="211">        w = (<span class="t-kw">uint16_t</span>)((w &amp; <span class="t-num">0x000F</span>) | (v &lt;&lt; <span class="t-num">4</span>));</span><span class="ln" data-n="212">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="213">        w = (<span class="t-kw">uint16_t</span>)((w &amp; <span class="t-num">0xF000</span>) | (v &amp; <span class="t-num">0x0FFF</span>));</span><span class="ln" data-n="214">    }</span><span class="ln hot" data-n="215">    wr16(fat_buf + off, w);</span><span class="ln" data-n="216">}</span><span class="ln" data-n="217"></span><span class="ln" data-n="218"><span class="t-cmt">/* 記憶體裡的 FAT 寫回硬碟：每一份都寫（只寫第一份，別的系統讀第二份就會看到舊的）*/</span></span><span class="ln" data-n="219"><span class="t-kw">static</span> <span class="t-kw">int</span> fat_flush(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="220">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> k = <span class="t-num">0</span>; k &lt; fat_count; k++) {</span><span class="ln hot" data-n="221">        <span class="t-kw">if</span> (disk_write(fat_start + k * fat_sectors, fat_sectors, fat_buf) != <span class="t-num">0</span>) {</span><span class="ln" data-n="222">            <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="223">        }</span><span class="ln" data-n="224">    }</span><span class="ln" data-n="225">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="226">}</span><span class="ln" data-n="227"></span><span class="ln" data-n="228"><span class="t-cmt">/* 找一個空的 cluster（FAT 裡值是 0），標成「最後一個」。沒有了回 0 */</span></span><span class="ln" data-n="229"><span class="t-kw">static</span> <span class="t-kw">uint16_t</span> alloc_cluster(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="230">    <span class="t-kw">for</span> (<span class="t-kw">uint16_t</span> c = <span class="t-num">2</span>; c &lt; nclusters + <span class="t-num">2</span>; c++) {</span><span class="ln hot" data-n="231">        <span class="t-kw">if</span> (fat_next(c) == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="232">            fat_set(c, <span class="t-num">0xFFF</span>);</span><span class="ln" data-n="233">            <span class="t-kw">return</span> c;</span><span class="ln" data-n="234">        }</span><span class="ln" data-n="235">    }</span><span class="ln" data-n="236">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="237">}</span><span class="ln" data-n="238"></span><span class="ln" data-n="239"><span class="t-cmt">/* 從 c 起整條鏈還成 0 */</span></span><span class="ln" data-n="240"><span class="t-kw">static</span> <span class="t-kw">void</span> free_chain(<span class="t-kw">uint16_t</span> c) {</span><span class="ln" data-n="241">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> steps = <span class="t-num">0</span>; cluster_ok(c) &amp;&amp; steps &lt;= nclusters; steps++) {</span><span class="ln hot" data-n="242">        <span class="t-kw">uint16_t</span> next = fat_next(c);</span><span class="ln hot" data-n="243">        fat_set(c, <span class="t-num">0</span>);</span><span class="ln" data-n="244">        c = next;</span><span class="ln" data-n="245">    }</span><span class="ln" data-n="246">}</span></pre></figure>
+<p>FAT12 的項目是 12 位元，讀的時候從 byte n × 1.5 讀一個 16 位元字再拆（Step 16）；寫的時候反過來拼：只改屬於自己的 12 位，另外 4 位是隔壁那一項的。配 cluster 的方法最簡單：從 cluster 2 往後找第一個值是 0 的，標成 0xFFF（最後一個）。真正的系統會記住上次配到哪裡，讓同一個檔案的 cluster 盡量連在一起。</p>
+<div class="ask"><p class="q">為什麼 FAT 檔案系統要存兩份 FAT？</p>
+<p><strong>FAT 是整個檔案系統最重要的資料：壞了一項，那個檔案後半段就找不到了；FAT 所在的磁區壞了，整個磁碟的檔案都斷鏈。所以 FAT 規格預設存兩份，修復工具（chkdsk、fsck.fat）可以比對兩份、從好的那份救回來。代價是每次改 FAT 都要寫兩次。兩份不一樣時，大部分系統只讀第一份，所以只寫第一份「看起來」也能用。</strong></p>
+<p>myVibeOS：<code>fat_flush</code> 照 BPB 的份數一份一份寫；<code>fat_copies_agree</code> 讀回每一份比對（<a href="#copies">23.5</a> 的實驗只寫第一份）。</p>
+<p>延伸：FAT32 的 BPB 有一個欄位可以指定「只用第幾份」（mirroring 關掉），exFAT 預設只有一份。</p></div>
+
+<h2 id="write"><span class="no">23.3</span>寫入的順序：資料 → FAT → 目錄項</h2>
+<!--norun: 斷電的情況在 QEMU 測試裡做不出來；順序的效果用圖說明，實跑結果是 23.1 的 fat write-->
+<!--gen:f-alloc-->
+<figure class="fig" id="f-alloc">
+<svg viewBox="0 0 900 300" role="img" aria-label="寫 BIG.TXT 1300 bytes：第一次寫 1000 bytes，配兩個空的 cluster 接成鏈；第二次從 1000 寫 300 bytes，跨進第三個 cluster，配一個接在後面。FAT 的項目從 0 變成「下一個是誰」，最後一個是 0xFFF；目錄項記第一個 cluster 和大小 1300">
+<defs><marker id="f-alloc-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">FAT（空的 cluster 是 0）</text>
+<rect class="s-box r-c" x="20" y="36" width="108" height="50" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="74" y="58" text-anchor="middle">cluster a</text>
+<text class="s-sm" x="74" y="75" text-anchor="middle">0：空的</text>
+<rect class="s-box r-c" x="140" y="36" width="108" height="50" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="194" y="58" text-anchor="middle">cluster b</text>
+<text class="s-sm" x="194" y="75" text-anchor="middle">0：空的</text>
+<rect class="s-box r-c" x="260" y="36" width="108" height="50" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="314" y="58" text-anchor="middle">cluster c</text>
+<text class="s-sm" x="314" y="75" text-anchor="middle">0：空的</text>
+<text class="s-sm" x="400" y="66">→ 寫 1000 + 300 bytes →</text>
+<rect class="s-box r-dev" x="560" y="36" width="100" height="50" rx="6"/>
+<text class="s-lbl" x="610" y="58" text-anchor="middle">cluster a</text>
+<text class="s-sm" x="610" y="75" text-anchor="middle">下一個 b</text>
+<rect class="s-box r-dev" x="668" y="36" width="100" height="50" rx="6"/>
+<text class="s-lbl" x="718" y="58" text-anchor="middle">cluster b</text>
+<text class="s-sm" x="718" y="75" text-anchor="middle">下一個 c</text>
+<rect class="s-box r-dev" x="776" y="36" width="100" height="50" rx="6"/>
+<text class="s-lbl" x="826" y="58" text-anchor="middle">cluster c</text>
+<text class="s-sm" x="826" y="75" text-anchor="middle">0xFFF：最後</text>
+<line x1="662" y1="61" x2="666" y2="61" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-alloc-ar)"/>
+<rect class="s-box r-asm" x="20" y="130" width="380" height="52" rx="6"/>
+<text class="s-lbl" x="210" y="153" text-anchor="middle">目錄項 BIG.TXT</text>
+<text class="s-sm" x="210" y="170" text-anchor="middle">第一個 cluster = a、大小 = 1300</text>
+<text class="s-sm" x="20" y="220">第一次寫：空檔案沒有 cluster → 配 a；寫滿 512 → 配 b、a 指到 b</text>
+<text class="s-sm" x="20" y="244">第二次寫：off = 1000 在 b 裡；b 寫滿 → 配 c、b 指到 c</text>
+<text class="s-sm" x="20" y="268">配的方法：從 cluster 2 往後找第一個值是 0 的（實跑：用掉 3 個，刪掉之後還回 3 個）</text>
+</svg>
+<figcaption>圖 23.4 — 檔案長大的時候，舊的最後一個要接到新的：忘了接，後面的資料就不在鏈上。</figcaption>
+</figure>
+<!--/gen:f-alloc-->
+<figure class="listing" data-src="kernel/fat.c" data-rev="55080d0" data-lines="391-441"><figcaption>kernel/fat.c@55080d0:391–441 — fat_write：走到位置、需要就配、寫資料、最後才寫 FAT 與目錄項</figcaption><pre><span class="ln" data-n="391"><span class="t-kw">int</span> fat_write(<span class="t-kw">struct</span> fat_file *f, <span class="t-kw">uint32_t</span> off, <span class="t-kw">const</span> <span class="t-kw">void</span> *buf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln hot" data-n="392">    <span class="t-kw">if</span> (!mounted || off &gt; f-&gt;size) <span class="t-kw">return</span> -<span class="t-num">1</span>;         <span class="t-cmt">/* 不能在檔尾之後留洞 */</span></span><span class="ln" data-n="393">    <span class="t-kw">if</span> (len == <span class="t-num">0</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="394">    <span class="t-kw">uint32_t</span> csize = spc * SECTOR_SIZE;</span><span class="ln hot" data-n="395">    <span class="t-kw">if</span> (f-&gt;cluster == <span class="t-num">0</span>) {                             <span class="t-cmt">/* 空檔案：配第一個 cluster */</span></span><span class="ln hot" data-n="396">        <span class="t-kw">uint16_t</span> c = alloc_cluster();</span><span class="ln" data-n="397">        <span class="t-kw">if</span> (!c) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="398">        f-&gt;cluster = c;</span><span class="ln" data-n="399">    }</span><span class="ln" data-n="400">    <span class="t-cmt">/* 走到 off 所在的 cluster；off 剛好在一個 cluster 的尾巴（例如檔案正好 512 bytes）就要再接一個 */</span></span><span class="ln" data-n="401">    <span class="t-kw">uint16_t</span> c = f-&gt;cluster;</span><span class="ln hot" data-n="402">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> skip = off / csize; skip; skip--) {</span><span class="ln" data-n="403">        <span class="t-kw">uint16_t</span> next = fat_next(c);</span><span class="ln hot" data-n="404">        <span class="t-kw">if</span> (next &gt;= FAT_EOC) {</span><span class="ln hot" data-n="405">            next = alloc_cluster();</span><span class="ln" data-n="406">            <span class="t-kw">if</span> (!next) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln hot" data-n="407">            fat_set(c, next);                          <span class="t-cmt">/* 舊的最後一個接到新的 */</span></span><span class="ln" data-n="408">        }</span><span class="ln" data-n="409">        <span class="t-kw">if</span> (!cluster_ok(next)) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="410">        c = next;</span><span class="ln" data-n="411">    }</span><span class="ln" data-n="412">    <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *src = buf;</span><span class="ln" data-n="413">    <span class="t-kw">uint32_t</span> pos = off % csize, done = <span class="t-num">0</span>;</span><span class="ln" data-n="414">    <span class="t-kw">while</span> (done &lt; len) {</span><span class="ln" data-n="415">        <span class="t-kw">uint32_t</span> lba = data_start + (<span class="t-kw">uint32_t</span>)(c - <span class="t-num">2</span>) * spc + pos / SECTOR_SIZE;</span><span class="ln" data-n="416">        <span class="t-kw">uint32_t</span> in = pos % SECTOR_SIZE, n = SECTOR_SIZE - in;</span><span class="ln" data-n="417">        <span class="t-kw">if</span> (n &gt; len - done) n = len - done;</span><span class="ln hot" data-n="418">        <span class="t-kw">uint8_t</span> *s = sector_for_update(lba);           <span class="t-cmt">/* 只寫半個磁區也要整個寫回：先讀出原本的內容 */</span></span><span class="ln" data-n="419">        <span class="t-kw">if</span> (!s) <span class="t-kw">break</span>;</span><span class="ln hot" data-n="420">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) s[in + i] = src[done + i];</span><span class="ln hot" data-n="421">        <span class="t-kw">if</span> (sector_write_back(lba) != <span class="t-num">0</span>) <span class="t-kw">break</span>;</span><span class="ln" data-n="422">        done += n;</span><span class="ln" data-n="423">        pos += n;</span><span class="ln hot" data-n="424">        <span class="t-kw">if</span> (pos == csize &amp;&amp; done &lt; len) {              <span class="t-cmt">/* 這個 cluster 寫滿了，還有：下一個（沒有就配）*/</span></span><span class="ln" data-n="425">            <span class="t-kw">uint16_t</span> next = fat_next(c);</span><span class="ln" data-n="426">            <span class="t-kw">if</span> (next &gt;= FAT_EOC) {</span><span class="ln hot" data-n="427">                next = alloc_cluster();</span><span class="ln" data-n="428">                <span class="t-kw">if</span> (!next) <span class="t-kw">break</span>;</span><span class="ln hot" data-n="429">                fat_set(c, next);</span><span class="ln" data-n="430">            }</span><span class="ln" data-n="431">            <span class="t-kw">if</span> (!cluster_ok(next)) <span class="t-kw">break</span>;</span><span class="ln" data-n="432">            c = next;</span><span class="ln" data-n="433">            pos = <span class="t-num">0</span>;</span><span class="ln" data-n="434">        }</span><span class="ln" data-n="435">    }</span><span class="ln hot" data-n="436">    <span class="t-cmt">/* ① 資料寫完了 → ② FAT → ③ 目錄項的大小 */</span></span><span class="ln hot" data-n="437">    <span class="t-kw">if</span> (fat_flush() != <span class="t-num">0</span>) <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -<span class="t-num">1</span>;</span><span class="ln hot" data-n="438">    <span class="t-kw">if</span> (off + done &gt; f-&gt;size) f-&gt;size = off + done;</span><span class="ln hot" data-n="439">    <span class="t-kw">if</span> (update_entry(f) != <span class="t-num">0</span>) <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -<span class="t-num">1</span>;</span><span class="ln" data-n="440">    <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -<span class="t-num">1</span>;</span><span class="ln" data-n="441">}</span></pre></figure>
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 330" role="img" aria-label="fat_write 寫入的順序與斷電的後果：先寫資料區的磁區，再寫 FAT（兩份），最後改目錄項的大小。斷在資料之後、FAT 之前：什麼都沒改到。斷在 FAT 之後、目錄項之前：FAT 裡多了沒人用的 cluster，空間漏掉但檔案沒壞。反過來先寫目錄項，斷電時目錄項會指向還沒寫好的 cluster">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="53" text-anchor="middle">① 資料區</text>
+<text class="s-sm" x="150" y="70" text-anchor="middle">新的 cluster 寫進資料</text>
+<rect class="s-box r-bios" x="320" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="450" y="53" text-anchor="middle">② FAT × 2</text>
+<text class="s-sm" x="450" y="70" text-anchor="middle">鏈接好、0xFFF</text>
+<line x1="286" y1="56" x2="314" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-asm" x="620" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="750" y="53" text-anchor="middle">③ 目錄項</text>
+<text class="s-sm" x="750" y="70" text-anchor="middle">大小、第一個 cluster</text>
+<line x1="586" y1="56" x2="614" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="20" y="124">斷在 ① 之後：目錄項與 FAT 都還是舊的 → 檔案和寫之前一樣</text>
+<text class="s-sm" x="20" y="148">斷在 ② 之後：FAT 裡多了幾個標成「用了」的 cluster，沒有目錄項指到 → 漏掉空間</text>
+<text class="s-sm" x="20" y="172">斷在 ③ 之後：寫完了</text>
+<text class="s-sm" x="20" y="216">反過來（先改目錄項）：斷電時檔案的大小說有 1300 bytes，</text>
+<text class="s-sm" x="20" y="240">cluster 卻還是空的、或屬於別的檔案 → 讀出垃圾，甚至兩個檔案共用 cluster</text>
+<text class="s-sm" x="20" y="284">刪檔反過來：先標目錄項 0xE5，再把 cluster 還回去</text>
+</svg>
+<figcaption>圖 23.5 — 寫入的順序是為了讓「做到一半」的結果仍然安全：最壞只是漏掉空間。</figcaption>
+</figure>
+<!--/gen:f-order-->
+<p><code>fat_write</code> 先在記憶體裡的 FAT 配好 cluster、接好鏈，但不寫回去；資料一個磁區一個磁區寫到硬碟（只寫半個磁區也要先讀出原本的內容）。全部資料寫完，才把 FAT 寫回兩份，最後改目錄項的大小。斷電時最壞的情況是 FAT 裡多了幾個標成「用了」、卻沒有任何目錄項指到的 cluster：空間漏掉了，但沒有任何檔案的內容是錯的。修復工具找得到這種漏掉的鏈。</p>
+<p>刪檔的順序反過來：先把目錄項的第一個 byte 寫成 0xE5（從此沒有人指著那條鏈），再把鏈上的 cluster 還成 0、寫回 FAT。斷在中間，同樣只是漏掉空間。如果先還 cluster 再刪目錄項，斷在中間就會有一個目錄項指著「空的」cluster，下一次配 cluster 時兩個檔案會共用同一塊。</p>
+<figure class="listing" data-src="kernel/fat.c" data-rev="55080d0" data-lines="443-453"><figcaption>kernel/fat.c@55080d0:443–453 — fat_unlink：目錄項先、cluster 後</figcaption><pre><span class="ln" data-n="443"><span class="t-kw">int</span> fat_unlink(<span class="t-kw">const</span> <span class="t-kw">char</span> *name) {</span><span class="ln" data-n="444">    <span class="t-kw">struct</span> fat_file f;</span><span class="ln hot" data-n="445">    <span class="t-kw">if</span> (!mounted || fat_open(name, &amp;f) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="446">    <span class="t-kw">uint32_t</span> lba = root_start + f.entry / (SECTOR_SIZE / <span class="t-num">32</span>);</span><span class="ln" data-n="447">    <span class="t-kw">uint8_t</span> *s = sector_for_update(lba);</span><span class="ln" data-n="448">    <span class="t-kw">if</span> (!s) <span class="t-kw">return</span> -<span class="t-num">2</span>;</span><span class="ln hot" data-n="449">    s[(f.entry % (SECTOR_SIZE / <span class="t-num">32</span>)) * <span class="t-num">32</span>] = <span class="t-num">0xE5</span>;     <span class="t-cmt">/* ① 目錄項標成刪除 */</span></span><span class="ln hot" data-n="450">    <span class="t-kw">if</span> (sector_write_back(lba) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">2</span>;</span><span class="ln hot" data-n="451">    free_chain(f.cluster);                             <span class="t-cmt">/* ② cluster 還回去 */</span></span><span class="ln hot" data-n="452">    <span class="t-kw">return</span> fat_flush() == <span class="t-num">0</span> ? <span class="t-num">0</span> : -<span class="t-num">2</span>;</span><span class="ln" data-n="453">}</span></pre></figure>
+<div class="ask"><p class="q">現代的檔案系統怎麼處理「寫到一半斷電」？</p>
+<p><strong>FAT 只靠寫入順序，斷電之後要跑 fsck 掃整個磁碟，把漏掉的 cluster 找回來。ext4、NTFS 用日誌（journal）：要改的中繼資料先寫進日誌，寫完一筆完整的交易，才改真正的位置；斷電後重播日誌，不用掃整個磁碟。ZFS、btrfs 用 copy-on-write：從不改舊的區塊，新的寫好之後一次換掉根指標，舊的版本一直是完整的。</strong></p>
+<p>myVibeOS：只有順序（資料 → FAT → 目錄項；刪檔反過來），每一步都等 ATA flush 完（Step 22），沒有 fsck。</p>
+<p>延伸：寫入順序只有在硬碟照順序把資料存好時才有用，這就是 Step 22 的 CACHE FLUSH 存在的原因。</p></div>
+
+<h2 id="fds"><span class="no">23.4</span>兩個 fd、一個檔案</h2>
+<h3>先跑一次：不更新、不檢查開著的檔案</h3>
+<p>拿掉 <code>file_write</code> 與 <code>file_read</code> 之前的 <code>fat_refresh</code>，以及 unlink、creat 的「開著就拒絕」：</p>
+<div class="cmdblock" data-run="step23/noopencheck"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/file.c'
+s = open(p).read()
+s = s.replace("""int file_unlink(const char *name) {
+    if (is_open(name)) {
+        return -EBUSY;
+    }""", "int file_unlink(const char *name) {   /* 實驗：開著也照刪 */")
+s = s.replace("        fat_refresh(&amp;f-&gt;f);            /* Step 23", "        /* 實驗：不更新 */            /* Step 23")
+s = s.replace("""        if (fat_refresh(&amp;f-&gt;f) != 0) {
+            return done ? (int)done : -EIO;
+        }
+        int put""", "        int put")
+s = s.replace("        if (is_open(name)) {\n            err = -EBUSY;", "        if (0) {\n            err = -EBUSY;")
+open(p, 'w').write(s)
+PY
+grep -q '實驗' kernel/file.c || { echo '沒有改到 file.c'; exit 1; }
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: wfile' &gt; build/x.expect
+scripts/qemu-check.sh -t 25 -l build/x.log build/x.expect | head -n 1
+grep -a -E '^wfile|WFILE.ELF \(pid|FAIL: wfile' build/x.log | tr -d '\r'
+git checkout kernel/file.c</pre></div>
+<div class="outblock" data-run="step23/noopencheck" data-lines="1-9"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">FAIL: 期望第 1 行沒有出現（或順序不對）：'[test] PASS: wfile'
+wfile: creat("t.txt") = 3, open("t.txt") = 4
+wfile: write(3, "0123456789") = 10, then write(4, "abcde") = 5
+wfile: T.TXT now reads "abcde" (5 bytes)  <span class="mk">①</span>
+wfile: while it is open: unlink = 0, creat = 6  <span class="mk">②</span>
+wfile: after closing it: unlink = 0, open = -2
+wfile: creat("vibeos") = -22 (the volume label), creat("bad*.txt") = -22
+[test] WFILE.ELF (pid 16) exited with code 0; free clusters changed (leaked)  <span class="mk">③</span>
+[test] FAIL: wfile</pre></div><p class="outnote">節錄：只列出第 1–9 行，完整輸出共 10 行（存檔 docs/_build/runs/step23/noopencheck.txt）。</p>
+<ol class="marks">
+<li><b>①</b>fd 4 手上那一份還是「沒有 cluster、大小 0」：寫的時候配了一個新的 cluster、把目錄項改成它。T.TXT 只剩 abcde，fd 3 寫的 10 bytes 不見了。</li>
+<li><b>②</b>開著也刪得掉；接著 creat 建了一個新的 T.TXT（fd 6）。fd 3、4、5 還指著已經還回去的 cluster。</li>
+<li><b>③</b>空的 cluster 少了：fd 3 配的那一個沒有任何目錄項指到，漏掉了。</li>
+</ol>
+<!--gen:f-twofd-->
+<figure class="fig" id="f-twofd">
+<svg viewBox="0 0 900 340" role="img" aria-label="同一個檔案開兩個 fd：每個 fd 有自己一份 struct fat_file（第一個 cluster、大小）。fd 3 寫了 10 bytes，配了 cluster、目錄項說大小 10；fd 4 手上那一份還是「沒有 cluster、大小 0」，寫的時候又配一個新的 cluster，把目錄項改成它：fd 3 的 cluster 漏掉、資料不見。改法：每次讀寫之前從目錄項更新；開著的檔案不准刪、不准清空">
+<defs><marker id="f-twofd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="43" text-anchor="middle">fd 3：struct file</text>
+<text class="s-sm" x="150" y="60" text-anchor="middle">cluster x、大小 10</text>
+<rect class="s-box r-bios" x="20" y="100" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="123" text-anchor="middle">fd 4：struct file</text>
+<text class="s-sm" x="150" y="140" text-anchor="middle">cluster 0、大小 0（舊的）</text>
+<rect class="s-box r-asm" x="360" y="60" width="240" height="52" rx="6"/>
+<text class="s-lbl" x="480" y="83" text-anchor="middle">目錄項 T.TXT</text>
+<text class="s-sm" x="480" y="100" text-anchor="middle">cluster x、大小 10</text>
+<line x1="284" y1="46" x2="356" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twofd-ar)"/>
+<path d="M284,126 L356,94" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-twofd-ar)"/>
+<text class="s-sm" x="630" y="70">沒更新就寫：</text>
+<text class="s-sm" x="630" y="94">配新的 cluster y、改成 y、大小 5</text>
+<text class="s-sm" x="630" y="118">→ x 漏掉、內容只剩 abcde</text>
+<rect class="s-box r-c" x="20" y="200" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="230" y="223" text-anchor="middle">file_write 之前：fat_refresh</text>
+<text class="s-sm" x="230" y="240" text-anchor="middle">從目錄項重新讀 cluster 與大小</text>
+<rect class="s-box r-c" x="460" y="200" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="670" y="223" text-anchor="middle">open_count[目錄項]</text>
+<text class="s-sm" x="670" y="240" text-anchor="middle">還有人開著：unlink、creat 回 -16</text>
+<text class="s-sm" x="20" y="300">實驗：拿掉這兩樣，T.TXT 讀出 abcde（5 bytes），開著也刪得掉，最後空的 cluster 少了</text>
+</svg>
+<figcaption>圖 23.6 — fd 是「我讀到哪」，檔案本身只有一份：大小與 cluster 要以磁碟上的目錄項為準。</figcaption>
+</figure>
+<!--/gen:f-twofd-->
+<figure class="listing" data-src="kernel/file.c" data-rev="55080d0" data-lines="33-88"><figcaption>kernel/file.c@55080d0:33–88 — file.c：開著幾個、建檔先檢查、unlink 拒絕開著的</figcaption><pre><span class="ln" data-n="33"></span><span class="ln" data-n="34"><span class="t-cmt">/* Step 23：每個目錄項現在被幾個 fd 開著（所有行程加起來）。開著的檔案不准刪、不准清空：</span></span><span class="ln" data-n="35"><span class="t-cmt"> * 每個 fd 有自己那一份 struct fat_file，刪掉之後它還指著已經還回去的 cluster */</span></span><span class="ln hot" data-n="36"><span class="t-kw">#define</span> MAX_ENTRIES <span class="t-num">512</span></span><span class="ln hot" data-n="37"><span class="t-kw">static</span> <span class="t-kw">uint8_t</span> open_count[MAX_ENTRIES];</span><span class="ln" data-n="38"></span><span class="ln" data-n="39"><span class="t-kw">static</span> <span class="t-kw">int</span> is_open(<span class="t-kw">const</span> <span class="t-kw">char</span> *name) {</span><span class="ln hot" data-n="40">    <span class="t-kw">struct</span> fat_file ff;</span><span class="ln hot" data-n="41">    <span class="t-kw">return</span> fat_open(name, &amp;ff) == <span class="t-num">0</span> &amp;&amp; ff.entry &lt; MAX_ENTRIES &amp;&amp; open_count[ff.entry];</span><span class="ln" data-n="42">}</span><span class="ln" data-n="43"></span><span class="ln" data-n="44"><span class="t-kw">int</span> file_open(<span class="t-kw">struct</span> task *t, <span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">uint32_t</span> flags) {</span><span class="ln" data-n="45">    <span class="t-kw">struct</span> fat_file ff;</span><span class="ln" data-n="46">    <span class="t-kw">int</span> fd = FD_FIRST;</span><span class="ln" data-n="47">    <span class="t-kw">while</span> (fd &lt; (<span class="t-kw">int</span>)TASK_MAX_FILES &amp;&amp; t-&gt;files[fd]) {</span><span class="ln" data-n="48">        fd++;                          <span class="t-cmt">/* 最小的空號 */</span></span><span class="ln" data-n="49">    }</span><span class="ln" data-n="50">    <span class="t-kw">if</span> (fd == (<span class="t-kw">int</span>)TASK_MAX_FILES) {</span><span class="ln" data-n="51">        <span class="t-kw">return</span> -EMFILE;                <span class="t-cmt">/* 先看有沒有空號、先配好記憶體：不要先建檔（或清空檔案）才失敗 */</span></span><span class="ln" data-n="52">    }</span><span class="ln" data-n="53">    <span class="t-kw">struct</span> file *f = kmalloc(<span class="t-kw">sizeof</span> *f);</span><span class="ln" data-n="54">    <span class="t-kw">if</span> (!f) {</span><span class="ln" data-n="55">        <span class="t-kw">return</span> -ENOMEM;</span><span class="ln hot" data-n="56">    }</span><span class="ln hot" data-n="57">    <span class="t-kw">int</span> err = <span class="t-num">0</span>;</span><span class="ln hot" data-n="58">    <span class="t-kw">if</span> (flags &amp; O_CREATE) {</span><span class="ln" data-n="59">        <span class="t-kw">if</span> (is_open(name)) {</span><span class="ln hot" data-n="60">            err = -EBUSY;              <span class="t-cmt">/* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */</span></span><span class="ln hot" data-n="61">        } <span class="t-kw">else</span> {</span><span class="ln" data-n="62">            <span class="t-kw">int</span> r = fat_create(name, &amp;ff);</span><span class="ln" data-n="63">            err = r == <span class="t-num">0</span> ? <span class="t-num">0</span> : r == -<span class="t-num">2</span> ? -EINVAL : r == -<span class="t-num">3</span> ? -ENOSPC : -EIO;</span><span class="ln" data-n="64">        }</span><span class="ln" data-n="65">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (fat_open(name, &amp;ff) != <span class="t-num">0</span>) {</span><span class="ln" data-n="66">        err = -ENOENT;</span><span class="ln" data-n="67">    }</span><span class="ln" data-n="68">    <span class="t-kw">if</span> (err == <span class="t-num">0</span> &amp;&amp; ff.entry &gt;= MAX_ENTRIES) {</span><span class="ln" data-n="69">        err = -EIO;</span><span class="ln" data-n="70">    }</span><span class="ln" data-n="71">    <span class="t-kw">if</span> (err) {</span><span class="ln" data-n="72">        kfree(f);</span><span class="ln" data-n="73">        <span class="t-kw">return</span> err;</span><span class="ln" data-n="74">    }</span><span class="ln" data-n="75">    f-&gt;f = ff;</span><span class="ln" data-n="76">    f-&gt;off = <span class="t-num">0</span>;</span><span class="ln hot" data-n="77">    open_count[ff.entry]++;</span><span class="ln" data-n="78">    t-&gt;files[fd] = f;</span><span class="ln" data-n="79">    <span class="t-kw">return</span> fd;</span><span class="ln" data-n="80">}</span><span class="ln" data-n="81"></span><span class="ln hot" data-n="82"><span class="t-kw">int</span> file_unlink(<span class="t-kw">const</span> <span class="t-kw">char</span> *name) {</span><span class="ln hot" data-n="83">    <span class="t-kw">if</span> (is_open(name)) {</span><span class="ln hot" data-n="84">        <span class="t-kw">return</span> -EBUSY;</span><span class="ln" data-n="85">    }</span><span class="ln hot" data-n="86">    <span class="t-kw">int</span> r = fat_unlink(name);</span><span class="ln hot" data-n="87">    <span class="t-kw">return</span> r == <span class="t-num">0</span> ? <span class="t-num">0</span> : r == -<span class="t-num">1</span> ? -ENOENT : -EIO;</span><span class="ln" data-n="88">}</span></pre></figure>
+<figure class="listing" data-src="kernel/file.c" data-rev="55080d0" data-lines="120-151"><figcaption>kernel/file.c@55080d0:120–151 — file_write：每一段之前先從目錄項更新</figcaption><pre><span class="ln" data-n="120"><span class="t-kw">int</span> file_write(<span class="t-kw">struct</span> task *t, <span class="t-kw">int</span> fd, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="121">    <span class="t-kw">struct</span> file *f = lookup(t, fd);</span><span class="ln" data-n="122">    <span class="t-kw">if</span> (!f) {</span><span class="ln" data-n="123">        <span class="t-kw">return</span> -EBADF;</span><span class="ln" data-n="124">    }</span><span class="ln" data-n="125">    <span class="t-kw">uint8_t</span> buf[READ_CHUNK];</span><span class="ln" data-n="126">    <span class="t-kw">if</span> (copy_from_user(buf, ubuf, <span class="t-num">0</span>) != <span class="t-num">0</span>) {</span><span class="ln" data-n="127">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="128">    }</span><span class="ln" data-n="129">    <span class="t-kw">uint32_t</span> done = <span class="t-num">0</span>;</span><span class="ln" data-n="130">    <span class="t-kw">while</span> (done &lt; len) {</span><span class="ln" data-n="131">        <span class="t-kw">uint32_t</span> n = len - done &lt; READ_CHUNK ? len - done : READ_CHUNK;</span><span class="ln" data-n="132">        <span class="t-kw">if</span> (copy_from_user(buf, ubuf + done, n) != <span class="t-num">0</span>) {</span><span class="ln" data-n="133">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EFAULT;</span><span class="ln" data-n="134">        }</span><span class="ln hot" data-n="135">        <span class="t-kw">if</span> (fat_refresh(&amp;f-&gt;f) != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="136">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EIO;</span><span class="ln hot" data-n="137">        }</span><span class="ln hot" data-n="138">        <span class="t-kw">int</span> put = fat_write(&amp;f-&gt;f, f-&gt;off, buf, n);</span><span class="ln hot" data-n="139">        <span class="t-kw">if</span> (put &gt; <span class="t-num">0</span>) {</span><span class="ln" data-n="140">            f-&gt;off += (<span class="t-kw">uint32_t</span>)put;</span><span class="ln" data-n="141">            done += (<span class="t-kw">uint32_t</span>)put;</span><span class="ln" data-n="142">        }</span><span class="ln" data-n="143">        <span class="t-kw">if</span> (put != (<span class="t-kw">int</span>)n) {           <span class="t-cmt">/* 磁碟滿了或寫失敗：已經寫的先算數 */</span></span><span class="ln" data-n="144">            <span class="t-kw">if</span> (done) {</span><span class="ln" data-n="145">                <span class="t-kw">return</span> (<span class="t-kw">int</span>)done;</span><span class="ln" data-n="146">            }</span><span class="ln" data-n="147">            <span class="t-kw">return</span> fat_free_clusters() == <span class="t-num">0</span> ? -ENOSPC : -EIO;</span><span class="ln" data-n="148">        }</span><span class="ln" data-n="149">    }</span><span class="ln" data-n="150">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)done;</span><span class="ln" data-n="151">}</span></pre></figure>
+<p>每個 fd 有自己的 <code>struct file</code>，裡面是一份 <code>struct fat_file</code> 的複本。唯讀的時候複本不會變舊；能寫之後，另一個 fd 改了大小與第一個 cluster，這一份就過時了。最小的修法是每次讀寫之前從目錄項重新讀一次（<code>fat_refresh</code>）：目錄項是唯一的真相。真正的系統把這份資料做成一個共用的物件（Unix 叫 inode，記憶體裡只有一份），所有 fd 都指向它。</p>
+<p>刪掉一個還開著的檔案，Unix 的做法是先把名字拿掉、等最後一個 fd 關掉才真的還 cluster。myVibeOS 用比較簡單的規則：記下每個目錄項被幾個 fd 開著（所有行程加起來），開著的不准刪、不准用 creat 清空，回 -16（EBUSY，Windows 也是這樣）。</p>
+<div class="ask"><p class="q">Unix 為什麼可以刪掉一個還開著的檔案？</p>
+<p><strong>Unix 把「名字」和「檔案」分開：目錄項只是一個指向 inode 的名字，inode 記著有幾個名字（link count）與幾個開著的 fd。unlink 只拿掉名字、把 link count 減 1；兩個計數都變成 0 時 kernel 才還磁碟空間。所以程式可以開一個暫存檔、馬上 unlink，用完關掉就自動消失；套件更新時舊的執行檔被刪了，還在跑的程式照樣能讀它。</strong></p>
+<p>myVibeOS：FAT 沒有 inode，目錄項就是檔案本身，所以用 <code>open_count</code> 拒絕刪除開著的檔案。</p>
+<p>延伸：Windows 預設也不准刪開著的檔案（除非開的時候帶 FILE_SHARE_DELETE），這是「檔案正在使用中」那個對話框的來源。</p></div>
+
+<h2 id="copies"><span class="no">23.5</span>兩份 FAT</h2>
+<h3>先跑一次：只寫第一份 FAT</h3>
+<div class="cmdblock" data-run="step23/onefat"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/fat.c'
+s = open(p).read()
+old = """static int fat_flush(void) {
+    for (uint32_t k = 0; k &lt; fat_count; k++) {"""
+assert old in s
+s = s.replace(old, """static int fat_flush(void) {
+    for (uint32_t k = 0; k &lt; 1; k++) {   /* 實驗：只寫第一份 FAT */""")
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: fat write' &gt; build/x.expect
+scripts/qemu-check.sh -t 20 -l build/x.log build/x.expect | head -n 1
+grep -a -E '^\[test\] (fat write|fat unlink|FAIL: fat write)' build/x.log | tr -d '\r'
+git checkout kernel/fat.c</pre></div>
+<div class="outblock" data-run="step23/onefat" data-lines="1-5"><div class="tag">實際輸出（2026-12-20）</div><pre class="out">FAIL: 期望第 1 行沒有出現（或順序不對）：'[test] PASS: fat write'
+[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same  <span class="mk">①</span>
+[test] fat write: the two FAT copies on the disk DIFFER  <span class="mk">②</span>
+[test] fat unlink: BIG.TXT is gone, free clusters back to 121
+[test] FAIL: fat write</pre></div><p class="outnote">節錄：只列出第 1–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step23/onefat.txt）。</p>
+<ol class="marks">
+<li><b>①</b>讀回來照樣一樣：kernel 只讀第一份 FAT，這個錯誤在自己的系統裡看不出來。</li>
+<li><b>②</b>讀硬碟上的兩份來比，第二份還是舊的。換一個只看第二份的工具、或第一份壞了要從第二份救，看到的檔案系統和現在不一樣。</li>
+</ol>
+<figure class="listing" data-src="kernel/fat.c" data-rev="55080d0" data-lines="288-301"><figcaption>kernel/fat.c@55080d0:288–301 — fat_copies_agree：每一份的每一個磁區都比</figcaption><pre><span class="ln" data-n="288"></span><span class="ln" data-n="289"><span class="t-cmt">/* 硬碟上每一份 FAT 都讀出來，和記憶體裡的比：全部一樣 1 */</span></span><span class="ln hot" data-n="290"><span class="t-kw">int</span> fat_copies_agree(<span class="t-kw">void</span>) {</span><span class="ln" data-n="291">    <span class="t-kw">static</span> <span class="t-kw">uint8_t</span> buf[SECTOR_SIZE];</span><span class="ln hot" data-n="292">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> k = <span class="t-num">0</span>; k &lt; fat_count; k++) {</span><span class="ln hot" data-n="293">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> j = <span class="t-num">0</span>; j &lt; fat_sectors; j++) {</span><span class="ln hot" data-n="294">            <span class="t-kw">if</span> (disk_read(fat_start + k * fat_sectors + j, <span class="t-num">1</span>, buf) != <span class="t-num">0</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln hot" data-n="295">            <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; SECTOR_SIZE; i++) {</span><span class="ln" data-n="296">                <span class="t-kw">if</span> (buf[i] != fat_buf[j * SECTOR_SIZE + i]) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="297">            }</span><span class="ln" data-n="298">        }</span><span class="ln" data-n="299">    }</span><span class="ln" data-n="300">    <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="301">}</span></pre></figure>
+
+<h2 id="names"><span class="no">23.6</span>名字：8.3，而且不能撞名</h2>
+<!--norun: 實跑結果是 23.1 的 creat("vibeos")、creat("bad*.txt") 與 shell 的 echo x > bad*name.txt-->
+<!--gen:f-names-->
+<figure class="fig" id="f-names">
+<svg viewBox="0 0 900 270" role="img" aria-label="8.3 檔名：hello.txt 轉成 11 個 byte 的 HELLO   TXT（名字 8 個、副檔名 3 個，用空白補滿、轉成大寫）。只收英文字母、數字、底線與減號；名字最多 8 個、副檔名最多 3 個。bad*name.txt 不合，回 -22。VIBEOS 是卷標的名字：fat_dir 會跳過卷標，建檔時要直接比對 11 個 byte，才不會建出第二個同名的項目">
+<defs><marker id="f-names-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="45" y="54.5" text-anchor="middle">H</text>
+<rect class="s-box r-dev" x="76" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="101" y="54.5" text-anchor="middle">E</text>
+<rect class="s-box r-dev" x="132" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="157" y="54.5" text-anchor="middle">L</text>
+<rect class="s-box r-dev" x="188" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="213" y="54.5" text-anchor="middle">L</text>
+<rect class="s-box r-dev" x="244" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="269" y="54.5" text-anchor="middle">O</text>
+<rect class="s-box r-dev" x="300" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="325" y="54.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="356" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="381" y="54.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="412" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="437" y="54.5" text-anchor="middle">␣</text>
+<rect class="s-box r-asm" x="468" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="493" y="54.5" text-anchor="middle">T</text>
+<rect class="s-box r-asm" x="524" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="549" y="54.5" text-anchor="middle">X</text>
+<rect class="s-box r-asm" x="580" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="605" y="54.5" text-anchor="middle">T</text>
+<text class="s-sm" x="20" y="100">hello.txt → 名字 8 個 + 副檔名 3 個，大寫、空白補滿；目錄項裡沒有「.」</text>
+<text class="s-sm" x="20" y="136">不准：bad*name.txt（*）、averylongname.txt（名字超過 8 個）、a.text（副檔名超過 3 個）</text>
+<text class="s-sm" x="20" y="172">不准：vibeos —— 根目錄裡已經有一個叫 VIBEOS 的卷標</text>
+<text class="s-sm" x="20" y="196">（fat_open 看不到卷標與子目錄，所以建檔時另外比對整個 11 個 byte）</text>
+</svg>
+<figcaption>圖 23.7 — 讀的時候寬鬆（不分大小寫），寫的時候嚴格：磁碟上只能留下規格允許的名字。</figcaption>
+</figure>
+<!--/gen:f-names-->
+<figure class="listing" data-src="kernel/fat.c" data-rev="55080d0" data-lines="315-389"><figcaption>kernel/fat.c@55080d0:315–389 — to_83、find_raw、fat_create</figcaption><pre><span class="ln" data-n="315"><span class="t-kw">static</span> <span class="t-kw">int</span> to_83(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">uint8_t</span> out[<span class="t-num">11</span>]) {</span><span class="ln" data-n="316">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">11</span>; i++) out[i] = <span class="t-str">' '</span>;</span><span class="ln hot" data-n="317">    <span class="t-kw">int</span> k = <span class="t-num">0</span>, i = <span class="t-num">0</span>;</span><span class="ln" data-n="318">    <span class="t-kw">for</span> (; name[k] &amp;&amp; name[k] != <span class="t-str">'.'</span>; k++, i++) {</span><span class="ln" data-n="319">        <span class="t-kw">if</span> (i == <span class="t-num">8</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln hot" data-n="320">        out[i] = (<span class="t-kw">uint8_t</span>)upper(name[k]);</span><span class="ln hot" data-n="321">    }</span><span class="ln" data-n="322">    <span class="t-kw">if</span> (i == <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="323">    <span class="t-kw">if</span> (name[k] == <span class="t-str">'.'</span>) {</span><span class="ln" data-n="324">        k++;</span><span class="ln hot" data-n="325">        <span class="t-kw">for</span> (i = <span class="t-num">8</span>; name[k]; k++, i++) {</span><span class="ln" data-n="326">            <span class="t-kw">if</span> (i == <span class="t-num">11</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="327">            out[i] = (<span class="t-kw">uint8_t</span>)upper(name[k]);</span><span class="ln" data-n="328">        }</span><span class="ln hot" data-n="329">        <span class="t-kw">if</span> (i == <span class="t-num">8</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;                         <span class="t-cmt">/* "abc." 點後面沒有東西 */</span></span><span class="ln" data-n="330">    }</span><span class="ln" data-n="331">    <span class="t-kw">for</span> (i = <span class="t-num">0</span>; i &lt; <span class="t-num">11</span>; i++) {</span><span class="ln" data-n="332">        <span class="t-kw">uint8_t</span> c = out[i];</span><span class="ln" data-n="333">        <span class="t-kw">int</span> pad_ok = c == <span class="t-str">' '</span> &amp;&amp; (i == <span class="t-num">7</span> || i == <span class="t-num">10</span> || out[i + <span class="t-num">1</span>] == <span class="t-str">' '</span>);   <span class="t-cmt">/* 空白只能是名字或副檔名後面的填充 */</span></span><span class="ln" data-n="334">        <span class="t-kw">if</span> (!((c &gt;= <span class="t-str">'A'</span> &amp;&amp; c &lt;= <span class="t-str">'Z'</span>) || (c &gt;= <span class="t-str">'0'</span> &amp;&amp; c &lt;= <span class="t-str">'9'</span>) || c == <span class="t-str">'_'</span> || c == <span class="t-str">'-'</span> || pad_ok)) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln hot" data-n="335">    }</span><span class="ln" data-n="336">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="337">}</span><span class="ln" data-n="338"></span><span class="ln" data-n="339"><span class="t-cmt">/* 根目錄裡找 11 個 byte 完全一樣的名字，不管屬性（fat_dir 會跳過卷標與子目錄，這裡不能跳）。</span></span><span class="ln" data-n="340"><span class="t-cmt"> * 找到回它的位置，沒有回 -1 */</span></span><span class="ln hot" data-n="341"><span class="t-kw">static</span> <span class="t-kw">int</span> find_raw(<span class="t-kw">const</span> <span class="t-kw">uint8_t</span> raw[<span class="t-num">11</span>], <span class="t-kw">uint8_t</span> *attr) {</span><span class="ln" data-n="342">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; root_entries; i++) {</span><span class="ln" data-n="343">        <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *s = read_sector(root_start + i / (SECTOR_SIZE / <span class="t-num">32</span>));</span><span class="ln" data-n="344">        <span class="t-kw">if</span> (!s) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="345">        <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *e = s + (i % (SECTOR_SIZE / <span class="t-num">32</span>)) * <span class="t-num">32</span>;</span><span class="ln" data-n="346">        <span class="t-kw">if</span> (e[<span class="t-num">0</span>] == <span class="t-num">0x00</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln hot" data-n="347">        <span class="t-kw">if</span> (e[<span class="t-num">0</span>] == <span class="t-num">0xE5</span>) <span class="t-kw">continue</span>;</span><span class="ln" data-n="348">        <span class="t-kw">int</span> k = <span class="t-num">0</span>;</span><span class="ln" data-n="349">        <span class="t-kw">while</span> (k &lt; <span class="t-num">11</span> &amp;&amp; (e[k] == raw[k] || (k == <span class="t-num">0</span> &amp;&amp; e[<span class="t-num">0</span>] == <span class="t-num">0x05</span> &amp;&amp; raw[<span class="t-num">0</span>] == <span class="t-num">0xE5</span>))) k++;</span><span class="ln hot" data-n="350">        <span class="t-kw">if</span> (k == <span class="t-num">11</span>) {</span><span class="ln" data-n="351">            *attr = e[<span class="t-num">11</span>];</span><span class="ln" data-n="352">            <span class="t-kw">return</span> (<span class="t-kw">int</span>)i;</span><span class="ln" data-n="353">        }</span><span class="ln" data-n="354">    }</span><span class="ln" data-n="355">    <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="356">}</span><span class="ln" data-n="357"></span><span class="ln" data-n="358"><span class="t-kw">int</span> fat_create(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">struct</span> fat_file *f) {</span><span class="ln" data-n="359">    <span class="t-kw">if</span> (!mounted) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="360">    <span class="t-kw">uint8_t</span> raw[<span class="t-num">11</span>], attr;</span><span class="ln hot" data-n="361">    <span class="t-kw">if</span> (to_83(name, raw) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">2</span>;</span><span class="ln hot" data-n="362">    <span class="t-kw">int</span> at = find_raw(raw, &amp;attr);</span><span class="ln" data-n="363">    <span class="t-kw">if</span> (at &gt;= <span class="t-num">0</span>) {</span><span class="ln hot" data-n="364">        <span class="t-kw">if</span> (attr &amp; <span class="t-num">0x19</span>) <span class="t-kw">return</span> -<span class="t-num">2</span>;                    <span class="t-cmt">/* 唯讀、卷標、子目錄：不能當成檔案清空，也不能再建一個同名的 */</span></span><span class="ln hot" data-n="365">        <span class="t-kw">if</span> (!fat_dir_entry((<span class="t-kw">uint32_t</span>)at, f)) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="366">        <span class="t-kw">uint16_t</span> first = f-&gt;cluster;                   <span class="t-cmt">/* 已經有了：清成 0 bytes（像 creat）*/</span></span><span class="ln" data-n="367">        f-&gt;cluster = <span class="t-num">0</span>;</span><span class="ln hot" data-n="368">        f-&gt;size = <span class="t-num">0</span>;</span><span class="ln" data-n="369">        <span class="t-kw">if</span> (update_entry(f) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;           <span class="t-cmt">/* 先讓目錄項不再指向那些 cluster…… */</span></span><span class="ln hot" data-n="370">        free_chain(first);                             <span class="t-cmt">/* ……再把它們還回去 */</span></span><span class="ln" data-n="371">        <span class="t-kw">return</span> fat_flush();</span><span class="ln" data-n="372">    }</span><span class="ln hot" data-n="373">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; root_entries; i++) {     <span class="t-cmt">/* 找空的目錄項：0x00（沒用過）或 0xE5（刪掉的）*/</span></span><span class="ln hot" data-n="374">        <span class="t-kw">uint32_t</span> lba = root_start + i / (SECTOR_SIZE / <span class="t-num">32</span>);</span><span class="ln hot" data-n="375">        <span class="t-kw">uint8_t</span> *s = sector_for_update(lba);</span><span class="ln" data-n="376">        <span class="t-kw">if</span> (!s) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="377">        <span class="t-kw">uint8_t</span> *e = s + (i % (SECTOR_SIZE / <span class="t-num">32</span>)) * <span class="t-num">32</span>;</span><span class="ln hot" data-n="378">        <span class="t-kw">if</span> (e[<span class="t-num">0</span>] != <span class="t-num">0x00</span> &amp;&amp; e[<span class="t-num">0</span>] != <span class="t-num">0xE5</span>) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="379">        <span class="t-kw">for</span> (<span class="t-kw">int</span> k = <span class="t-num">0</span>; k &lt; <span class="t-num">32</span>; k++) e[k] = <span class="t-num">0</span>;</span><span class="ln hot" data-n="380">        <span class="t-kw">for</span> (<span class="t-kw">int</span> k = <span class="t-num">0</span>; k &lt; <span class="t-num">11</span>; k++) e[k] = raw[k];</span><span class="ln" data-n="381">        <span class="t-kw">if</span> (e[<span class="t-num">0</span>] == <span class="t-num">0xE5</span>) e[<span class="t-num">0</span>] = <span class="t-num">0x05</span>;                 <span class="t-cmt">/* 真的以 0xE5 開頭的名字存成 0x05 */</span></span><span class="ln" data-n="382">        e[<span class="t-num">11</span>] = <span class="t-num">0x20</span>;                                  <span class="t-cmt">/* archive：一般檔案 */</span></span><span class="ln" data-n="383">        <span class="t-kw">if</span> (sector_write_back(lba) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="384">        entry_to_file(e, f);</span><span class="ln" data-n="385">        f-&gt;entry = (<span class="t-kw">uint16_t</span>)i;</span><span class="ln" data-n="386">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="387">    }</span><span class="ln" data-n="388">    <span class="t-kw">return</span> -<span class="t-num">3</span>;</span><span class="ln" data-n="389">}</span></pre></figure>
+<p>讀的時候 <code>fat_open</code> 不分大小寫、也不管名字是怎麼排的，很寬鬆；寫進磁碟的名字卻必須合規格：8 個字以內的名字、3 個字以內的副檔名、大寫、用空白補滿，只收字母、數字、底線與減號。<code>fat_dir</code> 為了列檔案會跳過卷標與子目錄，所以 <code>fat_open("vibeos")</code> 找不到卷標 VIBEOS；建檔如果只靠它，就會在根目錄留下兩個叫 VIBEOS 的項目。<code>find_raw</code> 直接比對 11 個 byte，不管屬性：撞到卷標、子目錄或唯讀檔就拒絕（自審時補的）。</p>
+<figure class="listing" data-src="user/shell.c" data-rev="55080d0" data-lines="60-107"><figcaption>user/shell.c@55080d0:60–107 — shell：echo … &gt; 檔名 與 rm</figcaption><pre><span class="ln" data-n="60"><span class="t-kw">static</span> <span class="t-kw">void</span> cmd_echo(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="61">    <span class="t-kw">int</span> fd = <span class="t-num">1</span>;</span><span class="ln" data-n="62">    <span class="t-kw">if</span> (argc &gt;= <span class="t-num">3</span> &amp;&amp; str_eq(argv[argc - <span class="t-num">2</span>], <span class="t-str">"&gt;"</span>)) {</span><span class="ln hot" data-n="63">        fd = creat(argv[argc - <span class="t-num">1</span>]);</span><span class="ln hot" data-n="64">        <span class="t-kw">if</span> (fd &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="65">            puts(<span class="t-str">"echo: cannot create "</span>);</span><span class="ln" data-n="66">            puts(argv[argc - <span class="t-num">1</span>]);</span><span class="ln" data-n="67">            puts(<span class="t-str">" ("</span>);</span><span class="ln" data-n="68">            putd(fd);</span><span class="ln" data-n="69">            puts(<span class="t-str">")\n"</span>);</span><span class="ln" data-n="70">            <span class="t-kw">return</span>;</span><span class="ln" data-n="71">        }</span><span class="ln" data-n="72">        argc -= <span class="t-num">2</span>;</span><span class="ln" data-n="73">    }</span><span class="ln hot" data-n="74">    <span class="t-kw">int</span> bad = <span class="t-num">0</span>;                           <span class="t-cmt">/* 寫檔案可能失敗（磁碟滿了）：記下第一個錯誤 */</span></span><span class="ln" data-n="75">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">1</span>; i &lt; argc; i++) {</span><span class="ln" data-n="76">        <span class="t-kw">if</span> (i &gt; <span class="t-num">1</span>) {</span><span class="ln" data-n="77">            <span class="t-kw">int</span> w = write(fd, <span class="t-str">" "</span>, <span class="t-num">1</span>);</span><span class="ln" data-n="78">            <span class="t-kw">if</span> (w &lt; <span class="t-num">0</span> &amp;&amp; !bad) bad = w;</span><span class="ln hot" data-n="79">        }</span><span class="ln hot" data-n="80">        <span class="t-kw">int</span> w = write(fd, argv[i], strlen(argv[i]));</span><span class="ln" data-n="81">        <span class="t-kw">if</span> (w &lt; <span class="t-num">0</span> &amp;&amp; !bad) bad = w;</span><span class="ln hot" data-n="82">    }</span><span class="ln" data-n="83">    <span class="t-kw">int</span> w = write(fd, <span class="t-str">"\n"</span>, <span class="t-num">1</span>);</span><span class="ln hot" data-n="84">    <span class="t-kw">if</span> (w &lt; <span class="t-num">0</span> &amp;&amp; !bad) bad = w;</span><span class="ln" data-n="85">    <span class="t-kw">if</span> (fd != <span class="t-num">1</span>) {</span><span class="ln" data-n="86">        close(fd);</span><span class="ln" data-n="87">        <span class="t-kw">if</span> (bad) {</span><span class="ln hot" data-n="88">            puts(<span class="t-str">"echo: write failed ("</span>);</span><span class="ln hot" data-n="89">            putd(bad);</span><span class="ln hot" data-n="90">            puts(<span class="t-str">")\n"</span>);</span><span class="ln" data-n="91">        }</span><span class="ln" data-n="92">    }</span><span class="ln" data-n="93">}</span><span class="ln" data-n="94"></span><span class="ln" data-n="95"><span class="t-cmt">/* rm：刪檔（Step 23）*/</span></span><span class="ln" data-n="96"><span class="t-kw">static</span> <span class="t-kw">void</span> cmd_rm(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="97">    <span class="t-kw">if</span> (argc != <span class="t-num">2</span>) {</span><span class="ln" data-n="98">        puts(<span class="t-str">"usage: rm &lt;file&gt;\n"</span>);</span><span class="ln" data-n="99">        <span class="t-kw">return</span>;</span><span class="ln hot" data-n="100">    }</span><span class="ln hot" data-n="101">    <span class="t-kw">int</span> r = unlink(argv[<span class="t-num">1</span>]);</span><span class="ln" data-n="102">    <span class="t-kw">if</span> (r &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="103">        puts(<span class="t-str">"rm: "</span>);</span><span class="ln" data-n="104">        puts(argv[<span class="t-num">1</span>]);</span><span class="ln" data-n="105">        puts(r == -ENOENT ? <span class="t-str">": no such file\n"</span> : r == -EBUSY ? <span class="t-str">": the file is open\n"</span> : <span class="t-str">": cannot delete\n"</span>);</span><span class="ln" data-n="106">    }</span><span class="ln" data-n="107">}</span></pre></figure>
+
+<h2 id="reboot"><span class="no">23.7</span>重開機之後還在</h2>
+<!--norun: 實跑結果是 23.1 的最後三行：第二次開機的 cat keep.txt-->
+<!--gen:f-reboot-->
+<figure class="fig" id="f-reboot">
+<svg viewBox="0 0 900 300" role="img" aria-label="測試怎麼證明「重開機之後檔案還在」：make 做出 os.img；qemu-check.sh 每次複製成 disk.img 再開，第一次開機在 shell 寫 KEEP.TXT；QEMU 結束、disk.img 留著；qemu-check.sh -r 不複製、接著開同一個 disk.img，cat keep.txt 印出 still here">
+<defs><marker id="f-reboot-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-cpu" x="20" y="30" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="105" y="53" text-anchor="middle">make</text>
+<text class="s-sm" x="105" y="70" text-anchor="middle">build/os.img</text>
+<rect class="s-box r-c" x="240" y="30" width="200" height="52" rx="6"/>
+<text class="s-lbl" x="340" y="53" text-anchor="middle">cp → disk.img</text>
+<text class="s-sm" x="340" y="70" text-anchor="middle">每次測試都從乾淨的開始</text>
+<rect class="s-box r-dev" x="490" y="30" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="580" y="53" text-anchor="middle">第一次開機</text>
+<text class="s-sm" x="580" y="70" text-anchor="middle">echo … &gt; keep.txt</text>
+<rect class="s-box r-asm" x="720" y="30" width="160" height="52" rx="6"/>
+<text class="s-lbl" x="800" y="53" text-anchor="middle">QEMU 結束</text>
+<text class="s-sm" x="800" y="70" text-anchor="middle">disk.img 留著</text>
+<line x1="190" y1="56" x2="236" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<line x1="440" y1="56" x2="486" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<line x1="670" y1="56" x2="716" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<rect class="s-box r-dev" x="490" y="150" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="580" y="173" text-anchor="middle">第二次開機（-r）</text>
+<text class="s-sm" x="580" y="190" text-anchor="middle">cat keep.txt</text>
+<path d="M800,84 L800,176 L674,176" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<rect class="s-box r-dev" x="720" y="220" width="160" height="44" rx="6"/>
+<text class="s-sm" x="800" y="246.5" text-anchor="middle">still here</text>
+<line x1="670" y1="190" x2="716" y2="236" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<text class="s-sm" x="20" y="150">為什麼要複製：</text>
+<text class="s-sm" x="20" y="174">kernel 會寫硬碟，</text>
+<text class="s-sm" x="20" y="198">上一次留下的 KEEP.TXT</text>
+<text class="s-sm" x="20" y="222">會讓下一次的 ls 多一行</text>
+</svg>
+<figcaption>圖 23.8 — 持久的意思是：關掉再開還在。所以測試要真的關掉、再開同一顆硬碟。</figcaption>
+</figure>
+<!--/gen:f-reboot-->
+<figure class="listing" data-src="scripts/qemu-check.sh" data-rev="55080d0" data-lines="45-56"><figcaption>scripts/qemu-check.sh@55080d0:45–56 — qemu-check.sh：每次從 os.img 複製；-r 接著開</figcaption><pre><span class="ln" data-n="45"><span class="t-cmt"># Step 23：kernel 會寫硬碟。每次測試都從 make 做出來的 os.img 複製一份 disk.img 來開，</span></span><span class="ln hot" data-n="46"><span class="t-cmt"># 上一次寫進去的檔案不會影響這一次；-r 則接著開同一份 disk.img（測重開機之後檔案還在）</span></span><span class="ln" data-n="47">SRC=<span class="t-str">"build/os.img"</span></span><span class="ln hot" data-n="48">IMG=<span class="t-str">"build/disk.img"</span></span><span class="ln hot" data-n="49"></span><span class="ln" data-n="50">[ -n <span class="t-str">"$EXPECT"</span> ] &amp;&amp; [ -f <span class="t-str">"$EXPECT"</span> ] || { echo <span class="t-str">"ERROR: 找不到期望檔 '$EXPECT'"</span> &gt;&amp;<span class="t-num">2</span>; <span class="t-kw">exit</span> <span class="t-num">2</span>; }</span><span class="ln" data-n="51">[ -f <span class="t-str">"$SRC"</span> ] || { echo <span class="t-str">"ERROR: 找不到 $SRC，先跑 make"</span> &gt;&amp;<span class="t-num">2</span>; <span class="t-kw">exit</span> <span class="t-num">2</span>; }</span><span class="ln hot" data-n="52"><span class="t-kw">if</span> [ <span class="t-str">"$REUSE"</span> = <span class="t-num">1</span> ]; <span class="t-kw">then</span></span><span class="ln" data-n="53">  [ -f <span class="t-str">"$IMG"</span> ] || { echo <span class="t-str">"ERROR: -r 要接著開 $IMG，可是它不存在"</span> &gt;&amp;<span class="t-num">2</span>; <span class="t-kw">exit</span> <span class="t-num">2</span>; }</span><span class="ln" data-n="54"><span class="t-kw">else</span></span><span class="ln hot" data-n="55">  cp <span class="t-str">"$SRC"</span> <span class="t-str">"$IMG"</span></span><span class="ln" data-n="56"><span class="t-kw">fi</span></span></pre></figure>
+<p>從這一章起 kernel 會改硬碟，測試也得跟著改：如果每次都開 <code>build/os.img</code> 本身，第一次測試寫的 KEEP.TXT 會留到下一次，ls 多一行、檔案數不對。所以 <code>qemu-check.sh</code> 每次把 make 做出來的 os.img 複製成 <code>disk.img</code> 再開；要測持久，就用 <code>-r</code> 不複製、接著開上一次的 disk.img。<code>make run</code> 也一樣開複本，想接著上一次的內容用 <code>make run-again</code>。</p>
+<figure class="listing" data-src="tests/reboot.expect" data-rev="55080d0" data-lines="1-10"><figcaption>tests/reboot.expect@55080d0:1–10 — tests/reboot.expect：第二次開機</figcaption><pre><span class="ln" data-n="1"># tests/reboot.expect — Step <span class="t-num">23</span>：第二次開機（同一個映像，不重建）</span><span class="ln" data-n="2"># 開機測試照跑；kernel 自己建的 BIG.TXT 每次都刪掉，所以根目錄只多了第一次開機留下的 KEEP.TXT</span><span class="ln" data-n="3">[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF KEEP.TXT</span><span class="ln hot" data-n="4">[test] PASS: fat write</span><span class="ln" data-n="5">init: started SHELL.ELF (pid <span class="t-num">17</span>)</span><span class="ln hot" data-n="6">vibeOS&gt; cat keep.txt</span><span class="ln" data-n="7">still here</span><span class="ln hot" data-n="8">vibeOS&gt; ls</span><span class="ln hot" data-n="9">  KEEP.TXT        <span class="t-num">11</span></span><span class="ln" data-n="10"><span class="t-num">13</span> files, </span></pre></figure>
+
+<h2 id="pitfalls"><span class="no">23.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>只寫第一份 FAT</h3><dl><dt>症狀</dt><dd>自己讀得到，別的工具看到舊的</dd><dt>後果</dt><dd>兩份不一致（<a href="#copies">23.5</a> 的實驗）</dd><dt>正解</dt><dd>照 BPB 的份數每一份都寫</dd></dl></div>
+<div class="pit"><h3>寫 12 位元的項目蓋掉隔壁</h3><dl><dt>症狀</dt><dd>別的檔案的鏈從中間斷掉</dd><dt>後果</dt><dd>隔壁是空的就看不出來（推論）</dd><dt>正解</dt><dd>偶數項保留高 4 位、奇數項保留低 4 位</dd></dl></div>
+<div class="pit"><h3>檔案長大時沒把舊的最後一個接上</h3><dl><dt>症狀</dt><dd>讀到一半就說鏈斷了</dd><dt>後果</dt><dd>後面的資料不在鏈上（推論）</dd><dt>正解</dt><dd>配新的 cluster 時 <code>fat_set(舊的, 新的)</code></dd></dl></div>
+<div class="pit"><h3>先改目錄項再寫資料</h3><dl><dt>症狀</dt><dd>斷電後檔案內容是垃圾</dd><dt>後果</dt><dd>目錄項指著沒寫好的 cluster（推論）</dd><dt>正解</dt><dd>資料 → FAT → 目錄項；刪檔反過來</dd></dl></div>
+<div class="pit"><h3>刪檔沒還 cluster</h3><dl><dt>症狀</dt><dd>空間越來越少</dd><dt>後果</dt><dd>FAT 裡的鏈沒人用（推論）</dd><dt>正解</dt><dd>free_chain 整條還成 0</dd></dl></div>
+<div class="pit"><h3>每個 fd 自己一份大小</h3><dl><dt>症狀</dt><dd>兩個 fd 寫同一檔，前一個的資料不見</dd><dt>後果</dt><dd>cluster 漏掉（<a href="#fds">23.4</a> 的實驗）</dd><dt>正解</dt><dd>讀寫前從目錄項更新；開著不准刪</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">23.9</span>小結：階段六做完了</h2>
+<ul>
+<li>寫一個檔案要改資料、FAT（每一份）、目錄項三個地方；FAT12 的項目寫回時要保留隔壁的 4 位（<a href="#layout">23.2</a>）。</li>
+<li>順序：資料 → FAT → 目錄項；刪檔是目錄項 → FAT。做到一半最壞是漏掉空間（<a href="#write">23.3</a>）。</li>
+<li>同一個檔案的多個 fd 以目錄項為準；開著的檔案不准刪或清空（<a href="#fds">23.4</a>）。</li>
+<li>名字要合 8.3，建檔時直接比對 11 個 byte，連卷標也算（<a href="#names">23.6</a>）。</li>
+<li>測試每次從乾淨的映像開始，再接著開同一顆硬碟證明持久（<a href="#reboot">23.7</a>）。</li>
+</ul>
+<p>回頭看階段六的六步：kernel 先學會安全地碰使用者的記憶體（Step 18），再開出檔案、行程、鍵盤這幾扇門（Step 19、20），shell 走出 kernel、只用這些門（Step 21），kernel 自己讀寫硬碟（Step 22），最後檔案寫得進去、關機之後還在（Step 23）。現在的 myVibeOS 有一個在 ring 3 的 shell、一個會重啟它的 init、一顆能讀能寫的硬碟。</p>
+<p><strong>目前限制</strong>：只有根目錄（64 項）、沒有子目錄與長檔名；寫入沒有快取，每一次 write 都寫穿到硬碟；等硬碟時中斷是關的；沒有 fsck，漏掉的 cluster 不會被找回來；任何程式都能刪任何檔案。往下走的方向很多：用 IRQ14 讓等硬碟的行程睡著、加上 page cache、子目錄與 <code>cd</code>、管線（<code>|</code>）與重導向（<code>&lt;</code>）、給程式傳參數（argv）。</p>
+
+<details class="quiz"><summary>自我測驗 1：一個 512 bytes 的空檔案寫入 512 bytes 之後，再寫 1 byte，會發生什麼？</summary><p>第一次寫配了 1 個 cluster、剛好寫滿，大小 512。第二次從 off = 512 寫：<code>skip = 512 / 512 = 1</code>，走一步時發現 <code>fat_next</code> 是 0xFFF（最後一個），於是配一個新的 cluster、把舊的接到它，寫進新 cluster 的第一個 byte，大小變成 513。</p></details>
+<details class="quiz"><summary>自我測驗 2：cluster 5 的 FAT 項目要從 0 改成 0xFFF，該改哪幾個 byte 的哪幾位？</summary><p>5 是奇數，從 byte 5 + 5/2 = 7 起讀 16 位元字 w（byte 7 是低位、byte 8 是高位），奇數項用高 12 位：<code>w = (w &amp; 0x000F) | (0xFFF &lt;&lt; 4)</code>。byte 7 的低 4 位是 cluster 4 的，不能動。</p></details>
+<details class="quiz"><summary>自我測驗 3：fat_write 寫完資料、寫完 FAT，正要改目錄項時斷電。重開機後會看到什麼？</summary><p>目錄項還是舊的大小與第一個 cluster，所以檔案看起來和寫之前一樣（新寫的資料不在）。FAT 裡新配的 cluster 被標成「用了」，卻沒有目錄項指到：這幾個 cluster 漏掉了，空的 cluster 數比應該的少。沒有檔案的內容是錯的。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼測試不直接開 build/os.img？</summary><p>kernel 會寫硬碟：第一次測試寫的 KEEP.TXT 會留在 os.img 裡，make 又不會重建它（原始檔沒變），下一次測試的 ls 就多一行、檔案數也不對。每次複製一份 disk.img，測試永遠從 make 做出來的樣子開始；只有要測「重開機之後還在」的時候，才用 <code>-r</code> 接著開同一份。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step22.html">← 前章 Step 22：ATA 硬碟驅動</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>55080d0</code>（<code>git show 55080d0:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step23/</code>，實跑日期 2026-12-20，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step23.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

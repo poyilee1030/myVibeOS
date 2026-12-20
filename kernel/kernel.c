@@ -11,7 +11,7 @@
  *    gdt_init()                   Step 14：ring 3 的段與 TSS
  *    syscall_init()               Step 15：int 0x80（DPL 3 的門）
  *    ata_init() / disk_init()     Step 22：ATA PIO 硬碟驅動；檔案系統留在硬碟上（Step 16–21 是 Stage 1 讀進來的 RAM disk）
- *    fat_mount()                  Step 16：FAT12，唯讀
+ *    fat_mount()                  Step 16：FAT12（Step 23 起可以寫：fatw_selftest）
  *    elf_selftest()               Step 17：從檔案系統載入 ELF，每個行程自己的 page directory
  *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
  *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
@@ -995,6 +995,72 @@ static int abi_selftest(void) {
     return rd == -EFAULT && si == -EFAULT && pl == -EFAULT && neg == -EINVAL;
 }
 
+/* ---------------------------------------------------------------------------
+ * fatw_selftest：Step 23 的驗收（kernel 這一半；shell 的 echo > 與 rm 在 tests/boot.keys）。
+ *  ① 建 BIG.TXT，分兩次寫（1000 + 300 bytes，第二次從檔尾接著寫）：1300 bytes 要 3 個 512 bytes 的 cluster；
+ *     重新打開（從目錄項拿大小與第一個 cluster）、整檔讀回來比對。
+ *  ② 硬碟上的兩份 FAT 讀出來比對：都寫了才會一樣。
+ *  ③ 刪掉：找不到它了，空的 cluster 數回到開始的數字。
+ * --------------------------------------------------------------------------- */
+static uint8_t fw_data[1300], fw_back[1300];
+
+static int fatw_selftest(void) {
+    uint32_t free0 = fat_free_clusters();
+    for (uint32_t i = 0; i < sizeof fw_data; i++) {
+        fw_data[i] = (uint8_t)('a' + i % 26);
+    }
+    struct fat_file f;
+    int ok = fat_create("big.txt", &f) == 0;
+    ok = ok && fat_write(&f, 0, fw_data, 1000) == 1000;
+    ok = ok && fat_write(&f, 1000, fw_data + 1000, 300) == 300;
+    uint32_t used = free0 - fat_free_clusters();
+    uint32_t want = (sizeof fw_data + fat_cluster_bytes() - 1) / fat_cluster_bytes();   /* 一個 cluster 512 bytes 時是 3 */
+    struct fat_file g;
+    g.size = 0;
+    int found = ok && fat_open("BIG.TXT", &g) == 0;
+    int same = found && g.size == sizeof fw_data &&
+               fat_read(&g, 0, fw_back, sizeof fw_back) == (int)sizeof fw_back;
+    for (uint32_t i = 0; same && i < sizeof fw_data; i++) {
+        same = fw_back[i] == fw_data[i];
+    }
+    vga_write("[test] fat write: BIG.TXT ");
+    print_dec(found ? g.size : 0);
+    vga_write(" bytes in ");
+    print_dec(used);
+    vga_write(used == 1 ? " cluster, read back: " : " clusters, read back: ");
+    vga_write(same ? "same\n" : "DIFFERENT\n");
+
+    int agree = fat_copies_agree();             /* 硬碟上每一份 FAT 的每一個磁區都和記憶體裡的一樣 */
+    vga_write(agree ? "[test] fat write: the two FAT copies on the disk agree\n"
+                    : "[test] fat write: the two FAT copies on the disk DIFFER\n");
+
+    int gone = fat_unlink("BIG.TXT") == 0 && fat_open("BIG.TXT", &g) != 0;
+    uint32_t free1 = fat_free_clusters();
+    vga_write(gone ? "[test] fat unlink: BIG.TXT is gone, free clusters back to " : "[test] fat unlink: BIG.TXT is still there, free clusters ");
+    print_dec(free1);
+    vga_write(free1 == free0 ? "\n" : " (leaked)\n");
+    return ok && same && used == want && agree && gone && free1 == free0;
+}
+
+/* wfile_selftest：Step 23 的 ring 3 那一半。WFILE.ELF（user/wfile.c）建檔、兩個 fd 寫同一個檔、
+ *  開著的時候刪不掉、名字不合不准建（輸出是它印的）；它最後把 T.TXT 刪了，空的 cluster 數要和開始一樣 */
+static int wfile_selftest(void) {
+    uint32_t free0 = fat_free_clusters();
+    uint32_t pid;
+    int32_t code;
+    if (process_run("WFILE.ELF", &pid, &code) != 0) {
+        vga_write("[test] cannot run WFILE.ELF\n");
+        return 0;
+    }
+    uint32_t free1 = fat_free_clusters();
+    vga_write("[test] WFILE.ELF (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    print_code(code);
+    vga_write(free1 == free0 ? "; free clusters as before\n" : "; free clusters changed (leaked)\n");
+    return code == 0 && free1 == free0;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -1050,9 +1116,10 @@ void kernel_main(void) {
     print_result("ata", ata_selftest());
     disk_init();                        /* 檔案系統在 FS_LBA 起的 FS_SECTORS 個磁區 */
     print_result("fat", fat_mount() == 0 && fat_selftest());
+    print_result("fat write", fatw_selftest());   /* Step 23：建檔、寫、兩份 FAT、刪檔 */
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
@@ -1060,5 +1127,6 @@ void kernel_main(void) {
     print_result("files", files_selftest());       /* Step 19：open、read、close、fd 表 */
     print_result("spawn", spawn_selftest());       /* Step 20：spawn、wait、孤兒交給 pid 0 */
     print_result("abi", abi_selftest());           /* Step 21：readdir、sysinfo、ps 不信任指標與個數 */
+    print_result("wfile", wfile_selftest());       /* Step 23：ring 3 寫檔、兩個 fd、開著不准刪 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

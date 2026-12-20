@@ -1,0 +1,372 @@
+<!--LEDE-->
+<p>Step 22 讓 kernel 能寫硬碟的磁區，但檔案系統還只會讀。這一章讓 FAT12 寫入：<strong class="k">建檔</strong>（在根目錄找一個空的目錄項）、<strong class="k">寫入</strong>（找空的 cluster、接成鏈、寫資料、兩份 FAT 都改、最後改目錄項的大小）、<strong class="k">刪檔</strong>（目錄項標成刪除、cluster 還回去）。寫入的<strong class="k">順序</strong>決定了做到一半斷電時會壞成什麼樣子。shell 多了 <code>echo … &gt; 檔名</code> 與 <code>rm</code>；測試在第一次開機寫一個檔案，關掉 QEMU、接著開同一顆硬碟，它還在。這是階段六、也是這本書的最後一章。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>kernel 建 BIG.TXT、分兩次寫 1300 bytes（3 個 cluster）、讀回一致、兩份 FAT 一致、刪掉後空 cluster 數回到原本；ring 3 的 WFILE.ELF 用兩個 fd 寫同一個檔，開著的時候刪不掉；shell 的 <code>echo hello disk &gt; hello.txt</code>、<code>cat</code>、<code>rm</code> 都對；第二次開機 <code>cat keep.txt</code> 印出 <code>still here</code>。</dd>
+<dt>誰和誰互動</dt><dd>shell 的 <code>echo … &gt;</code> → <code>creat</code>（<code>open</code> 帶 <code>O_CREATE</code>）→ <code>file_open</code> → <code>fat_create</code>；<code>write</code>（fd ≥ 3）→ <code>file_write</code> → <code>fat_refresh</code> → <code>fat_write</code> → <code>alloc_cluster</code>、<code>fat_set</code>、<code>disk_write</code>、<code>fat_flush</code>、<code>update_entry</code>。<code>rm</code> → <code>unlink</code> → <code>file_unlink</code>（開著就拒絕）→ <code>fat_unlink</code>。下面是 Step 22 的 <code>disk_write</code> → <code>ata_write</code>。</dd>
+<dt>這一章不講</dt><dd>子目錄（只有根目錄）；長檔名（VFAT）；時間戳記；日誌（journal）與 fsck；寫入快取（每一次都寫穿到硬碟）；檔案的權限。</dd>
+<!--FILES-->
+tests/boot.expect | 新增 FAT 寫入、WFILE.ELF、shell 的 echo &gt; 與 rm 的期望；pid 往後一號 | run
+tests/boot.keys | 打 echo &gt;、cat、rm、ls | run
+tests/reboot.keys | 新檔：第二次開機打 cat keep.txt 與 ls | reboot
+tests/reboot.expect | 新檔：第二次開機的期望 | reboot
+scripts/qemu-check.sh | 每次從 os.img 複製 disk.img 來開；<code>-r</code> 接著開同一個 | reboot
+scripts/disk-check.py | 預設檢查 disk.img | reboot
+.github/workflows/boot.yml | 第二次開機；timeout 加長 | reboot
+Makefile | WFILE.ELF；make run 開複本、make run-again | reboot
+kernel/fat.h | 寫入的介面；<code>struct fat_file</code> 多記目錄項的位置 | layout
+kernel/fat.c | <code>fat_set</code>、<code>fat_flush</code>、配 cluster、建檔、寫入、刪檔 | write
+kernel/kernel.c | <code>fatw_selftest</code>、<code>wfile_selftest</code> | write
+kernel/syscall_nr.h | <code>O_CREATE</code>、<code>SYS_UNLINK</code>、EBUSY、ENOSPC | fds
+kernel/file.h | <code>file_open</code> 的 flags、<code>file_write</code>、<code>file_unlink</code> | fds
+kernel/file.c | 建檔、寫檔、開著幾個、每次讀寫之前更新 | fds
+kernel/syscall.c | write 到檔案、<code>sys_unlink</code> | fds
+user/ulib.h | <code>creat</code>、<code>unlink</code> | fds
+user/wfile.c | 新檔：ring 3 的寫檔測試 | fds
+user/shell.c | <code>echo … &gt; 檔名</code>、<code>rm</code> | names
+<!--BODY-->
+<h2 id="run">寫進去、關掉、再開</h2>
+<h3>先跑一次：建置、開機寫檔、第二次開機讀檔</h3>
+@@C run=step23/boot@@
+@@O run=step23/boot lines=38,77-118 marks=38,78,79,80,84,85,88,92,96,100,114,116,118@@
+<ol class="marks">
+<li>payload 51108 bytes，比 Step 22 多 6040 bytes：FAT 的寫入、file 層、兩個測試。</li>
+<li>kernel 自己寫的 BIG.TXT：兩次寫、1300 bytes、3 個 cluster，重新打開讀回來一樣（@@S:write@@）。</li>
+<li>硬碟上的兩份 FAT 都讀出來，和記憶體裡的一樣（@@S:copies@@）。</li>
+<li>刪掉之後找不到它，空的 cluster 回到開始的數字（替身工具鏈是 121）。</li>
+<li>ring 3：兩個 fd 寫同一個檔，第二個從位移 0 蓋掉前 5 個 byte，讀出來是 abcde56789（@@S:fds@@）。</li>
+<li>開著的時候刪不掉，也不能用 creat 清空：-16（EBUSY）。</li>
+<li>名字和卷標 VIBEOS 一樣、或有 * 號：-22（@@S:names@@）。</li>
+<li>shell 的 <code>echo hello disk &gt; hello.txt</code> 建檔寫入，<code>cat</code> 讀得回來。</li>
+<li><code>rm hello.txt</code> 之後再 cat：沒有這個檔。</li>
+<li>名字不合 8.3 規則，shell 印出 creat 的錯誤碼。</li>
+<li>ls：KEEP.TXT 11 bytes（still here 加換行），HELLO.TXT 不見了，一共 13 個檔案。</li>
+<li>第二次開機，接著開同一個 disk.img（@@S:reboot@@）。</li>
+<li>第一次開機寫的 KEEP.TXT 還在。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 69 行沒有出現…'[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same'</code>）。實作之後 kernel 的測試一次就過，紅的是期望本身排錯了位置（shell 那一段要在 run echoline 之後）。自審找到兩個重要的問題：開著的檔案可以被刪掉或清空，以及同一個檔案的兩個 fd 各拿著一份舊的大小與 cluster。這兩個先寫了 WFILE.ELF 的期望，拿掉修正確認是紅的（讀出 <code>abcde</code>、空 cluster 少了），才修。其他還有：建檔時看不到卷標與子目錄、unlink 的錯誤碼、建檔前先配記憶體、<code>make run</code> 改開複本。</p>
+
+<h2 id="layout">寫一個檔案要改三個地方</h2>
+<!--norun: 實跑結果是 23.1 的 fat write 三行與 shell 的 echo、cat-->
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 330" role="img" aria-label="echo hello disk &gt; hello.txt 走過的每一層：shell 呼叫 creat、write、close；kernel 的 file.c 管 fd 與「開著的檔案」；fat.c 配 cluster、寫資料、寫兩份 FAT、改目錄項；disk.c 加上分割區的位移；ata.c 用 I/O port 寫進硬碟並 flush">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="41" text-anchor="middle">SHELL.ELF（ring 3）</text>
+<text class="s-sm" x="280" y="58" text-anchor="middle">creat("hello.txt")、write、close</text>
+<rect class="s-box r-c" x="20" y="80" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="101" text-anchor="middle">syscall.c</text>
+<text class="s-sm" x="280" y="118" text-anchor="middle">open 帶 O_CREATE；write 的 fd ≥ 3 是檔案；unlink</text>
+<line x1="280" y1="70" x2="280" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="20" y="140" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="161" text-anchor="middle">file.c</text>
+<text class="s-sm" x="280" y="178" text-anchor="middle">fd 表、開著幾個、每次寫之前從目錄項更新</text>
+<line x1="280" y1="130" x2="280" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="20" y="200" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="221" text-anchor="middle">fat.c</text>
+<text class="s-sm" x="280" y="238" text-anchor="middle">fat_create、fat_write、fat_unlink</text>
+<line x1="280" y1="190" x2="280" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-cpu" x="20" y="260" width="520" height="48" rx="6"/>
+<text class="s-lbl" x="280" y="281" text-anchor="middle">disk.c → ata.c</text>
+<text class="s-sm" x="280" y="298" text-anchor="middle">+129、outsw、CACHE FLUSH（Step 22）</text>
+<line x1="280" y1="250" x2="280" y2="258" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="580" y="60">這一章新寫的是中間三層：</text>
+<text class="s-sm" x="580" y="84">syscall、file、fat 的寫入。</text>
+<text class="s-sm" x="580" y="252">最下面一層是 Step 22 的驅動，</text>
+<text class="s-sm" x="580" y="276">一行都沒改。</text>
+</svg>
+<figcaption>@@FIG:f-path@@ — 從 shell 打一行 echo 到硬碟上的磁區，中間只有五層，每一層只管一件事。</figcaption>
+</figure>
+<!--/gen:f-path-->
+<!--gen:f-layout-->
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 250" role="img" aria-label="這個 FAT12 檔案系統的 256 個磁區：磁區 0 是 boot sector（BPB），磁區 1 是第一份 FAT，磁區 2 是第二份 FAT，磁區 3 到 6 是根目錄（64 項、每項 32 bytes），磁區 7 起是資料區，一個 cluster 一個磁區，cluster 2 就是磁區 7">
+<defs><marker id="f-layout-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="70" height="56" rx="6"/>
+<text class="s-lbl" x="55" y="55" text-anchor="middle">boot</text>
+<text class="s-sm" x="55" y="72" text-anchor="middle">磁區 0</text>
+<rect class="s-box r-bios" x="90" y="30" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="130" y="55" text-anchor="middle">FAT 1</text>
+<text class="s-sm" x="130" y="72" text-anchor="middle">磁區 1</text>
+<rect class="s-box r-bios" x="170" y="30" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="210" y="55" text-anchor="middle">FAT 2</text>
+<text class="s-sm" x="210" y="72" text-anchor="middle">磁區 2</text>
+<rect class="s-box r-c" x="250" y="30" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="340" y="55" text-anchor="middle">根目錄</text>
+<text class="s-sm" x="340" y="72" text-anchor="middle">磁區 3–6</text>
+<rect class="s-box r-dev" x="430" y="30" width="450" height="56" rx="6"/>
+<text class="s-lbl" x="655" y="55" text-anchor="middle">資料區：cluster 2–250</text>
+<text class="s-sm" x="655" y="72" text-anchor="middle">磁區 7–255</text>
+<text class="s-sm" x="20" y="128">寫一個檔案要動三個地方：資料區的 cluster、兩份 FAT、根目錄的那一項（大小、第一個 cluster）</text>
+<text class="s-sm" x="20" y="154">FAT 的第 n 項 = cluster n 的下一個：0 是空的、0xFFF 是最後一個</text>
+<text class="s-sm" x="20" y="180">目錄項第一個 byte：0x00 之後都沒用過、0xE5 刪掉了</text>
+</svg>
+<figcaption>@@FIG:f-layout@@ — 讀只看這張圖的三塊；寫要把三塊一起改對，而且順序要對。</figcaption>
+</figure>
+<!--/gen:f-layout-->
+<p>讀檔只要照著目錄項找到第一個 cluster、照著 FAT 一路走下去（Step 16）。寫檔要把同樣三塊一起改：資料寫進 cluster，FAT 記下這些 cluster 的順序，目錄項記下第一個 cluster 與大小。三塊在磁碟上的不同磁區，不可能同時寫完，所以要決定先寫哪一個（@@S:write@@）。</p>
+@@L path=kernel/fat.h lines=14-36 hot=18,28,29,30,32,33,35 cap="fat.h：多記目錄項的位置；寫入的介面"@@
+<!--gen:f-nibble-->
+<figure class="fig" id="f-nibble">
+<svg viewBox="0 0 900 280" role="img" aria-label="FAT12 的兩個項目擠在 3 個 byte：偶數項 n 用 byte n×1.5 的 16 位元字的低 12 位，奇數項用高 12 位，兩項共用中間那個 byte。寫偶數項只能改低 12 位、保留高 4 位；寫奇數項只能改高 12 位、保留低 4 位。整個 16 位元字蓋掉會毀了隔壁那一項">
+<defs><marker id="f-nibble-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">3 個 byte = 2 個項目</text>
+<rect class="s-box r-c" x="20" y="36" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="110" y="57" text-anchor="middle">byte 3k</text>
+<text class="s-sm" x="110" y="74" text-anchor="middle">偶數項的低 8 位</text>
+<rect class="s-box r-bios" x="210" y="36" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="300" y="57" text-anchor="middle">byte 3k+1</text>
+<text class="s-sm" x="300" y="74" text-anchor="middle">偶數項 4 位 | 奇數項 4 位</text>
+<rect class="s-box r-asm" x="400" y="36" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="490" y="57" text-anchor="middle">byte 3k+2</text>
+<text class="s-sm" x="490" y="74" text-anchor="middle">奇數項的高 8 位</text>
+<text class="s-sm" x="20" y="120">寫偶數項 n：w = (w &amp; 0xF000) | v</text>
+<text class="s-sm" x="20" y="144">寫奇數項 n：w = (w &amp; 0x000F) | (v &lt;&lt; 4)</text>
+<text class="s-sm" x="20" y="180">w 是從 byte n + n/2 起讀的 16 位元字（小端序）</text>
+<text class="s-sm" x="20" y="216">忘了 &amp; 0xF000 或 &amp; 0x000F：隔壁那一項的 4 位被清成 0，它的鏈從中間斷掉</text>
+<text class="s-sm" x="20" y="240">隔壁剛好是空的 cluster 時看不出來（這一章的映像裡就是這樣）</text>
+</svg>
+<figcaption>@@FIG:f-nibble@@ — 讀 FAT12 要拆、寫 FAT12 要拼：中間那個 byte 一半是別人的。</figcaption>
+</figure>
+<!--/gen:f-nibble-->
+@@L path=kernel/fat.c lines=205-246 hot=208,209,211,213,215,220,221,230,231,232,242,243 cap="fat.c：改一項、寫回每一份、配一個、還一條鏈"@@
+<p>FAT12 的項目是 12 位元，讀的時候從 byte n × 1.5 讀一個 16 位元字再拆（Step 16）；寫的時候反過來拼：只改屬於自己的 12 位，另外 4 位是隔壁那一項的。配 cluster 的方法最簡單：從 cluster 2 往後找第一個值是 0 的，標成 0xFFF（最後一個）。真正的系統會記住上次配到哪裡，讓同一個檔案的 cluster 盡量連在一起。</p>
+<div class="ask"><p class="q">為什麼 FAT 檔案系統要存兩份 FAT？</p>
+<p><strong>FAT 是整個檔案系統最重要的資料：壞了一項，那個檔案後半段就找不到了；FAT 所在的磁區壞了，整個磁碟的檔案都斷鏈。所以 FAT 規格預設存兩份，修復工具（chkdsk、fsck.fat）可以比對兩份、從好的那份救回來。代價是每次改 FAT 都要寫兩次。兩份不一樣時，大部分系統只讀第一份，所以只寫第一份「看起來」也能用。</strong></p>
+<p>myVibeOS：<code>fat_flush</code> 照 BPB 的份數一份一份寫；<code>fat_copies_agree</code> 讀回每一份比對（@@S:copies@@ 的實驗只寫第一份）。</p>
+<p>延伸：FAT32 的 BPB 有一個欄位可以指定「只用第幾份」（mirroring 關掉），exFAT 預設只有一份。</p></div>
+
+<h2 id="write">寫入的順序：資料 → FAT → 目錄項</h2>
+<!--norun: 斷電的情況在 QEMU 測試裡做不出來；順序的效果用圖說明，實跑結果是 23.1 的 fat write-->
+<!--gen:f-alloc-->
+<figure class="fig" id="f-alloc">
+<svg viewBox="0 0 900 300" role="img" aria-label="寫 BIG.TXT 1300 bytes：第一次寫 1000 bytes，配兩個空的 cluster 接成鏈；第二次從 1000 寫 300 bytes，跨進第三個 cluster，配一個接在後面。FAT 的項目從 0 變成「下一個是誰」，最後一個是 0xFFF；目錄項記第一個 cluster 和大小 1300">
+<defs><marker id="f-alloc-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">FAT（空的 cluster 是 0）</text>
+<rect class="s-box r-c" x="20" y="36" width="108" height="50" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="74" y="58" text-anchor="middle">cluster a</text>
+<text class="s-sm" x="74" y="75" text-anchor="middle">0：空的</text>
+<rect class="s-box r-c" x="140" y="36" width="108" height="50" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="194" y="58" text-anchor="middle">cluster b</text>
+<text class="s-sm" x="194" y="75" text-anchor="middle">0：空的</text>
+<rect class="s-box r-c" x="260" y="36" width="108" height="50" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="314" y="58" text-anchor="middle">cluster c</text>
+<text class="s-sm" x="314" y="75" text-anchor="middle">0：空的</text>
+<text class="s-sm" x="400" y="66">→ 寫 1000 + 300 bytes →</text>
+<rect class="s-box r-dev" x="560" y="36" width="100" height="50" rx="6"/>
+<text class="s-lbl" x="610" y="58" text-anchor="middle">cluster a</text>
+<text class="s-sm" x="610" y="75" text-anchor="middle">下一個 b</text>
+<rect class="s-box r-dev" x="668" y="36" width="100" height="50" rx="6"/>
+<text class="s-lbl" x="718" y="58" text-anchor="middle">cluster b</text>
+<text class="s-sm" x="718" y="75" text-anchor="middle">下一個 c</text>
+<rect class="s-box r-dev" x="776" y="36" width="100" height="50" rx="6"/>
+<text class="s-lbl" x="826" y="58" text-anchor="middle">cluster c</text>
+<text class="s-sm" x="826" y="75" text-anchor="middle">0xFFF：最後</text>
+<line x1="662" y1="61" x2="666" y2="61" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-alloc-ar)"/>
+<rect class="s-box r-asm" x="20" y="130" width="380" height="52" rx="6"/>
+<text class="s-lbl" x="210" y="153" text-anchor="middle">目錄項 BIG.TXT</text>
+<text class="s-sm" x="210" y="170" text-anchor="middle">第一個 cluster = a、大小 = 1300</text>
+<text class="s-sm" x="20" y="220">第一次寫：空檔案沒有 cluster → 配 a；寫滿 512 → 配 b、a 指到 b</text>
+<text class="s-sm" x="20" y="244">第二次寫：off = 1000 在 b 裡；b 寫滿 → 配 c、b 指到 c</text>
+<text class="s-sm" x="20" y="268">配的方法：從 cluster 2 往後找第一個值是 0 的（實跑：用掉 3 個，刪掉之後還回 3 個）</text>
+</svg>
+<figcaption>@@FIG:f-alloc@@ — 檔案長大的時候，舊的最後一個要接到新的：忘了接，後面的資料就不在鏈上。</figcaption>
+</figure>
+<!--/gen:f-alloc-->
+@@L path=kernel/fat.c lines=391-441 hot=392,395,396,402,404,405,407,418,420,421,424,427,429,436,437,438,439 cap="fat_write：走到位置、需要就配、寫資料、最後才寫 FAT 與目錄項"@@
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 330" role="img" aria-label="fat_write 寫入的順序與斷電的後果：先寫資料區的磁區，再寫 FAT（兩份），最後改目錄項的大小。斷在資料之後、FAT 之前：什麼都沒改到。斷在 FAT 之後、目錄項之前：FAT 裡多了沒人用的 cluster，空間漏掉但檔案沒壞。反過來先寫目錄項，斷電時目錄項會指向還沒寫好的 cluster">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="53" text-anchor="middle">① 資料區</text>
+<text class="s-sm" x="150" y="70" text-anchor="middle">新的 cluster 寫進資料</text>
+<rect class="s-box r-bios" x="320" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="450" y="53" text-anchor="middle">② FAT × 2</text>
+<text class="s-sm" x="450" y="70" text-anchor="middle">鏈接好、0xFFF</text>
+<line x1="286" y1="56" x2="314" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-asm" x="620" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="750" y="53" text-anchor="middle">③ 目錄項</text>
+<text class="s-sm" x="750" y="70" text-anchor="middle">大小、第一個 cluster</text>
+<line x1="586" y1="56" x2="614" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="20" y="124">斷在 ① 之後：目錄項與 FAT 都還是舊的 → 檔案和寫之前一樣</text>
+<text class="s-sm" x="20" y="148">斷在 ② 之後：FAT 裡多了幾個標成「用了」的 cluster，沒有目錄項指到 → 漏掉空間</text>
+<text class="s-sm" x="20" y="172">斷在 ③ 之後：寫完了</text>
+<text class="s-sm" x="20" y="216">反過來（先改目錄項）：斷電時檔案的大小說有 1300 bytes，</text>
+<text class="s-sm" x="20" y="240">cluster 卻還是空的、或屬於別的檔案 → 讀出垃圾，甚至兩個檔案共用 cluster</text>
+<text class="s-sm" x="20" y="284">刪檔反過來：先標目錄項 0xE5，再把 cluster 還回去</text>
+</svg>
+<figcaption>@@FIG:f-order@@ — 寫入的順序是為了讓「做到一半」的結果仍然安全：最壞只是漏掉空間。</figcaption>
+</figure>
+<!--/gen:f-order-->
+<p><code>fat_write</code> 先在記憶體裡的 FAT 配好 cluster、接好鏈，但不寫回去；資料一個磁區一個磁區寫到硬碟（只寫半個磁區也要先讀出原本的內容）。全部資料寫完，才把 FAT 寫回兩份，最後改目錄項的大小。斷電時最壞的情況是 FAT 裡多了幾個標成「用了」、卻沒有任何目錄項指到的 cluster：空間漏掉了，但沒有任何檔案的內容是錯的。修復工具找得到這種漏掉的鏈。</p>
+<p>刪檔的順序反過來：先把目錄項的第一個 byte 寫成 0xE5（從此沒有人指著那條鏈），再把鏈上的 cluster 還成 0、寫回 FAT。斷在中間，同樣只是漏掉空間。如果先還 cluster 再刪目錄項，斷在中間就會有一個目錄項指著「空的」cluster，下一次配 cluster 時兩個檔案會共用同一塊。</p>
+@@L path=kernel/fat.c lines=443-453 hot=445,449,450,451,452 cap="fat_unlink：目錄項先、cluster 後"@@
+<div class="ask"><p class="q">現代的檔案系統怎麼處理「寫到一半斷電」？</p>
+<p><strong>FAT 只靠寫入順序，斷電之後要跑 fsck 掃整個磁碟，把漏掉的 cluster 找回來。ext4、NTFS 用日誌（journal）：要改的中繼資料先寫進日誌，寫完一筆完整的交易，才改真正的位置；斷電後重播日誌，不用掃整個磁碟。ZFS、btrfs 用 copy-on-write：從不改舊的區塊，新的寫好之後一次換掉根指標，舊的版本一直是完整的。</strong></p>
+<p>myVibeOS：只有順序（資料 → FAT → 目錄項；刪檔反過來），每一步都等 ATA flush 完（Step 22），沒有 fsck。</p>
+<p>延伸：寫入順序只有在硬碟照順序把資料存好時才有用，這就是 Step 22 的 CACHE FLUSH 存在的原因。</p></div>
+
+<h2 id="fds">兩個 fd、一個檔案</h2>
+<h3>先跑一次：不更新、不檢查開著的檔案</h3>
+<p>拿掉 <code>file_write</code> 與 <code>file_read</code> 之前的 <code>fat_refresh</code>，以及 unlink、creat 的「開著就拒絕」：</p>
+@@C run=step23/noopencheck@@
+@@O run=step23/noopencheck lines=1-9 marks=4,5,8@@
+<ol class="marks">
+<li>fd 4 手上那一份還是「沒有 cluster、大小 0」：寫的時候配了一個新的 cluster、把目錄項改成它。T.TXT 只剩 abcde，fd 3 寫的 10 bytes 不見了。</li>
+<li>開著也刪得掉；接著 creat 建了一個新的 T.TXT（fd 6）。fd 3、4、5 還指著已經還回去的 cluster。</li>
+<li>空的 cluster 少了：fd 3 配的那一個沒有任何目錄項指到，漏掉了。</li>
+</ol>
+<!--gen:f-twofd-->
+<figure class="fig" id="f-twofd">
+<svg viewBox="0 0 900 340" role="img" aria-label="同一個檔案開兩個 fd：每個 fd 有自己一份 struct fat_file（第一個 cluster、大小）。fd 3 寫了 10 bytes，配了 cluster、目錄項說大小 10；fd 4 手上那一份還是「沒有 cluster、大小 0」，寫的時候又配一個新的 cluster，把目錄項改成它：fd 3 的 cluster 漏掉、資料不見。改法：每次讀寫之前從目錄項更新；開著的檔案不准刪、不准清空">
+<defs><marker id="f-twofd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="43" text-anchor="middle">fd 3：struct file</text>
+<text class="s-sm" x="150" y="60" text-anchor="middle">cluster x、大小 10</text>
+<rect class="s-box r-bios" x="20" y="100" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="150" y="123" text-anchor="middle">fd 4：struct file</text>
+<text class="s-sm" x="150" y="140" text-anchor="middle">cluster 0、大小 0（舊的）</text>
+<rect class="s-box r-asm" x="360" y="60" width="240" height="52" rx="6"/>
+<text class="s-lbl" x="480" y="83" text-anchor="middle">目錄項 T.TXT</text>
+<text class="s-sm" x="480" y="100" text-anchor="middle">cluster x、大小 10</text>
+<line x1="284" y1="46" x2="356" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twofd-ar)"/>
+<path d="M284,126 L356,94" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-twofd-ar)"/>
+<text class="s-sm" x="630" y="70">沒更新就寫：</text>
+<text class="s-sm" x="630" y="94">配新的 cluster y、改成 y、大小 5</text>
+<text class="s-sm" x="630" y="118">→ x 漏掉、內容只剩 abcde</text>
+<rect class="s-box r-c" x="20" y="200" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="230" y="223" text-anchor="middle">file_write 之前：fat_refresh</text>
+<text class="s-sm" x="230" y="240" text-anchor="middle">從目錄項重新讀 cluster 與大小</text>
+<rect class="s-box r-c" x="460" y="200" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="670" y="223" text-anchor="middle">open_count[目錄項]</text>
+<text class="s-sm" x="670" y="240" text-anchor="middle">還有人開著：unlink、creat 回 -16</text>
+<text class="s-sm" x="20" y="300">實驗：拿掉這兩樣，T.TXT 讀出 abcde（5 bytes），開著也刪得掉，最後空的 cluster 少了</text>
+</svg>
+<figcaption>@@FIG:f-twofd@@ — fd 是「我讀到哪」，檔案本身只有一份：大小與 cluster 要以磁碟上的目錄項為準。</figcaption>
+</figure>
+<!--/gen:f-twofd-->
+@@L path=kernel/file.c lines=33-88 hot=36,37,40,41,56,57,58,60,61,77,82,83,84,86,87 cap="file.c：開著幾個、建檔先檢查、unlink 拒絕開著的"@@
+@@L path=kernel/file.c lines=120-151 hot=135,136,137,138,139 cap="file_write：每一段之前先從目錄項更新"@@
+<p>每個 fd 有自己的 <code>struct file</code>，裡面是一份 <code>struct fat_file</code> 的複本。唯讀的時候複本不會變舊；能寫之後，另一個 fd 改了大小與第一個 cluster，這一份就過時了。最小的修法是每次讀寫之前從目錄項重新讀一次（<code>fat_refresh</code>）：目錄項是唯一的真相。真正的系統把這份資料做成一個共用的物件（Unix 叫 inode，記憶體裡只有一份），所有 fd 都指向它。</p>
+<p>刪掉一個還開著的檔案，Unix 的做法是先把名字拿掉、等最後一個 fd 關掉才真的還 cluster。myVibeOS 用比較簡單的規則：記下每個目錄項被幾個 fd 開著（所有行程加起來），開著的不准刪、不准用 creat 清空，回 -16（EBUSY，Windows 也是這樣）。</p>
+<div class="ask"><p class="q">Unix 為什麼可以刪掉一個還開著的檔案？</p>
+<p><strong>Unix 把「名字」和「檔案」分開：目錄項只是一個指向 inode 的名字，inode 記著有幾個名字（link count）與幾個開著的 fd。unlink 只拿掉名字、把 link count 減 1；兩個計數都變成 0 時 kernel 才還磁碟空間。所以程式可以開一個暫存檔、馬上 unlink，用完關掉就自動消失；套件更新時舊的執行檔被刪了，還在跑的程式照樣能讀它。</strong></p>
+<p>myVibeOS：FAT 沒有 inode，目錄項就是檔案本身，所以用 <code>open_count</code> 拒絕刪除開著的檔案。</p>
+<p>延伸：Windows 預設也不准刪開著的檔案（除非開的時候帶 FILE_SHARE_DELETE），這是「檔案正在使用中」那個對話框的來源。</p></div>
+
+<h2 id="copies">兩份 FAT</h2>
+<h3>先跑一次：只寫第一份 FAT</h3>
+@@C run=step23/onefat@@
+@@O run=step23/onefat lines=1-5 marks=2,3@@
+<ol class="marks">
+<li>讀回來照樣一樣：kernel 只讀第一份 FAT，這個錯誤在自己的系統裡看不出來。</li>
+<li>讀硬碟上的兩份來比，第二份還是舊的。換一個只看第二份的工具、或第一份壞了要從第二份救，看到的檔案系統和現在不一樣。</li>
+</ol>
+@@L path=kernel/fat.c lines=288-301 hot=290,292,293,294,295 cap="fat_copies_agree：每一份的每一個磁區都比"@@
+
+<h2 id="names">名字：8.3，而且不能撞名</h2>
+<!--norun: 實跑結果是 23.1 的 creat("vibeos")、creat("bad*.txt") 與 shell 的 echo x > bad*name.txt-->
+<!--gen:f-names-->
+<figure class="fig" id="f-names">
+<svg viewBox="0 0 900 270" role="img" aria-label="8.3 檔名：hello.txt 轉成 11 個 byte 的 HELLO   TXT（名字 8 個、副檔名 3 個，用空白補滿、轉成大寫）。只收英文字母、數字、底線與減號；名字最多 8 個、副檔名最多 3 個。bad*name.txt 不合，回 -22。VIBEOS 是卷標的名字：fat_dir 會跳過卷標，建檔時要直接比對 11 個 byte，才不會建出第二個同名的項目">
+<defs><marker id="f-names-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="45" y="54.5" text-anchor="middle">H</text>
+<rect class="s-box r-dev" x="76" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="101" y="54.5" text-anchor="middle">E</text>
+<rect class="s-box r-dev" x="132" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="157" y="54.5" text-anchor="middle">L</text>
+<rect class="s-box r-dev" x="188" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="213" y="54.5" text-anchor="middle">L</text>
+<rect class="s-box r-dev" x="244" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="269" y="54.5" text-anchor="middle">O</text>
+<rect class="s-box r-dev" x="300" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="325" y="54.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="356" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="381" y="54.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="412" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="437" y="54.5" text-anchor="middle">␣</text>
+<rect class="s-box r-asm" x="468" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="493" y="54.5" text-anchor="middle">T</text>
+<rect class="s-box r-asm" x="524" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="549" y="54.5" text-anchor="middle">X</text>
+<rect class="s-box r-asm" x="580" y="30" width="50" height="40" rx="6"/>
+<text class="s-sm" x="605" y="54.5" text-anchor="middle">T</text>
+<text class="s-sm" x="20" y="100">hello.txt → 名字 8 個 + 副檔名 3 個，大寫、空白補滿；目錄項裡沒有「.」</text>
+<text class="s-sm" x="20" y="136">不准：bad*name.txt（*）、averylongname.txt（名字超過 8 個）、a.text（副檔名超過 3 個）</text>
+<text class="s-sm" x="20" y="172">不准：vibeos —— 根目錄裡已經有一個叫 VIBEOS 的卷標</text>
+<text class="s-sm" x="20" y="196">（fat_open 看不到卷標與子目錄，所以建檔時另外比對整個 11 個 byte）</text>
+</svg>
+<figcaption>@@FIG:f-names@@ — 讀的時候寬鬆（不分大小寫），寫的時候嚴格：磁碟上只能留下規格允許的名字。</figcaption>
+</figure>
+<!--/gen:f-names-->
+@@L path=kernel/fat.c lines=315-389 hot=317,320,321,325,329,335,341,347,350,361,362,364,365,368,370,373,374,375,378,379,380 cap="to_83、find_raw、fat_create"@@
+<p>讀的時候 <code>fat_open</code> 不分大小寫、也不管名字是怎麼排的，很寬鬆；寫進磁碟的名字卻必須合規格：8 個字以內的名字、3 個字以內的副檔名、大寫、用空白補滿，只收字母、數字、底線與減號。<code>fat_dir</code> 為了列檔案會跳過卷標與子目錄，所以 <code>fat_open("vibeos")</code> 找不到卷標 VIBEOS；建檔如果只靠它，就會在根目錄留下兩個叫 VIBEOS 的項目。<code>find_raw</code> 直接比對 11 個 byte，不管屬性：撞到卷標、子目錄或唯讀檔就拒絕（自審時補的）。</p>
+@@L path=user/shell.c lines=60-107 hot=63,64,65,74,79,80,82,84,88,89,90,100,101,103 cap="shell：echo … > 檔名 與 rm"@@
+
+<h2 id="reboot">重開機之後還在</h2>
+<!--norun: 實跑結果是 23.1 的最後三行：第二次開機的 cat keep.txt-->
+<!--gen:f-reboot-->
+<figure class="fig" id="f-reboot">
+<svg viewBox="0 0 900 300" role="img" aria-label="測試怎麼證明「重開機之後檔案還在」：make 做出 os.img；qemu-check.sh 每次複製成 disk.img 再開，第一次開機在 shell 寫 KEEP.TXT；QEMU 結束、disk.img 留著；qemu-check.sh -r 不複製、接著開同一個 disk.img，cat keep.txt 印出 still here">
+<defs><marker id="f-reboot-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-cpu" x="20" y="30" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="105" y="53" text-anchor="middle">make</text>
+<text class="s-sm" x="105" y="70" text-anchor="middle">build/os.img</text>
+<rect class="s-box r-c" x="240" y="30" width="200" height="52" rx="6"/>
+<text class="s-lbl" x="340" y="53" text-anchor="middle">cp → disk.img</text>
+<text class="s-sm" x="340" y="70" text-anchor="middle">每次測試都從乾淨的開始</text>
+<rect class="s-box r-dev" x="490" y="30" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="580" y="53" text-anchor="middle">第一次開機</text>
+<text class="s-sm" x="580" y="70" text-anchor="middle">echo … &gt; keep.txt</text>
+<rect class="s-box r-asm" x="720" y="30" width="160" height="52" rx="6"/>
+<text class="s-lbl" x="800" y="53" text-anchor="middle">QEMU 結束</text>
+<text class="s-sm" x="800" y="70" text-anchor="middle">disk.img 留著</text>
+<line x1="190" y1="56" x2="236" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<line x1="440" y1="56" x2="486" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<line x1="670" y1="56" x2="716" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<rect class="s-box r-dev" x="490" y="150" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="580" y="173" text-anchor="middle">第二次開機（-r）</text>
+<text class="s-sm" x="580" y="190" text-anchor="middle">cat keep.txt</text>
+<path d="M800,84 L800,176 L674,176" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<rect class="s-box r-dev" x="720" y="220" width="160" height="44" rx="6"/>
+<text class="s-sm" x="800" y="246.5" text-anchor="middle">still here</text>
+<line x1="670" y1="190" x2="716" y2="236" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-reboot-ar)"/>
+<text class="s-sm" x="20" y="150">為什麼要複製：</text>
+<text class="s-sm" x="20" y="174">kernel 會寫硬碟，</text>
+<text class="s-sm" x="20" y="198">上一次留下的 KEEP.TXT</text>
+<text class="s-sm" x="20" y="222">會讓下一次的 ls 多一行</text>
+</svg>
+<figcaption>@@FIG:f-reboot@@ — 持久的意思是：關掉再開還在。所以測試要真的關掉、再開同一顆硬碟。</figcaption>
+</figure>
+<!--/gen:f-reboot-->
+@@L path=scripts/qemu-check.sh lines=45-56 hot=46,48,49,52,55 cap="qemu-check.sh：每次從 os.img 複製；-r 接著開"@@
+<p>從這一章起 kernel 會改硬碟，測試也得跟著改：如果每次都開 <code>build/os.img</code> 本身，第一次測試寫的 KEEP.TXT 會留到下一次，ls 多一行、檔案數不對。所以 <code>qemu-check.sh</code> 每次把 make 做出來的 os.img 複製成 <code>disk.img</code> 再開；要測持久，就用 <code>-r</code> 不複製、接著開上一次的 disk.img。<code>make run</code> 也一樣開複本，想接著上一次的內容用 <code>make run-again</code>。</p>
+@@L path=tests/reboot.expect lines=1-10 hot=4,6,8,9 cap="tests/reboot.expect：第二次開機"@@
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>只寫第一份 FAT</h3><dl><dt>症狀</dt><dd>自己讀得到，別的工具看到舊的</dd><dt>後果</dt><dd>兩份不一致（@@S:copies@@ 的實驗）</dd><dt>正解</dt><dd>照 BPB 的份數每一份都寫</dd></dl></div>
+<div class="pit"><h3>寫 12 位元的項目蓋掉隔壁</h3><dl><dt>症狀</dt><dd>別的檔案的鏈從中間斷掉</dd><dt>後果</dt><dd>隔壁是空的就看不出來（推論）</dd><dt>正解</dt><dd>偶數項保留高 4 位、奇數項保留低 4 位</dd></dl></div>
+<div class="pit"><h3>檔案長大時沒把舊的最後一個接上</h3><dl><dt>症狀</dt><dd>讀到一半就說鏈斷了</dd><dt>後果</dt><dd>後面的資料不在鏈上（推論）</dd><dt>正解</dt><dd>配新的 cluster 時 <code>fat_set(舊的, 新的)</code></dd></dl></div>
+<div class="pit"><h3>先改目錄項再寫資料</h3><dl><dt>症狀</dt><dd>斷電後檔案內容是垃圾</dd><dt>後果</dt><dd>目錄項指著沒寫好的 cluster（推論）</dd><dt>正解</dt><dd>資料 → FAT → 目錄項；刪檔反過來</dd></dl></div>
+<div class="pit"><h3>刪檔沒還 cluster</h3><dl><dt>症狀</dt><dd>空間越來越少</dd><dt>後果</dt><dd>FAT 裡的鏈沒人用（推論）</dd><dt>正解</dt><dd>free_chain 整條還成 0</dd></dl></div>
+<div class="pit"><h3>每個 fd 自己一份大小</h3><dl><dt>症狀</dt><dd>兩個 fd 寫同一檔，前一個的資料不見</dd><dt>後果</dt><dd>cluster 漏掉（@@S:fds@@ 的實驗）</dd><dt>正解</dt><dd>讀寫前從目錄項更新；開著不准刪</dd></dl></div>
+</div>
+
+<h2 id="next">小結：階段六做完了</h2>
+<ul>
+<li>寫一個檔案要改資料、FAT（每一份）、目錄項三個地方；FAT12 的項目寫回時要保留隔壁的 4 位（@@S:layout@@）。</li>
+<li>順序：資料 → FAT → 目錄項；刪檔是目錄項 → FAT。做到一半最壞是漏掉空間（@@S:write@@）。</li>
+<li>同一個檔案的多個 fd 以目錄項為準；開著的檔案不准刪或清空（@@S:fds@@）。</li>
+<li>名字要合 8.3，建檔時直接比對 11 個 byte，連卷標也算（@@S:names@@）。</li>
+<li>測試每次從乾淨的映像開始，再接著開同一顆硬碟證明持久（@@S:reboot@@）。</li>
+</ul>
+<p>回頭看階段六的六步：kernel 先學會安全地碰使用者的記憶體（Step 18），再開出檔案、行程、鍵盤這幾扇門（Step 19、20），shell 走出 kernel、只用這些門（Step 21），kernel 自己讀寫硬碟（Step 22），最後檔案寫得進去、關機之後還在（Step 23）。現在的 myVibeOS 有一個在 ring 3 的 shell、一個會重啟它的 init、一顆能讀能寫的硬碟。</p>
+<p><strong>目前限制</strong>：只有根目錄（64 項）、沒有子目錄與長檔名；寫入沒有快取，每一次 write 都寫穿到硬碟；等硬碟時中斷是關的；沒有 fsck，漏掉的 cluster 不會被找回來；任何程式都能刪任何檔案。往下走的方向很多：用 IRQ14 讓等硬碟的行程睡著、加上 page cache、子目錄與 <code>cd</code>、管線（<code>|</code>）與重導向（<code>&lt;</code>）、給程式傳參數（argv）。</p>
+
+<details class="quiz"><summary>自我測驗 1：一個 512 bytes 的空檔案寫入 512 bytes 之後，再寫 1 byte，會發生什麼？</summary><p>第一次寫配了 1 個 cluster、剛好寫滿，大小 512。第二次從 off = 512 寫：<code>skip = 512 / 512 = 1</code>，走一步時發現 <code>fat_next</code> 是 0xFFF（最後一個），於是配一個新的 cluster、把舊的接到它，寫進新 cluster 的第一個 byte，大小變成 513。</p></details>
+<details class="quiz"><summary>自我測驗 2：cluster 5 的 FAT 項目要從 0 改成 0xFFF，該改哪幾個 byte 的哪幾位？</summary><p>5 是奇數，從 byte 5 + 5/2 = 7 起讀 16 位元字 w（byte 7 是低位、byte 8 是高位），奇數項用高 12 位：<code>w = (w &amp; 0x000F) | (0xFFF &lt;&lt; 4)</code>。byte 7 的低 4 位是 cluster 4 的，不能動。</p></details>
+<details class="quiz"><summary>自我測驗 3：fat_write 寫完資料、寫完 FAT，正要改目錄項時斷電。重開機後會看到什麼？</summary><p>目錄項還是舊的大小與第一個 cluster，所以檔案看起來和寫之前一樣（新寫的資料不在）。FAT 裡新配的 cluster 被標成「用了」，卻沒有目錄項指到：這幾個 cluster 漏掉了，空的 cluster 數比應該的少。沒有檔案的內容是錯的。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼測試不直接開 build/os.img？</summary><p>kernel 會寫硬碟：第一次測試寫的 KEEP.TXT 會留在 os.img 裡，make 又不會重建它（原始檔沒變），下一次測試的 ls 就多一行、檔案數也不對。每次複製一份 disk.img，測試永遠從 make 做出來的樣子開始；只有要測「重開機之後還在」的時候，才用 <code>-r</code> 接著開同一份。</p></details>

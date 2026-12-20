@@ -1,7 +1,7 @@
 /* =============================================================================
- * fat.h — 唯讀的 FAT12 驅動（Step 16）
+ * fat.h — FAT12 驅動（Step 16 唯讀；Step 23 起可以寫）
  * =============================================================================
- *  只看根目錄、只讀不寫。下面一層是 disk_read（以磁區為單位；Step 22 起是 ATA 硬碟），上面一層是 readdir 與 open / read
+ *  只看根目錄。Step 23 起可以寫：建檔、寫入、刪檔。下面一層是 disk_read（以磁區為單位；Step 22 起是 ATA 硬碟），上面一層是 readdir 與 open / read
  *  （Step 17 也會用它把 ELF 檔讀進來）。
  * ========================================================================== */
 #ifndef FAT_H
@@ -15,6 +15,7 @@ struct fat_file {
     char     name[13];                 /* "NOTES.TXT"（8.3 去掉填充的空白，最多 12 個字 + 0）*/
     uint32_t size;                     /* bytes */
     uint16_t cluster;                  /* 第一個 cluster；大小 0 的檔案是 0 */
+    uint16_t entry;                    /* Step 23：在根目錄的第幾項（寫入時要回去改大小與第一個 cluster）*/
 };
 
 int      fat_mount(void);                                  /* 檢查 BPB、讀進 FAT。成功 0，不認得就 -1 */
@@ -23,5 +24,15 @@ int      fat_open(const char *name, struct fat_file *f);   /* 找檔案，不分
 int      fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len);
                                                            /* 從 off 起讀最多 len bytes，回傳讀了幾個；FAT 壞了 -1 */
 uint16_t fat_next(uint16_t cluster);                       /* FAT 裡這個 cluster 的下一個 */
+
+/* Step 23：寫入。都是「寫穿」：回傳的時候資料、FAT（兩份）、目錄項都已經寫到硬碟上 */
+int      fat_create(const char *name, struct fat_file *f);  /* 建檔；已經有就清成 0 bytes。0；名字不合 8.3 -2；目錄滿 -3；寫失敗 -1 */
+int      fat_write(struct fat_file *f, uint32_t off, const void *buf, uint32_t len);
+                                                           /* 從 off（≤ 大小）起寫 len bytes，需要就配 cluster。回傳寫了幾個；一個都沒寫成 -1 */
+int      fat_unlink(const char *name);                     /* 刪檔：目錄項標成刪除、cluster 還回去。0；沒有這個檔 -1；寫失敗 -2 */
+int      fat_refresh(struct fat_file *f);                  /* 從目錄項重新讀大小與第一個 cluster（別的 fd 可能改過）*/
+uint32_t fat_cluster_bytes(void);                          /* 一個 cluster 幾個 bytes */
+int      fat_copies_agree(void);                           /* 硬碟上每一份 FAT 都和記憶體裡的一樣：1 */
+uint32_t fat_free_clusters(void);                          /* FAT 裡值是 0 的 cluster 有幾個 */
 
 #endif /* FAT_H */
