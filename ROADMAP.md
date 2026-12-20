@@ -4,7 +4,7 @@
 >
 > **目標平台**：x86 32-bit Protected Mode（最經典、文件最齊全的教學路線）。
 >
-> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標；階段五的 PR #13–#17 是選修的延伸（多工、user mode、system call、檔案系統、ELF）。
+> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標；階段五的 PR #13–#17 是選修的延伸（多工、user mode、system call、檔案系統、ELF）；階段六的 PR #18–#23 也是選修：讓 shell 本身變成 ring 3 的使用者程式、檔案能寫回硬碟。
 
 ---
 
@@ -67,6 +67,12 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 | **#15** | System call（`int 0x80`）| M | 階段五 | |
 | **#16** | RAM disk + 簡易 FAT 檔案系統 | **L** | 階段五 | |
 | **#17** | 載入 ELF、每個程式自己的位址空間 | **L** | 階段五 | 把 #13–#16 串起來；2026-12-20 階段五全部完成 |
+| **#18** | Kernel 遵守頁的權限（CR0.WP、copy_from_user）| M | 階段六 | 階段六（選修）從這裡起，2026-12-20 排定 |
+| **#19** | 檔案的 system call（open、read、close）| M–L | 階段六 | 每個行程自己的 fd 表 |
+| **#20** | 行程的 system call（spawn、wait）與讀鍵盤 | M–L | 階段六 | 阻塞的 system call |
+| **#21** | Shell 搬到 ring 3 | M–L | 階段六 | 把 #18–#20 串起來；kernel 不再有 shell |
+| **#22** | ATA PIO 硬碟驅動 | **L** | 階段六 | 使用者 2026-12-20 要求加入：寫入才能留到重開機之後 |
+| **#23** | 可寫入的 FAT12（write、建檔、刪檔）| **L** | 階段六 | echo 寫檔、rm；重開機之後檔案還在 |
 
 **重整重點：**
 - **唯一的合併**：原 Step 7（PIC）+ Step 8（PIT）→ 本 repo PR #7。PIT 原本是全表唯一的「特小號」，而且功能上就是拿來驗證 PIC remap 有沒有成功，兩者天生綁定。
@@ -220,6 +226,50 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **驗收**：`run HELLO.ELF` 從 FAT 讀出、載入、在 ring 3 印出訊息並回傳結束碼；同一個程式同時跑兩份，同一個虛擬位址上的全域變數各自獨立；壞掉的 ELF（magic 不對）被拒絕；跑完之後 `mem` 的空頁框回到原本的數字。
   - **決策（PR #17）**：使用者區定為 0x40000000–0x7FFFFFFF（PDE 256–511）。`paging.c`：`pd_create` 抄 kernel 的 PDE、使用者區清空並登記在 `live_pds`；kernel 之後新建 kernel 區的 page table 時 `share_kernel_pde` 補進每一份；`pd_map` 只准使用者區；`pd_destroy` 還頁、頁表、目錄；`paging_switch` 只在 CR3 不同時寫；`user_range_ok` 改查目前的 CR3。PCB 多 `cr3`（0 = kernel）與 `arg`，`task_spawn_in`；`schedule` 在 `task_switch` 前 `paging_switch(next->cr3)`。`elf.c`：驗證 magic、32 位元小端序、i386 執行檔、program header 表、每段 filesz ≤ memsz、段整個在使用者區（不碰堆疊頁、不溢位）、段的資料在檔案裡、進入點在有 X 的段；第一趟配頁映射（有 PF_W 才可寫）加堆疊頁，第二趟關中斷切 CR3、整頁清 0、`fat_read` 直接讀進虛擬位址（依賴 CR0.WP 沒開）；失敗分 `ELF_BAD` 與 `ELF_NO_MEMORY`。`process.c`：`process_spawn`（行程表先佔格）/ `process_wait`（task_wait → 讓出讓 reap → pd_destroy）/ `process_run`。`user/elf.ld` 用 PHDRS 明講兩段（text r-x、data rw- 對齊下一頁），hello 與 counter 都連結成 ELF 放進 fs.img（hello 不再編進 kernel）；`scripts/badelf.py` 做 BAD.ELF、EVIL.ELF；mkfat 的額外檔案排在 fs/ 之後（文字檔的 cluster 不受 ELF 大小影響）；`fat_selftest` 只印文字檔的大小。開機順序改成 FAT 在 system call 之前。shell 的 `run` 沒有副檔名就補 .ELF。
   - **驗收**：`elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments`；兩份都印 `counter: value is at 0x40001000`、各自回傳自己的 pid（8、9）；BAD.ELF（bad magic）、EVIL.ELF（segment at 0x00100000）被拒絕；兩份結束後空頁框一個不少；`run hello` 從檔案系統載入（pid 10）；`mem` 還是 32468、heap 兩塊。實驗：共用一份 page directory → 兩份都回傳 9；schedule 不換 CR3 → #PF at 0x40000000（error code 4），結束碼 -1；拿掉段位址的檢查 → EVIL.ELF 被「進入點不在可執行段」擋下。
+
+
+## 階段六（選修：shell 進 ring 3、檔案寫回硬碟）
+
+> 2026-12-20 排定。階段五結束時，使用者程式只能用 exit、write、getpid、yield，shell 還在 kernel 裡，檔案系統唯讀、只在記憶體裡。
+> 這個階段的目標是讓 shell 變成一個普通的 ring 3 程式（SHELL.ELF），它需要的每一件事（讀檔、讀鍵盤、啟動別的程式）都經過 system call；
+> 再加上硬碟驅動與可寫的 FAT12，寫進去的檔案重開機之後還在。順序：先補 kernel 碰使用者記憶體的洞（#18），再加 system call（#19、#20），
+> 用它們把 shell 搬出去（#21），最後換成真的硬碟（#22）、讓檔案系統可寫（#23）。
+
+- [ ] **PR #18 — Kernel 遵守頁的權限：CR0.WP 與 copy_from_user / copy_to_user**　`M`
+  - **三大觀念**：①`CR0.WP`（bit 16）：沒開時 ring 0 寫入不看 PTE 的 R/W 位元，唯讀頁照寫；開了之後 kernel 寫唯讀頁一樣 #PF（copy-on-write 的前提）　②kernel 碰使用者記憶體只走 `copy_from_user` / `copy_to_user`：先檢查整段範圍（寫進去的那一邊還要檢查 `PG_WRITE`）、再複製，失敗回 `-EFAULT`　③「先檢查再用」：檢查之後到複製完之前，那段使用者頁不能被拿走（單一 CPU、使用者程式單執行緒，這裡成立；多核心的 kernel 改成「複製時出 #PF 再修正」）
+  - **設計**：`paging_init` 開 CR0.WP。`user_range_ok` 多一個「要寫」的參數。`copy_from_user`、`copy_to_user` 放在 `paging.c`，`sys_write` 改用 `copy_from_user`（kernel 堆疊上的小緩衝區，分段複製），不再直接解參考使用者指標。ELF loader 原本靠 WP 沒開才寫得進唯讀的 text 頁：改成先映射成可寫、讀完再拿掉 `PG_WRITE`（`invlpg`）。
+  - **常見錯誤**：開了 WP 卻沒改 loader（載入第一個程式就在 kernel 裡 #PF，整台停下）；`copy_to_user` 只檢查 present 與 U/S、沒檢查 R/W（WP 開了也只是把錯誤從「默默寫進去」變成「kernel 自己 #PF」）；system call 裡還有直接解參考使用者指標的地方；範圍檢查的加法溢位。
+  - **驗收**：開機印出 `CR0.WP = 1`；開機測試：kernel 直接寫一個唯讀的使用者頁 → `#PF (protection, write, kernel)`；`copy_to_user` 到唯讀頁回 -14、到可寫頁成功；`copy_from_user` 從 kernel 位址回 -14；hello、counter、`run hello` 照舊。
+
+- [ ] **PR #19 — 檔案的 system call：open、read、close 與 fd 表**　`M–L`
+  - **三大觀念**：①file descriptor：每個行程自己的 fd 表，小整數 → 開檔物件；0、1、2 是主控台，`open` 給最小的空號　②開檔物件記住目前的位移，`read` 讀多少就往前推多少，讀到檔尾回 0　③資源跟著行程走：`exit` 或被殺時關掉所有 fd，不然 heap 越用越少
+  - **設計**：新檔 `kernel/file.c`：`struct file`（FAT 的檔案 + 位移）從 heap 拿；PCB 多 `files[8]`。`open(name)` 用 `copy_str_from_user` 拿檔名（有長度上限），`read(fd, buf, len)` 經過 kernel 的緩衝區再 `copy_to_user`，`close(fd)`。新的錯誤碼 ENOENT 2、EMFILE 24、ENAMETOOLONG 36。測試用的使用者程式讀 NOTES.TXT、並試各種錯誤。
+  - **常見錯誤**：直接用使用者給的字串指標當檔名（沒檢查、沒長度上限）；fd 沒檢查範圍就拿來當陣列索引；同一個 fd 關兩次（double free）；行程結束沒關檔；`read` 把位移推過檔尾。
+  - **驗收**：使用者程式分段讀完 NOTES.TXT（1600 bytes、最後一行 `30 end of notes`）；開不存在的檔案 -2；讀沒開的 fd -9；讀進唯讀的頁 -14；開滿 fd 表 -24；同一個 fd 關兩次第二次 -9；程式結束之後 heap 回到原本的大小。
+
+- [ ] **PR #20 — 行程的 system call：spawn、wait 與讀鍵盤**　`M–L`
+  - **三大觀念**：①`spawn(name)`：kernel 一次做完 fork + exec 的事（建位址空間、載入 ELF、排進佇列），回傳 pid　②父子關係與 `wait(pid, &code)`：只能等自己的子行程（不然 -ECHILD）；子行程的結束碼留到父行程收走（zombie）；父行程先結束時，子行程交給 pid 0　③阻塞的 system call：`read(0, …)` 沒有按鍵時讓出 CPU 等，中斷照常進來；有按鍵就回傳現有的字元
+  - **設計**：行程表記下父行程的 pid。`SYS_SPAWN`、`SYS_WAIT`（結束碼用 `copy_to_user` 寫回）、`read` 的 fd 0 接 `keyboard_getchar`。新的錯誤碼 ENOEXEC 8、ENOMEM 12、ECHILD 10。
+  - **常見錯誤**：在 system call 裡用關著中斷的 busy loop 等鍵盤（IRQ1 進不來，永遠等不到）；`wait` 不檢查是不是自己的子行程；結束碼還沒被收走就回收 PCB；父行程先結束、子行程變成永遠沒人收的 zombie。
+  - **驗收**：使用者程式 spawn 兩份 COUNTER、各自 wait 拿到各自的 pid；spawn 不存在的檔案 -2、壞掉的 ELF -8；wait 不是自己子行程的 pid -10；從 shell 執行讀鍵盤的程式，打一行字，它印出讀到的內容。
+
+- [ ] **PR #21 — Shell 搬到 ring 3**　`M–L`（把 #18–#20 串起來）
+  - **三大觀念**：①kernel 與 shell 分家：shell 只是一個普通的使用者程式，換掉它不用重編 kernel　②pid 0 變成 init：開機最後 spawn SHELL.ELF、等它，它結束就再啟動一個；順便回收沒人收的孤兒行程　③system call 是唯一的介面：`ls`、`ps`、`mem`、`uptime`、`reboot` 需要的資訊各自經過一個 system call
+  - **設計**：`kernel/shell.c` 搬到 `user/shell.c`，行編輯改用 `read(0)` / `write(1)`。新的 system call：`readdir`（根目錄的第幾個檔案）、`sysinfo`（tick、空頁框、heap、丟掉的 scancode）、`ps`（task 的快照）、`reboot`。`sleep` 在使用者端用 tick 數加 `yield` 做。kernel 不再有 shell。
+  - **常見錯誤**：把 kernel 的結構原封不動丟給使用者（指標、kernel 位址漏出去）；shell 結束之後系統沒有任何東西在讀鍵盤；init 本身結束；shell 的行緩衝區放在唯讀的段。
+  - **驗收**：開機最後 `init: started SHELL.ELF`；Step 12 起 shell 的每一個驗收（help、echo、Backspace、uptime、mem、ps、sleep 丟 scancode、run、ls、cat）照樣通過，但都是 ring 3 的 shell 透過 system call 做的；`exit` 之後 init 啟動一個新的 shell。
+
+- [ ] **PR #22 — ATA PIO 硬碟驅動**　`L`（使用者 2026-12-20 要求加入）
+  - **三大觀念**：①ATA 的 I/O port（0x1F0–0x1F7、控制暫存器 0x3F6）與 PIO：資料由 CPU 一個 word 一個 word 搬　②狀態暫存器的 BSY、DRQ、ERR 與等待的順序；IDENTIFY 確認磁碟在不在、有多大　③LBA28 定址與 block device 層：FAT 只認「以磁區讀寫」的介面，底下從 RAM disk 換成真的硬碟
+  - **設計**：新檔 `kernel/ata.c`：主通道 master，輪詢（關掉 IRQ14），`ata_read` / `ata_write` / cache flush。block device 加上寫入；FAT 改從硬碟上的分割區（kernel 後面那一段磁區）讀。Stage 1 不再把檔案系統讀進記憶體。
+  - **常見錯誤**：送命令前沒等 BSY 清掉；讀資料前沒等 DRQ；選了磁碟之後沒等 400 ns；寫完沒送 cache flush；LBA 的高 4 位沒放進磁碟選擇暫存器；把整個映像的 LBA 和分割區內的 LBA 搞混。
+  - **驗收**：開機印出 IDENTIFY 的型號與磁區數；寫一個測試磁區再讀回來一致；QEMU 結束之後在主機上讀 os.img，看到 kernel 寫進去的那些 bytes；FAT 的開機測試從硬碟照樣通過。
+
+- [ ] **PR #23 — 可寫入的 FAT12：write、建檔、刪檔**　`L`
+  - **三大觀念**：①配 cluster：在 FAT 裡找值是 0 的項目、串成鏈，兩份 FAT 都要寫　②寫入的順序：先寫資料、再寫 FAT、最後寫目錄項（中途當機頂多漏掉幾個 cluster，不會出現指向垃圾的檔案）　③刪除：目錄項第一個 byte 寫 0xE5，鏈上的 cluster 還成 0
+  - **設計**：`fat_create`、`fat_write`（覆寫與加長）、`fat_unlink`，寫穿到硬碟。`open` 多一個旗標參數（建檔、清空），`write` 支援檔案的 fd，新的 `unlink`。shell 加 `echo … > 檔名` 與 `rm`。
+  - **常見錯誤**：只寫第一份 FAT；FAT12 的奇數項寫回時蓋掉隔壁那一項的 4 bits；檔案長大時忘了把舊的最後一個 cluster 接到新的；刪檔沒還 cluster（空間越來越少）；目錄項的大小沒更新。
+  - **驗收**：`echo hello disk > HELLO.TXT` 之後 `ls` 看得到、`cat` 印得出；寫一個跨好幾個 cluster 的檔案再讀回一致；`rm` 之後 `ls` 沒有它、空 cluster 數回到原本的數字；**同一個映像重開機一次，寫進去的檔案還在**。
 
 ---
 
