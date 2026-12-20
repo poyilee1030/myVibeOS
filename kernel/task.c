@@ -24,6 +24,7 @@
 #include "io.h"
 #include "vga.h"
 #include "gdt.h"
+#include "file.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -87,6 +88,9 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, uin
     t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
     t->cr3       = cr3;
     t->arg       = arg;
+    for (uint32_t i = 0; i < TASK_MAX_FILES; i++) {
+        t->files[i] = 0;               /* kmalloc 的記憶體不是 0：fd 表一定要清 */
+    }
 
     /* 假造「剛被 task_switch 換下來」的堆疊（由高往低）：返回位址、ebp、ebx、esi、edi */
     uint32_t *sp = (uint32_t *)(stack + TASK_STACK_SIZE);
@@ -118,6 +122,7 @@ static void reap(void) {
     while (t != &task0) {
         if (t->state == TASK_ZOMBIE && t != current && !t->joinable) {   /* joinable：結束碼還沒被收走 */
             prev->next = t->next;
+            file_close_all(t);         /* Step 19：被 task_kill 殺掉的不會走 task_exit，這裡補關 */
             kfree(t->stack);
             kfree(t);
             t = prev->next;
@@ -193,6 +198,7 @@ int task_wait(uint32_t pid, int32_t *code) {
 
 void task_exit(void) {
     irq_save();                          /* 不還原：這個 task 不會再回來 */
+    file_close_all(current);             /* Step 19：開著的檔案現在就還，不等結束碼被收走 */
     current->state = TASK_ZOMBIE;
     schedule();
     /* 走到這裡表示 schedule 找不到任何 READY 的 task（pid 0 不會 exit，正常不會發生）：

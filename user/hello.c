@@ -21,8 +21,8 @@ int main(void) {
     puts("syscall 99 = ");
     putd(syscall3(99, 0, 0, 0));
     puts("\n");
-    puts("write(2, \"x\", 1) = ");
-    putd(write(2, "x", 1));
+    puts("write(5, \"x\", 1) = ");
+    putd(write(5, "x", 1));                           /* fd 5 沒開（Step 19 起 0、1、2 都是主控台）*/
     puts("\n");
 
     yield();

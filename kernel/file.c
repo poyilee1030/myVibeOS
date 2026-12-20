@@ -1,0 +1,105 @@
+/* =============================================================================
+ * file.c — open / read / close 的實作（Step 19）
+ * =============================================================================
+ *
+ * 【三層】  使用者：fd（小整數）
+ *           kernel：task->files[fd] → struct file（位移）→ struct fat_file（檔案本身）
+ *           磁碟：  fat_read 照 cluster 鏈讀
+ *  同一個檔案開兩次是兩個 struct file，各有各的位移，互不影響。
+ *
+ * 【資料怎麼到使用者手上】fat_read 讀進 kernel 的緩衝區，再 copy_to_user（Step 18）。
+ *  不讓 fat_read 直接寫使用者的位址：那等於把使用者的指標交給一個不知道它是使用者指標的函式。
+ *
+ * 【資源跟著行程走】struct file 從 heap 拿。行程 exit、被殺、或忘了 close，task.c 都會呼叫
+ *  file_close_all 把它們還回去，不然 heap 會被結束的行程一點一點吃掉。
+ * ========================================================================== */
+
+#include "file.h"
+#include "task.h"
+#include "heap.h"
+#include "uaccess.h"
+#include "syscall_nr.h"
+
+#define READ_CHUNK 512                 /* kernel 端的緩衝區：一次最多讀這麼多，再 copy_to_user */
+
+/* 拿 fd 對應的開檔物件；fd 超出範圍或沒開 → 0（呼叫者回 -EBADF）。
+ * fd 是使用者給的任何整數：先檢查範圍再當索引，負數也擋（轉成 uint32_t 就很大）。 */
+static struct file *lookup(struct task *t, int fd) {
+    if ((uint32_t)fd < FD_FIRST || (uint32_t)fd >= TASK_MAX_FILES) {
+        return 0;
+    }
+    return t->files[fd];
+}
+
+int file_open(struct task *t, const char *name) {
+    struct fat_file ff;
+    if (fat_open(name, &ff) != 0) {
+        return -ENOENT;
+    }
+    int fd = FD_FIRST;
+    while (fd < (int)TASK_MAX_FILES && t->files[fd]) {
+        fd++;                          /* 最小的空號 */
+    }
+    if (fd == (int)TASK_MAX_FILES) {
+        return -EMFILE;
+    }
+    struct file *f = kmalloc(sizeof *f);
+    if (!f) {
+        return -ENOMEM;
+    }
+    f->f = ff;
+    f->off = 0;
+    t->files[fd] = f;
+    return fd;
+}
+
+int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    uint8_t buf[READ_CHUNK];           /* kernel 堆疊上（每個 task 4 KB，夠用）*/
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t n = len - done < READ_CHUNK ? len - done : READ_CHUNK;
+        int got = fat_read(&f->f, f->off, buf, n);
+        if (got < 0) {
+            return done ? (int)done : -EINVAL;   /* FAT 壞了：之前讀到的先交出去 */
+        }
+        if (got == 0) {
+            break;                     /* 檔尾 */
+        }
+        if (copy_to_user(ubuf + done, buf, (uint32_t)got) != 0) {
+            return done ? (int)done : -EFAULT;   /* 位移只推進已經交出去的部分 */
+        }
+        f->off += (uint32_t)got;
+        done += (uint32_t)got;
+    }
+    return (int)done;
+}
+
+int file_close(struct task *t, int fd) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;                 /* 沒開、或關過了：不能 kfree 第二次 */
+    }
+    t->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
+    kfree(f);
+    return 0;
+}
+
+void file_close_all(struct task *t) {
+    for (int fd = FD_FIRST; fd < (int)TASK_MAX_FILES; fd++) {
+        if (t->files[fd]) {
+            file_close(t, fd);
+        }
+    }
+}
+
+uint32_t file_count(const struct task *t) {
+    uint32_t n = 0;
+    for (uint32_t fd = FD_FIRST; fd < TASK_MAX_FILES; fd++) {
+        n += t->files[fd] != 0;
+    }
+    return n;
+}

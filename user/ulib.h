@@ -18,6 +18,9 @@ static inline int syscall3(int n, int a, int b, int c) {
 static inline int write(int fd, const char *buf, int len) { return syscall3(SYS_WRITE, fd, (int)buf, len); }
 static inline int getpid(void)                            { return syscall3(SYS_GETPID, 0, 0, 0); }
 static inline int yield(void)                             { return syscall3(SYS_YIELD, 0, 0, 0); }
+static inline int open(const char *name)                  { return syscall3(SYS_OPEN, (int)name, 0, 0); }   /* Step 19 */
+static inline int read(int fd, char *buf, int len)        { return syscall3(SYS_READ, fd, (int)buf, len); }
+static inline int close(int fd)                           { return syscall3(SYS_CLOSE, fd, 0, 0); }
 
 static inline int strlen(const char *s) {
     int n = 0;

@@ -13,6 +13,7 @@
  *    ramdisk_init() / fat_mount() Step 16：Stage 1 讀進來的 FAT12 映像，唯讀
  *    elf_selftest()               Step 17：從檔案系統載入 ELF，每個行程自己的 page directory
  *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
+ *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -830,6 +831,30 @@ static int uaccess_selftest(void) {
     return ok && loaded_ok;
 }
 
+/* -----------------------------------------------------------------------------
+ * files_selftest：Step 19 的驗收。FILES.ELF 自己印出它的測試（open、read、close 與各種錯誤），
+ *  kernel 這邊看兩件事：結束碼是 0，以及 heap 回到原本的樣子——它結束時還開著 5 個 fd，
+ *  task_exit 的 file_close_all 要把 5 個開檔物件都還回去。
+ * --------------------------------------------------------------------------- */
+static int files_selftest(void) {
+    uint32_t b0, fb0, free0, pg0, b1, fb1, free1, pg1;
+    heap_walk(&b0, &fb0, &free0, &pg0);
+    uint32_t pid;
+    int32_t code;
+    if (process_run("FILES.ELF", &pid, &code) != 0) {
+        vga_write("[test] cannot run FILES.ELF\n");
+        return 0;
+    }
+    heap_walk(&b1, &fb1, &free1, &pg1);
+    int same = b1 == b0 && free1 == free0;
+    vga_write("[test] FILES.ELF (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    print_code(code);
+    vga_write(same ? "; heap blocks and free bytes as before\n" : "; heap is NOT as before (files leaked?)\n");
+    return code == 0 && same;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -885,10 +910,11 @@ void kernel_main(void) {
     print_result("fat", fat_mount() == 0 && fat_selftest());
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
     print_result("uaccess", uaccess_selftest());   /* Step 18：CR0.WP、copy_from_user / copy_to_user */
+    print_result("files", files_selftest());       /* Step 19：open、read、close、fd 表 */
     shell_run();                        /* 互動式 shell：不會返回 */
 }
