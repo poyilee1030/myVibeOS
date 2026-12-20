@@ -1,5 +1,5 @@
 /* =============================================================================
- * fat.c — 唯讀的 FAT12 驅動（Step 16）
+ * fat.c — FAT12 驅動（Step 16 唯讀；Step 23 起可以寫）
  * =============================================================================
  *
  * 【磁碟上的四塊】（數字全部來自 boot sector 的 BPB，不寫死）
@@ -28,6 +28,7 @@ static int      mounted;
 
 static uint32_t spc;                   /* sectors per cluster */
 static uint32_t root_start, root_entries, data_start, nclusters;
+static uint32_t fat_start, fat_count, fat_sectors;   /* Step 23：寫 FAT 時要知道每一份在哪、有幾份 */
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)rd16(p) | ((uint32_t)rd16(p + 2) << 16); }
@@ -78,6 +79,9 @@ int fat_mount(void) {
     if ((nclusters + 1) * 3 / 2 + 2 > fatsz * SECTOR_SIZE) return bad("FAT too small");  /* 最後一項 n = nclusters + 1 要讀 2 bytes */
 
     if (disk_read(reserved, fatsz, fat_buf) != 0) return bad("cannot read the FAT");
+    fat_start = reserved;
+    fat_count = nfats;
+    fat_sectors = fatsz;
     mounted = 1;
 
     vga_write("fat: FAT12, ");
@@ -135,6 +139,7 @@ int fat_dir(uint32_t index, struct fat_file *f) {
         if (e[11] & 0x18) continue;                    /* 0x08 卷標、0x10 子目錄：都不是檔案 */
         if (seen++ == index) {
             entry_to_file(e, f);
+            f->entry = (uint16_t)i;
             return 1;
         }
     }
@@ -183,3 +188,211 @@ int fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len) {
     }
     return (int)done;
 }
+
+/* =============================================================================
+ * Step 23：寫入
+ * =============================================================================
+ *  三種東西要寫：資料區的 cluster、FAT（每一份都要寫）、根目錄的目錄項。順序決定了「寫到一半斷電」的後果：
+ *    寫檔：資料 → FAT → 目錄項。斷在中間，最壞是 FAT 裡多了幾個沒人用的 cluster（漏掉空間），
+ *          不會出現「目錄項指向還沒寫好的 cluster」。
+ *    刪檔：目錄項 → FAT。斷在中間，最壞也是漏掉幾個 cluster，不會有檔案指向已經還回去的 cluster。
+ *  每一步都是 disk_write，ATA 寫完會 flush（Step 22）。
+ * ========================================================================== */
+
+static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wr32(uint8_t *p, uint32_t v) { wr16(p, (uint16_t)v); wr16(p + 2, (uint16_t)(v >> 16)); }
+
+/* FAT12 的第 n 項設成 v：和讀一樣從 byte n × 1.5 起的 16 位元字，但只改屬於自己的 12 位，
+ * 另外 4 位是隔壁那一項的，要原樣留著 */
+static void fat_set(uint16_t n, uint16_t v) {
+    uint32_t off = n + n / 2;
+    uint16_t w = rd16(fat_buf + off);
+    if (n & 1) {
+        w = (uint16_t)((w & 0x000F) | (v << 4));
+    } else {
+        w = (uint16_t)((w & 0xF000) | (v & 0x0FFF));
+    }
+    wr16(fat_buf + off, w);
+}
+
+/* 記憶體裡的 FAT 寫回硬碟：每一份都寫（只寫第一份，別的系統讀第二份就會看到舊的）*/
+static int fat_flush(void) {
+    for (uint32_t k = 0; k < fat_count; k++) {
+        if (disk_write(fat_start + k * fat_sectors, fat_sectors, fat_buf) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* 找一個空的 cluster（FAT 裡值是 0），標成「最後一個」。沒有了回 0 */
+static uint16_t alloc_cluster(void) {
+    for (uint16_t c = 2; c < nclusters + 2; c++) {
+        if (fat_next(c) == 0) {
+            fat_set(c, 0xFFF);
+            return c;
+        }
+    }
+    return 0;
+}
+
+/* 從 c 起整條鏈還成 0 */
+static void free_chain(uint16_t c) {
+    for (uint32_t steps = 0; cluster_ok(c) && steps <= nclusters; steps++) {
+        uint16_t next = fat_next(c);
+        fat_set(c, 0);
+        c = next;
+    }
+}
+
+uint32_t fat_free_clusters(void) {
+    uint32_t n = 0;
+    for (uint16_t c = 2; mounted && c < nclusters + 2; c++) {
+        n += fat_next(c) == 0;
+    }
+    return n;
+}
+
+/* 改一個磁區裡的幾個 byte：讀進 sec_buf、改、寫回（sec_buf 仍是這個磁區的內容，快取不會變舊）*/
+static uint8_t *sector_for_update(uint32_t lba) {
+    return (uint8_t *)read_sector(lba);
+}
+
+static int sector_write_back(uint32_t lba) {
+    if (disk_write(lba, 1, sec_buf) != 0) {
+        sec_cached = 0xFFFFFFFFu;          /* 寫失敗：硬碟上是什麼不確定了，快取作廢 */
+        return -1;
+    }
+    return 0;
+}
+
+/* 目錄項的大小與第一個 cluster 寫回去 */
+static int update_entry(const struct fat_file *f) {
+    uint32_t lba = root_start + f->entry / (SECTOR_SIZE / 32);
+    uint8_t *s = sector_for_update(lba);
+    if (!s) return -1;
+    uint8_t *e = s + (f->entry % (SECTOR_SIZE / 32)) * 32;
+    wr16(e + 26, f->cluster);
+    wr32(e + 28, f->size);
+    return sector_write_back(lba);
+}
+
+/* "hello.txt" → "HELLO   TXT"（11 bytes）。只收 8.3、英文字母、數字、_、-；不合就 -1 */
+static int to_83(const char *name, uint8_t out[11]) {
+    for (int i = 0; i < 11; i++) out[i] = ' ';
+    int k = 0, i = 0;
+    for (; name[k] && name[k] != '.'; k++, i++) {
+        if (i == 8) return -1;
+        out[i] = (uint8_t)upper(name[k]);
+    }
+    if (i == 0) return -1;
+    if (name[k] == '.') {
+        k++;
+        for (i = 8; name[k]; k++, i++) {
+            if (i == 11) return -1;
+            out[i] = (uint8_t)upper(name[k]);
+        }
+        if (i == 8) return -1;                         /* "abc." 點後面沒有東西 */
+    }
+    for (i = 0; i < 11; i++) {
+        uint8_t c = out[i];
+        int pad_ok = c == ' ' && (i == 7 || i == 10 || out[i + 1] == ' ');   /* 空白只能是名字或副檔名後面的填充 */
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || pad_ok)) return -1;
+    }
+    return 0;
+}
+
+int fat_create(const char *name, struct fat_file *f) {
+    if (!mounted) return -1;
+    uint8_t raw[11];
+    if (to_83(name, raw) != 0) return -2;
+    if (fat_open(name, f) == 0) {                      /* 已經有了：清成 0 bytes（像 creat）*/
+        uint16_t first = f->cluster;
+        f->cluster = 0;
+        f->size = 0;
+        if (update_entry(f) != 0) return -1;           /* 先讓目錄項不再指向那些 cluster…… */
+        free_chain(first);                             /* ……再把它們還回去 */
+        return fat_flush();
+    }
+    for (uint32_t i = 0; i < root_entries; i++) {     /* 找空的目錄項：0x00（沒用過）或 0xE5（刪掉的）*/
+        uint32_t lba = root_start + i / (SECTOR_SIZE / 32);
+        uint8_t *s = sector_for_update(lba);
+        if (!s) return -1;
+        uint8_t *e = s + (i % (SECTOR_SIZE / 32)) * 32;
+        if (e[0] != 0x00 && e[0] != 0xE5) continue;
+        for (int k = 0; k < 32; k++) e[k] = 0;
+        for (int k = 0; k < 11; k++) e[k] = raw[k];
+        if (e[0] == 0xE5) e[0] = 0x05;                 /* 真的以 0xE5 開頭的名字存成 0x05 */
+        e[11] = 0x20;                                  /* archive：一般檔案 */
+        if (sector_write_back(lba) != 0) return -1;
+        entry_to_file(e, f);
+        f->entry = (uint16_t)i;
+        return 0;
+    }
+    return -3;
+}
+
+int fat_write(struct fat_file *f, uint32_t off, const void *buf, uint32_t len) {
+    if (!mounted || off > f->size) return -1;         /* 不能在檔尾之後留洞 */
+    if (len == 0) return 0;
+    uint32_t csize = spc * SECTOR_SIZE;
+    if (f->cluster == 0) {                             /* 空檔案：配第一個 cluster */
+        uint16_t c = alloc_cluster();
+        if (!c) return -1;
+        f->cluster = c;
+    }
+    /* 走到 off 所在的 cluster；off 剛好在一個 cluster 的尾巴（例如檔案正好 512 bytes）就要再接一個 */
+    uint16_t c = f->cluster;
+    for (uint32_t skip = off / csize; skip; skip--) {
+        uint16_t next = fat_next(c);
+        if (next >= FAT_EOC) {
+            next = alloc_cluster();
+            if (!next) return -1;
+            fat_set(c, next);                          /* 舊的最後一個接到新的 */
+        }
+        if (!cluster_ok(next)) return -1;
+        c = next;
+    }
+    const uint8_t *src = buf;
+    uint32_t pos = off % csize, done = 0;
+    while (done < len) {
+        uint32_t lba = data_start + (uint32_t)(c - 2) * spc + pos / SECTOR_SIZE;
+        uint32_t in = pos % SECTOR_SIZE, n = SECTOR_SIZE - in;
+        if (n > len - done) n = len - done;
+        uint8_t *s = sector_for_update(lba);           /* 只寫半個磁區也要整個寫回：先讀出原本的內容 */
+        if (!s) break;
+        for (uint32_t i = 0; i < n; i++) s[in + i] = src[done + i];
+        if (sector_write_back(lba) != 0) break;
+        done += n;
+        pos += n;
+        if (pos == csize && done < len) {              /* 這個 cluster 寫滿了，還有：下一個（沒有就配）*/
+            uint16_t next = fat_next(c);
+            if (next >= FAT_EOC) {
+                next = alloc_cluster();
+                if (!next) break;
+                fat_set(c, next);
+            }
+            if (!cluster_ok(next)) break;
+            c = next;
+            pos = 0;
+        }
+    }
+    /* ① 資料寫完了 → ② FAT → ③ 目錄項的大小 */
+    if (fat_flush() != 0) return done ? (int)done : -1;
+    if (off + done > f->size) f->size = off + done;
+    if (update_entry(f) != 0) return done ? (int)done : -1;
+    return done ? (int)done : -1;
+}
+
+int fat_unlink(const char *name) {
+    struct fat_file f;
+    if (!mounted || fat_open(name, &f) != 0) return -1;
+    uint32_t lba = root_start + f.entry / (SECTOR_SIZE / 32);
+    uint8_t *s = sector_for_update(lba);
+    if (!s) return -1;
+    s[(f.entry % (SECTOR_SIZE / 32)) * 32] = 0xE5;     /* ① 目錄項標成刪除 */
+    if (sector_write_back(lba) != 0) return -1;
+    free_chain(f.cluster);                             /* ② cluster 還回去 */
+    return fat_flush();
+}
+

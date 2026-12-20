@@ -22,8 +22,9 @@ struct file {                          /* 開檔物件，從 heap 拿 */
 struct task;
 
 /* 下面三個回傳 0 以上 = 成功（open 回 fd、read 回讀了幾個 byte）；負數 = -errno */
-int  file_open(struct task *t, const char *name);                 /* name 已經在 kernel 裡 */
+int  file_open(struct task *t, const char *name, uint32_t flags); /* name 已經在 kernel 裡；Step 23：flags 可以是 O_CREATE */
 int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf 是使用者的位址 */
+int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
 int  file_close(struct task *t, int fd);
 void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
 uint32_t file_count(const struct task *t);                        /* 開著幾個（觀察用）*/

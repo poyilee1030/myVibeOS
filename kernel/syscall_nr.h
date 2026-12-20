@@ -12,10 +12,10 @@
 #define SYSCALL_NR_H
 
 #define SYS_EXIT    0     /* exit(code)              不返回 */
-#define SYS_WRITE   1     /* write(fd, buf, len)     回傳寫了幾個 byte */
+#define SYS_WRITE   1     /* write(fd, buf, len)     回傳寫了幾個 byte（Step 23 起也能寫檔案）*/
 #define SYS_GETPID  2     /* getpid()                回傳自己的 pid */
 #define SYS_YIELD   3     /* yield()                 讓出 CPU，回傳 0 */
-#define SYS_OPEN    4     /* open(name)              回傳 fd（Step 19）*/
+#define SYS_OPEN    4     /* open(name, flags)       回傳 fd（Step 19；flags 是 Step 23 加的）*/
 #define SYS_READ    5     /* read(fd, buf, len)      回傳讀了幾個 byte，檔尾 0（Step 19）*/
 #define SYS_CLOSE   6     /* close(fd)               回傳 0（Step 19）*/
 #define SYS_SPAWN   7     /* spawn(name)             回傳子行程的 pid（Step 20）*/
@@ -24,7 +24,10 @@
 #define SYS_SYSINFO 10    /* sysinfo(&info)          tick、空頁框、heap、丟掉的 scancode，回傳 0（Step 21）*/
 #define SYS_PS      11    /* ps(list, max)           task 的快照，回傳抄了幾個（Step 21）*/
 #define SYS_REBOOT  12    /* reboot()                重新開機，不返回（Step 21）*/
-#define SYS_COUNT   13
+#define SYS_UNLINK  13    /* unlink(name)            刪檔，回傳 0（Step 23）*/
+#define SYS_COUNT   14
+
+#define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
 
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
 #define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
@@ -35,6 +38,7 @@
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EINVAL      22    /* 參數不合理 */
 #define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/
+#define ENOSPC      28    /* 磁碟滿了：沒有空的 cluster 或目錄項（Step 23）*/
 #define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
 #define ENOSYS      38    /* 沒有這個 system call */
 

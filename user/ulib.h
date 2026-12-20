@@ -27,6 +27,8 @@ static inline int readdir(int i, struct dirent *d)        { return syscall3(SYS_
 static inline int sysinfo(struct sysinfo *info)           { return syscall3(SYS_SYSINFO, (int)info, 0, 0); }
 static inline int ps(struct psent *list, int max)         { return syscall3(SYS_PS, (int)list, max, 0); }
 static inline int reboot(void)                            { return syscall3(SYS_REBOOT, 0, 0, 0); }
+static inline int creat(const char *name)                 { return syscall3(SYS_OPEN, (int)name, O_CREATE, 0); }   /* Step 23 */
+static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (int)name, 0, 0); }
 
 static inline int strlen(const char *s) {
     int n = 0;

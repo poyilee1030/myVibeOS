@@ -6,6 +6,8 @@
  *    畫面        write(1, …)      clear 寫一個 '\f'（換頁），kernel 的 vga_putchar 把它當成清畫面
  *    ls          readdir          根目錄的第 i 個檔案
  *    cat         open/read/close  Step 19
+ *    echo > 檔名  creat/write/close Step 23
+ *    rm          unlink           Step 23
  *    run         spawn + wait     Step 20
  *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode
  *    ps          ps               task 的快照
@@ -54,14 +56,44 @@ static int dec_len(unsigned v) {
 
 static void cmd_help(int argc, char **argv);
 
+/* echo：印出參數。Step 23：最後兩個參數是「> 檔名」就寫進那個檔案（沒有就建、有就清空）*/
 static void cmd_echo(int argc, char **argv) {
+    int fd = 1;
+    if (argc >= 3 && str_eq(argv[argc - 2], ">")) {
+        fd = creat(argv[argc - 1]);
+        if (fd < 0) {
+            puts("echo: cannot create ");
+            puts(argv[argc - 1]);
+            puts(" (");
+            putd(fd);
+            puts(")\n");
+            return;
+        }
+        argc -= 2;
+    }
     for (int i = 1; i < argc; i++) {
         if (i > 1) {
-            putc(' ');
+            write(fd, " ", 1);
         }
-        puts(argv[i]);
+        write(fd, argv[i], strlen(argv[i]));
     }
-    putc('\n');
+    write(fd, "\n", 1);
+    if (fd != 1) {
+        close(fd);
+    }
+}
+
+/* rm：刪檔（Step 23）*/
+static void cmd_rm(int argc, char **argv) {
+    if (argc != 2) {
+        puts("usage: rm <file>\n");
+        return;
+    }
+    if (unlink(argv[1]) < 0) {
+        puts("rm: ");
+        puts(argv[1]);
+        puts(": no such file\n");
+    }
 }
 
 static void cmd_clear(int argc, char **argv) {
@@ -269,6 +301,7 @@ static const struct command commands[] = {
     { "ls",     "list the files on the RAM disk",  cmd_ls },
     { "cat",    "print a file (cat notes.txt)",    cmd_cat },
     { "reboot", "reset the machine",               cmd_reboot },
+    { "rm",     "delete a file (rm hello.txt)",    cmd_rm },
     { "exit",   "leave the shell (init starts a new one)", cmd_exit },
 };
 #define NCOMMANDS ((int)(sizeof(commands) / sizeof(commands[0])))

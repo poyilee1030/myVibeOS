@@ -40,8 +40,11 @@ static int32_t sys_exit(struct regs *r) {
 
 static int32_t sys_write(struct regs *r) {
     uint32_t fd = r->ebx, buf = r->ecx, len = r->edx;
+    if (fd >= FD_FIRST) {
+        return file_write(task_current(), (int)fd, buf, len);   /* Step 23：檔案 */
+    }
     if (fd != 1 && fd != 2) {
-        return -EBADF;                 /* 1（標準輸出）與 2（標準錯誤，Step 19）都是主控台：VGA 與序列埠；檔案還不能寫 */
+        return -EBADF;                 /* 1（標準輸出）與 2（標準錯誤，Step 19）都是主控台：VGA 與序列埠 */
     }
     if (len > 4096) {
         return -EINVAL;
@@ -89,7 +92,7 @@ static int32_t sys_open(struct regs *r) {
     if (n < 0) {
         return n;                      /* -EFAULT 或 -ENAMETOOLONG */
     }
-    return file_open(task_current(), name);
+    return file_open(task_current(), name, r->ecx);   /* Step 23：第二個參數是 flags */
 }
 
 /* Step 20：fd 0 是鍵盤。沒有按鍵就等：開中斷、hlt，下一個中斷（IRQ1 的按鍵、IRQ0 的計時器）叫醒它再看一次。
@@ -232,6 +235,16 @@ static int32_t sys_ps(struct regs *r) {
     return (int32_t)n;
 }
 
+/* Step 23：刪檔。檔名先抄進 kernel，和 open 一樣 */
+static int32_t sys_unlink(struct regs *r) {
+    char name[NAME_MAX + 1];
+    int n = copy_str_from_user(name, r->ebx, sizeof name);
+    if (n < 0) {
+        return n;
+    }
+    return fat_unlink(name) == 0 ? 0 : -ENOENT;
+}
+
 /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。
  * 任何使用者程式都能呼叫：這是玩具系統；Linux 要求呼叫者有 CAP_SYS_BOOT 的權限。 */
 static int32_t sys_reboot(struct regs *r) {
@@ -262,6 +275,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_SYSINFO] = sys_sysinfo,
     [SYS_PS]     = sys_ps,
     [SYS_REBOOT] = sys_reboot,
+    [SYS_UNLINK] = sys_unlink,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

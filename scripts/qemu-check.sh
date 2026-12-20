@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # =============================================================================
-# qemu-check.sh — 無頭開機 build/os.img，（可選）用 QEMU monitor 打字，比對序列埠輸出
+# qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -14,6 +14,7 @@
 #     （讓 kernel 有時間開完機、處理完按鍵）。空行與 # 開頭的行略過。
 #   -t 秒：整個 QEMU 最多跑多久（預設 10）。時間到 QEMU 會被結束，然後照樣比對輸出。
 #   -l 檔：序列埠輸出存到哪裡（預設 build/serial.log）。
+#   -r：不重新複製，接著開上一次的 build/disk.img（Step 23：測重開機之後寫進去的檔案還在）。
 #
 # 為什麼這樣接：
 #   -display none            不開視窗（CI 沒有螢幕）
@@ -29,20 +30,30 @@ set -uo pipefail
 TIMEOUT=10
 KEYS=""
 LOG="build/serial.log"
-while getopts "t:k:l:" opt; do
+REUSE=0
+while getopts "t:k:l:r" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
     l) LOG="$OPTARG" ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] <期望檔>" >&2; exit 2 ;;
+    r) REUSE=1 ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] <期望檔>" >&2; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
 EXPECT="${1:-}"
-IMG="build/os.img"
+# Step 23：kernel 會寫硬碟。每次測試都從 make 做出來的 os.img 複製一份 disk.img 來開，
+# 上一次寫進去的檔案不會影響這一次；-r 則接著開同一份 disk.img（測重開機之後檔案還在）
+SRC="build/os.img"
+IMG="build/disk.img"
 
 [ -n "$EXPECT" ] && [ -f "$EXPECT" ] || { echo "ERROR: 找不到期望檔 '$EXPECT'" >&2; exit 2; }
-[ -f "$IMG" ] || { echo "ERROR: 找不到 $IMG，先跑 make" >&2; exit 2; }
+[ -f "$SRC" ] || { echo "ERROR: 找不到 $SRC，先跑 make" >&2; exit 2; }
+if [ "$REUSE" = 1 ]; then
+  [ -f "$IMG" ] || { echo "ERROR: -r 要接著開 $IMG，可是它不存在" >&2; exit 2; }
+else
+  cp "$SRC" "$IMG"
+fi
 [ -z "$KEYS" ] || [ -f "$KEYS" ] || { echo "ERROR: 找不到指令檔 '$KEYS'" >&2; exit 2; }
 command -v qemu-system-x86_64 >/dev/null || { echo "ERROR: 找不到 qemu-system-x86_64" >&2; exit 2; }
 

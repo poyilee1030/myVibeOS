@@ -31,12 +31,24 @@ static struct file *lookup(struct task *t, int fd) {
     return t->files[fd];
 }
 
-int file_open(struct task *t, const char *name) {
+int file_open(struct task *t, const char *name, uint32_t flags) {
     struct fat_file ff;
-    if (fat_open(name, &ff) != 0) {
+    int fd = FD_FIRST;
+    while (fd < (int)TASK_MAX_FILES && t->files[fd]) {
+        fd++;
+    }
+    if (fd == (int)TASK_MAX_FILES) {
+        return -EMFILE;                /* 先看有沒有空號：沒有的話，不要先建檔（或清空檔案）才失敗 */
+    }
+    if (flags & O_CREATE) {
+        int r = fat_create(name, &ff);
+        if (r == -2) return -EINVAL;   /* 名字不是 8.3、或有不能用的字元 */
+        if (r == -3) return -ENOSPC;   /* 根目錄滿了 */
+        if (r != 0) return -EIO;
+    } else if (fat_open(name, &ff) != 0) {
         return -ENOENT;
     }
-    int fd = FD_FIRST;
+    fd = FD_FIRST;
     while (fd < (int)TASK_MAX_FILES && t->files[fd]) {
         fd++;                          /* 最小的空號 */
     }
@@ -77,6 +89,37 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
         }
         f->off += (uint32_t)got;
         done += (uint32_t)got;
+    }
+    return (int)done;
+}
+
+/* Step 23：寫檔案。一段一段抄進 kernel（copy_from_user），從目前的位移寫下去、推進位移 */
+int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    uint8_t buf[READ_CHUNK];
+    if (copy_from_user(buf, ubuf, 0) != 0) {
+        return -EFAULT;
+    }
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t n = len - done < READ_CHUNK ? len - done : READ_CHUNK;
+        if (copy_from_user(buf, ubuf + done, n) != 0) {
+            return done ? (int)done : -EFAULT;
+        }
+        int put = fat_write(&f->f, f->off, buf, n);
+        if (put > 0) {
+            f->off += (uint32_t)put;
+            done += (uint32_t)put;
+        }
+        if (put != (int)n) {           /* 磁碟滿了或寫失敗：已經寫的先算數 */
+            if (done) {
+                return (int)done;
+            }
+            return fat_free_clusters() == 0 ? -ENOSPC : -EIO;
+        }
     }
     return (int)done;
 }

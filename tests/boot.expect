@@ -115,9 +115,15 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] read EMPTY.TXT: 0 bytes
 [test] open NOSUCH.TXT: not found
 [test] PASS: fat
+# Step 23：FAT 可以寫了。kernel 自己建 BIG.TXT、分兩次寫 1300 bytes（1 個 cluster 512 bytes → 3 個），讀回來比對；
+# 兩份 FAT 都要寫，讀硬碟上的兩份比對；刪掉之後空的 cluster 數回到原本的數字（多少個依工具鏈而不同：ELF 的大小不同）
+[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same
+[test] fat write: the two FAT copies on the disk agree
+[test] fat unlink: BIG.TXT is gone, free clusters back to 
+[test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
@@ -227,6 +233,7 @@ vibeOS> help
   ls      - list the files on the RAM disk
   cat     - print a file (cat notes.txt)
   reboot  - reset the machine
+  rm      - delete a file (rm hello.txt)
   exit    - leave the shell (init starts a new one)
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
@@ -298,6 +305,23 @@ echoline: type a line and press Enter
 hi there
 echoline: read "hi there" (8 chars)
 echoline exited with code 8
+# Step 23：echo … > 檔名 建檔、寫進去；cat 讀得回來；rm 刪掉；ls 看得到留下來的 KEEP.TXT
+vibeOS> echo hello disk > hello.txt
+vibeOS> cat hello.txt
+hello disk
+vibeOS> echo still here > keep.txt
+vibeOS> rm hello.txt
+vibeOS> cat hello.txt
+cat: hello.txt: no such file
+vibeOS> rm hello.txt
+rm: hello.txt: no such file
+# 名字要是 8.3、只能有英文字母、數字、_ 與 -
+vibeOS> echo x > bad*name.txt
+echo: cannot create bad*name.txt (-22)
+vibeOS> ls
+  SHELL.ELF
+  KEEP.TXT        11
+12 files, 
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> exit
 init: SHELL.ELF (pid 16) exited with code 0; starting a new one
