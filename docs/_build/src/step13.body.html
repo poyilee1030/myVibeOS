@@ -329,7 +329,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 @@O run=step13/nosti lines=1-6 marks=3,4,5@@
 <ol class="marks">
 <li>合作式的部分照常：A、B 每次都自己讓出，不需要中斷。</li>
-<li>卡住了。EIP 在 0x7f80，EFL 是 0x12：bit 9（IF）是 0，中斷是關的。</li>
+<li>卡住了。EIP 在 0x7f80；EFL 的 bit 9（IF，0x200）是 0，中斷是關的。其他位是迴圈裡加法留下的旗標，每次跑都可能不同。</li>
 <li>0x7f80 是 <code>task_c</code>：C 一進來就是關中斷的無窮迴圈，IRQ0 再也進不來，誰都搶不走它。</li>
 </ol>
 <p>為什麼新 task 進來時中斷是關的？因為換到它的那一刻，CPU 正在 <code>schedule()</code> 裡，而 <code>schedule</code> 一定是關著中斷跑的（在 IRQ0 handler 裡，或 <code>task_yield</code> 自己關的）。老 task 被換回來時，會走回 <code>schedule</code> 的最後一行 <code>irq_restore</code>，把自己的 IF 還原；新 task 沒有那一層可以回，只能在 trampoline 裡自己 <code>sti</code>。第 59 行的 <code>task_exit</code> 讓「函式回來」等於「task 結束」，進入函式不必自己記得呼叫它。</p>
@@ -466,7 +466,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 <ol class="marks">
 <li>搶佔測試沒有結束：kernel 盯著的 tick 數不再增加。</li>
 <li>主 PIC：IRR 的 bit 0 = 1（IRQ0 在排隊）、ISR 的 bit 0 = 1（上一個 IRQ0 還在服務中）。EOI 沒送，PIC 不會再送 IRQ0。</li>
-<li>EIP 在 <code>task_c</code>，EFL 0x202：IF 是 1，中斷是開的。和上一個實驗不同，這次擋住中斷的是 PIC，不是 CPU。</li>
+<li>EIP 在 <code>task_c</code>，EFL 含 0x200：IF 是 1，中斷是開的。和上一個實驗不同，這次擋住中斷的是 PIC，不是 CPU。</li>
 </ol>
 <!--gen:f-eoi-->
 <figure class="fig" id="f-eoi">
@@ -498,7 +498,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 <text class="s-sm" x="572" y="205" text-anchor="middle">C（無窮迴圈）……</text>
 <path d="M160,250 H280 V232 H860" fill="none" stroke="var(--amber)" stroke-width="2"/>
 <text class="s-sm" x="400" y="246">一直是 1：之後的 IRQ0 只能在 IRR 排隊</text>
-<text class="s-sm" x="20" y="314">實驗：pic0: irr=01 imr=fc isr=01，EIP 停在 task_c，EFL=0x202（IF=1，中斷是開的，卡住的是 PIC）</text>
+<text class="s-sm" x="20" y="314">實驗：pic0: irr=01 imr=fc isr=01，EIP 停在 task_c，EFL 的 IF 位 = 1（中斷是開的，卡住的是 PIC）</text>
 </svg>
 <figcaption>@@FIG:f-eoi@@ — PIC 在收到 EOI 之前，不會再送同一條（以及更低優先權的）IRQ。換 task 之前不送 EOI，等於把計時器關掉了。</figcaption>
 </figure>
@@ -594,7 +594,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 <div class="pitfalls">
 <div class="pit"><h3>換 task 之前沒送 EOI</h3><dl><dt>症狀</dt><dd>第一次被搶佔之後 tick 不再增加，排程停擺</dd><dt>後果</dt><dd>PIC 的 ISR 卡在 1（@@S:preempt@@ 的實驗：<code>irr=01 isr=01</code>）</dd><dt>正解</dt><dd><code>pic_send_eoi</code> 之後才 <code>schedule()</code></dd></dl></div>
 <div class="pit"><h3>假堆疊和 pop 的順序不一致</h3><dl><dt>症狀</dt><dd>第一次換到新 task 就重新開機</dd><dt>後果</dt><dd><code>ret</code> 彈到錯的位址（@@S:create@@ 的實驗：跳到 0）</dd><dt>正解</dt><dd>由高往低：返回位址、ebp、ebx、esi、edi</dd></dl></div>
-<div class="pit"><h3>新 task 沒有 sti</h3><dl><dt>症狀</dt><dd>不讓出的 task 一進來就霸佔 CPU</dd><dt>後果</dt><dd>從 <code>schedule</code> 換進來時 IF=0（@@S:create@@ 的實驗：<code>EFL=0x12</code>）</dd><dt>正解</dt><dd>trampoline 第一行 <code>sti</code></dd></dl></div>
+<div class="pit"><h3>新 task 沒有 sti</h3><dl><dt>症狀</dt><dd>不讓出的 task 一進來就霸佔 CPU</dd><dt>後果</dt><dd>從 <code>schedule</code> 換進來時 IF=0（@@S:create@@ 的實驗：EFL 的 IF 位是 0）</dd><dt>正解</dt><dd>trampoline 第一行 <code>sti</code></dd></dl></div>
 <div class="pit"><h3>在自己的堆疊上釋放自己</h3><dl><dt>症狀</dt><dd>task 結束之後，隨機的地方壞掉</dd><dt>後果</dt><dd>還在用的返回位址被下一個 <code>kmalloc</code> 蓋掉（推論）</dd><dt>正解</dt><dd>標成 zombie，由別的 task 在 <code>schedule</code> 裡回收（@@S:reap@@）</dd></dl></div>
 <div class="pit"><h3>共用資料沒上鎖</h3><dl><dt>症狀</dt><dd>偶爾出現的 heap 損毀、環斷掉</dd><dt>後果</dt><dd>改到一半被 IRQ0 換走（@@S:lock@@）</dd><dt>正解</dt><dd>在 <code>irq_save</code> / <code>irq_restore</code> 之間改</dd></dl></div>
 <div class="pit"><h3>換堆疊之後才讀參數</h3><dl><dt>症狀</dt><dd>換到一個亂七八糟的堆疊</dd><dt>後果</dt><dd><code>24(%esp)</code> 已經是新堆疊上的東西（推論）</dd><dt>正解</dt><dd>先把 <code>new_esp</code> 讀進暫存器，再換 esp（@@S:switch@@）</dd></dl></div>
