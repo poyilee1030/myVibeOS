@@ -21,6 +21,7 @@
 static struct {
     uint32_t pid;                      /* 0 = 這一格空著 */
     uint32_t cr3;
+    uint32_t parent;                   /* 父行程的 pid（Step 20）：只有它能 wait；它先結束就改成 0 */
 } procs[MAX_PROCS];
 
 static void user_entry(void) {
@@ -67,16 +68,18 @@ int process_spawn(const char *name, uint32_t *pid) {
         pd_destroy(pd);
         return PROC_NO_MEMORY;
     }
-    procs[slot].pid = t->pid;
     procs[slot].cr3 = pd;
+    procs[slot].parent = task_current()->pid;
+    procs[slot].pid = t->pid;          /* 最後才填 pid：填了之後 wait 才找得到它 */
     *pid = t->pid;
     return 0;
 }
 
 int process_wait(uint32_t pid, int32_t *code) {
     int slot = -1;
+    uint32_t me = task_current()->pid;
     for (int i = 0; i < MAX_PROCS && slot < 0; i++) {
-        if (procs[i].pid == pid) slot = i;
+        if (procs[i].pid == pid && procs[i].parent == me) slot = i;   /* Step 20：只能等自己的子行程 */
     }
     if (slot < 0 || task_wait(pid, code) != 0) {
         return -1;
@@ -85,6 +88,16 @@ int process_wait(uint32_t pid, int32_t *code) {
     pd_destroy(procs[slot].cr3);       /* 它已經不會再跑，CR3 不會再指向這一份：還掉使用者區的頁與頁表 */
     procs[slot].pid = 0;
     return 0;
+}
+
+void process_exited(uint32_t pid) {
+    uint32_t irq = irq_save();
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (procs[i].pid && procs[i].parent == pid) {
+            procs[i].parent = 0;       /* 孤兒：交給 pid 0（Unix 交給 init）*/
+        }
+    }
+    irq_restore(irq);
 }
 
 int process_run(const char *name, uint32_t *pid, int32_t *code) {

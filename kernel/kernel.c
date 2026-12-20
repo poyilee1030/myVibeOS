@@ -14,6 +14,7 @@
  *    elf_selftest()               Step 17：從檔案系統載入 ELF，每個行程自己的 page directory
  *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
  *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
+ *    spawn_selftest()             Step 20：SPAWN.ELF 在 ring 3 啟動、等待別的程式；它留下的孤兒由 pid 0 收
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -855,6 +856,44 @@ static int files_selftest(void) {
     return code == 0 && same;
 }
 
+/* -----------------------------------------------------------------------------
+ * spawn_selftest：Step 20 的驗收。SPAWN.ELF 自己 spawn、wait、試錯誤（輸出是它印的）；
+ *  它最後 spawn 一個子行程、不等就結束，結束碼是那個子行程的 pid。父行程不在了，子行程交給 pid 0：
+ *  這裡（pid 0）就能 wait 它。最後比較空頁框數：SPAWN 與它的五個子行程的頁全部還了。
+ * --------------------------------------------------------------------------- */
+static int spawn_selftest(void) {
+    uint32_t before = pmm_free_count();
+    uint32_t pid;
+    int32_t code, orphan_code = 0;
+    if (process_run("SPAWN.ELF", &pid, &code) != 0) {
+        vga_write("[test] cannot run SPAWN.ELF\n");
+        return 0;
+    }
+    int adopted = code > 0 && process_wait((uint32_t)code, &orphan_code) == 0;
+    vga_write("[test] SPAWN.ELF (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    print_code(code);
+    if (adopted) {
+        vga_write("; its child ");
+        print_code(code);
+        vga_write(" now belongs to pid 0, which waited for it: code ");
+        print_code(orphan_code);
+        vga_putchar('\n');
+    } else {
+        vga_write("; pid 0 could NOT wait for its child\n");
+    }
+    uint32_t after = pmm_free_count();
+    vga_write("[test] free frames after SPAWN.ELF and its children: ");
+    if (after == before) {
+        vga_write("all returned\n");
+    } else {
+        print_dec(before - after);
+        vga_write(" missing\n");
+    }
+    return adopted && orphan_code == code && after == before;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -910,11 +949,12 @@ void kernel_main(void) {
     print_result("fat", fat_mount() == 0 && fat_selftest());
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
     print_result("uaccess", uaccess_selftest());   /* Step 18：CR0.WP、copy_from_user / copy_to_user */
     print_result("files", files_selftest());       /* Step 19：open、read、close、fd 表 */
+    print_result("spawn", spawn_selftest());       /* Step 20：spawn、wait、孤兒交給 pid 0 */
     shell_run();                        /* 互動式 shell：不會返回 */
 }

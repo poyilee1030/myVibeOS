@@ -136,7 +136,7 @@ build/ring3.bin: build/ring3.elf
 # Step 15：C 寫的使用者程式；-Ikernel 拿 syscall_nr.h
 # Step 17：改連結成 ELF（user/elf.ld：text 與 data 兩個 PT_LOAD），放進檔案系統，不再編進 kernel
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
-USER_ELFS = build/hello.elf build/counter.elf build/files.elf
+USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -179,7 +179,8 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf
 	@mkdir -p build
 	python3 scripts/mkfat.py fs $@ $(RAMDISK_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
-		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf
+		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
+		SPAWN.ELF=build/spawn.elf ECHOLINE.ELF=build/echoline.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
