@@ -1,0 +1,620 @@
+<!--LEDE-->
+<p>Step 17 之後，使用者程式能從磁碟載入，卻讀不到磁碟上的任何東西：shell 的 <code>cat</code> 是 kernel 自己的程式碼，直接呼叫 <code>fat_read</code>。要把 shell 搬到 ring 3，使用者程式得有自己讀檔案的方法。這一章加上三個 system call：<strong class="k">open</strong>、<strong class="k">read</strong>、<strong class="k">close</strong>。<code>open</code> 給使用者一個小整數，叫 <strong class="k">file descriptor（fd）</strong>；kernel 在每個行程的 PCB 裡放一張 <strong class="k">fd 表</strong>，用這個整數找到 kernel 裡的<strong class="k">開檔物件</strong>，物件記著讀到哪裡。使用者手上只有數字，所有指標都留在 kernel 裡；行程結束時，kernel 替它關掉沒關的檔案。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>FILES.ELF 在 ring 3 開 notes.txt 拿到 fd 3，每次讀 100 bytes，16 次讀完 1600 bytes、第 17 次回 0；不存在的檔案 -2、太長的名字 -36、指到 kernel 的檔名 -14、沒開的 fd -9、讀進唯讀的頁 -14、開到第六個 -24、關兩次 -9；它結束時還開著 5 個 fd，kernel 全部關掉，heap 回到原本的大小。</dd>
+<dt>誰和誰互動</dt><dd><code>open(name)</code> → <code>sys_open</code> 用 <code>copy_str_from_user</code> 把檔名抄進 kernel → <code>file_open</code> 用 <code>fat_open</code> 找檔案、<code>kmalloc</code> 一個 <code>struct file</code>、放進 <code>task-&gt;files[]</code> 最小的空格。<code>read(fd, buf, len)</code> → <code>file_read</code> 查表 → <code>fat_read</code> 讀進 kernel 堆疊 → Step 18 的 <code>copy_to_user</code> 交出去 → 位移前進。<code>task_exit</code> 與 <code>reap</code> 呼叫 <code>file_close_all</code>。</dd>
+<dt>這一章不講</dt><dd>寫檔案（Step 23）；<code>lseek</code>、<code>dup</code>、子目錄；fd 0 的鍵盤輸入（下一章）；多個 fd 共用一個開檔物件（fork、dup 之後才會發生）；開檔物件的參照計數。</dd>
+<!--FILES-->
+tests/boot.expect | 新增 FILES.ELF 的 21 行；hello 的「沒開的 fd」改測 5；<code>ls</code> 多一個檔案 | run
+kernel/syscall_nr.h | 號碼 open 4、read 5、close 6；新的錯誤碼；<code>NAME_MAX</code> | run
+Makefile | 多編 <code>file.o</code>；FILES.ELF 放進 fs.img | run
+user/hello.c | 「沒開的 fd」改測 5（fd 2 現在是標準錯誤） | run
+kernel/file.h | 新檔：<code>struct file</code> 與 fd 表的函式 | fd
+kernel/task.h | PCB 多 <code>files[8]</code> | fd
+kernel/file.c | 新檔：<code>file_open</code>、<code>file_read</code>、<code>file_close</code>、<code>file_close_all</code> | fd
+kernel/uaccess.h | 新增 <code>copy_str_from_user</code> | name
+kernel/uaccess.c | 同上：一個 byte 一個 byte 查、抄 | name
+kernel/syscall.c | <code>sys_open</code>、<code>sys_read</code>、<code>sys_close</code>；<code>write</code> 也接受 fd 2 | name
+user/ulib.h | <code>open</code>、<code>read</code>、<code>close</code> 的包裝 | read
+user/files.c | 新檔：讀 NOTES.TXT、試各種錯誤，最後不關檔就結束 | read
+kernel/task.c | 新 task 的 fd 表清 0；<code>task_exit</code> 與 <code>reap</code> 關掉全部 | life
+kernel/kernel.c | <code>files_selftest</code>：結束碼與 heap 前後比較 | life
+<!--BODY-->
+<h2 id="run">使用者程式自己讀檔案</h2>
+<h3>先跑一次：建置、開機、看 FILES.ELF 的輸出</h3>
+@@C run=step19/boot@@
+@@O run=step19/boot lines=37,61-78,79-80 marks=37,63,64,65,66,67,68,69,70,71,72,73,74,76,77,80@@
+<ol class="marks">
+<li>payload 42336 bytes：多了 <code>file.c</code> 與三個 system call，比 Step 18 多 1652 bytes。</li>
+<li>0、1、2 是主控台，所以第一個 open 拿到 3。檔名用小寫也找得到（Step 16 的 <code>fat_open</code> 不分大小寫）（@@S:fd@@）。</li>
+<li>每次 read 100 bytes，16 次讀完，第 17 次回 0：檔尾（@@S:read@@）。</li>
+<li>FILES.ELF 自己從讀到的資料裡找出最後一行：資料是完整的。</li>
+<li>沒有這個檔案：-2（ENOENT）。</li>
+<li>17 個字的名字：-36（ENAMETOOLONG），kernel 只肯抄 13 個 byte（@@S:name@@）。</li>
+<li>檔名的指標指到 kernel 的頁：-14，kernel 一個 byte 都沒讀。</li>
+<li>fd 7 沒開：-9（EBADF）。</li>
+<li>open 給的是最小的空號 4；要它把資料讀進自己的 text 頁：-14。text 頁唯讀，Step 18 的 <code>copy_to_user</code> 擋下。</li>
+<li>再開三個是 5、6、7；表只有 8 格，第四個 -24（EMFILE）。</li>
+<li>關掉 3 成功；再關一次 -9：表裡已經沒有它（@@S:close@@）。</li>
+<li>空出來的 3 又被拿回去：最小的空號。</li>
+<li>這一行是用 <code>write(2, …)</code> 印的：fd 2（標準錯誤）也是主控台。</li>
+<li>read 和 write 一樣，長度 0 也要檢查指標（自審時補的）。</li>
+<li>FILES.ELF 結束時 fd 3 到 7 都還開著：kernel 全部關掉，heap 的區塊數和空著的 bytes 都回到原本的數字（@@S:life@@）。</li>
+<li>shell 的 <code>mem</code> 也是開機以來同樣的 32468 與 16272：跑過五個行程，什麼都沒漏。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 57 行沒有出現…'[test] root directory: … EVIL.ELF FILES.ELF'</code>，fs.img 裡還沒有這個程式）。實作之後只紅了一次：FILES.ELF 自己的輸出把「接在同一行後面」的部分也加了 <code>files: </code> 前綴，是測試程式的錯，改掉就綠了。自審找到四個問題：<code>read</code> 長度 0 不檢查指標、FAT 壞了回 -22（「你的參數不對」）而不是 -5（EIO）、fd 2 的新行為沒有測試，以及這一章還沒寫；前兩個與 fd 2 都先補期望、確認紅了才修。</p>
+@@L path=tests/boot.expect lines=156-181 hot=158,160,164,165,166,168,169,171,173,174,176,180 cap="期望：FILES.ELF 的輸出與 kernel 的檢查"@@
+<!--gen:f-errno-->
+<figure class="fig" id="f-errno">
+<svg viewBox="0 0 900 290" role="img" aria-label="這一章用到的錯誤碼：ENOENT 2（open 找不到檔案）、EIO 5（read 時 FAT 壞了）、EBADF 9（fd 沒開或超出範圍）、ENOMEM 12（heap 不夠給開檔物件）、EFAULT 14（指標不能用）、EMFILE 24（fd 表滿了）、ENAMETOOLONG 36（檔名超過 12 個字）">
+<defs><marker id="f-errno-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">值</text>
+<text class="s-head" x="80" y="26">名字</text>
+<text class="s-head" x="240" y="26">誰會回</text>
+<text class="s-head" x="440" y="26">意思</text>
+<rect class="s-box r-c" x="20" y="36" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="56">-2</text>
+<text class="s-mono" x="80" y="56">ENOENT</text>
+<text class="s-sm" x="240" y="56">open</text>
+<text class="s-sm" x="440" y="56">沒有這個檔案</text>
+<rect class="s-box r-dev" x="20" y="70" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="90">-5</text>
+<text class="s-mono" x="80" y="90">EIO</text>
+<text class="s-sm" x="240" y="90">read</text>
+<text class="s-sm" x="440" y="90">FAT 的鏈壞了</text>
+<rect class="s-box r-c" x="20" y="104" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="124">-9</text>
+<text class="s-mono" x="80" y="124">EBADF</text>
+<text class="s-sm" x="240" y="124">read、close、write</text>
+<text class="s-sm" x="440" y="124">fd 沒開、或超出 0–7</text>
+<rect class="s-box r-dev" x="20" y="138" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="158">-12</text>
+<text class="s-mono" x="80" y="158">ENOMEM</text>
+<text class="s-sm" x="240" y="158">open</text>
+<text class="s-sm" x="440" y="158">heap 給不出開檔物件</text>
+<rect class="s-box r-c" x="20" y="172" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="192">-14</text>
+<text class="s-mono" x="80" y="192">EFAULT</text>
+<text class="s-sm" x="240" y="192">open、read</text>
+<text class="s-sm" x="440" y="192">檔名或緩衝區的指標不能用</text>
+<rect class="s-box r-dev" x="20" y="206" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="226">-24</text>
+<text class="s-mono" x="80" y="226">EMFILE</text>
+<text class="s-sm" x="240" y="226">open</text>
+<text class="s-sm" x="440" y="226">這個行程的 fd 表滿了</text>
+<rect class="s-box r-c" x="20" y="240" width="860" height="30" rx="3"/>
+<text class="s-mono" x="28" y="260">-36</text>
+<text class="s-mono" x="80" y="260">ENAMETOOLONG</text>
+<text class="s-sm" x="240" y="260">open</text>
+<text class="s-sm" x="440" y="260">13 個 byte 裡沒有結尾的 0</text>
+<text class="s-sm" x="20" y="282">數字和 Linux 的 errno 一樣（kernel/syscall_nr.h），kernel 與使用者程式共用同一份。</text>
+</svg>
+<figcaption>@@FIG:f-errno@@ — 錯誤碼是 system call 的一部分介面：同一種錯誤永遠回同一個數字，使用者程式才能據以處理。</figcaption>
+</figure>
+<!--/gen:f-errno-->
+
+<h2 id="fd">fd：一張表的索引</h2>
+<!--norun: 實跑結果是 19.1 的 open 3、4、5 6 7 與 -24-->
+<!--gen:f-layers-->
+<figure class="fig" id="f-layers">
+<svg viewBox="0 0 900 330" role="img" aria-label="一個 fd 背後有三層：使用者手上只有整數 3；kernel 用它查 PCB 裡的 files[3]，得到一個開檔物件 struct file，裡面記著位移 off 和 FAT 的檔案資訊（名字、大小、第一個 cluster）；fat_read 再照 FAT 的 cluster 鏈到 RAM disk 上讀資料">
+<defs><marker id="f-layers-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-host" x="20" y="40" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="110" y="65" text-anchor="middle">使用者：int fd = 3</text>
+<text class="s-sm" x="110" y="82" text-anchor="middle">只是一個小整數</text>
+<rect class="s-box r-asm" x="250" y="40" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="345" y="65" text-anchor="middle">PCB：files[3]</text>
+<text class="s-sm" x="345" y="82" text-anchor="middle">kernel 的表，查之前先檢查範圍</text>
+<rect class="s-box r-c" x="490" y="40" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="585" y="65" text-anchor="middle">struct file</text>
+<text class="s-sm" x="585" y="82" text-anchor="middle">off = 讀到哪裡（每次開檔各一份）</text>
+<rect class="s-box r-dev" x="730" y="40" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="805" y="65" text-anchor="middle">struct fat_file</text>
+<text class="s-sm" x="805" y="82" text-anchor="middle">名字、大小、cluster</text>
+<line x1="204" y1="68" x2="246" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<line x1="444" y1="68" x2="486" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<line x1="684" y1="68" x2="726" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<rect class="s-box r-dev" x="560" y="150" width="320" height="52" rx="6"/>
+<text class="s-lbl" x="720" y="173" text-anchor="middle">FAT 的 cluster 鏈：2 → 9 → 16 → 23</text>
+<text class="s-sm" x="720" y="190" text-anchor="middle">fat_read 照鏈讀 RAM disk 的磁區</text>
+<line x1="805" y1="100" x2="760" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<text class="s-head" x="20" y="140">使用者看得到的</text>
+<text class="s-sm" x="20" y="164">只有第一格。</text>
+<text class="s-sm" x="20" y="188">其他每一格都在 kernel 裡，</text>
+<text class="s-sm" x="20" y="212">使用者改不到、也拿不到它們的位址。</text>
+<text class="s-sm" x="20" y="260">fd 是「這個行程的第幾格」：同一個數字在兩個行程裡是不同的檔案；</text>
+<text class="s-sm" x="20" y="284">同一個檔案開兩次是兩個 struct file，位移各自獨立；三層各管一件事：</text>
+<text class="s-sm" x="20" y="308">誰開的（PCB）、讀到哪（struct file）、檔案在哪（FAT）。</text>
+</svg>
+<figcaption>@@FIG:f-layers@@ — fd 是一張表的索引，不是指標。kernel 每次都重新查表、檢查，使用者只能指定格子，不能指定記憶體。</figcaption>
+</figure>
+<!--/gen:f-layers-->
+<p>為什麼不讓 <code>open</code> 直接回傳 kernel 裡那個 <code>struct file</code> 的位址？因為使用者會把它傳回來。一個位址可以被偽造、可以指到任何地方，kernel 每次拿到都得重新驗證「這真的是我給過你的物件嗎」，而那幾乎不可能驗證。一個小整數則簡單：它只是 PCB 裡一張表的索引，kernel 檢查範圍、查表，查到的一定是自己放進去的東西。使用者能做的最壞的事是給一個沒開的號碼，得到 -9。</p>
+@@L path=kernel/file.h lines=15-20 hot=15,17,18,19 cap="file.h：開檔物件 = 哪一個檔案 + 讀到哪裡"@@
+@@L path=kernel/task.h lines=20-22,44 hot=20,44 cap="task.h：每個 PCB 一張 8 格的 fd 表"@@
+<!--gen:f-tables-->
+<figure class="fig" id="f-tables">
+<svg viewBox="0 0 900 346" role="img" aria-label="兩個行程各有自己的 fd 表（每個 8 格，0 到 2 是主控台）。行程 A 的 fd 3 指向一個開檔物件（NOTES.TXT，off 1600），fd 4 指向另一個（README.TXT，off 0）；行程 B 的 fd 3 指向第三個開檔物件（NOTES.TXT，off 300）。A 與 B 的 fd 3 是不同的東西，同一個 NOTES.TXT 也有兩個各自的位移">
+<defs><marker id="f-tables-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">行程 A 的 files[]</text>
+<rect class="s-box r-asm" x="20" y="36" width="56" height="28" rx="3"/>
+<text class="s-mono" x="48" y="55" text-anchor="middle">0</text>
+<text class="s-sm" x="86" y="55">主控台</text>
+<rect class="s-box r-asm" x="20" y="68" width="56" height="28" rx="3"/>
+<text class="s-mono" x="48" y="87" text-anchor="middle">1</text>
+<text class="s-sm" x="86" y="87">主控台</text>
+<rect class="s-box r-asm" x="20" y="100" width="56" height="28" rx="3"/>
+<text class="s-mono" x="48" y="119" text-anchor="middle">2</text>
+<text class="s-sm" x="86" y="119">主控台</text>
+<rect class="s-box r-c" x="20" y="132" width="56" height="28" rx="3"/>
+<text class="s-mono" x="48" y="151" text-anchor="middle">3</text>
+<text class="s-sm" x="86" y="151">→ ①</text>
+<rect class="s-box r-c" x="20" y="164" width="56" height="28" rx="3"/>
+<text class="s-mono" x="48" y="183" text-anchor="middle">4</text>
+<text class="s-sm" x="86" y="183">→ ②</text>
+<rect class="s-box" x="20" y="196" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="48" y="215" text-anchor="middle">5</text>
+<text class="s-sm" x="86" y="215">空</text>
+<rect class="s-box" x="20" y="228" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="48" y="247" text-anchor="middle">6</text>
+<text class="s-sm" x="86" y="247">空</text>
+<rect class="s-box" x="20" y="260" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="48" y="279" text-anchor="middle">7</text>
+<text class="s-sm" x="86" y="279">空</text>
+<text class="s-head" x="460" y="26">行程 B 的 files[]</text>
+<rect class="s-box r-asm" x="460" y="36" width="56" height="28" rx="3"/>
+<text class="s-mono" x="488" y="55" text-anchor="middle">0</text>
+<text class="s-sm" x="526" y="55">主控台</text>
+<rect class="s-box r-asm" x="460" y="68" width="56" height="28" rx="3"/>
+<text class="s-mono" x="488" y="87" text-anchor="middle">1</text>
+<text class="s-sm" x="526" y="87">主控台</text>
+<rect class="s-box r-asm" x="460" y="100" width="56" height="28" rx="3"/>
+<text class="s-mono" x="488" y="119" text-anchor="middle">2</text>
+<text class="s-sm" x="526" y="119">主控台</text>
+<rect class="s-box r-c" x="460" y="132" width="56" height="28" rx="3"/>
+<text class="s-mono" x="488" y="151" text-anchor="middle">3</text>
+<text class="s-sm" x="526" y="151">→ ③</text>
+<rect class="s-box" x="460" y="164" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="488" y="183" text-anchor="middle">4</text>
+<text class="s-sm" x="526" y="183">空</text>
+<rect class="s-box" x="460" y="196" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="488" y="215" text-anchor="middle">5</text>
+<text class="s-sm" x="526" y="215">空</text>
+<rect class="s-box" x="460" y="228" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="488" y="247" text-anchor="middle">6</text>
+<text class="s-sm" x="526" y="247">空</text>
+<rect class="s-box" x="460" y="260" width="56" height="28" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="488" y="279" text-anchor="middle">7</text>
+<text class="s-sm" x="526" y="279">空</text>
+<rect class="s-box r-c" x="200" y="128" width="200" height="28" rx="6"/>
+<text class="s-sm" x="300" y="146.5" text-anchor="middle">① NOTES.TXT，off 1600</text>
+<rect class="s-box r-c" x="200" y="160" width="200" height="28" rx="6"/>
+<text class="s-sm" x="300" y="178.5" text-anchor="middle">② README.TXT，off 0</text>
+<rect class="s-box r-c" x="640" y="128" width="200" height="28" rx="6"/>
+<text class="s-sm" x="740" y="146.5" text-anchor="middle">③ NOTES.TXT，off 300</text>
+<text class="s-sm" x="20" y="330">fd 是每個行程自己的編號；開檔物件記位移。A 讀完 NOTES 不會影響 B 讀到哪裡。</text>
+</svg>
+<figcaption>@@FIG:f-tables@@ — fd 表在 PCB 裡，一個行程一張。open 兩次同一個檔案，得到兩個開檔物件、兩個獨立的位移。</figcaption>
+</figure>
+<!--/gen:f-tables-->
+<p>fd 表放在 PCB 裡，所以它是「每個行程一張」：行程 A 的 3 和行程 B 的 3 毫無關係。開檔物件和 fd 是分開的兩層，位移記在開檔物件裡；同一個檔案開兩次就有兩個物件，各讀各的。8 格是隨手訂的上限：前 3 格給主控台、不放東西，使用者最多同時開 5 個檔案。新 task 的表要清成 0：PCB 是 <code>kmalloc</code> 來的，裡面是上一個使用者留下的資料，不清的話第一次 <code>close</code> 就會 <code>kfree</code> 一個隨機的位址。</p>
+@@L path=kernel/file.c lines=27-54 hot=28,29,31,36,37,40,41,43,44,46,52,53 cap="lookup 與 file_open：先查範圍、最小的空號、最後才放進表"@@
+<!--gen:f-lowest-->
+<figure class="fig" id="f-lowest">
+<svg viewBox="0 0 900 300" role="img" aria-label="FILES.ELF 的 fd 分配順序：open 拿到 3，再 open 拿到 4，再開三個拿到 5、6、7，表滿了第六個回 -24（EMFILE）；close(3) 之後，下一個 open 拿回最小的空號 3">
+<defs><marker id="f-lowest-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="56">open notes</text>
+<rect class="s-box r-asm" x="150" y="36" width="52" height="30" rx="3"/>
+<text class="s-mono" x="176" y="56" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="210" y="36" width="52" height="30" rx="3"/>
+<text class="s-mono" x="236" y="56" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="270" y="36" width="52" height="30" rx="3"/>
+<text class="s-mono" x="296" y="56" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="330" y="36" width="52" height="30" rx="3"/>
+<text class="s-mono" x="356" y="56" text-anchor="middle">3</text>
+<rect class="s-box" x="390" y="36" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="416" y="56" text-anchor="middle">4</text>
+<rect class="s-box" x="450" y="36" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="476" y="56" text-anchor="middle">5</text>
+<rect class="s-box" x="510" y="36" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="536" y="56" text-anchor="middle">6</text>
+<rect class="s-box" x="570" y="36" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="596" y="56" text-anchor="middle">7</text>
+<text class="s-sm" x="20" y="96">open readme</text>
+<rect class="s-box r-asm" x="150" y="76" width="52" height="30" rx="3"/>
+<text class="s-mono" x="176" y="96" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="210" y="76" width="52" height="30" rx="3"/>
+<text class="s-mono" x="236" y="96" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="270" y="76" width="52" height="30" rx="3"/>
+<text class="s-mono" x="296" y="96" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="330" y="76" width="52" height="30" rx="3"/>
+<text class="s-mono" x="356" y="96" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="390" y="76" width="52" height="30" rx="3"/>
+<text class="s-mono" x="416" y="96" text-anchor="middle">4</text>
+<rect class="s-box" x="450" y="76" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="476" y="96" text-anchor="middle">5</text>
+<rect class="s-box" x="510" y="76" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="536" y="96" text-anchor="middle">6</text>
+<rect class="s-box" x="570" y="76" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="596" y="96" text-anchor="middle">7</text>
+<text class="s-sm" x="20" y="136">open × 3</text>
+<rect class="s-box r-asm" x="150" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="176" y="136" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="210" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="236" y="136" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="270" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="296" y="136" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="330" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="356" y="136" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="390" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="416" y="136" text-anchor="middle">4</text>
+<rect class="s-box r-c" x="450" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="476" y="136" text-anchor="middle">5</text>
+<rect class="s-box r-c" x="510" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="536" y="136" text-anchor="middle">6</text>
+<rect class="s-box r-c" x="570" y="116" width="52" height="30" rx="3"/>
+<text class="s-mono" x="596" y="136" text-anchor="middle">7</text>
+<text class="s-sm" x="20" y="176">open → -24</text>
+<rect class="s-box r-asm" x="150" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="176" y="176" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="210" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="236" y="176" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="270" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="296" y="176" text-anchor="middle">2</text>
+<rect class="s-box r-bios" x="330" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="356" y="176" text-anchor="middle">3</text>
+<rect class="s-box r-bios" x="390" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="416" y="176" text-anchor="middle">4</text>
+<rect class="s-box r-bios" x="450" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="476" y="176" text-anchor="middle">5</text>
+<rect class="s-box r-bios" x="510" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="536" y="176" text-anchor="middle">6</text>
+<rect class="s-box r-bios" x="570" y="156" width="52" height="30" rx="3"/>
+<text class="s-mono" x="596" y="176" text-anchor="middle">7</text>
+<text class="s-sm" x="20" y="216">close(3)</text>
+<rect class="s-box r-asm" x="150" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="176" y="216" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="210" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="236" y="216" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="270" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="296" y="216" text-anchor="middle">2</text>
+<rect class="s-box" x="330" y="196" width="52" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="356" y="216" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="390" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="416" y="216" text-anchor="middle">4</text>
+<rect class="s-box r-c" x="450" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="476" y="216" text-anchor="middle">5</text>
+<rect class="s-box r-c" x="510" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="536" y="216" text-anchor="middle">6</text>
+<rect class="s-box r-c" x="570" y="196" width="52" height="30" rx="3"/>
+<text class="s-mono" x="596" y="216" text-anchor="middle">7</text>
+<text class="s-sm" x="20" y="256">open → 3</text>
+<rect class="s-box r-asm" x="150" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="176" y="256" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="210" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="236" y="256" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="270" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="296" y="256" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="330" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="356" y="256" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="390" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="416" y="256" text-anchor="middle">4</text>
+<rect class="s-box r-c" x="450" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="476" y="256" text-anchor="middle">5</text>
+<rect class="s-box r-c" x="510" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="536" y="256" text-anchor="middle">6</text>
+<rect class="s-box r-c" x="570" y="236" width="52" height="30" rx="3"/>
+<text class="s-mono" x="596" y="256" text-anchor="middle">7</text>
+<text class="s-sm" x="650" y="56">0–2：主控台，不在表裡</text>
+<text class="s-sm" x="650" y="176">8 格都滿了：-EMFILE</text>
+<text class="s-sm" x="650" y="256">3 空出來：再給 3</text>
+<text class="s-sm" x="20" y="290">「最小的空號」是 POSIX 的規定：shell 先 close(1) 再 open 一個檔案，新的 fd 就是 1，輸出就導進檔案了。</text>
+</svg>
+<figcaption>@@FIG:f-lowest@@ — open 從 3 起找第一個空格。規則簡單到可以預測，這正是 I/O 重導向依賴的性質。</figcaption>
+</figure>
+<!--/gen:f-lowest-->
+<p><code>lookup</code> 把 fd 轉成 <code>uint32_t</code> 再比較：使用者給 -1 的話，轉過去是 0xFFFFFFFF，一樣大於 8，一個比較就擋掉負數和太大的數。少了這一行，<code>t-&gt;files[-1]</code> 就是 PCB 裡 <code>files</code> 前面那個欄位（<code>arg</code>，使用者程式的進入點），kernel 會把它當成指標去讀、去 <code>kfree</code>。<code>file_open</code> 裡的順序也有講究：先找檔案、再找空格、再配記憶體，最後才放進表；任何一步失敗都不留下半套的東西。</p>
+<div class="ask"><p class="q">什麼是 file descriptor？為什麼 Unix 用整數，而不是直接給使用者一個指標？</p>
+<p><strong>fd 是行程的 fd 表的索引，表在 kernel 裡，每一格指向一個開檔物件（open file description：位移、開檔模式、指向 inode 的參照）。用整數的好處：使用者拿不到 kernel 的位址，不能偽造；kernel 每次只要檢查範圍、查表就知道合不合法；同一個數字在不同行程裡互不相干；fork 時複製一張表很便宜。POSIX 規定 open 回傳最小的空號，0、1、2 約定是標準輸入、輸出、錯誤。</strong></p>
+<p>myVibeOS：<code>task-&gt;files[8]</code>，0–2 是主控台，<code>file_open</code> 從 3 找第一個空格；表滿了 -24（EMFILE）。</p>
+<p>延伸：Linux 的 fd 表本身也是可以共用的物件（<code>clone(CLONE_FILES)</code> 的執行緒共用一張表），上限由 <code>RLIMIT_NOFILE</code> 決定。</p></div>
+
+<h2 id="name">檔名：從使用者那裡拿一個字串</h2>
+<h3>先跑一次：sys_open 直接用使用者的指標當檔名</h3>
+<p>把 <code>sys_open</code> 改成直接把 <code>r-&gt;ebx</code> 當成 <code>const char *</code> 交給 <code>file_open</code>：</p>
+@@C run=step19/rawname@@
+@@O run=step19/rawname lines=2-4 marks=3,4@@
+<ol class="marks">
+<li>17 個字的名字也被接受了，回 -2：kernel 一路讀到使用者字串的結尾，沒有任何上限。如果使用者給的字串很長、或一路沒有 0，kernel 會一直讀下去。</li>
+<li>指到 kernel 的位址：-2，不是 -14。kernel 把 0x100000（page directory）的內容當成檔名，拿去和根目錄比對：它替使用者讀了 kernel 的記憶體，而使用者從「找到 / 沒找到」就能一點一點試探那裡的內容。</li>
+</ol>
+<!--gen:f-name-->
+<figure class="fig" id="f-name">
+<svg viewBox="0 0 900 320" role="img" aria-label="copy_str_from_user 把使用者的檔名一個 byte 一個 byte 抄進 kernel 的 name[13]：每個 byte 先檢查那一頁，碰到 0 就回傳長度；抄了 13 個 byte 都沒有 0 就回 -36（ENAMETOOLONG）；中途碰到不能讀的頁回 -14。不能先用 copy_from_user 抄固定 13 bytes：字串可能就在一頁的最後，後面那一頁沒映射">
+<defs><marker id="f-name-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">name[13]（kernel 堆疊上）</text>
+<text class="s-mono" x="20" y="62">open("notes.txt")</text>
+<rect class="s-box r-c" x="230" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="264" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="298" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="332" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="366" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="400" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="434" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="468" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="502" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box r-c" x="536" y="44" width="30" height="30" rx="3"/>
+<rect class="s-box" x="570" y="44" width="30" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="604" y="44" width="30" height="30" rx="3" fill-opacity="0.35"/>
+<rect class="s-box" x="638" y="44" width="30" height="30" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="245" y="64" text-anchor="middle">n</text>
+<text class="s-mono" x="279" y="64" text-anchor="middle">o</text>
+<text class="s-mono" x="313" y="64" text-anchor="middle">t</text>
+<text class="s-mono" x="347" y="64" text-anchor="middle">e</text>
+<text class="s-mono" x="381" y="64" text-anchor="middle">s</text>
+<text class="s-mono" x="415" y="64" text-anchor="middle">.</text>
+<text class="s-mono" x="449" y="64" text-anchor="middle">t</text>
+<text class="s-mono" x="483" y="64" text-anchor="middle">x</text>
+<text class="s-mono" x="517" y="64" text-anchor="middle">t</text>
+<text class="s-mono" x="551" y="64" text-anchor="middle">\0</text>
+<text class="s-sm" x="230" y="92">回 9：長度</text>
+<text class="s-mono" x="20" y="126">open("averylongname.txt")</text>
+<rect class="s-box r-bios" x="230" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="264" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="298" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="332" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="366" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="400" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="434" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="468" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="502" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="536" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="570" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="604" y="108" width="30" height="30" rx="3"/>
+<rect class="s-box r-bios" x="638" y="108" width="30" height="30" rx="3"/>
+<text class="s-mono" x="245" y="128" text-anchor="middle">a</text>
+<text class="s-mono" x="279" y="128" text-anchor="middle">v</text>
+<text class="s-mono" x="313" y="128" text-anchor="middle">e</text>
+<text class="s-mono" x="347" y="128" text-anchor="middle">r</text>
+<text class="s-mono" x="381" y="128" text-anchor="middle">y</text>
+<text class="s-mono" x="415" y="128" text-anchor="middle">l</text>
+<text class="s-mono" x="449" y="128" text-anchor="middle">o</text>
+<text class="s-mono" x="483" y="128" text-anchor="middle">n</text>
+<text class="s-mono" x="517" y="128" text-anchor="middle">g</text>
+<text class="s-mono" x="551" y="128" text-anchor="middle">n</text>
+<text class="s-mono" x="585" y="128" text-anchor="middle">a</text>
+<text class="s-mono" x="619" y="128" text-anchor="middle">m</text>
+<text class="s-mono" x="653" y="128" text-anchor="middle">e</text>
+<text class="s-sm" x="230" y="156">13 個 byte 都不是 0：-36</text>
+<text class="s-mono" x="20" y="190">open(kernel address)</text>
+<text class="s-sm" x="240" y="192">（第一個 byte 那一頁沒有 U）</text>
+<text class="s-sm" x="230" y="220">-14</text>
+<text class="s-sm" x="20" y="248">為什麼不直接 copy_from_user(name, ptr, 13)？字串 "a.txt" 可能放在一頁的最後 6 個 byte，</text>
+<text class="s-sm" x="20" y="272">後面那一頁沒映射：抄固定 13 bytes 會回 -14，可是這個字串本身完全合法。</text>
+<text class="s-sm" x="20" y="296">長度事先不知道的資料（字串）只能邊抄邊查，碰到 0 就停。</text>
+</svg>
+<figcaption>@@FIG:f-name@@ — 從使用者那裡拿字串有兩個上限：一個是頁（每個 byte 都要能讀），一個是長度（不能讓使用者決定 kernel 抄多少）。</figcaption>
+</figure>
+<!--/gen:f-name-->
+@@L path=kernel/uaccess.c lines=25-35 hot=26,27,28,30,31,34 cap="copy_str_from_user：每個 byte 都查，碰到 0 就停"@@
+@@L path=kernel/syscall.c lines=78-86 hot=80,81,82,83,85 cap="sys_open：先抄進 kernel，之後只用 kernel 的那一份"@@
+<p>Step 18 的 <code>copy_from_user</code> 需要事先知道長度，字串偏偏不知道。<code>copy_str_from_user</code> 一個 byte 一個 byte 來：每個 byte 都先問那一頁能不能讀，讀到 0 就回傳長度，讀滿 <code>max</code> 個還沒看到 0 就放棄。<code>max</code> 是 13：8.3 檔名最多 12 個字（<code>NAME_MAX</code>），加上結尾的 0。每個 byte 都走一次頁表很慢，但檔名只有十幾個字；Linux 的 <code>strncpy_from_user</code> 一次讀一個 word，靠 #PF 修正處理跨頁的情況。</p>
+<p>抄進來之後，<code>file_open</code> 拿到的是 kernel 堆疊上的 <code>name</code>，從此和使用者的記憶體無關。這也順便避開另一個問題：如果 kernel 直接用使用者的字串，使用者可以在 kernel 檢查完長度之後、比對檔名之前改掉它（Step 18 說的 double fetch）。抄一次、只用那一份，就沒有第二次讀取。</p>
+
+<h2 id="read">read：位移記在 kernel 裡</h2>
+<!--norun: 實跑結果是 19.1 的 16 reads、1600 bytes 與 read into the read-only text page-->
+<!--gen:f-read-->
+<figure class="fig" id="f-read">
+<svg viewBox="0 0 900 320" role="img" aria-label="read(fd, buf, len) 在 kernel 裡的路：lookup 檢查 fd 的範圍、查表；先確認 buf 本身可寫（長度 0 也查）；然後迴圈：fat_read 從 off 讀最多 512 bytes 進 kernel 堆疊上的 buf，copy_to_user 交給使用者，成功才把 off 往前推；fat_read 回 0 就是檔尾，回傳讀到的總數">
+<defs><marker id="f-read-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="100" y="65" text-anchor="middle">lookup(fd)</text>
+<text class="s-sm" x="100" y="82" text-anchor="middle">範圍 3–7、表裡有東西</text>
+<rect class="s-box r-c" x="200" y="40" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="300" y="65" text-anchor="middle">copy_to_user(buf, "", 0)</text>
+<text class="s-sm" x="300" y="82" text-anchor="middle">buf 本身要可寫</text>
+<rect class="s-box r-dev" x="420" y="40" width="220" height="56" rx="6"/>
+<text class="s-lbl" x="530" y="65" text-anchor="middle">fat_read(off, kbuf, ≤ 512)</text>
+<text class="s-sm" x="530" y="82" text-anchor="middle">讀進 kernel 堆疊</text>
+<rect class="s-box r-c" x="660" y="40" width="220" height="56" rx="6"/>
+<text class="s-lbl" x="770" y="65" text-anchor="middle">copy_to_user(buf + done)</text>
+<text class="s-sm" x="770" y="82" text-anchor="middle">交給使用者</text>
+<line x1="182" y1="68" x2="196" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-read-ar)"/>
+<line x1="402" y1="68" x2="416" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-read-ar)"/>
+<line x1="642" y1="68" x2="656" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-read-ar)"/>
+<rect class="s-box r-c" x="660" y="150" width="220" height="44" rx="6"/>
+<text class="s-sm" x="770" y="176.5" text-anchor="middle">off += got；done += got</text>
+<line x1="770" y1="100" x2="770" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-read-ar)"/>
+<path d="M660,172 L520,172 L520,100" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-read-ar)"/>
+<text class="s-sm" x="540" y="190">還沒滿 len：再讀一段</text>
+<text class="s-head" x="20" y="140">錯誤：</text>
+<text class="s-sm" x="20" y="164">fd 不對 → -9（EBADF）</text>
+<text class="s-sm" x="20" y="188">buf 不能寫 → -14（EFAULT）</text>
+<text class="s-sm" x="20" y="212">FAT 壞了 → -5（EIO）</text>
+<text class="s-sm" x="20" y="236">中途出錯但已經交出一些 → 回傳已交出的數量</text>
+<text class="s-sm" x="20" y="276">檔尾：fat_read 回 0，迴圈結束。讀 100、讀 100 … 第 17 次 read 拿到 0：使用者就知道讀完了。</text>
+<text class="s-sm" x="20" y="300">位移只在 copy_to_user 成功之後才前進：交不出去的資料下一次還讀得到。</text>
+</svg>
+<figcaption>@@FIG:f-read@@ — 資料先進 kernel、再交給使用者；位移跟著「已經交出去的」走，不跟著「已經讀到的」走。</figcaption>
+</figure>
+<!--/gen:f-read-->
+@@L path=kernel/file.c lines=56-82 hot=57,58,59,62,63,67,68,70,72,73,75,76,78,79 cap="file_read：讀進 kernel、交給使用者、成功才前進"@@
+<p>資料走兩段：<code>fat_read</code> 先讀進 kernel 堆疊上 512 bytes 的 <code>buf</code>，再用 <code>copy_to_user</code> 交給使用者。不讓 <code>fat_read</code> 直接寫使用者的位址：它不知道那是使用者的指標，不會檢查；Step 17 的 loader 能這樣做，是因為那時候要寫的頁是 loader 自己剛配好、剛切過去的。<code>copy_to_user</code> 失敗時位移不前進：那一段沒交出去，下一次 read 還讀得到。中途失敗但已經交出一部分時，回傳已交出的數量，和 Step 18 的 <code>write</code> 同一個規矩。</p>
+<!--gen:f-offset-->
+<figure class="fig" id="f-offset">
+<svg viewBox="0 0 900 270" role="img" aria-label="NOTES.TXT 有 1600 bytes，在 cluster 2、9、16、23（各 512 bytes，最後一個只用 64）。FILES.ELF 每次讀 100 bytes：第 1 次讀 0–99，第 6 次讀 500–599 跨過 cluster 2 與 9 的交界，第 16 次讀 1500–1599，第 17 次 off = 1600 已在檔尾，回 0">
+<defs><marker id="f-offset-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="40" width="271.2" height="40" rx="6"/>
+<text class="s-sm" x="155.6" y="64.5" text-anchor="middle">cluster 2</text>
+<rect class="s-box r-dev" x="295.2" y="40" width="271.2" height="40" rx="6"/>
+<text class="s-sm" x="430.8" y="64.5" text-anchor="middle">cluster 9</text>
+<rect class="s-box r-dev" x="570.4" y="40" width="271.2" height="40" rx="6"/>
+<text class="s-sm" x="706" y="64.5" text-anchor="middle">cluster 16</text>
+<rect class="s-box r-dev" x="845.6" y="40" width="30.4" height="40" rx="6"/>
+<text class="s-sm" x="860.8" y="64.5" text-anchor="middle">23</text>
+<rect class="s-box r-bios" x="20" y="96" width="50.75" height="24" rx="2"/>
+<rect class="s-box" x="73.75" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="127.5" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="181.25" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="235" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="288.75" y="96" width="50.75" height="24" rx="2"/>
+<rect class="s-box" x="342.5" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="396.25" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="450" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="503.75" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="557.5" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="611.25" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="665" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="718.75" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box" x="772.5" y="96" width="50.75" height="24" rx="2" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="826.25" y="96" width="50.75" height="24" rx="2"/>
+<text class="s-sm" x="20" y="140">第 1 次</text>
+<text class="s-sm" x="288.75" y="140">第 6 次：跨 cluster</text>
+<text class="s-sm" x="786.25" y="140">第 16 次</text>
+<text class="s-mono" x="20" y="164">0</text>
+<text class="s-mono" x="295.2" y="164" text-anchor="middle">512</text>
+<text class="s-mono" x="570.4" y="164" text-anchor="middle">1024</text>
+<text class="s-mono" x="845.6" y="164" text-anchor="middle">1536</text>
+<text class="s-sm" x="880" y="182" text-anchor="end">1600（檔尾）</text>
+<text class="s-sm" x="20" y="204">使用者只說「再讀 100」；從哪裡開始讀由開檔物件的 off 決定，哪個 cluster 由 fat_read 照 FAT 找。</text>
+<text class="s-sm" x="20" y="228">第 17 次：off = 1600 = 檔案大小，fat_read 回 0，read 回 0。</text>
+<text class="s-sm" x="20" y="252">16 次 read、每次 1 次 system call：一個 byte 一個 byte 讀的話要 1600 次。</text>
+</svg>
+<figcaption>@@FIG:f-offset@@ — read 的「讀到哪裡」記在 kernel 的開檔物件裡，不在使用者的程式裡。</figcaption>
+</figure>
+<!--/gen:f-offset-->
+@@L path=user/ulib.h lines=21-23 hot=21,22,23 cap="使用者端：三個包裝函式，各一條 int 0x80"@@
+@@L path=user/files.c lines=27-40 hot=28,31,32,33,35,36,37 cap="files.c：每次 100 bytes，讀到 0 為止"@@
+<p>使用者的迴圈只有一個條件：read 回傳大於 0 就繼續。它不需要知道檔案多大、在哪個 cluster、自己讀到哪裡：這些都在 kernel 的開檔物件裡。FILES.ELF 的緩衝區 <code>buf</code> 是全域變數，在 .bss（Step 17 的 data 段，可寫）；如果把它宣告成 <code>const</code> 陣列放進 .rodata，就會落在唯讀的 text 頁，read 會回 -14：19.1 的 <code>read into the read-only text page</code> 測的就是這件事。</p>
+<div class="ask"><p class="q">兩個 fd 指向同一個檔案時，讀的位移是共用的還是各自的？</p>
+<p><strong>看它們是不是同一個開檔物件（open file description）。同一個行程 open 同一個檔案兩次，得到兩個物件，位移各自獨立；dup / dup2 複製出來的 fd、fork 之後父子行程的同一個 fd，指向同一個物件，位移共用：一邊 read 或 lseek，另一邊也跟著動。這就是 <code>(echo a; echo b) &gt; f</code> 兩次輸出不會互相覆蓋的原因。pread / pwrite 帶自己的位移，不動共用的那一個。</strong></p>
+<p>myVibeOS 只有前一種：每次 <code>open</code> 都 <code>kmalloc</code> 一個新的 <code>struct file</code>；沒有 dup、沒有 fork，所以還不需要參照計數。</p></div>
+
+<h2 id="close">close：先清表格、再釋放</h2>
+<h3>先跑一次：close 只釋放、不清表格</h3>
+<p>把 <code>file_close</code> 裡 <code>t-&gt;files[fd] = 0</code> 那一行拿掉：</p>
+@@C run=step19/twice@@
+@@O run=step19/twice lines=2-15 marks=3,4,5,8,9,10,15@@
+<ol class="marks">
+<li>第一次 <code>close(3)</code> 印出 0 之前，第二次 <code>close(3)</code> 已經在 kernel 裡：表格還指著那塊記憶體，於是 <code>kfree</code> 第二次。Step 11 的 heap 認出來了，印警告、忽略。</li>
+<li>第二次 close 回 0：它以為成功了。</li>
+<li>open 回 -24：3 這一格永遠「有東西」，表滿了，再也開不了新檔案。</li>
+<li><code>read(3, kernel address, 0)</code> 回 -14 而不是 -9：它查表查到的是一個已經釋放的物件，還照樣往下走。這是 use after free，這裡只是剛好在檢查指標時就停下。</li>
+<li>行程結束，<code>task_exit</code> 的 <code>file_close_all</code> 再釋放一次 3（第二個警告）……</li>
+<li>……<code>reap</code> 回收 PCB 前又呼叫一次 <code>file_close_all</code>：3 第三次、4 到 7 第二次（它們已經被釋放、合併成一塊，連區塊開頭都不是了）。</li>
+<li>heap 最後還是對的：全靠 <code>kfree</code> 的檢查。換成一個不檢查的配置器，這一連串就是 heap 損毀。</li>
+</ol>
+<!--gen:f-close-->
+<figure class="fig" id="f-close">
+<svg viewBox="0 0 900 348" role="img" aria-label="file_close 先把 files[fd] 設成 0，再 kfree 開檔物件；第二次 close 查表查到 0，回 -9，不會再 kfree。實驗裡不清表格：第二次 close 把同一塊記憶體 kfree 兩次（heap 擋下來），read(3) 用的是已經釋放的物件，下一個 open 找不到空格回 -24，結束時 file_close_all 又把它們全部 kfree 一次">
+<defs><marker id="f-close-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">正確：先清表格、再釋放</text>
+<rect class="s-box r-c" x="20" y="40" width="200" height="44" rx="6"/>
+<text class="s-sm" x="120" y="66.5" text-anchor="middle">files[3] = 0</text>
+<rect class="s-box r-c" x="260" y="40" width="200" height="44" rx="6"/>
+<text class="s-sm" x="360" y="66.5" text-anchor="middle">kfree(f)</text>
+<rect class="s-box r-c" x="500" y="40" width="380" height="44" rx="6"/>
+<text class="s-sm" x="690" y="66.5" text-anchor="middle">再 close(3)：查到 0 → -9，什麼都不做</text>
+<line x1="224" y1="62" x2="256" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-close-ar)"/>
+<line x1="464" y1="62" x2="496" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-close-ar)"/>
+<text class="s-head" x="20" y="126">錯誤（實驗）：只釋放、不清表格</text>
+<rect class="s-box r-bios" x="20" y="140" width="400" height="30" rx="6"/>
+<text class="s-sm" x="220" y="159.5" text-anchor="middle">files[3] 還指著已釋放的記憶體</text>
+<text class="s-sm" x="440" y="160">dangling pointer</text>
+<rect class="s-box r-bios" x="20" y="176" width="400" height="30" rx="6"/>
+<text class="s-sm" x="220" y="195.5" text-anchor="middle">再 close(3)：kfree 同一塊第二次</text>
+<text class="s-sm" x="440" y="196">double free（heap 的檢查擋下）</text>
+<rect class="s-box r-bios" x="20" y="212" width="400" height="30" rx="6"/>
+<text class="s-sm" x="220" y="231.5" text-anchor="middle">read(3, …)：用的是已經釋放的物件</text>
+<text class="s-sm" x="440" y="232">use after free</text>
+<rect class="s-box r-bios" x="20" y="248" width="400" height="30" rx="6"/>
+<text class="s-sm" x="220" y="267.5" text-anchor="middle">open 找不到空格</text>
+<text class="s-sm" x="440" y="268">-24：表格永遠是滿的</text>
+<rect class="s-box r-bios" x="20" y="284" width="400" height="30" rx="6"/>
+<text class="s-sm" x="220" y="303.5" text-anchor="middle">結束：file_close_all 再釋放一次</text>
+<text class="s-sm" x="440" y="304">又是 double free</text>
+<text class="s-sm" x="20" y="336">heap 的 kfree 會驗證區塊（Step 11），所以這次只是印警告；沒有這層檢查的配置器，這就是記憶體損毀。</text>
+</svg>
+<figcaption>@@FIG:f-close@@ — 釋放之前先把唯一的參照拿掉：表裡不能留著指向已釋放記憶體的指標。</figcaption>
+</figure>
+<!--/gen:f-close-->
+@@L path=kernel/file.c lines=84-100 hot=85,86,87,89,90,96,97 cap="file_close 與 file_close_all"@@
+<p>表格裡的指標是這塊記憶體唯一的參照。先把它設成 0、再 <code>kfree</code>，表裡就永遠不會有「指向已釋放記憶體」的格子（dangling pointer）：之後的 close、read、file_close_all 查到的都是 0，回 -9 或跳過。順序反過來（先 kfree、再清）在這裡也行，因為 system call 期間中斷是關的；但如果中間可能被打斷，別的程式碼就會在那一瞬間看到一個指向已釋放記憶體的格子。養成「先拿掉參照、再釋放」的習慣，就不用每次都想這件事。</p>
+<div class="ask"><p class="q">kernel 裡的 use-after-free 與 double free 為什麼危險？常見的防禦有哪些？</p>
+<p><strong>釋放之後那塊記憶體會被配給別人：use-after-free 讀到的是別人的資料，寫則是改壞別人的資料；攻擊者常常故意讓自己控制的物件配在那個位置，透過舊的參照改到 kernel 的函式指標。double free 會讓配置器的串列損毀，同一塊被配給兩個使用者。防禦：釋放前先清掉參照（指標設 NULL）、參照計數（最後一個放手才釋放）、配置器檢查區塊標頭與重複釋放、KASAN 這類工具、釋放後填毒值、延遲重用。</strong></p>
+<p>myVibeOS：<code>file_close</code> 先清表格再 <code>kfree</code>；Step 11 的 <code>kfree</code> 會檢查區塊開頭與重複釋放（實驗裡印出的警告）。</p></div>
+
+<h2 id="life">資源跟著行程走</h2>
+<h3>先跑一次：行程結束時不關檔</h3>
+<p>把 <code>task_exit</code> 與 <code>reap</code> 裡的 <code>file_close_all</code> 都拿掉：</p>
+@@C run=step19/noclose@@
+@@O run=step19/noclose lines=1-4 marks=1,4@@
+<ol class="marks">
+<li>sed 改到兩行。</li>
+<li>FILES.ELF 的輸出完全正常，結束碼也是 0；只有 kernel 的檢查發現 heap 不一樣了：它沒關的 5 個開檔物件留在 heap 裡，沒有任何人指著它們。每跑一次這個程式，就再漏 5 塊。</li>
+</ol>
+<!--gen:f-life-->
+<figure class="fig" id="f-life">
+<svg viewBox="0 0 900 300" role="img" aria-label="開檔物件從 heap 拿，什麼時候還？行程呼叫 close 時還一個；行程 exit（或被 ring 3 例外殺掉）時，task_exit 呼叫 file_close_all 全部還；被別的 task 用 task_kill 殺掉的不會走 task_exit，由 reap 回收 PCB 之前補關。FILES.ELF 結束時開著 5 個，heap 回到原本的大小">
+<defs><marker id="f-life-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="120" y="62" text-anchor="middle">open</text>
+<text class="s-sm" x="120" y="79" text-anchor="middle">kmalloc 一個 struct file</text>
+<rect class="s-box r-c" x="260" y="40" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="360" y="62" text-anchor="middle">close(fd)</text>
+<text class="s-sm" x="360" y="79" text-anchor="middle">kfree 一個</text>
+<line x1="224" y1="65" x2="256" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-asm" x="20" y="120" width="200" height="44" rx="6"/>
+<text class="s-sm" x="120" y="146.5" text-anchor="middle">exit / ring 3 例外</text>
+<rect class="s-box r-c" x="260" y="120" width="400" height="44" rx="6"/>
+<text class="s-sm" x="460" y="146.5" text-anchor="middle">task_exit → file_close_all(current)</text>
+<line x1="224" y1="142" x2="256" y2="142" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-asm" x="20" y="176" width="200" height="44" rx="6"/>
+<text class="s-sm" x="120" y="202.5" text-anchor="middle">被 task_kill 殺掉</text>
+<rect class="s-box r-c" x="260" y="176" width="400" height="44" rx="6"/>
+<text class="s-sm" x="460" y="202.5" text-anchor="middle">reap → file_close_all(t)（回收 PCB 之前）</text>
+<line x1="224" y1="198" x2="256" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<rect class="s-box r-dev" x="700" y="120" width="180" height="100" rx="6"/>
+<text class="s-lbl" x="790" y="167" text-anchor="middle">heap 還原</text>
+<text class="s-sm" x="790" y="184" text-anchor="middle">FILES.ELF：5 個沒關</text>
+<line x1="664" y1="142" x2="696" y2="160" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<line x1="664" y1="198" x2="696" y2="184" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-sm" x="20" y="258">實驗把這兩處都拿掉：FILES.ELF 結束後 heap 少了 5 塊開檔物件，每跑一次就再少 5 塊。</text>
+<text class="s-sm" x="20" y="282">file_close_all 對已經關過的格子什麼都不做（表格是 0），所以兩處都呼叫也不會重複釋放。</text>
+</svg>
+<figcaption>@@FIG:f-life@@ — 行程拿走的每一樣 kernel 資源，都要有一條「行程不在了」也會走到的回收路徑。</figcaption>
+</figure>
+<!--/gen:f-life-->
+@@L path=kernel/task.c lines=199-203 hot=200,201,202 cap="task_exit：變成 zombie 之前就關檔"@@
+@@L path=kernel/task.c lines=119-134 hot=123,125,126,127 cap="reap：被 task_kill 殺掉的，回收 PCB 之前補關"@@
+@@L path=kernel/kernel.c lines=839-856 hot=841,844,848,849,855 cap="files_selftest：比較跑之前與跑之後的 heap"@@
+<p>行程有三種結束法：自己 <code>exit</code>、在 ring 3 出錯被 <code>isr_handler</code> 結束（兩種都走 <code>task_exit</code>），以及被別的 task 用 <code>task_kill</code> 標成 zombie（不走 <code>task_exit</code>）。前兩種在 <code>task_exit</code> 就關檔：不必等父行程收結束碼，資源越早還越好。第三種沒有機會在自己的 context 裡做任何事，只能由 <code>reap</code> 回收 PCB 之前補關。兩處都呼叫也不會重複釋放：關過的格子是 0，<code>file_close_all</code> 會跳過。</p>
+<p>測試怎麼知道沒有漏？比較兩個數字：FILES.ELF 跑之前和之後，heap 的區塊數與空著的 bytes。開檔物件、PCB、kernel 堆疊都從 heap 拿，任何一樣沒還，這兩個數字就對不上。<code>process_run</code> 在收完結束碼之後會讓出一次，讓 <code>reap</code> 當場回收 PCB，所以 <code>process_run</code> 一回來就能比較。</p>
+<div class="ask"><p class="q">行程結束時，它開著的檔案會怎樣？被 kill 的行程呢？</p>
+<p><strong>kernel 在行程結束的路徑上（Linux 的 do_exit → exit_files）把 fd 表裡每一個開檔物件的參照計數減一，減到 0 才真正關閉檔案（寫回緩衝、釋放 inode 參照、釋放鎖）。不管是正常 exit 還是被訊號殺掉，最後都走同一條路，所以不會漏。這也是為什麼程式忘了 close 不會讓系統的 fd 越來越少，但長時間執行的程式自己忘了 close 就會耗盡 RLIMIT_NOFILE。</strong></p>
+<p>myVibeOS：exit 與 ring 3 例外都走 <code>task_exit</code> → <code>file_close_all</code>；<code>task_kill</code> 殺掉的由 <code>reap</code> 補關。實驗拿掉兩處，FILES.ELF 每跑一次 heap 就少 5 塊。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>直接用使用者的檔名指標</h3><dl><dt>症狀</dt><dd>指到 kernel 的檔名回 -2 而不是 -14；很長的名字也接受</dd><dt>後果</dt><dd>kernel 替使用者讀自己的記憶體，沒有長度上限（@@S:name@@ 的實驗）</dd><dt>正解</dt><dd><code>copy_str_from_user</code> 抄進 kernel，最多 13 個 byte</dd></dl></div>
+<div class="pit"><h3>fd 沒檢查範圍就當索引</h3><dl><dt>症狀</dt><dd><code>read(-1, …)</code> 讓 kernel 讀到奇怪的「開檔物件」</dd><dt>後果</dt><dd><code>files[-1]</code> 是 PCB 的別的欄位（推論）</dd><dt>正解</dt><dd>轉成無號數再比較上下限</dd></dl></div>
+<div class="pit"><h3>close 不清表格</h3><dl><dt>症狀</dt><dd>關兩次回 0、表永遠是滿的、heap 印出 double free</dd><dt>後果</dt><dd>dangling pointer、use after free（@@S:close@@ 的實驗）</dd><dt>正解</dt><dd>先把格子設成 0，再 <code>kfree</code></dd></dl></div>
+<div class="pit"><h3>行程結束沒關檔</h3><dl><dt>症狀</dt><dd>程式跑起來都正常，heap 卻越用越少</dd><dt>後果</dt><dd>開檔物件沒有人指著，也沒有人會還（@@S:life@@ 的實驗）</dd><dt>正解</dt><dd><code>task_exit</code> 與 <code>reap</code> 都呼叫 <code>file_close_all</code></dd></dl></div>
+<div class="pit"><h3>讓 fat_read 直接寫使用者的位址</h3><dl><dt>症狀</dt><dd>給一個唯讀或沒映射的緩衝區，kernel #PF 停機</dd><dt>後果</dt><dd><code>fat_read</code> 不知道那是使用者的指標（推論；Step 18 的 copy_to_user 實驗是同一件事）</dd><dt>正解</dt><dd>讀進 kernel 的緩衝區，再 <code>copy_to_user</code></dd></dl></div>
+<div class="pit"><h3>新 PCB 的 fd 表沒清</h3><dl><dt>症狀</dt><dd>第一次 close 或結束時 <code>kfree</code> 一個怪位址</dd><dt>後果</dt><dd><code>kmalloc</code> 的記憶體裡是上一個使用者的資料（推論）</dd><dt>正解</dt><dd><code>task_spawn_in</code> 把 <code>files[]</code> 全部設成 0</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>fd 是 PCB 裡 fd 表的索引；表裡指向開檔物件，物件記著位移；0–2 是主控台，open 給最小的空號（@@S:fd@@）。</li>
+<li>從使用者拿字串要邊抄邊查、有長度上限；抄進 kernel 之後只用 kernel 的那一份（@@S:name@@）。</li>
+<li>read 先讀進 kernel、再 <code>copy_to_user</code>；位移只推進已經交出去的部分；檔尾回 0（@@S:read@@）。</li>
+<li>close 先清表格再釋放，第二次 close 才會得到 -9（@@S:close@@）。</li>
+<li>開檔物件跟著行程走：exit、被殺都會關掉；用 heap 的前後比較抓漏（@@S:life@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：只能讀、不能寫檔案；fd 0（鍵盤）還不能讀；不能列目錄（shell 的 <code>ls</code> 還是 kernel 自己的程式碼）；使用者程式不能啟動別的程式。下一章加上 <code>spawn</code>、<code>wait</code>，讓 <code>read(0, …)</code> 能讀鍵盤：shell 搬到 ring 3 需要的最後幾塊。</p>
+
+<details class="quiz"><summary>自我測驗 1：FILES.ELF 結束時，kernel 關掉了哪幾個 fd？</summary><p>3 到 7 全部。3 是最後重新 open 的 README.TXT；4 是 README.TXT（讀進 text 頁失敗的那一個，失敗不會關檔）；5、6、7 是後來開的三個 NOTES.TXT。第六個 open 失敗沒有拿到 fd。<code>task_exit</code> 的 <code>file_close_all</code> 把五個開檔物件還給 heap。</p></details>
+<details class="quiz"><summary>自我測驗 2：如果 read 的 len 是 1000，但檔案只剩 300 bytes，會回傳多少？</summary><p>300。迴圈第一次要 512，<code>fat_read</code> 截到檔案大小只給 300；第二次 <code>fat_read</code> 回 0（檔尾），迴圈結束，回傳 300。下一次 read 回 0。使用者的緩衝區只被寫了 300 bytes，但 <code>copy_to_user</code> 只檢查實際要寫的那一段，所以 1000 bytes 的緩衝區後半沒映射也沒關係。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 copy_str_from_user 的上限是 13，不是 12？</summary><p>8.3 檔名最多 12 個字（8 + 點 + 3），再加上結尾的 0 一共 13 個 byte。上限是「最多看幾個 byte」：看了 13 個 byte 都沒有 0，表示名字至少 13 個字，不可能是合法的 8.3 檔名，回 -36。</p></details>
+<details class="quiz"><summary>自我測驗 4：兩個行程同時 open NOTES.TXT，各讀 100 bytes，各自讀到哪裡？</summary><p>都是 0–99。每次 open 都配一個新的開檔物件，位移從 0 開始，掛在各自行程的 fd 表裡（兩個都可能是 fd 3）。讀完之後兩個物件的位移都是 100，彼此不影響（@@F:f-tables@@）。</p></details>

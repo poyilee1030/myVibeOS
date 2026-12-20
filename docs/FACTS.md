@@ -287,3 +287,9 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 40684 bytes（替身），比 Step 17 多 4016 bytes（自審前 39628）。CR0.WP 是 bit 16（0x00010000）；開分頁之後設、讀回來是 1。
 - 開機測試：kernel 寫唯讀的 0x40000000 → error code 3（present + write + kernel）；`copy_to_user` 唯讀頁 -14、可寫頁 0；`copy_from_user(0x00100000)` -14；`copy_to_user(0x40001FFE, 4)` -14；`write(1, 0x40001FFC, 8)` 印 abcd、回 4（自審前：印空字串、回 -14）；`write(1, 0x00100000, 0)` -14（自審前 0）。`mem` 仍是 32468 個空頁框。
 - 實驗：不開 WP → `CR0.WP = 0`、kernel 的寫入沒有 #PF；loader 一開始就映射成唯讀 → eip 0xF9F0（`elf_load` 清 0 迴圈的 `movl $0x0,(%eax)`）、eax = 0x40000000；`copy_to_user` 不查 W → eip 0xFE05（`copy_to_user` 的 `mov %bl,-0x1(%eax)`）、eax 0x40000001、ebx 低 8 位 0x18。
+
+## Step 19（2026-12-20，替身工具鏈）
+
+- payload 42336 bytes（替身），比 Step 18 多 1652 bytes。FILES.ELF 6480 bytes，cluster 138 起（13 個）；fs.img 仍是 256 個磁區。
+- pid：hello 7、COUNTER 8 與 9、FILES 10、shell 的 run hello 11。FILES.ELF 的結果：fd 3；16 次 read、1600 bytes、第 17 次 0；-2、-36、-14、-9；readme 是 4、讀進 text -14；5 6 7 然後 -24；close 0 然後 -9；再開拿到 3；write(2) 回 39；read(3, kernel, 0) -14。`mem` 仍是 32468、heap 16272。
+- 實驗：結束時不關檔 → `heap is NOT as before`；close 不清表格 → 第二次 close 回 0、heap 印 `double free of 0xe0001090`，open 回 -24，`read(3, kernel, 0)` 回 -14（用到已釋放的物件），結束時 task_exit 與 reap 各再釋放一次（4–7 已合併、`is not a heap block`）；sys_open 直接用使用者指標 → 太長的名字與 kernel 位址都回 -2。

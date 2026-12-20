@@ -88,11 +88,13 @@ CHAPTERS = [
     dict(key="step18", file="step18.html", num="18", badge="STEP 18", phase=PHASE6,
          label="Step 18", short="CR0.WP 與 copy_from_user",
          title="Kernel 遵守頁的權限：CR0.WP 與 copy_from_user / copy_to_user", rev="e10ec0e", tools=TOOLS_SHIM),
+    dict(key="step19", file="step19.html", num="19", badge="STEP 19", phase=PHASE6,
+         label="Step 19", short="open、read、close",
+         title="檔案的 system call：open、read、close 與每個行程的 fd 表", rev="0f44f09", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 19", "Step 19", "檔案的 system call：open、read、close"),
     ("STEP 20", "Step 20", "行程的 system call：spawn、wait 與讀鍵盤"),
     ("STEP 21", "Step 21", "Shell 搬到 ring 3"),
     ("STEP 22", "Step 22", "ATA PIO 硬碟驅動"),
