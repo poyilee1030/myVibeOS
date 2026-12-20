@@ -42,6 +42,7 @@
 | Step 19 | 完成 | 中文約 3950 字；9 張 SVG（產生器 tools/svg_step19.py，cairosvg 轉 PNG 看過）；TOOLS_SHIM |
 | Step 20 | 完成 | 中文約 4070 字；8 張 SVG（產生器 tools/svg_step20.py，cairosvg 轉 PNG 看過）；TOOLS_SHIM |
 | Step 21 | 完成 | 中文約 3770 字；8 張 SVG（產生器 tools/svg_step21.py，cairosvg 轉 PNG 看過）；TOOLS_SHIM |
+| Step 22 | 完成 | 中文約 3050 字；8 張 SVG（產生器 tools/svg_step22.py，cairosvg 轉 PNG 看過）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 

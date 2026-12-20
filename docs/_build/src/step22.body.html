@@ -1,0 +1,383 @@
+<!--LEDE-->
+<p>從 Step 16 起，檔案系統是一塊記憶體：Stage 1 開機時用 BIOS 把 256 個磁區整個讀到 0x60000，kernel 把它當成 RAM disk。這樣讀很簡單，卻寫不回去：kernel 改的是記憶體，關機就沒了，而 protected mode 下也叫不到 BIOS。這一章寫 kernel 自己的硬碟驅動。<strong class="k">ATA</strong>（又叫 IDE）是 PC 用了三十年的硬碟介面，從 CPU 看過去只是九個 <strong class="k">I/O port</strong>：寫幾個暫存器告訴它讀哪個磁區，反覆讀狀態暫存器等它準備好，再從資料暫存器一個 word 一個 word 搬（<strong class="k">PIO</strong>）。FAT 的程式一行都不用改：它讀的 <code>disk_read</code> 底下從記憶體換成了硬碟。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>開機印出 <code>ata: primary master "QEMU HARDDISK", 386 sectors</code>；讀 LBA 129 得到 FAT 的 boot sector（55 aa、OEM 名稱 VIBEOS）；寫 LBA 385、flush、讀回來 512 bytes 都對；QEMU 結束後主機上的 <code>scripts/disk-check.py</code> 在 os.img 裡看到那 512 bytes；Step 16 起所有讀檔的測試改從硬碟讀，照樣通過。</dd>
+<dt>誰和誰互動</dt><dd><code>kernel_main</code> → <code>ata_init</code>（IDENTIFY）→ <code>ata_selftest</code> → <code>disk_init</code> → <code>fat_mount</code>。之後每一次讀檔：<code>fat.c</code> 的 <code>read_sector</code> → <code>disk_read</code>（範圍檢查、加 FS_LBA）→ <code>ata_read</code> → <code>issue</code>（選磁碟、磁區數、LBA、命令）→ <code>wait_drq</code> → <code>insw</code>。寫入：<code>ata_write</code> → <code>outsw</code> → CACHE FLUSH。</dd>
+<dt>這一章不講</dt><dd>DMA 與 IRQ14（用中斷代替輪詢）；第二個通道與 slave；LBA48；AHCI／SATA、NVMe；分割表（MBR、GPT）；FAT 的寫入（下一章）。</dd>
+<!--FILES-->
+tests/boot.expect | 開機的 ata 與 disk 兩行、ata 的自我測試；ramdisk 那一行拿掉 | run
+scripts/disk-check.py | 新檔：QEMU 結束之後在主機上檢查 os.img 的最後一個磁區 | run
+.github/workflows/boot.yml | 開機測試之後跑 disk-check | run
+kernel/io.h | <code>insw</code>、<code>outsw</code> | ports
+kernel/ata.h | 新檔：<code>ata_init</code>、<code>ata_read</code>、<code>ata_write</code> | ports
+kernel/ata.c | 新檔：ATA PIO 驅動，輪詢 | steps
+kernel/kernel.c | <code>ata_init</code>、<code>ata_selftest</code>、<code>disk_init</code> 取代 <code>ramdisk_init</code> | flush
+kernel/layout.h | FS_SECTORS、FS_LBA、SCRATCH_LBA；RAM disk 的位址拿掉 | layers
+kernel/disk.h | 新檔：block device 的介面（取代 ramdisk.h） | layers
+kernel/disk.c | 新檔：分割區的位移與範圍檢查 | layers
+kernel/ramdisk.c | 刪掉 | layers
+kernel/ramdisk.h | 刪掉 | layers
+kernel/fat.c | <code>ramdisk_read</code> 改成 <code>disk_read</code> | layers
+kernel/fat.h | 註解 | layers
+kernel/pmm.c | bitmap 的上限改成 LOWMEM_LIMIT | layers
+boot/boot.S | Stage 1 不再讀檔案系統 | layers
+Makefile | ata.o、disk.o；os.img 最後多一個空磁區 | flush
+<!--BODY-->
+<h2 id="run">kernel 自己讀硬碟</h2>
+<h3>先跑一次：建置、開機、在主機上檢查 os.img</h3>
+@@C run=step22/boot@@
+@@O run=step22/boot lines=38,74-81 marks=38,75,76,77,79,80,81@@
+<ol class="marks">
+<li>payload 45068 bytes，比 Step 21 多 2652 bytes：ATA 驅動與自我測試。</li>
+<li>IDENTIFY 回來的型號與磁區數：os.img 是 386 個磁區（@@S:steps@@）。</li>
+<li>讀 LBA 129，結尾是 55 aa、OEM 名稱是 mkfat 寫的 VIBEOS：讀得到，位置也對。</li>
+<li>寫 LBA 385、flush，再讀回來，512 bytes 全部一樣（@@S:flush@@）。</li>
+<li>FAT 的磁區 0 就是硬碟的 LBA 129（@@S:layers@@）。</li>
+<li>FAT 的 BPB 和 Step 16 一模一樣：同一份資料，換了一條路來。</li>
+<li>QEMU 結束之後，主機上的 Python 打開 os.img、看最後一個磁區：kernel 寫的東西真的在檔案裡。檢查完把它清回 0。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 55 行沒有出現…'ata: primary master "QEMU HARDDISK", 386 sectors (193 KB), LBA28, polling'</code>，主機端也紅：<code>LBA 384 全是 0</code>，那時映像還沒有多一個磁區）。實作之後第一次就全部通過：QEMU 的硬碟非常寬容。自審找到四個「QEMU 測不出來、真的硬碟會出錯」的地方：寫完最後一個磁區沒等 BSY 就送 flush、命令與每個磁區之後沒等狀態更新、IDENTIFY 之後 BSY 還在就讀暫存器，以及寫入測試不管是誰的硬碟都寫；最後一項先補了期望（OEM 名稱要是 VIBEOS 才寫），其他三項照規格改，章裡用實驗說明為什麼要等。</p>
+
+<h2 id="ports">硬碟是九個 I/O port</h2>
+<!--norun: 實跑結果是 22.1 的 ata 那一行：IDENTIFY 之前與之後都是讀寫這些 port-->
+<!--gen:f-disk-->
+<figure class="fig" id="f-disk">
+<svg viewBox="0 0 900 330" role="img" aria-label="os.img 的佈局：LBA 0 是 Stage 1，LBA 1 到 128 是 Stage 2 與 kernel，LBA 129 到 384 是 FAT12，LBA 385 是這一章的寫入測試用的空磁區。Step 16 到 21 由 Stage 1 用 BIOS 把 FAT12 整個讀到記憶體 0x60000；Step 22 起 Stage 1 只讀 kernel，kernel 自己用 ATA 去硬碟上讀 FAT12">
+<defs><marker id="f-disk-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">os.img（386 個磁區）</text>
+<rect class="s-box r-asm" x="20" y="36" width="60" height="52" rx="6"/>
+<text class="s-lbl" x="50" y="59" text-anchor="middle">Stage 1</text>
+<text class="s-sm" x="50" y="76" text-anchor="middle">LBA 0</text>
+<rect class="s-box r-c" x="80" y="36" width="200" height="52" rx="6"/>
+<text class="s-lbl" x="180" y="59" text-anchor="middle">kernel</text>
+<text class="s-sm" x="180" y="76" text-anchor="middle">LBA 1–128</text>
+<rect class="s-box r-dev" x="280" y="36" width="470" height="52" rx="6"/>
+<text class="s-lbl" x="515" y="59" text-anchor="middle">FAT12（256 個磁區）</text>
+<text class="s-sm" x="515" y="76" text-anchor="middle">LBA 129–384</text>
+<rect class="s-box r-bios" x="750" y="36" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="815" y="59" text-anchor="middle">測試磁區</text>
+<text class="s-sm" x="815" y="76" text-anchor="middle">LBA 385</text>
+<text class="s-head" x="20" y="136">Step 16–21</text>
+<rect class="s-box r-asm" x="20" y="150" width="260" height="40" rx="6"/>
+<text class="s-sm" x="150" y="174.5" text-anchor="middle">Stage 1：BIOS int 0x13</text>
+<rect class="s-box r-c" x="340" y="150" width="260" height="40" rx="6"/>
+<text class="s-sm" x="470" y="174.5" text-anchor="middle">記憶體 0x60000（RAM disk）</text>
+<line x1="284" y1="170" x2="336" y2="170" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-disk-ar)"/>
+<text class="s-head" x="20" y="236">Step 22 起</text>
+<rect class="s-box r-asm" x="20" y="250" width="260" height="40" rx="6"/>
+<text class="s-sm" x="150" y="274.5" text-anchor="middle">Stage 1 只讀 kernel</text>
+<rect class="s-box r-cpu" x="340" y="250" width="260" height="40" rx="6"/>
+<text class="s-sm" x="470" y="274.5" text-anchor="middle">kernel：ATA，要用時才讀</text>
+<rect class="s-box r-dev" x="660" y="250" width="220" height="40" rx="6"/>
+<text class="s-sm" x="770" y="274.5" text-anchor="middle">硬碟上的 FAT12</text>
+<line x1="604" y1="270" x2="656" y2="270" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-disk-ar)"/>
+<line x1="656" y1="280" x2="604" y2="280" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-disk-ar)"/>
+</svg>
+<figcaption>@@FIG:f-disk@@ — 檔案系統從「開機時整個抄進記憶體」變成「留在硬碟上、要用時才讀」，寫入才有地方寫。</figcaption>
+</figure>
+<!--/gen:f-disk-->
+<p>BIOS 的 <code>int 0x13</code> 在 real mode 很好用，但它是 real mode 的 16 位元程式，進了 protected mode 就呼叫不到。所以 Stage 1 一次把需要的東西全部讀進記憶體：kernel 與整個檔案系統。檔案系統變大、或要寫回去，這個方法就走不下去，kernel 得自己跟硬碟控制器說話。</p>
+<!--gen:f-ports-->
+<figure class="fig" id="f-ports">
+<svg viewBox="0 0 900 340" role="img" aria-label="主通道的 ATA 暫存器：0x1F0 資料（16 位元），0x1F1 錯誤，0x1F2 磁區數，0x1F3 到 0x1F5 是 LBA 的低 24 位，0x1F6 磁碟選擇（含 LBA 的高 4 位），0x1F7 讀是狀態、寫是命令，0x3F6 讀是另一個狀態、寫是控制（nIEN）">
+<defs><marker id="f-ports-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-cpu" x="20" y="20" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="38.5" text-anchor="middle">0x1F0</text>
+<rect class="s-box r-c" x="130" y="20" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="38.5" text-anchor="middle">資料</text>
+<text class="s-sm" x="370" y="39">16 位元：insw / outsw</text>
+<rect class="s-box r-cpu" x="20" y="54" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="72.5" text-anchor="middle">0x1F1</text>
+<rect class="s-box r-c" x="130" y="54" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="72.5" text-anchor="middle">錯誤</text>
+<text class="s-sm" x="370" y="73">讀</text>
+<rect class="s-box r-cpu" x="20" y="88" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="106.5" text-anchor="middle">0x1F2</text>
+<rect class="s-box r-c" x="130" y="88" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="106.5" text-anchor="middle">磁區數</text>
+<text class="s-sm" x="370" y="107">0 = 256</text>
+<rect class="s-box r-cpu" x="20" y="122" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="140.5" text-anchor="middle">0x1F3</text>
+<rect class="s-box r-c" x="130" y="122" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="140.5" text-anchor="middle">LBA 0–7</text>
+<rect class="s-box r-cpu" x="20" y="156" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="174.5" text-anchor="middle">0x1F4</text>
+<rect class="s-box r-c" x="130" y="156" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="174.5" text-anchor="middle">LBA 8–15</text>
+<rect class="s-box r-cpu" x="20" y="190" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="208.5" text-anchor="middle">0x1F5</text>
+<rect class="s-box r-c" x="130" y="190" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="208.5" text-anchor="middle">LBA 16–23</text>
+<rect class="s-box r-cpu" x="20" y="224" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="242.5" text-anchor="middle">0x1F6</text>
+<rect class="s-box r-c" x="130" y="224" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="242.5" text-anchor="middle">磁碟選擇</text>
+<text class="s-sm" x="370" y="243">1110 + LBA 24–27</text>
+<rect class="s-box r-cpu" x="20" y="258" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="276.5" text-anchor="middle">0x1F7</text>
+<rect class="s-box r-c" x="130" y="258" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="276.5" text-anchor="middle">狀態／命令</text>
+<text class="s-sm" x="370" y="277">讀是狀態、寫是命令</text>
+<rect class="s-box r-cpu" x="20" y="292" width="100" height="28" rx="6"/>
+<text class="s-sm" x="70" y="310.5" text-anchor="middle">0x3F6</text>
+<rect class="s-box r-c" x="130" y="292" width="220" height="28" rx="6"/>
+<text class="s-sm" x="240" y="310.5" text-anchor="middle">另一個狀態／控制</text>
+<text class="s-sm" x="370" y="311">寫 0x02 = nIEN：不要 IRQ14</text>
+</svg>
+<figcaption>@@FIG:f-ports@@ — 整顆硬碟從 CPU 看過去只是九個 I/O port。驅動就是照順序讀寫它們。</figcaption>
+</figure>
+<!--/gen:f-ports-->
+<p>PC 的第一個 IDE 通道固定在 0x1F0–0x1F7 與 0x3F6（Step 8 的鍵盤控制器在 0x60、0x64，是同一種東西）。資料暫存器是 16 位元的，一個磁區要讀 256 次。<code>rep insw</code> 讓 CPU 自己重複：ECX 是次數、EDI 是目的地、DX 是 port。</p>
+@@L path=kernel/io.h lines=28-35 hot=29,30,33,34 cap="io.h：一次搬 n 個 word"@@
+@@L path=kernel/ata.c lines=1-21 hot=11,12,14,16,17,18,19,20 cap="ata.c 的開頭：暫存器與每一次存取的順序"@@
+<div class="ask"><p class="q">什麼是 PIO？什麼是 DMA？為什麼大部分系統用 DMA？</p>
+<p><strong>PIO（programmed I/O）是 CPU 自己用 in/out 指令把資料一個 word 一個 word 搬進記憶體；搬的時候 CPU 不能做別的事。DMA（direct memory access）是告訴控制器「資料放到記憶體的這裡」，控制器自己搬，搬完發一個中斷；CPU 這段時間可以跑別的程式。一個 512 bytes 的磁區用 PIO 要 256 次 I/O 讀，每次約 1 微秒；大量讀寫時 PIO 會吃掉整顆 CPU。</strong></p>
+<p>myVibeOS：只用 PIO、而且輪詢（不用 IRQ14）：<code>ata_init</code> 寫 0x3F6 的 nIEN 位元，叫硬碟不要發中斷。程式最短，所有等待都看得到。</p>
+<p>延伸：現在的 SATA 硬碟走 AHCI，NVMe 走 PCIe；兩者都只有 DMA，命令放在記憶體裡的佇列，一次可以排很多個。</p></div>
+
+<h2 id="steps">讀一個磁區的順序</h2>
+<h3>先跑一次：送出命令之後不等 DRQ 就搬資料</h3>
+<p>把 <code>ata_read</code> 裡每個磁區之前的 <code>wait_drq()</code> 拿掉：</p>
+@@C run=step22/nodrq@@
+@@O run=step22/nodrq lines=1-11 marks=3,4,6,7@@
+<ol class="marks">
+<li>讀 LBA 129 得到 00 00：命令剛送出，硬碟還沒把資料準備好，<code>insw</code> 搬到的是空的。測試認不出這是 vibeOS 的硬碟，所以不寫。</li>
+<li>ata 的測試失敗。</li>
+<li>FAT 掛載居然成功了：它讀的 boot sector 看起來是上一次讀到一半的 LBA 129（推論）。之後每一次讀都差一個。</li>
+<li>根目錄讀成亂碼（不可印的字元換成 ?），之後所有靠檔案的測試全部失敗。沒有 fault、沒有錯誤訊息，只是安靜地拿錯資料。</li>
+</ol>
+<!--gen:f-nodrq-->
+<figure class="fig" id="f-nodrq">
+<svg viewBox="0 0 900 330" role="img" aria-label="實驗：送出 READ 命令之後不等 DRQ 就 insw。硬碟還沒準備好，第一次讀到全 0；之後每一次讀，搬到的看起來都是前一個命令的資料，一路錯開一個。boot sector 的 55 aa 讀成 00 00，根目錄讀成亂碼">
+<defs><marker id="f-nodrq-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-cpu" x="40" y="20" width="220" height="34" rx="6"/>
+<text class="s-sm" x="150" y="41.5" text-anchor="middle">kernel</text>
+<path d="M150,56 L150,316" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-c" x="340" y="20" width="220" height="34" rx="6"/>
+<text class="s-sm" x="450" y="41.5" text-anchor="middle">資料暫存器</text>
+<path d="M450,56 L450,316" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-dev" x="640" y="20" width="220" height="34" rx="6"/>
+<text class="s-sm" x="750" y="41.5" text-anchor="middle">硬碟</text>
+<path d="M750,56 L750,316" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<line x1="150" y1="86" x2="744" y2="86" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-nodrq-ar)"/>
+<text class="s-sm" x="162" y="80">READ LBA 129</text>
+<line x1="150" y1="122" x2="444" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-nodrq-ar)"/>
+<text class="s-sm" x="162" y="116">立刻 insw：還沒有資料 → 0</text>
+<line x1="750" y1="158" x2="456" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-nodrq-ar)"/>
+<text class="s-sm" x="462" y="152">LBA 129 的資料準備好（沒人拿）</text>
+<line x1="150" y1="200" x2="744" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-nodrq-ar)"/>
+<text class="s-sm" x="162" y="194">READ 下一個磁區</text>
+<line x1="150" y1="236" x2="444" y2="236" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-nodrq-ar)"/>
+<text class="s-sm" x="162" y="230">insw：拿到的是上一個的資料？</text>
+<line x1="750" y1="272" x2="456" y2="272" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-nodrq-ar)"/>
+<text class="s-sm" x="462" y="266">這一個的資料又晚到</text>
+</svg>
+<figcaption>@@FIG:f-nodrq@@ — 不等 DRQ 不會當機，只會安靜地拿錯資料：最難查的那一種錯。</figcaption>
+</figure>
+<!--/gen:f-nodrq-->
+<!--gen:f-steps-->
+<figure class="fig" id="f-steps">
+<svg viewBox="0 0 900 380" role="img" aria-label="ata_read 讀一個磁區的順序：等 BSY 清掉；寫磁碟選擇，等 400 ns；寫磁區數與 LBA；寫 READ SECTORS 命令，等 400 ns；等 BSY 清掉而且 DRQ 舉起；從資料暫存器讀 256 個 word；多個磁區就每個都重複等 DRQ">
+<defs><marker id="f-steps-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="20" width="420" height="46" rx="6"/>
+<text class="s-lbl" x="230" y="40" text-anchor="middle">① 等 BSY = 0</text>
+<text class="s-sm" x="230" y="57" text-anchor="middle">忙的時候寫暫存器會被忽略</text>
+<rect class="s-box r-asm" x="20" y="78" width="420" height="46" rx="6"/>
+<text class="s-lbl" x="230" y="98" text-anchor="middle">② 磁碟選擇 0xE0 | LBA 24–27</text>
+<text class="s-sm" x="230" y="115" text-anchor="middle">等 400 ns：讀 4 次 0x3F6</text>
+<line x1="230" y1="68" x2="230" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<rect class="s-box r-asm" x="20" y="136" width="420" height="46" rx="6"/>
+<text class="s-lbl" x="230" y="156" text-anchor="middle">③ 磁區數、LBA 0–23</text>
+<text class="s-sm" x="230" y="173" text-anchor="middle">0x1F2–0x1F5</text>
+<line x1="230" y1="126" x2="230" y2="134" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<rect class="s-box r-asm" x="20" y="194" width="420" height="46" rx="6"/>
+<text class="s-lbl" x="230" y="214" text-anchor="middle">④ 命令 0x20 READ SECTORS</text>
+<text class="s-sm" x="230" y="231" text-anchor="middle">等 400 ns：BSY 舉起來</text>
+<line x1="230" y1="184" x2="230" y2="192" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<rect class="s-box r-c" x="20" y="252" width="420" height="46" rx="6"/>
+<text class="s-lbl" x="230" y="272" text-anchor="middle">⑤ 等 BSY = 0 且 DRQ = 1</text>
+<text class="s-sm" x="230" y="289" text-anchor="middle">ERR 或 DF：失敗</text>
+<line x1="230" y1="242" x2="230" y2="250" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<rect class="s-box r-dev" x="20" y="310" width="420" height="46" rx="6"/>
+<text class="s-lbl" x="230" y="330" text-anchor="middle">⑥ insw：256 個 word</text>
+<text class="s-sm" x="230" y="347" text-anchor="middle">一個磁區 512 bytes</text>
+<line x1="230" y1="300" x2="230" y2="308" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<path d="M440,309 C520,309 520,250 444,250" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<text class="s-sm" x="520" y="284">還有下一個磁區：回到 ⑤</text>
+<text class="s-sm" x="520" y="60">沒有中斷：每一步都是</text>
+<text class="s-sm" x="520" y="82">反覆讀 0x1F7 等狀態（輪詢）</text>
+</svg>
+<figcaption>@@FIG:f-steps@@ — ATA 的常見錯誤幾乎都是「少等了一步」。QEMU 很寬容，真的硬碟不會。</figcaption>
+</figure>
+<!--/gen:f-steps-->
+@@L path=kernel/ata.c lines=55-123 hot=57,63,64,65,74,75,83,86,87,88,92,93,108,112,115,116 cap="等待的三種方式，與 ata_read"@@
+<!--gen:f-status-->
+<figure class="fig" id="f-status">
+<svg viewBox="0 0 900 250" role="img" aria-label="狀態暫存器 0x1F7 的 8 個位元，從 bit 7 到 bit 0：BSY 忙、DRDY 準備好、DF 裝置錯誤、DSC、DRQ 資料要求、CORR、IDX、ERR 錯誤。BSY = 1 的時候其他位元都不可信">
+<defs><marker id="f-status-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="66" y="26">7</text>
+<rect class="s-box r-bios" x="20" y="34" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="70" y="60.5" text-anchor="middle">BSY</text>
+<text class="s-sm" x="172" y="26">6</text>
+<rect class="s-box r-c" x="126" y="34" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="176" y="60.5" text-anchor="middle">DRDY</text>
+<text class="s-sm" x="278" y="26">5</text>
+<rect class="s-box r-bios" x="232" y="34" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="282" y="60.5" text-anchor="middle">DF</text>
+<text class="s-sm" x="384" y="26">4</text>
+<rect class="s-box" x="338" y="34" width="100" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="388" y="60.5" text-anchor="middle">DSC</text>
+<text class="s-sm" x="490" y="26">3</text>
+<rect class="s-box r-dev" x="444" y="34" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="494" y="60.5" text-anchor="middle">DRQ</text>
+<text class="s-sm" x="596" y="26">2</text>
+<rect class="s-box" x="550" y="34" width="100" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="600" y="60.5" text-anchor="middle">CORR</text>
+<text class="s-sm" x="702" y="26">1</text>
+<rect class="s-box" x="656" y="34" width="100" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="706" y="60.5" text-anchor="middle">IDX</text>
+<text class="s-sm" x="808" y="26">0</text>
+<rect class="s-box r-bios" x="762" y="34" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="812" y="60.5" text-anchor="middle">ERR</text>
+<text class="s-sm" x="20" y="112">BSY = 1：硬碟在忙，其他位元都不可信，暫存器也不能寫</text>
+<text class="s-sm" x="20" y="136">DRQ = 1：資料暫存器準備好搬一個磁區（讀：可以讀；寫：等我們給）</text>
+<text class="s-sm" x="20" y="160">ERR、DF：命令失敗，原因在錯誤暫存器 0x1F1</text>
+<text class="s-sm" x="20" y="196">空的匯流排讀到 0xFF（沒有控制器）；IDENTIFY 之後讀到 0：這個位置沒有硬碟</text>
+</svg>
+<figcaption>@@FIG:f-status@@ — 驅動只看三種位元：BSY、DRQ、ERR 與 DF。其他的是歷史留下來的。</figcaption>
+</figure>
+<!--/gen:f-status-->
+<p>BSY 是硬碟說「別吵我」：這時其他位元都不可信，寫暫存器也會被忽略，所以每次送命令之前先等它清掉。DRQ 是「資料暫存器準備好了」：讀的時候可以讀一個磁區，寫的時候它在等我們給一個磁區。多個磁區的命令要每個磁區等一次 DRQ，硬碟是一個一個準備的。</p>
+<p>400 ns 是規格裡的時間：選了磁碟之後，狀態暫存器要過這麼久才是新磁碟的；送了命令之後，BSY 要過一下才舉起來，太早讀會讀到上一個命令留下的狀態（例如 DRQ 還是 1），以為資料好了。讀 4 次另一個狀態暫存器（0x3F6）大約就是 400 ns，而且讀它不會清掉硬碟的中斷狀態。</p>
+<!--gen:f-lba-->
+<figure class="fig" id="f-lba">
+<svg viewBox="0 0 900 270" role="img" aria-label="LBA28 的 28 個位元怎麼放進四個暫存器：bit 0 到 7 放 0x1F3，8 到 15 放 0x1F4，16 到 23 放 0x1F5，24 到 27 放進 0x1F6 的低 4 位，0x1F6 的高 4 位是 1110（LBA 模式、master）。例子：LBA 385 = 0x181，0x1F3 = 0x81、0x1F4 = 0x01、0x1F5 = 0、0x1F6 = 0xE0">
+<defs><marker id="f-lba-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">LBA 的 28 個位元</text>
+<rect class="s-box r-bios" x="20" y="36" width="120" height="50" rx="6"/>
+<text class="s-lbl" x="80" y="58" text-anchor="middle">24–27</text>
+<text class="s-sm" x="80" y="75" text-anchor="middle">0x1F6 低 4 位</text>
+<rect class="s-box r-c" x="150" y="36" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="250" y="58" text-anchor="middle">16–23</text>
+<text class="s-sm" x="250" y="75" text-anchor="middle">0x1F5</text>
+<rect class="s-box r-c" x="360" y="36" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="460" y="58" text-anchor="middle">8–15</text>
+<text class="s-sm" x="460" y="75" text-anchor="middle">0x1F4</text>
+<rect class="s-box r-c" x="570" y="36" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="670" y="58" text-anchor="middle">0–7</text>
+<text class="s-sm" x="670" y="75" text-anchor="middle">0x1F3</text>
+<rect class="s-box r-bios" x="20" y="120" width="220" height="44" rx="6"/>
+<text class="s-sm" x="130" y="146.5" text-anchor="middle">0x1F6 = 1110 + LBA 24–27</text>
+<text class="s-sm" x="260" y="142">bit 6 = 1：LBA 模式；bit 4 = 0：master；bit 7、5 照慣例是 1</text>
+<text class="s-sm" x="20" y="200">LBA 385 = 0x181：0x1F3 = 0x81、0x1F4 = 0x01、0x1F5 = 0x00、0x1F6 = 0xE0</text>
+<text class="s-sm" x="20" y="226">高 4 位忘了放：LBA 超過 16M 個磁區（8 GB）才會出錯，小映像永遠測不出來</text>
+</svg>
+<figcaption>@@FIG:f-lba@@ — 28 個位元最多 2^28 個磁區 = 128 GB。更大的硬碟要用 LBA48（另一組命令）。</figcaption>
+</figure>
+<!--/gen:f-lba-->
+<p>QEMU 的硬碟比真的硬碟寬容得多：它用主機上的檔案模擬磁碟，大部分命令一送出去狀態就更新了，少等 400 ns、送命令前不等 BSY，在 QEMU 裡都看不出差別。所以這一章的等待大多照規格寫，而不是照 QEMU 的反應寫。只有不等 DRQ 這一項 QEMU 也會出錯：它真的在背景讀主機的檔案，資料要過一會兒才到。</p>
+<p>每一個等待都有上限（<code>SPIN_LIMIT</code>）：壞掉或拔掉的硬碟不能讓 kernel 永遠卡住。注意 system call 是從 interrupt gate 進來的（Step 15），讀檔時中斷是關的，等硬碟的這段時間連計時器都停了。用 IRQ14 的驅動可以讓等待的 task 睡著、把 CPU 交給別人，像 Step 20 的 <code>read(0)</code> 那樣。</p>
+<div class="ask"><p class="q">驅動為什麼要先送 IDENTIFY？它會告訴我們什麼？</p>
+<p><strong>IDENTIFY DEVICE（0xEC）回傳 256 個 word 的資訊：型號、序號、韌體版本、支援哪些功能（LBA、LBA48、DMA 模式）、能定址的磁區數。驅動用它確認這個位置真的有一顆 ATA 硬碟（不是空的、也不是光碟機）、它支援 LBA、有多大，之後的讀寫才能擋住超出範圍的磁區號。字串欄位每個 word 的兩個 byte 是反過來放的，所以讀出來要對調。</strong></p>
+<p>myVibeOS：<code>ata_init</code> 看狀態 0xFF（沒有控制器）、0（沒有硬碟）、LBA1/LBA2 不是 0（ATAPI 或 SATA），再讀 word 27–46 的型號、word 49 的 LBA 位元、word 60–61 的磁區數。</p>
+<p>延伸：光碟機用 IDENTIFY PACKET DEVICE（0xA1）；SATA 控制器在相容模式下也能用這組 port，但會在 LBA1/LBA2 放特別的值讓驅動認出來。</p></div>
+@@L path=kernel/ata.c lines=177-215 hot=178,179,183,187,191,195,200,201,202,208 cap="ata_init：IDENTIFY"@@
+
+<h2 id="layers">分割區與整顆硬碟</h2>
+<h3>先跑一次：disk_read 忘了加上分割區的位移</h3>
+<p>把 <code>disk_read</code> 裡的 <code>FS_LBA + lba</code> 改成 <code>lba</code>：</p>
+@@C run=step22/nooffset@@
+@@O run=step22/nooffset lines=1-4 marks=3,4@@
+<ol class="marks">
+<li>FAT 要讀「磁區 0」，拿到的是整顆硬碟的 LBA 0：Stage 1 的程式碼。第 11–12 byte 本來是 BPB 的「每個磁區幾個 bytes」，現在是幾條組語指令，於是 mount 說它不是 512。</li>
+<li>FAT 沒有掛上，後面所有讀檔的測試都會失敗。這次運氣好，錯誤很明顯；如果剛好讀到一個看起來合理的磁區，就會像不等 DRQ 那樣安靜地錯下去。</li>
+</ol>
+<!--gen:f-layers-->
+<figure class="fig" id="f-layers">
+<svg viewBox="0 0 900 320" role="img" aria-label="從 FAT 到硬碟的三層：FAT 說讀分割區的磁區 0；disk_read 檢查範圍、加上 FS_LBA 129，呼叫 ata_read(129)；ata_read 寫 I/O port、輪詢、insw。Step 16 到 21 的同一個位置是 ramdisk_read，從記憶體 0x60000 抄">
+<defs><marker id="f-layers-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="400" height="52" rx="6"/>
+<text class="s-lbl" x="220" y="43" text-anchor="middle">fat.c：read_sector(0)</text>
+<text class="s-sm" x="220" y="60" text-anchor="middle">boot sector；它不知道下面是什麼</text>
+<rect class="s-box r-asm" x="20" y="110" width="400" height="52" rx="6"/>
+<text class="s-lbl" x="220" y="133" text-anchor="middle">disk.c：disk_read(0)</text>
+<text class="s-sm" x="220" y="150" text-anchor="middle">檢查 0 ≤ lba &lt; 256，再加 FS_LBA = 129</text>
+<rect class="s-box r-cpu" x="20" y="200" width="400" height="52" rx="6"/>
+<text class="s-lbl" x="220" y="223" text-anchor="middle">ata.c：ata_read(129)</text>
+<text class="s-sm" x="220" y="240" text-anchor="middle">I/O port、輪詢、insw</text>
+<line x1="220" y1="74" x2="220" y2="106" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<line x1="220" y1="164" x2="220" y2="196" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<rect class="s-box r-c" x="500" y="110" width="380" height="52" rx="6" fill-opacity="0.35"/>
+<text class="s-lbl" x="690" y="133" text-anchor="middle">Step 16–21：ramdisk_read(0)</text>
+<text class="s-sm" x="690" y="150" text-anchor="middle">從 0x60000 + 0 × 512 抄</text>
+<text class="s-sm" x="500" y="200">換掉的只有 disk 這一層的下面：</text>
+<text class="s-sm" x="500" y="224">fat.c 只把 ramdisk_read 改名成 disk_read</text>
+<text class="s-sm" x="20" y="290">實驗：disk_read 忘了加 129 → FAT 讀到的是 Stage 1 的程式碼</text>
+</svg>
+<figcaption>@@FIG:f-layers@@ — 分割區裡的磁區號和整顆硬碟的磁區號只差一個加法，但這個加法只能做在一個地方。</figcaption>
+</figure>
+<!--/gen:f-layers-->
+@@L path=kernel/layout.h lines=8-31 hot=12,13,27,28,29,31 cap="layout.h：磁碟的佈局"@@
+@@L path=kernel/disk.c lines=38-54 hot=39,42,43,46,50 cap="disk.c：檢查範圍、加上位移"@@
+<p><code>disk.c</code> 是 Step 16 的 <code>ramdisk.c</code> 的位置：FAT 只看到「從 0 起的 256 個磁區」。它多做兩件事：範圍檢查（FAT 讀第 300 個磁區要被擋下，不能讀到測試磁區或更後面），以及加上 129。真正的系統這一層叫 block device，位移來自分割表（MBR 或 GPT）；myVibeOS 沒有分割表，位移寫死在 <code>layout.h</code>。</p>
+<p>Stage 1 不再讀檔案系統，只讀 kernel；0x60000 起那 128 KB 空出來了。PMM 的 bitmap 原本不准超過 RAM disk 的起點，現在只要不碰到 0x80000 的堆疊。</p>
+
+<h2 id="flush">寫入：寫完還要 flush</h2>
+<!--norun: QEMU 的硬碟是主機上的檔案，少了 flush 在這裡測不出來；實跑結果是 22.1 的寫入測試與主機端檢查-->
+<!--gen:f-flush-->
+<figure class="fig" id="f-flush">
+<svg viewBox="0 0 900 300" role="img" aria-label="寫入的路徑：outsw 把 256 個 word 交給硬碟，硬碟先放在自己的快取裡就回報完成；送 CACHE FLUSH（0xE7）之後，等 BSY 清掉，快取裡的資料才真的寫進碟片或快閃記憶體。QEMU 的硬碟是主機上的檔案，flush 的效果是主機那邊的 fsync">
+<defs><marker id="f-flush-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-cpu" x="20" y="30" width="200" height="52" rx="6"/>
+<text class="s-lbl" x="120" y="53" text-anchor="middle">kernel</text>
+<text class="s-sm" x="120" y="70" text-anchor="middle">outsw 256 個 word</text>
+<rect class="s-box r-bios" x="300" y="30" width="240" height="52" rx="6"/>
+<text class="s-lbl" x="420" y="53" text-anchor="middle">硬碟的快取</text>
+<text class="s-sm" x="420" y="70" text-anchor="middle">斷電就沒了</text>
+<rect class="s-box r-dev" x="620" y="30" width="260" height="52" rx="6"/>
+<text class="s-lbl" x="750" y="53" text-anchor="middle">碟片／快閃記憶體</text>
+<text class="s-sm" x="750" y="70" text-anchor="middle">斷電還在</text>
+<line x1="224" y1="56" x2="296" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-flush-ar)"/>
+<line x1="544" y1="56" x2="616" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-flush-ar)"/>
+<text class="s-sm" x="560" y="104">CACHE FLUSH</text>
+<text class="s-sm" x="20" y="150">順序：最後一個磁區送完 → 等 BSY = 0、看 ERR → 送 0xE7 → 等 400 ns → 等 BSY = 0</text>
+<text class="s-sm" x="20" y="174">BSY 還在的時候送 flush：命令可能被忽略，函式卻回報成功（自審時修的）</text>
+<text class="s-sm" x="20" y="210">QEMU：硬碟是主機上的 os.img，資料一寫就到主機的檔案快取，</text>
+<text class="s-sm" x="20" y="234">所以少了 flush 在 QEMU 裡測不出來；真的硬碟斷電才會掉資料。</text>
+</svg>
+<figcaption>@@FIG:f-flush@@ — 「寫完了」有兩種意思：硬碟收下了，或硬碟存好了。檔案系統要的是後者。</figcaption>
+</figure>
+<!--/gen:f-flush-->
+@@L path=kernel/ata.c lines=125-156 hot=132,136,139,140,147,148,152,153,154 cap="ata_write：等 DRQ 才給、最後 flush"@@
+<p>寫入和讀很像，只是方向反過來：送出 WRITE SECTORS 之後等 DRQ，表示硬碟在等我們給一個磁區，<code>outsw</code> 給它。最後一個磁區送出去之後硬碟還在忙，先等 BSY 清掉、看有沒有錯，再送 CACHE FLUSH。硬碟收下資料就說好了，其實可能還在它自己的快取（幾十 MB 的記憶體）；flush 之後它才保證資料在碟片或快閃記憶體上。下一章的 FAT 寫入要靠這個順序：先寫資料、再寫 FAT、最後寫目錄項，每一步都要真的落地才有意義。</p>
+@@L path=kernel/kernel.c lines=534-595 hot=541,554,555,556,559,560,567,574,581,582,584,595 cap="ata_selftest：先認出是自己的映像，才寫"@@
+<p>寫入測試挑的是 os.img 最後一個磁區（Makefile 多接一個全 0 的磁區），檔案系統之外，寫壞了也不影響其他測試。寫之前先認：boot sector 的 55 aa 和 OEM 名稱 VIBEOS 都對，才確定這顆硬碟是我們的映像。開機的是別的媒體、而主通道上接著一顆真的硬碟時，kernel 不該在它的第 385 個磁區寫測試資料。</p>
+@@L path=scripts/disk-check.py lines=1-20 hot=4,5,6,7,8 cap="disk-check.py：在主機上檢查 os.img"@@
+<div class="ask"><p class="q">作業系統的 write 回傳之後，資料就一定在硬碟上了嗎？</p>
+<p><strong>不一定。write 通常只把資料放進 kernel 的 page cache 就回傳，之後才慢慢寫到硬碟；硬碟收到之後還可能先放在自己的快取裡。程式要確定資料存好，得呼叫 fsync（或 fdatasync），kernel 會把它的快取寫下去、再對硬碟送 flush（或用 FUA 寫入）。資料庫與檔案系統的日誌都依賴這個保證；有些硬碟謊報 flush 完成，斷電就可能毀掉檔案系統。</strong></p>
+<p>myVibeOS：沒有 page cache，<code>ata_write</code> 每次都 flush，所以它回傳 0 時資料已經在 QEMU 的 os.img 裡（主機那邊還有主機自己的快取，那是另一層）。</p>
+<p>延伸：QEMU 的 <code>-drive cache=</code> 選項決定 guest 的 flush 要不要變成主機上的 fsync；<code>cache=unsafe</code> 直接忽略 flush，快但斷電會掉資料。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>沒等 DRQ 就搬資料</h3><dl><dt>症狀</dt><dd>讀到 0、之後每次錯開一個</dd><dt>後果</dt><dd>安靜地拿錯資料（@@S:steps@@ 的實驗）</dd><dt>正解</dt><dd>每個磁區都先等 BSY = 0 且 DRQ = 1</dd></dl></div>
+<div class="pit"><h3>分割區與整顆硬碟的磁區號搞混</h3><dl><dt>症狀</dt><dd>FAT 說 BPB 不對</dd><dt>後果</dt><dd>讀到 Stage 1 的程式碼（@@S:layers@@ 的實驗）</dd><dt>正解</dt><dd>位移只在 disk.c 加一次</dd></dl></div>
+<div class="pit"><h3>BSY 還在就寫暫存器或送命令</h3><dl><dt>症狀</dt><dd>真的硬碟偶爾讀寫失敗；QEMU 正常</dd><dt>後果</dt><dd>命令被忽略（推論，規格）</dd><dt>正解</dt><dd>送命令前等 BSY = 0；寫完先等再 flush</dd></dl></div>
+<div class="pit"><h3>選磁碟、送命令之後沒等 400 ns</h3><dl><dt>症狀</dt><dd>讀到上一個命令的狀態</dd><dt>後果</dt><dd>以為資料好了（推論，規格）</dd><dt>正解</dt><dd>讀 4 次 0x3F6</dd></dl></div>
+<div class="pit"><h3>寫完沒有 flush</h3><dl><dt>症狀</dt><dd>斷電之後最後寫的檔案不見或壞掉</dd><dt>後果</dt><dd>資料只在硬碟的快取裡（推論）</dd><dt>正解</dt><dd>送 0xE7、等 BSY = 0</dd></dl></div>
+<div class="pit"><h3>LBA 的高 4 位沒放進 0x1F6</h3><dl><dt>症狀</dt><dd>8 GB 以後的位置讀到前面的資料</dd><dt>後果</dt><dd>小映像永遠測不出來（推論）</dd><dt>正解</dt><dd>0xE0 | ((lba &gt;&gt; 24) &amp; 0x0F)</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>Stage 1 只讀 kernel；檔案系統留在硬碟上，kernel 自己用 ATA 讀（@@S:ports@@）。</li>
+<li>每一次存取：等 BSY、選磁碟等 400 ns、磁區數與 LBA、命令、每個磁區等 DRQ 再搬（@@S:steps@@）。</li>
+<li>disk.c 把分割區的磁區號換成整顆硬碟的磁區號，也擋住超出範圍的存取（@@S:layers@@）。</li>
+<li>寫入之後送 CACHE FLUSH；寫入測試只在認得出的映像上做，主機上檢查 os.img 證明真的寫進去了（@@S:flush@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：FAT 還是只會讀；等硬碟時中斷是關的；只支援主通道的 master；沒有分割表。下一章讓 FAT 寫入：建檔、寫資料、刪檔，shell 有 <code>echo … &gt; 檔名</code> 與 <code>rm</code>，而且同一個映像重開機之後，寫進去的檔案還在。</p>
+
+<details class="quiz"><summary>自我測驗 1：要讀整顆硬碟的 LBA 300，四個 LBA 暫存器各寫什麼？</summary><p>300 = 0x12C。0x1F3 = 0x2C、0x1F4 = 0x01、0x1F5 = 0x00、0x1F6 = 0xE0（1110 加上 LBA 的 24–27 位 0）。</p></details>
+<details class="quiz"><summary>自我測驗 2：FAT 要讀它的磁區 7（根目錄），ATA 實際讀的是哪個 LBA？</summary><p>129 + 7 = 136。<code>disk_read(7, …)</code> 先檢查 7 &lt; 256，再呼叫 <code>ata_read(FS_LBA + 7, …)</code>。</p></details>
+<details class="quiz"><summary>自我測驗 3：不等 DRQ 的實驗裡，為什麼 FAT 掛載成功、根目錄卻是亂碼？</summary><p>每一次 <code>insw</code> 都太早，拿到的看起來是前一個命令的資料（推論）。ata 測試讀 LBA 129 拿到 0；FAT 掛載再讀 LBA 129 時拿到的是上一次的 LBA 129，剛好是正確的 boot sector；接著讀 FAT 時拿到的又是 boot sector，讀根目錄時拿到的是 FAT。BPB 碰巧對，後面全錯。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 disk-check.py 檢查完要把磁區清回 0？</summary><p>os.img 不會每次都重建（make 只在原始檔改了才重做），qemu-check 開的又是同一個檔案。如果不清，上一次開機寫的內容會留著，就算這次 kernel 沒寫，檢查也會通過。清回 0 之後，每一次通過都表示這一次開機真的寫了。</p></details>
