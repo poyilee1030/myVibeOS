@@ -8,6 +8,8 @@
  *  第二趟（切到新的位址空間）：把新配的頁清成 0，再用 fat_read 把每一段直接讀進它的虛擬位址。
  *    p_memsz 比 p_filesz 多的部分（.bss）已經是 0。
  *  第二趟要關中斷：中途被換走的話，schedule 會把 CR3 換成「目前這個 task 的」，回來時就寫錯地方了。
+ *  Step 18 起 CR0.WP 開著，kernel 也寫不進唯讀的頁：第一趟一律映射成可寫，第二趟讀完之後
+ *  才把不可寫的段（text）的頁改回唯讀。
  *
  * 【不信任檔案】ELF 是使用者給的資料，每個欄位都可能是壞的：magic、class、machine、
  *  program header 表是否在檔案裡、filesz ≤ memsz、段是否整個落在使用者區（加法溢位也算）、
@@ -44,6 +46,19 @@ struct new_list {                         /* 這次新配、還沒清 0 的頁�
     uint32_t page[MAX_NEW_PAGES];
     uint32_t n;
 };
+
+/* page_writable：page 這一頁有沒有被某個可寫（PF_W）的 PT_LOAD 段蓋到。
+ *  兩段共用一頁時（例如 data 段沒對齊到下一頁），那一頁要留著可寫，不然 data 寫不進去。 */
+static int page_writable(const struct elf_phdr *ph, uint32_t n, uint32_t page) {
+    for (uint32_t i = 0; i < n; i++) {
+        const struct elf_phdr *p = &ph[i];
+        if (p->type == PT_LOAD && p->memsz && (p->flags & PF_W) &&
+            page < p->vaddr + p->memsz && page + PAGE_SIZE > p->vaddr) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 /* 確保 [lo, hi) 的每一頁在 pd 裡都有映射；新配的記下來，第二趟清 0。已經有的（兩段共用一頁）只補權限 */
 static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags, struct new_list *nl) {
@@ -103,13 +118,12 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
     if (nload == 0) return fail(f, "no PT_LOAD segment", 0, 0, "");
     if (!entry_ok) return fail(f, "entry point ", 1, h.entry, " is not in an executable segment");
 
-    /* ③ 第一趟：配頁、映射（text 唯讀、data 可寫；ring 3 都能用）*/
+    /* ③ 第一趟：配頁、映射。Step 18：先全部映射成可寫（kernel 要把資料讀進去），⑤ 再把 text 改回唯讀 */
     nl.n = 0;
     for (uint32_t i = 0; i < h.phnum; i++) {
         const struct elf_phdr *p = &ph[i];
         if (p->type != PT_LOAD || p->memsz == 0) continue;
-        uint32_t flags = PG_USER | ((p->flags & PF_W) ? PG_WRITE : 0);
-        if (map_range(pd, p->vaddr, p->vaddr + p->memsz, flags, &nl) != 0) {
+        if (map_range(pd, p->vaddr, p->vaddr + p->memsz, PG_USER | PG_WRITE, &nl) != 0) {
             fail(f, "out of memory", 0, 0, "");
             return ELF_NO_MEMORY;
         }
@@ -123,8 +137,6 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
     int ok = 1;
     uint32_t irq = irq_save();
     paging_switch(pd);
-    /* text 的頁對 ring 3 是唯讀的，kernel 照樣寫得進去：CR0.WP 沒開時 ring 0 不看 R/W 位元（paging_init 沒開它）。
-     * 要開 WP 的話，這裡得先映射成可寫、讀完再拿掉 PG_WRITE。 */
     for (uint32_t i = 0; i < nl.n; i++) {
         uint32_t *w = (uint32_t *)nl.page[i];
         for (uint32_t k = 0; k < PAGE_SIZE / 4; k++) w[k] = 0;
@@ -134,9 +146,23 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
         if (p->type != PT_LOAD || p->memsz == 0 || p->filesz == 0) continue;
         ok = fat_read(f, p->offset, (void *)p->vaddr, p->filesz) == (int)p->filesz;
     }
+    /* ⑤ Step 18：資料讀完了，不可寫的段改回唯讀（沒有被可寫的段蓋到的頁才改）。
+     * 目前的 CR3 就是 pd，pd_map 會順便 invlpg，TLB 裡「可寫」的舊翻譯不會留下來。 */
+    int protected_ok = 1;
+    for (uint32_t i = 0; i < h.phnum && ok; i++) {
+        const struct elf_phdr *p = &ph[i];
+        if (p->type != PT_LOAD || p->memsz == 0 || (p->flags & PF_W)) continue;
+        for (uint32_t v = p->vaddr & ~0xFFFu; v < p->vaddr + p->memsz; v += PAGE_SIZE) {
+            uint32_t pte = pd_lookup(pd, v);
+            if (!page_writable(ph, h.phnum, v) && pd_map(pd, v, pte, pte & 0xFFF & ~PG_WRITE) != 0) {
+                protected_ok = 0;
+            }
+        }
+    }
     paging_switch(task_current()->cr3);
     irq_restore(irq);
     if (!ok) return fail(f, "cannot read a segment", 0, 0, "");
+    if (!protected_ok) return fail(f, "cannot make a segment read-only", 0, 0, "");
 
     *entry = h.entry;
     *segments = nload;

@@ -7,16 +7,19 @@
  *  stub 推向量 → syscall_common 存暫存器 → syscall_handler(regs)。
  *  回傳值寫進 regs->eax：syscall_common 還原暫存器時會把它 pop 回 eax，iret 之後使用者看到的就是它。
  *
- * 【不信任使用者】參數是使用者給的任何數字。指標一定要先檢查（user_range_ok）：
- *  在使用者區、每一頁都存在、都有 PG_USER。不檢查的話，使用者可以叫 kernel 替它讀 kernel 的記憶體，
+ * 【不信任使用者】參數是使用者給的任何數字。指標一定要先檢查：在使用者區、每一頁都存在、
+ *  都有 PG_USER。不檢查的話，使用者可以叫 kernel 替它讀 kernel 的記憶體，
  *  或給一個沒映射的位址，讓 kernel 自己在 ring 0 #PF（整台機器停下來）。
+ *  Step 18 起 system call 不直接解參考使用者的指標：一律用 uaccess.h 的 copy_from_user / copy_to_user
+ *  （檢查和複製綁在一起，不會有「檢查了、卻讀了別的位址」或「忘了檢查」的地方）。
  * ========================================================================== */
 
 #include "syscall.h"
 #include "idt.h"
 #include "isr.h"
 #include "task.h"
-#include "paging.h"
+#include "uaccess.h"
+#include "pmm.h"
 #include "vga.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
@@ -35,12 +38,27 @@ static int32_t sys_write(struct regs *r) {
     if (len > 4096) {
         return -EINVAL;
     }
-    if (!user_range_ok(buf, len)) {
-        return -EFAULT;
+    /* Step 18：一段一段抄進 kernel 堆疊上的緩衝區再印，不直接讀使用者的記憶體。
+     * 每一段不跨頁，所以中途抄不到的那一段一定從壞的那一頁開始：回傳已經寫出去的數量（壞頁之前的 bytes 都印了），
+     * 一個都沒寫才回 -EFAULT（和 Linux 一樣）。 */
+    char chunk[128];
+    if (len == 0) {
+        return copy_from_user(chunk, buf, 0) ? -EFAULT : 0;   /* 長度 0 也要求指標本身合理（和 Step 15 一樣）*/
     }
-    const char *p = (const char *)buf;
-    for (uint32_t i = 0; i < len; i++) {
-        vga_putchar(p[i]);
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t n = len - done < sizeof chunk ? len - done : sizeof chunk;
+        uint32_t room = PAGE_SIZE - ((buf + done) & 0xFFF);    /* 每段不跨頁：抄不到的那一段正好從壞的那一頁開始 */
+        if (n > room) {
+            n = room;
+        }
+        if (copy_from_user(chunk, buf + done, n) != 0) {
+            return done ? (int32_t)done : -EFAULT;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            vga_putchar(chunk[i]);
+        }
+        done += n;
     }
     return (int32_t)len;
 }

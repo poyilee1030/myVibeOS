@@ -16,6 +16,7 @@ PHASE2 = "階段二 · 基本輸出與輸入"
 PHASE3 = "階段三 · 記憶體管理"
 PHASE4 = "階段四 · 終端機"
 PHASE5 = "階段五 · 多工、user mode、檔案系統（選修）"
+PHASE6 = "階段六 · shell 進 ring 3、檔案寫回硬碟（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -84,11 +85,13 @@ CHAPTERS = [
     dict(key="step17", file="step17.html", num="17", badge="STEP 17", phase=PHASE5,
          label="Step 17", short="載入 ELF",
          title="載入 ELF：program header 與每個行程自己的位址空間", rev="931c0c8", tools=TOOLS_SHIM),
+    dict(key="step18", file="step18.html", num="18", badge="STEP 18", phase=PHASE6,
+         label="Step 18", short="CR0.WP 與 copy_from_user",
+         title="Kernel 遵守頁的權限：CR0.WP 與 copy_from_user / copy_to_user", rev="cf04170", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 18", "Step 18", "Kernel 遵守頁的權限：CR0.WP 與 copy_from_user"),
     ("STEP 19", "Step 19", "檔案的 system call：open、read、close"),
     ("STEP 20", "Step 20", "行程的 system call：spawn、wait 與讀鍵盤"),
     ("STEP 21", "Step 21", "Shell 搬到 ring 3"),

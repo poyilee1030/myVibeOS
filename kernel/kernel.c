@@ -12,6 +12,7 @@
  *    syscall_init()               Step 15：int 0x80（DPL 3 的門）
  *    ramdisk_init() / fat_mount() Step 16：Stage 1 讀進來的 FAT12 映像，唯讀
  *    elf_selftest()               Step 17：從檔案系統載入 ELF，每個行程自己的 page directory
+ *    uaccess_selftest()           Step 18：CR0.WP 開著，kernel 碰使用者記憶體只走 copy_from_user / copy_to_user
  *    shell_run()                  主迴圈：讀鍵盤、行編輯、解析指令、查指令表執行（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -36,6 +37,10 @@
 #include "process.h"
 #include "ramdisk.h"
 #include "fat.h"
+#include "uaccess.h"
+#include "elf.h"
+#include "syscall_nr.h"
+#include "io.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -656,6 +661,175 @@ static int elf_selftest(void) {
     return ok;
 }
 
+/* -----------------------------------------------------------------------------
+ * uaccess_selftest：Step 18 的驗收
+ *  在一份新的位址空間裡映射兩頁使用者頁：UA_RO 唯讀、UA_RW 可寫，切過去（關中斷），然後
+ *  ① kernel 直接寫 UA_RO：CR0.WP 開著 → #PF。測試暫時換上 wp_probe 當 #PF 的 handler：
+ *     記下 error code，把那一頁改成可寫再返回，CPU 重新執行那條寫入就成功了（不讓整台停下）。
+ *     WP 沒開的話根本不會 #PF，wp_err 停在 NO_FAULT。
+ *  ② UA_RO 改回唯讀，copy_to_user 寫它：軟體先擋下，回 -EFAULT
+ *  ③ copy_to_user 寫 UA_RW、copy_from_user 讀回來
+ *  ④ copy_from_user 從 kernel 的位址讀；copy_to_user 從 UA_RW 的最後 2 bytes 寫 4 bytes（跑進沒映射的頁）
+ *  在那之前 ⓪ 先看 loader：載入 COUNTER.ELF（不執行），text 頁要已經收回成唯讀，data 頁與堆疊頁可寫。
+ * --------------------------------------------------------------------------- */
+#define UA_RO     0x40000000u
+#define UA_RW     0x40001000u
+#define NO_FAULT  0xFFFFFFFFu
+
+void syscall_handler(struct regs *r);       /* syscall.c：int 0x80 的 C 入口（測試直接呼叫它）*/
+
+static uint32_t          wp_pd;
+static volatile uint32_t wp_err = NO_FAULT;
+static exc_handler_t     wp_old;           /* 原本的 #PF handler（paging.c 的 page_fault）*/
+
+static int wp_probe(struct regs *r) {
+    uint32_t addr;
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
+    if (wp_err != NO_FAULT || (r->cs & 3) || (addr & ~0xFFFu) != UA_RO) {
+        return wp_old ? wp_old(r) : 0;     /* 不是測試要的那一次：照原本的路處理 */
+    }
+    wp_err = r->err_code;
+    uint32_t pte = pd_lookup(wp_pd, UA_RO);
+    pd_map(wp_pd, UA_RO, pte, (pte & 0xFFF) | PG_WRITE);   /* 修好：改成可寫（pd_map 會 invlpg）*/
+    return 1;
+}
+
+static void print_copy(const char *what, uint32_t addr, int r) {
+    vga_write("[test] ");
+    vga_write(what);
+    vga_putchar('(');
+    print_hex32(addr);
+    vga_write(", 4) = ");
+    print_code(r);
+}
+
+static void print_pte_bits(uint32_t pte) {
+    vga_write(pte & PG_PRESENT ? "P " : "- ");
+    vga_write(pte & PG_USER ? "U " : "- ");
+    vga_write(pte & PG_WRITE ? "W" : "-");
+}
+
+/* ⓪ loader 讀完之後有沒有把 text 收回：回 1 = text 唯讀、data 與堆疊可寫 */
+static int loader_protects_text(void) {
+    struct fat_file f;
+    uint32_t entry, nseg;
+    uint32_t lpd = pd_create();
+    if (!lpd || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, lpd, &entry, &nseg) != 0) {
+        vga_write("[test] cannot load COUNTER.ELF\n");
+        if (lpd) pd_destroy(lpd);
+        return 0;
+    }
+    const uint32_t addr[3] = { 0x40000000u, 0x40001000u, 0x403FF000u };
+    const char *name[3] = { "text ", ", data ", ", stack " };
+    const uint32_t want[3] = { PG_PRESENT | PG_USER, PG_PRESENT | PG_USER | PG_WRITE, PG_PRESENT | PG_USER | PG_WRITE };
+    int ok = 1;
+    vga_write("[test] COUNTER.ELF after loading: ");
+    for (int i = 0; i < 3; i++) {
+        uint32_t pte = pd_lookup(lpd, addr[i]);
+        vga_write(name[i]);
+        print_hex32(addr[i]);
+        vga_putchar(' ');
+        print_pte_bits(pte);
+        ok &= (pte & (PG_PRESENT | PG_USER | PG_WRITE)) == want[i];
+    }
+    vga_putchar('\n');
+    pd_destroy(lpd);
+    return ok;
+}
+
+static int uaccess_selftest(void) {
+    int loaded_ok = loader_protects_text();
+    uint32_t pd = pd_create();
+    uint32_t ro = pmm_alloc_frame(), rw = pmm_alloc_frame();
+    int mapped_ro = pd && ro && pd_map(pd, UA_RO, ro, PG_USER) == 0;              /* 沒有 PG_WRITE：唯讀 */
+    int mapped_rw = pd && rw && pd_map(pd, UA_RW, rw, PG_USER | PG_WRITE) == 0;
+    if (!mapped_ro && ro) pmm_free_frame(ro);    /* 映射進去的頁由 pd_destroy 還；沒映射的自己還 */
+    if (!mapped_rw && rw) pmm_free_frame(rw);
+    if (!mapped_ro || !mapped_rw) {
+        vga_write("[test] cannot map the user pages\n");
+        if (pd) pd_destroy(pd);
+        return 0;
+    }
+    vga_write("[test] user pages: ");
+    print_hex32(UA_RO);
+    vga_write(" read-only, ");
+    print_hex32(UA_RW);
+    vga_write(" writable\n");
+
+    uint32_t val = 0xC0FFEE18, back = 0, junk = 0;
+    uint32_t irq = irq_save();               /* 切到 pd 的這段時間不能被換走（schedule 會換回別人的 CR3）*/
+    paging_switch(pd);
+    wp_pd = pd;                                                     /* ① */
+    wp_old = isr_set_handler(14, wp_probe);
+    *(volatile uint32_t *)UA_RO = 0x11111111u;
+    isr_set_handler(14, wp_old);
+    uint32_t pte = pd_lookup(pd, UA_RO);
+    pd_map(pd, UA_RO, pte, pte & 0xFFF & ~PG_WRITE);                /* 改回唯讀 */
+    int r_ro   = copy_to_user(UA_RO, &val, 4);                      /* ② */
+    int r_rw   = copy_to_user(UA_RW, &val, 4);                      /* ③ */
+    int r_back = copy_from_user(&back, UA_RW, 4);
+    int r_kern = copy_from_user(&junk, 0x00100000u, 4);             /* ④ */
+    int r_edge = copy_to_user(UA_RW + PAGE_SIZE - 2, &val, 4);
+    paging_switch(task_current()->cr3);
+    irq_restore(irq);
+
+    vga_write("[test] kernel writes ");
+    print_hex32(UA_RO);
+    vga_write(" directly -> ");
+    if (wp_err == NO_FAULT) {
+        vga_write("no #PF (CR0.WP is off: the write went through)\n");
+    } else {
+        vga_write("#PF (");
+        vga_write(wp_err & 1 ? "protection, " : "not-present, ");
+        vga_write(wp_err & 2 ? "write, " : "read, ");
+        vga_write(wp_err & 4 ? "user)\n" : "kernel)\n");
+    }
+    int ok = wp_err == 3;                    /* present + write + kernel */
+
+    print_copy("copy_to_user", UA_RO, r_ro);
+    vga_write(" (read-only page)\n");
+    print_copy("copy_to_user", UA_RW, r_rw);
+    if (r_back == 0 && back == val) {
+        vga_write(", copy_from_user reads it back\n");
+    } else {
+        vga_write(", copy_from_user reads ");
+        print_hex32(back);
+        vga_putchar('\n');
+    }
+    print_copy("copy_from_user", 0x00100000u, r_kern);
+    vga_write(" (kernel page)\n");
+    print_copy("copy_to_user", UA_RW + PAGE_SIZE - 2, r_edge);
+    vga_write(" (runs into an unmapped page)\n");
+    ok &= r_ro == -EFAULT && r_rw == 0 && r_back == 0 && back == val && r_kern == -EFAULT && r_edge == -EFAULT;
+
+    /* ⑤ sys_write 走一般的 system call 入口（syscall_handler）：從可寫頁的最後 4 bytes 寫 8 bytes，
+     *    前 4 bytes 印得出來、回傳 4；長度 0 配 kernel 的位址還是 -14 */
+    struct regs wr = { 0 };
+    irq = irq_save();
+    paging_switch(pd);
+    copy_to_user(UA_RW + PAGE_SIZE - 4, "abcd", 4);
+    vga_write("[test] write(1, ");
+    print_hex32(UA_RW + PAGE_SIZE - 4);
+    vga_write(", 8) printed \"");
+    wr.eax = SYS_WRITE; wr.ebx = 1; wr.ecx = UA_RW + PAGE_SIZE - 4; wr.edx = 8;
+    syscall_handler(&wr);
+    int32_t w_part = (int32_t)wr.eax;
+    wr.eax = SYS_WRITE; wr.ebx = 1; wr.ecx = 0x00100000u; wr.edx = 0;
+    syscall_handler(&wr);
+    int32_t w_zero = (int32_t)wr.eax;
+    paging_switch(task_current()->cr3);
+    irq_restore(irq);
+    vga_write("\" and returned ");
+    print_code(w_part);
+    vga_write("\n[test] write(1, 0x00100000, 0) = ");
+    print_code(w_zero);
+    vga_putchar('\n');
+    ok &= w_part == 4 && w_zero == -EFAULT;
+
+    pd_destroy(pd);
+    return ok && loaded_ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -715,5 +889,6 @@ void kernel_main(void) {
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
+    print_result("uaccess", uaccess_selftest());   /* Step 18：CR0.WP、copy_from_user / copy_to_user */
     shell_run();                        /* 互動式 shell：不會返回 */
 }

@@ -281,3 +281,9 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - pid：hello 7、兩份 COUNTER 8 與 9、shell 的 run hello 10。`mem` 32468、heap 4 頁 2 塊 16272 bytes（和 Step 15、16 一樣）。
 - 實驗：共用 page directory → 兩份都回傳 9；不換 CR3 → `#PF at 0x40000000 (not-present, read, user)`、`err 0x00000004`；拿掉段位址檢查 → `entry point 0x40000000 is not in an executable segment`。新配的頁不清 0 的實驗看不出差別（頁框剛好是 0），沒放進章裡。
 
+
+## Step 18（2026-12-20，替身工具鏈）
+
+- payload 40684 bytes（替身），比 Step 17 多 4016 bytes（自審前 39628）。CR0.WP 是 bit 16（0x00010000）；開分頁之後設、讀回來是 1。
+- 開機測試：kernel 寫唯讀的 0x40000000 → error code 3（present + write + kernel）；`copy_to_user` 唯讀頁 -14、可寫頁 0；`copy_from_user(0x00100000)` -14；`copy_to_user(0x40001FFE, 4)` -14；`write(1, 0x40001FFC, 8)` 印 abcd、回 4（自審前：印空字串、回 -14）；`write(1, 0x00100000, 0)` -14（自審前 0）。`mem` 仍是 32468 個空頁框。
+- 實驗：不開 WP → `CR0.WP = 0`、kernel 的寫入沒有 #PF；loader 一開始就映射成唯讀 → eip 0xF9F0（`elf_load` 清 0 迴圈的 `movl $0x0,(%eax)`）、eax = 0x40000000；`copy_to_user` 不查 W → eip 0xFE05（`copy_to_user` 的 `mov %bl,-0x1(%eax)`）、eax 0x40000001、ebx 低 8 位 0x18。
