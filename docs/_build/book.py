@@ -87,7 +87,7 @@ CHAPTERS = [
          title="載入 ELF：program header 與每個行程自己的位址空間", rev="931c0c8", tools=TOOLS_SHIM),
     dict(key="step18", file="step18.html", num="18", badge="STEP 18", phase=PHASE6,
          label="Step 18", short="CR0.WP 與 copy_from_user",
-         title="Kernel 遵守頁的權限：CR0.WP 與 copy_from_user / copy_to_user", rev="cf04170", tools=TOOLS_SHIM),
+         title="Kernel 遵守頁的權限：CR0.WP 與 copy_from_user / copy_to_user", rev="e10ec0e", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
