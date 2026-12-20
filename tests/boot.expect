@@ -188,13 +188,14 @@ spawn: wait(13) = 0, code 13
 spawn: spawn("nosuch.elf") = -2
 elf: BAD.ELF: not an ELF file (bad magic)
 spawn: spawn("BAD.ELF") = -8
-# 只能等自己的子行程：已經收走的 12、pid 0、自己都 -10（ECHILD）
-spawn: wait(12) again = -10, wait(0) = -10, wait(myself) = -10
+# 只能等自己的子行程：已經收走的 12、pid 0、自己都 -10（ECHILD）；失敗的 wait 不動使用者放結束碼的變數
+spawn: wait(12) again = -10 (code left as 42), wait(0) = -10, wait(myself) = -10
 # 結束碼的指標先檢查：給 kernel 的位址 -14，子行程還在，可以再等一次
 spawn: wait(14, kernel address) = -14, then wait(14) = 0, code 14
-# 最後 spawn 一個子行程、不等它就結束（把它的 pid 當結束碼）：父行程不在了，子行程交給 pid 0
+# 最後 spawn 一個子行程、不等它就結束（把它的 pid 當結束碼）：父行程不在了，沒有人會 wait 它。
+# kernel 把它變成孤兒、交給 pid 0；pid 0 定期收孤兒（Unix 的 init 做的事），它的 PCB、堆疊與頁才還得回來
 spawn: spawned 15 and exits without waiting for it
-[test] SPAWN.ELF (pid 11) exited with code 15; its child 15 now belongs to pid 0, which waited for it: code 15
+[test] SPAWN.ELF (pid 11) exited with code 15; its orphan 15 was adopted and reaped by pid 0
 [test] free frames after SPAWN.ELF and its children: all returned
 [test] PASS: spawn
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行

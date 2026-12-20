@@ -43,10 +43,12 @@ int main(void) {
     int e2 = spawn("BAD.ELF");
     begin(); s("spawn(\"BAD.ELF\") = "); d(e2); end();
 
-    int w1 = wait(a, &code1);                 /* 已經收走了：不再是子行程 */
+    int keep = 42;
+    int w1 = wait(a, &keep);                  /* 已經收走了：不再是子行程；失敗的 wait 不該動 keep */
     int w2 = wait(0, &code1);                 /* pid 0 不是我的子行程 */
     int w3 = wait(getpid(), &code1);
-    begin(); s("wait("); d(a); s(") again = "); d(w1); s(", wait(0) = "); d(w2); s(", wait(myself) = "); d(w3); end();
+    begin(); s("wait("); d(a); s(") again = "); d(w1); s(" (code left as "); d(keep);
+    s("), wait(0) = "); d(w2); s(", wait(myself) = "); d(w3); end();
 
     int c = spawn("COUNTER.ELF");
     int bad = wait(c, (int *)0x00100000);     /* 放結束碼的地方不能寫：先擋下，不等 */

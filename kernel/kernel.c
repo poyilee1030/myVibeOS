@@ -858,31 +858,31 @@ static int files_selftest(void) {
 
 /* -----------------------------------------------------------------------------
  * spawn_selftest：Step 20 的驗收。SPAWN.ELF 自己 spawn、wait、試錯誤（輸出是它印的）；
- *  它最後 spawn 一個子行程、不等就結束，結束碼是那個子行程的 pid。父行程不在了，子行程交給 pid 0：
- *  這裡（pid 0）就能 wait 它。最後比較空頁框數：SPAWN 與它的五個子行程的頁全部還了。
+ *  它最後 spawn 一個子行程、不等就結束，結束碼是那個子行程的 pid。父行程不在了，沒有人會 wait 它：
+ *  kernel 把它標成孤兒、交給 pid 0，pid 0 用 process_reap_orphans 收。這裡收到它從行程表消失，再比較空頁框數：
+ *  SPAWN 與它的五個子行程（包括孤兒）的頁全部還了。
  * --------------------------------------------------------------------------- */
 static int spawn_selftest(void) {
     uint32_t before = pmm_free_count();
     uint32_t pid;
-    int32_t code, orphan_code = 0;
+    int32_t code;
     if (process_run("SPAWN.ELF", &pid, &code) != 0) {
         vga_write("[test] cannot run SPAWN.ELF\n");
         return 0;
     }
-    int adopted = code > 0 && process_wait((uint32_t)code, &orphan_code) == 0;
+    uint32_t t0 = pit_ticks();
+    while (code > 0 && process_exists((uint32_t)code) && pit_ticks() - t0 < 200) {
+        process_reap_orphans();          /* pid 0 收孤兒：已經結束的就 wait 它 */
+        task_yield();                    /* 還沒結束的：讓它跑 */
+    }
+    int reaped = code > 0 && !process_exists((uint32_t)code);
     vga_write("[test] SPAWN.ELF (pid ");
     print_dec(pid);
     vga_write(") exited with code ");
     print_code(code);
-    if (adopted) {
-        vga_write("; its child ");
-        print_code(code);
-        vga_write(" now belongs to pid 0, which waited for it: code ");
-        print_code(orphan_code);
-        vga_putchar('\n');
-    } else {
-        vga_write("; pid 0 could NOT wait for its child\n");
-    }
+    vga_write("; its orphan ");
+    print_code(code);
+    vga_write(reaped ? " was adopted and reaped by pid 0\n" : " is still in the process table (leaked)\n");
     uint32_t after = pmm_free_count();
     vga_write("[test] free frames after SPAWN.ELF and its children: ");
     if (after == before) {
@@ -891,7 +891,7 @@ static int spawn_selftest(void) {
         print_dec(before - after);
         vga_write(" missing\n");
     }
-    return adopted && orphan_code == code && after == before;
+    return reaped && after == before;
 }
 
 void kernel_main(void) {

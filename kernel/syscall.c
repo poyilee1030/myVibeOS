@@ -23,6 +23,7 @@
 #include "file.h"
 #include "process.h"
 #include "keyboard.h"
+#include "paging.h"
 #include "vga.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
@@ -92,8 +93,9 @@ static int32_t sys_open(struct regs *r) {
  *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，所以「檢查完沒有按鍵」和「睡下去」之間不會漏掉中斷。
  *  有按鍵之後，把緩衝區裡現有的都拿走（最多 len 個），不等湊滿 len：使用者要的是「有什麼就先給我」。 */
 static int32_t read_console(uint32_t ubuf, uint32_t len) {
-    if (copy_to_user(ubuf, "", 0) != 0) {
-        return -EFAULT;
+    uint32_t most = len < 64 ? len : 64;   /* 這一次最多交出去的字數 */
+    if (!user_range_ok(ubuf, most, 1)) {
+        return -EFAULT;                /* 先確定放得下，才從鍵盤緩衝區拿：拿了就放不回去 */
     }
     if (len == 0) {
         return 0;
@@ -137,8 +139,8 @@ static int32_t sys_wait(struct regs *r) {
     uint32_t pid = r->ebx, ucode = r->ecx;
     int32_t code = 0;
     /* 先檢查放結束碼的地方：等完才發現指標是壞的，結束碼就交不出去、也收不回來了（子行程已經回收）。
-     * ucode = 0 表示不要結束碼。 */
-    if (ucode && copy_to_user(ucode, &code, sizeof code) != 0) {
+     * 只檢查、不寫：失敗的 system call 不該改到使用者的記憶體。ucode = 0 表示不要結束碼。 */
+    if (ucode && !user_range_ok(ucode, sizeof code, 1)) {
         return -EFAULT;
     }
     if (process_wait(pid, &code) != 0) {

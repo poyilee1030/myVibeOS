@@ -172,7 +172,19 @@ static int translate(uint8_t sc) {
     return c ? c : -1;
 }
 
+/* Step 20：可能有兩個 task 同時要字元（kernel 的 shell 與某個在 read(0) 的使用者程式），
+ * 被 IRQ0 換走的時機可能就在「讀了 buf[tail]、還沒 tail++」之間：同一個 scancode 被交出兩次、
+ * Shift 的狀態被改到一半。所以整段關中斷：同一時間只有一個 task 在這裡面。 */
+static int getchar_locked(void);
+
 int keyboard_getchar(void) {
+    uint32_t flags = irq_save();
+    int c = getchar_locked();
+    irq_restore(flags);
+    return c;
+}
+
+static int getchar_locked(void) {
     /* 一直取到「拿到一個字元」或「緩衝區空了」為止：Shift 的 make/break 這類不產生字元的
      * scancode 在這裡就消化掉，呼叫的人只會看到字元。 */
     while (tail != head) {

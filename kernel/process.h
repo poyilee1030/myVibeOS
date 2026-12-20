@@ -19,7 +19,9 @@
  * 父行程先結束的話，子行程交給 pid 0（process_exited），由 pid 0 來收。 */
 int process_spawn(const char *name, uint32_t *pid);             /* 0 或上面的負數 */
 int process_wait(uint32_t pid, int32_t *code);                  /* 0；不是呼叫者的子行程（或沒有這個行程）-1 */
-void process_exited(uint32_t pid);                              /* pid 結束了：它的子行程改由 pid 0 收（task.c 呼叫）*/
+void process_exited(uint32_t pid);                              /* pid 結束了：它的子行程變成孤兒、交給 pid 0（task.c 呼叫）*/
+void process_reap_orphans(void);                                /* pid 0 呼叫：已經結束的孤兒，wait 它、還它的頁 */
+int  process_exists(uint32_t pid);                              /* 行程表裡還有這個 pid（還沒被回收）*/
 int process_run(const char *name, uint32_t *pid, int32_t *code); /* spawn + wait */
 
 #endif /* PROCESS_H */
