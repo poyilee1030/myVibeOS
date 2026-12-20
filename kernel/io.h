@@ -25,6 +25,21 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+/* Step 22：ATA 的資料暫存器是 16 位元：一次搬一個 word。insw / outsw 用 rep 一次搬 n 個 */
+static inline uint16_t inw(uint16_t port) {
+    uint16_t ret;
+    __asm__ volatile ("inw %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
+static inline void insw(uint16_t port, void *buf, uint32_t n) {
+    __asm__ volatile ("rep insw" : "+D"(buf), "+c"(n) : "d"(port) : "memory");
+}
+
+static inline void outsw(uint16_t port, const void *buf, uint32_t n) {
+    __asm__ volatile ("rep outsw" : "+S"(buf), "+c"(n) : "d"(port) : "memory");
+}
+
 /* irq_save / irq_restore（Step 13）：記下 EFLAGS（含 IF）、關中斷；之後原樣還原。
  *  單一 CPU 上的「鎖」：被 IRQ 與一般程式碼共用的資料（排程的環、heap、鍵盤的斷點）在這兩個之間改。
  *  呼叫前本來就關著中斷的（例如在 IRQ handler 裡），還原之後也還是關著——所以可以巢狀使用。 */

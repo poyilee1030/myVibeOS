@@ -1,5 +1,5 @@
 /* =============================================================================
- * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2；Step 16：改用 LBA，順便載入 RAM disk）
+ * boot.S — Stage 1 Bootloader（Step 2：從磁碟載入 Stage 2；Step 16：改用 LBA；Step 22：不再載入檔案系統）
  * =============================================================================
  *
  * 【Step 1 → Step 2 的演進】
@@ -12,7 +12,7 @@
  *  再加檔案系統就放不下。現在改用 LBA 擴充讀取（AH=42h）：磁區直接用編號 0、1、2…，
  *  一次最多讀 CHUNK 個，分好幾次讀，每次把目的地的段往前推。讀兩段：
  *    ① LBA 1 起 KERNEL_SECTORS 個 → 0x7E00（Stage 2 + kernel）
- *    ② 接著 RAMDISK_SECTORS 個   → RAMDISK_ADDR（FAT12 映像，kernel 當成 RAM disk）
+ *    （Step 16–21 還會接著把檔案系統讀到 0x60000 當 RAM disk；Step 22 起 kernel 自己用 ATA 讀硬碟）
  *  數字都在 kernel/layout.h（所以這個檔改成先過 C preprocessor 再組譯）。
  *
  * 【三大觀念】
@@ -70,12 +70,6 @@ _start:
     movw    $1, %ax
     movw    $KERNEL_SECTORS, %cx
     movw    $KERNEL_LOAD_SEG, %dx
-    call    read_lba
-
-    /* --- ③ RAM disk：緊接在 kernel 後面的磁區，到 RAMDISK_SEG:0000 = RAMDISK_ADDR --- */
-    movw    $(1 + KERNEL_SECTORS), %ax
-    movw    $RAMDISK_SECTORS, %cx
-    movw    $RAMDISK_SEG, %dx
     call    read_lba
 
     movw    $msg_ok, %si

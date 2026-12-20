@@ -10,7 +10,7 @@
 #  kernel.c ──cc──▶ kernel.o ┘                                       (trampoline + C kernel
 #                                                                     連結成一塊，磁區 2 起)
 #
-#  os.img = boot.bin ++ stage2.bin ++ fs.img（Step 16：fs/ 目錄做成的 FAT12 映像）
+#  os.img = boot.bin ++ stage2.bin ++ fs.img（Step 16：fs/ 目錄做成的 FAT12 映像）++ 一個空磁區（Step 22）
 #
 #  Stage 1 開機後用 int 0x13 從磁區 2 起讀「stage2+kernel」進記憶體 0x7E00，
 #  trampoline 切到 protected mode、設好環境後 call kernel_main。
@@ -62,18 +62,18 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/paging.o build/heap.o build/init.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
               build/syscall.o build/process.o \
-              build/ramdisk.o build/fat.o build/elf.o \
+              build/ata.o build/disk.o build/fat.o build/elf.o \
               build/uaccess.o build/file.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
 #   STAGE2_SECTORS  stage2.bin 補零到剛好這麼多磁區（boot.S 讀這麼多到 0x7E00）
-#   RAMDISK_SECTORS 檔案系統映像的大小（boot.S 接著讀到 RAMDISK_ADDR）
+#   FS_SECTORS      檔案系統映像的大小（Step 22 起留在硬碟上，kernel 用 ATA 讀）
 layout = $(shell sed -n 's/^.define $(1)  *\([0-9][0-9]*\).*/\1/p' kernel/layout.h)
 STAGE2_SECTORS  := $(call layout,KERNEL_SECTORS)
-RAMDISK_SECTORS := $(call layout,RAMDISK_SECTORS)
-ifeq ($(and $(STAGE2_SECTORS),$(RAMDISK_SECTORS)),)
-$(error cannot read KERNEL_SECTORS / RAMDISK_SECTORS from kernel/layout.h)
+FS_SECTORS      := $(call layout,FS_SECTORS)
+ifeq ($(and $(STAGE2_SECTORS),$(FS_SECTORS)),)
+$(error cannot read KERNEL_SECTORS / FS_SECTORS from kernel/layout.h)
 endif
 
 # Step 16：fs/ 目錄 → FAT12 映像（scripts/mkfat.py，只用 Python 標準函式庫）
@@ -178,13 +178,14 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 # 也依賴 fs 目錄本身：刪掉一個檔案時目錄的修改時間會變，映像才會重做
 $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf
 	@mkdir -p build
-	python3 scripts/mkfat.py fs $@ $(RAMDISK_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
+	python3 scripts/mkfat.py fs $@ $(FS_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
 		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
 		SPAWN.ELF=build/spawn.elf ECHOLINE.ELF=build/echoline.elf \
 		SHELL.ELF=build/shell.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
+	head -c 512 /dev/zero >> $@          # Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
 	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
 
 # 用 QEMU 執行
