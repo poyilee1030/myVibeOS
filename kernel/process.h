@@ -1,24 +1,22 @@
 /* =============================================================================
- * process.h — 執行一個使用者程式：映射、複製、進 ring 3、等它結束、收回（Step 15）
+ * process.h — 從檔案系統執行使用者程式（Step 15 起；Step 17 改成載入 ELF、各自的位址空間）
  * =============================================================================
- *  這一步只有一份頁表，使用者區（0x40000000–0x403FFFFF）同一時間只能放一個程式。
- *  Step 17 才讓每個程式有自己的 page directory、從檔案系統載入 ELF。
+ *  一個行程 = 一份 page directory（使用者區私有、kernel 區共用）+ 一個 joinable 的 task。
+ *    process_spawn  找檔案 → 建 page directory → elf_load → 建 task（還沒等它）
+ *    process_wait   等它結束、收結束碼 → 回收 task → pd_destroy 還掉所有頁
+ *  兩份可以同時存在：spawn 兩次，再各自 wait。
  * ========================================================================== */
 #ifndef PROCESS_H
 #define PROCESS_H
 
 #include "types.h"
 
-#define USER_CODE_BASE  0x40000000u   /* 程式連結在這裡（user/user.ld）*/
-#define USER_STACK_PAGE 0x403FF000u   /* 使用者區的最後一頁當堆疊；esp 從 0x40400000 往下長 */
+#define PROC_NOT_FOUND  (-1)          /* 檔案系統裡沒有這個檔案 */
+#define PROC_BAD_ELF    (-2)          /* 不是能執行的 ELF（elf_load 已經印出原因）*/
+#define PROC_NO_MEMORY  (-3)          /* 頁框、heap 或行程表不夠 */
 
-struct user_prog {
-    const char *name;
-    const uint8_t *start, *end;       /* 平面二進位（.incbin 進來的）*/
-};
-
-const struct user_prog *user_prog_find(const char *name);
-/* 跑完才返回：pid 與結束碼寫進 *pid、*code；0 = 成功，-1 = 沒有記憶體或使用者區正在用 */
-int process_run(const struct user_prog *p, uint32_t *pid, int32_t *code);
+int process_spawn(const char *name, uint32_t *pid);             /* 0 或上面的負數 */
+int process_wait(uint32_t pid, int32_t *code);                  /* 0；沒有這個行程 -1 */
+int process_run(const char *name, uint32_t *pid, int32_t *code); /* spawn + wait */
 
 #endif /* PROCESS_H */

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """mkfat.py — 把一個目錄做成 FAT12 磁碟映像（Step 16）
 
-  python3 scripts/mkfat.py fs build/fs.img 256
+  python3 scripts/mkfat.py fs build/fs.img 256 [名稱=路徑 ...]
+
+後面的「名稱=路徑」是額外放進根目錄的檔案（Step 17：建置出來的 ELF），排在 fs/ 的檔案之後：
+fs/ 裡的檔案先配 cluster，所以它們的位置不會因為 ELF 的大小（依工具鏈而不同）而改變。
 
 只用 Python 標準函式庫。只做根目錄（不支援子目錄），檔名要是 8.3、全部大寫。
 
@@ -51,9 +54,14 @@ def dirent(name11, attr, cluster, size):
 
 
 def main():
-    if len(sys.argv) != 4:
-        sys.exit("usage: mkfat.py <dir> <out.img> <total sectors>")
+    if len(sys.argv) < 4:
+        sys.exit("usage: mkfat.py <dir> <out.img> <total sectors> [NAME=path ...]")
     src, out, total = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    files = [(f, os.path.join(src, f)) for f in sorted(os.listdir(src))
+             if not f.startswith(".") and os.path.isfile(os.path.join(src, f))]   # .gitkeep 之類、子目錄：不放
+    for extra in sys.argv[4:]:
+        name, _, path = extra.partition("=")
+        files.append((name, path))
     data_start = RESERVED + NFATS * FAT_SECTORS + ROOT_SECTORS
     nclusters = total - data_start
     if not (STRIDE < nclusters < 4085) or nclusters % STRIDE == 0:
@@ -69,10 +77,8 @@ def main():
     entries = [dirent(b"VIBEOS     ", ATTR_VOLUME, 0, 0),
                b"\xe5" + dirent(b"OLDFILE TXT", ATTR_ARCHIVE, 0, 0)[1:]]
     k = 0
-    for fname in sorted(os.listdir(src)):
-        if fname.startswith(".") or not os.path.isfile(os.path.join(src, fname)):
-            continue                                   # .gitkeep 之類、子目錄：不放進映像
-        data = open(os.path.join(src, fname), "rb").read()
+    for fname, path in files:
+        data = open(path, "rb").read()
         n = (len(data) + SECTOR - 1) // SECTOR
         chain = []
         for _ in range(n):

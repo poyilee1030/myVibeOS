@@ -25,6 +25,18 @@ int      map_page(uint32_t virt, uint32_t phys, uint32_t flags);  /* 0 = 成功�
 void     unmap_page(uint32_t virt);                         /* 清掉 PTE 並 invlpg */
 uint32_t virt_to_phys(uint32_t virt);                       /* 查兩層表；沒映射回 0xFFFFFFFF */
 
-int  user_range_ok(uint32_t addr, uint32_t len);   /* [addr, addr+len) 每一頁都存在且有 PG_USER（Step 15）*/
+int  user_range_ok(uint32_t addr, uint32_t len);   /* [addr, addr+len) 每一頁都存在且有 PG_USER（Step 15；Step 17 起查目前的 CR3）*/
+
+/* Step 17：每個行程一份 page directory。kernel 的 PDE 共用，使用者區的 PDE 私有。
+ *  pd 一律是 page directory 的實體位址（也就是寫進 CR3 的值）；0 代表 kernel 自己那一份。 */
+#define USER_SPACE_START 0x40000000u  /* 使用者區：第 256 格 PDE 起 */
+#define USER_SPACE_END   0x80000000u  /*           到第 511 格為止 */
+uint32_t paging_kernel_pd(void);                            /* kernel 那一份 page directory */
+uint32_t paging_current(void);                              /* 目前的 CR3 */
+void     paging_switch(uint32_t pd);                        /* 換 CR3（0 = kernel 那一份）；一樣就不寫 */
+uint32_t pd_create(void);                                   /* 新的 page directory：抄 kernel 的 PDE，使用者區全空；沒頁框回 0 */
+int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 只准映射使用者區；0 / -1 */
+uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
+uint32_t pd_destroy(uint32_t pd);                           /* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁 */
 
 #endif /* PAGING_H */
