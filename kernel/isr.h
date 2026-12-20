@@ -14,13 +14,15 @@
  *   ① stub push 的段暫存器（gs 最後推，所以位址最低）
  *   ② pusha 推的 8 個通用暫存器（esp 是 pusha 之前的值，僅供參考）
  *   ③ stub 推的向量編號與 error code（沒有 error code 的例外補 0）
- *   ④ CPU 進中斷時自動推的 eip/cs/eflags（ring0 內不會多推 useresp/ss）
+ *   ④ CPU 進中斷時自動推的 eip/cs/eflags
+ *   ⑤ 從 ring 3 進來時，CPU 先換到 TSS 的 ss0:esp0，再多推使用者的 esp 與 ss（在 ring 0 被中斷時沒有這兩格）
  */
 struct regs {
     uint32_t gs, fs, es, ds;                          /* ① */
     uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax;  /* ② pusha 的順序 */
     uint32_t int_no, err_code;                        /* ③ */
     uint32_t eip, cs, eflags;                         /* ④ */
+    uint32_t useresp, ss;                             /* ⑤ 只有從 ring 3 進來時 CPU 才推（Step 14）*/
 };
 
 void isr_install(void);   /* 把 0~31 號例外的 stub 填進 IDT（要先 idt_init）*/

@@ -72,6 +72,22 @@ tasks: pid 0 = kernel (boot stack), round-robin, time slice 5 ticks
 # 結束與被殺的 task 變成 zombie，下一次排程時由別的 task 回收堆疊與 PCB
 [test] killed C and D; after reaping 1 task left
 [test] PASS: tasks
+# Step 14：user mode。kernel 自己建一份新的 GDT：多了 DPL=3 的 code / data 與一個 TSS
+gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded
+# 使用者程式（user/ring3.S，連結在 0x40000000）複製到一個帶 PG_USER 的頁，堆疊另外一頁
+[test] user program at 0x40000000, stack page 0x40002000 (PG_USER)
+# 用 iret「返回」到 ring 3：程式把自己讀到的 CS、SS 寫進資料區，kernel 讀回來，低 2 位都是 3
+[test] ring 3 (pid 5): cs = 0x1b, ss = 0x23 (CPL 3)
+# 使用者程式是無窮迴圈、不讓出；kernel 還拿得回 CPU，表示 IRQ0 在 ring 3 也進得來（靠 TSS 的 esp0 換到 kernel 堆疊）
+[test] ring 3 loop was preempted: counter > 0, kernel got the CPU back
+# 讓它執行 cli：ring 3 不准關中斷 → #GP；只殺掉這個 task，kernel 照常跑
+ring 3 fault in pid 5: General Protection (#GP), killed
+[test] cli in ring 3 -> #GP, pid 5 killed
+# 第二次讓它讀 kernel 的頁（0x100000，沒有 PG_USER）→ #PF，error code 的 U 位 = 1
+#PF at 0x00100000 (protection, read, user): not handled
+ring 3 fault in pid 6: Page Fault (#PF), killed
+[test] read of kernel page in ring 3 -> #PF, pid 6 killed
+[test] PASS: user mode
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -90,11 +106,11 @@ hello world
 abcd
 vibeOS> uptime
 uptime: 
-# 空頁框 = Step 9 的 32480 − 分頁用掉的 6 頁 − heap 的 4 頁與它的 page table；
+# 空頁框 = Step 9 的 32480 − 分頁用掉的 6 頁 − heap 的 4 頁與它的 page table − Step 14 替 0x40000000 那一區配的 page table；
 # heap 原本 3 頁，Step 13 的 4 個 task 各要 PCB（40 → 48 bytes + 標頭 16）與 4096 bytes 的堆疊（+ 標頭 16），
 # 共 4 × 4176 = 16704 > 12272，長到 4 頁；全部回收後是 1 塊 16368，再被 shell 的行緩衝區（96）切掉一塊
 vibeOS> mem
-mem: 32469 free frames (126 MB); heap 4 pages, 2 blocks, 16272 bytes free
+mem: 32468 free frames (126 MB); heap 4 pages, 2 blocks, 16272 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的

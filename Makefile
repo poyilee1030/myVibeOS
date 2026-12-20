@@ -60,12 +60,12 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/pic.o build/irq.o build/pit.o \
               build/keyboard.o build/print.o build/pmm.o \
               build/paging.o build/heap.o build/shell.o \
-              build/task.o build/switch.o
+              build/task.o build/switch.o build/gdt.o build/user_blob.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # ⚠️ 第二階段映像佔的磁區數，必須與 boot/boot.S 的 KERNEL_SECTORS 一致。
 #    stage2.bin 會被補零到剛好這麼多磁區，boot.S 也讀這麼多。kernel 變大時兩邊一起調。
-STAGE2_SECTORS = 48
+STAGE2_SECTORS = 64
 
 OS_IMG     = build/os.img
 
@@ -107,6 +107,19 @@ build/%.o: kernel/%.c $(HEADERS)
 build/%.o: kernel/%.S $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Step 14：ring 3 的程式。連結在 0x40000000、做成平面二進位，kernel/user_blob.S 用 .incbin 包進來
+build/ring3.o: user/ring3.S
+	@mkdir -p build
+	$(AS) -o $@ $<
+
+build/ring3.elf: build/ring3.o user/user.ld
+	$(LD) $(LDFLAGS) -T user/user.ld -o $@ $<
+
+build/ring3.bin: build/ring3.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/user_blob.o: build/ring3.bin
 
 $(STAGE2_ELF): $(STAGE2_OBJ) $(KERNEL_OBJS) boot/stage2.ld
 	$(LD) $(LDFLAGS) -T boot/stage2.ld -o $@ $(STAGE2_OBJ) $(KERNEL_OBJS)

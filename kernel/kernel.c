@@ -27,6 +27,7 @@
 #include "shell.h"
 #include "pic.h"
 #include "task.h"
+#include "gdt.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -231,7 +232,7 @@ static irq_handler_t pit_handler;           /* 原本掛在 IRQ0 的 PIT handler
 static volatile int  spur_state;            /* 0 = 還沒開始、1 = 等下一個 IRQ0、2 = 量完了 */
 static uint16_t isr_in_irq0, isr_after7, isr_after15;
 
-static void print_isr(uint8_t v) {         /* ISR 是 8 個 bit：印成 0x01 */
+static void print_0x8(uint8_t v) {         /* 一個 byte 印成 0x01（ISR、selector 用）*/
     vga_write("0x");
     print_hex8(v);
 }
@@ -259,18 +260,18 @@ static int spurious_selftest(void) {
     irq_set_handler(0, pit_handler);
 
     vga_write("[test] in IRQ0: master ISR = ");
-    print_isr((uint8_t)isr_in_irq0);
+    print_0x8((uint8_t)isr_in_irq0);
     vga_putchar('\n');
     vga_write("[test] spurious IRQ7 (int 0x27): ");
     vga_write((uint8_t)isr_after7 == (uint8_t)isr_in_irq0 ? "no EOI, master ISR still " : "EOI sent! master ISR now ");
-    print_isr((uint8_t)isr_after7);
+    print_0x8((uint8_t)isr_after7);
     vga_putchar('\n');
     vga_write("[test] spurious IRQ15 (int 0x2f): ");
     vga_write((uint8_t)isr_after15 == (uint8_t)isr_in_irq0 ? "EOI only for master IRQ2, master ISR still "
                                                            : "wrong EOI! master ISR now ");
-    print_isr((uint8_t)isr_after15);
+    print_0x8((uint8_t)isr_after15);
     vga_write(", slave ISR ");
-    print_isr((uint8_t)(isr_after15 >> 8));
+    print_0x8((uint8_t)(isr_after15 >> 8));
     vga_putchar('\n');
     vga_write("irq: spurious IRQ7 x");
     print_dec(irq_spurious_count(7));
@@ -367,6 +368,121 @@ static int tasks_selftest(void) {
     return ok;
 }
 
+/* -----------------------------------------------------------------------------
+ * usermode_selftest：Step 14 的驗收
+ *  user/ring3.S 連結在 USER_BASE，開頭 20 bytes 是和 kernel 共用的資料區（struct ring3_shared）。
+ *  ① 複製到一個帶 PG_USER 的頁、另配一頁使用者堆疊；建一個 task，它的進入函式用 iret 進 ring 3。
+ *  ② kernel 忙等 20 個 tick：使用者程式不讓出，kernel 還能回來，表示 ring 3 也被 IRQ0 搶佔了；
+ *     資料區裡的 CS、SS 是程式自己在 ring 3 讀到的。
+ *  ③ mode = 1 → 程式執行 cli → #GP → isr_handler 只結束這個 task。
+ *  ④ 再跑一次，mode = 2 → 程式讀 kernel 的頁 → #PF（U 位 = 1）→ 結束。
+ * --------------------------------------------------------------------------- */
+#define USER_BASE   0x40000000u
+#define USER_STACK  0x40002000u             /* 使用者堆疊那一頁；esp 從頁尾 0x40003000 往下長 */
+
+struct ring3_shared {                       /* 和 user/ring3.S 開頭的排列一致 */
+    uint32_t jmp;                           /* +0  jmp main（2 bytes）與對齊 */
+    volatile uint32_t cs_seen;              /* +4  */
+    volatile uint32_t ss_seen;              /* +8  */
+    volatile uint32_t counter;              /* +12 */
+    volatile uint32_t mode;                 /* +16 */
+};
+
+extern const uint8_t ring3_start[], ring3_end[];   /* user_blob.S：.incbin 進來的 build/ring3.bin */
+
+static void user_task(void) {
+    enter_user(USER_BASE, USER_STACK + PAGE_SIZE);  /* 不會返回 */
+}
+
+/* load_ring3：把程式複製到 USER_BASE（每次都重新複製：資料區回到初值）*/
+static void load_ring3(void) {
+    uint8_t *dst = (uint8_t *)USER_BASE;
+    for (uint32_t i = 0; i < PAGE_SIZE; i++) {
+        dst[i] = 0;
+    }
+    for (const uint8_t *p = ring3_start; p < ring3_end; p++) {
+        *dst++ = *p;
+    }
+}
+
+static int run_until_killed(uint32_t pid, uint32_t mode) {
+    struct ring3_shared *sh = (struct ring3_shared *)USER_BASE;
+    sh->mode = mode;
+    uint32_t t0 = pit_ticks();
+    while (task_alive(pid) && pit_ticks() - t0 < 100) {
+        task_yield();                       /* 讓它跑：它看到 mode 就會出事 */
+    }
+    return !task_alive(pid);
+}
+
+static int usermode_selftest(void) {
+    int ok = 1;
+    uint32_t code = pmm_alloc_frame();
+    uint32_t stack = pmm_alloc_frame();
+    if (!code || !stack || map_page(USER_BASE, code, PG_WRITE | PG_USER) != 0 ||
+        map_page(USER_STACK, stack, PG_WRITE | PG_USER) != 0) {
+        vga_write("[test] cannot map the user pages\n");
+        return 0;
+    }
+    vga_write("[test] user program at ");
+    print_hex32(USER_BASE);
+    vga_write(", stack page ");
+    print_hex32(USER_STACK);
+    vga_write(" (PG_USER)\n");
+    struct ring3_shared *sh = (struct ring3_shared *)USER_BASE;
+
+    /* ①② 進 ring 3、被搶佔 */
+    load_ring3();
+    struct task *t = task_create("ring3", user_task);
+    if (!t) {
+        return 0;
+    }
+    uint32_t pid = t->pid;
+    uint32_t t0 = pit_ticks();
+    while (pit_ticks() - t0 < 20) {
+        /* 不讓出：只能靠 IRQ0 從 ring 3 把 CPU 搶回來 */
+    }
+    vga_write("[test] ring 3 (pid ");
+    print_dec(pid);
+    vga_write("): cs = ");
+    print_0x8((uint8_t)sh->cs_seen);
+    vga_write(", ss = ");
+    print_0x8((uint8_t)sh->ss_seen);
+    vga_write((sh->cs_seen & 3) == 3 ? " (CPL 3)\n" : " (NOT ring 3)\n");
+    ok &= (sh->cs_seen == USER_CS && sh->ss_seen == USER_DS);
+    uint32_t count = sh->counter;
+    vga_write(count ? "[test] ring 3 loop was preempted: counter > 0, kernel got the CPU back\n"
+                    : "[test] ring 3 loop never ran\n");
+    ok &= (count != 0);
+
+    /* ③ cli → #GP */
+    int killed = run_until_killed(pid, 1);
+    vga_write("[test] cli in ring 3 -> #GP, pid ");
+    print_dec(pid);
+    vga_write(killed ? " killed\n" : " still alive\n");
+    ok &= killed;
+
+    /* ④ 讀 kernel 的頁 → #PF */
+    load_ring3();
+    t = task_create("ring3", user_task);
+    if (!t) {
+        return 0;
+    }
+    pid = t->pid;
+    killed = run_until_killed(pid, 2);
+    vga_write("[test] read of kernel page in ring 3 -> #PF, pid ");
+    print_dec(pid);
+    vga_write(killed ? " killed\n" : " still alive\n");
+    ok &= killed;
+
+    task_yield();                           /* reap：回收兩個 task 的 PCB 與 kernel 堆疊 */
+    unmap_page(USER_BASE);
+    unmap_page(USER_STACK);
+    pmm_free_frame(code);
+    pmm_free_frame(stack);
+    return ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -413,5 +529,9 @@ void kernel_main(void) {
     print_dec(TASK_SLICE);
     vga_write(" ticks\n");
     print_result("tasks", tasks_selftest());
+
+    gdt_init();                         /* Step 14：新的 GDT（加上 ring 3 的段與 TSS）、ltr */
+    vga_write("gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded\n");
+    print_result("user mode", usermode_selftest());
     shell_run();                        /* 互動式 shell：不會返回 */
 }
