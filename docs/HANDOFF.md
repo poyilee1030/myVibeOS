@@ -23,7 +23,7 @@
 | Step 1 | 完成 | 中文約 3930 字；11 張 SVG（2026-12-20 補 9 張，產生器 tools/svg_step01.py，rsvg-convert 看過）；實驗推翻兩個原本的預期（見 FACTS） |
 | Step 2 | 完成 | 中文約 3010 字；9 張 SVG（2026-12-20 補 8 張，產生器 tools/svg_step02.py，rsvg-convert 看過） |
 | Step 3 | 完成 | 中文約 3340 字；10 張 SVG＋VGA 截圖（2026-12-20 補 8 張，產生器 tools/svg_step03.py）。**寫到一半的停頓點：在這裡問了使用者** |
-| Step 4 | 完成 | 中文 3526 字；2 張 SVG 看過 |
+| Step 4 | 完成 | 中文約 3150 字；9 張 SVG（2026-12-20 補 7 張，產生器 tools/svg_step04.py） |
 | Step 5 | 完成 | 中文 3316 字；2 張 SVG＋VGA 截圖看過 |
 | Step 6 | 完成 | 中文 3674 字；2 張 SVG 看過 |
 | Step 7 | 完成 | 中文 3757 字；2 張 SVG 看過；回填 Step 3 一句（承諾修正） |
