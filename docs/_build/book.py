@@ -71,7 +71,7 @@ CHAPTERS = [
          title="互動式 shell：行編輯、指令解析與指令表", rev="9ee6b97"),
     dict(key="step13", file="step13.html", num="13", badge="STEP 13", phase=PHASE5,
          label="Step 13", short="多工與排程",
-         title="多工：PCB、context switch 與 round-robin 排程", rev="6e5571b", tools=TOOLS_SHIM),
+         title="多工：PCB、context switch 與 round-robin 排程", rev="8de5666", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

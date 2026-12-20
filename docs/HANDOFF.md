@@ -1,6 +1,6 @@
 # 交接文件（寫作用，不進教材）
 
-**現在在做什麼**：全書 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
+**現在在做什麼**：2026-12-20 起寫階段五（Step 13–17，選修）；前 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
 **下一步**：每個新 step 照 incremental-html-textbook 加一章（見下方「新章 checklist」）。
 
 ## 使用者的決定（2026-11-18）
@@ -33,6 +33,7 @@
 | Step 10 | 完成 | 中文約 5900 字；10 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step10.py；輸出已用真工具鏈重跑（2026-12-20） |
 | Step 11 | 完成 | 中文約 5050 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；產生器 tools/svg_step11.py；輸出已用真工具鏈重跑（2026-12-20） |
 | Step 12 | 完成 | 中文約 3950 字；7 張 SVG＋VGA 截圖（rsvg-convert 看過）；ROADMAP 階段一到四全部完成；輸出已用真工具鏈重跑（2026-12-20） |
+| Step 13 | 完成 | 中文約 4430 字；9 張 SVG（產生器 tools/svg_step13.py，rsvg-convert 看過）；替身工具鏈寫成（TOOLS_SHIM），還沒用真工具鏈重跑 |
 
 ## 新章 checklist（Step 8 起）
 
@@ -105,3 +106,5 @@ python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖�
   按鍵檔格式同 tests/boot.keys（Step 8 起）。
 - 座標多的圖用 `docs/_build/tools/svg_step08.py` 這類產生器印出來，再貼進原稿；改版面改產生器重跑。
 - 驗收：`scripts/qemu-check.sh -t 秒 -k tests/boot.keys tests/boot.expect`（Step 8 起每章的「先跑一次」都用它）。
+- 看圖：rsvg-convert 不認 CSS 變數，要先把 template 的 `:root` 變數代進去再轉 PNG（Step 13 起這樣看）。
+- 替身工具鏈沒有 i686-elf-nm／objdump：本機在替身目錄另放兩個轉呼叫系統 nm、objdump 的小腳本（不進 repo）。
