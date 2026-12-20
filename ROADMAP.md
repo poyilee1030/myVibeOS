@@ -39,7 +39,7 @@ timeout 10 qemu-system-x86_64 -drive format=raw,file=build/os.img -nographic \
 逐行比對 `tests/boot.expect`（依序出現的子字串）；要模擬打字時加 `-k tests/boot.keys`
 （一行一個 QEMU monitor 指令，例如 `sendkey shift-h`，`sleep 秒數` 由腳本自己等）。
 GitHub Actions（`.github/workflows/boot.yml`）每個 PR 都跑一次 `make` + 這支腳本 + 教材的三支檢查器。
-CI 用 `scripts/host-toolchain.sh` 把系統 gcc/binutils 包成 `i686-elf-*` 替身，不從原始碼編 cross-compiler。
+CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `scripts/build-gcc.sh` 的 gcc 15.2.0），編好的 `$HOME/opt/cross` 用 actions/cache 存起來，之後的 run 直接還原。`scripts/host-toolchain.sh` 的替身只留給編不了工具鏈的環境。
 
 ---
 
