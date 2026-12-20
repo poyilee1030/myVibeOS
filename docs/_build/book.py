@@ -74,7 +74,7 @@ CHAPTERS = [
          title="多工：PCB、context switch 與 round-robin 排程", rev="ad2ebd7", tools=TOOLS_SHIM),
     dict(key="step14", file="step14.html", num="14", badge="STEP 14", phase=PHASE5,
          label="Step 14", short="User mode 與 TSS",
-         title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="a1d4d62", tools=TOOLS_SHIM),
+         title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="16e09c3", tools=TOOLS_SHIM),
     dict(key="step15", file="step15.html", num="15", badge="STEP 15", phase=PHASE5,
          label="Step 15", short="System call",
          title="System call：int 0x80、呼叫慣例與不信任使用者的指標", rev="b898263", tools=TOOLS_SHIM),
