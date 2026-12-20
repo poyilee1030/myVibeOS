@@ -77,7 +77,7 @@ CHAPTERS = [
          title="User mode：特權等級、TSS 與第一個 ring 3 程式", rev="16e09c3", tools=TOOLS_SHIM),
     dict(key="step15", file="step15.html", num="15", badge="STEP 15", phase=PHASE5,
          label="Step 15", short="System call",
-         title="System call：int 0x80、呼叫慣例與不信任使用者的指標", rev="b898263", tools=TOOLS_SHIM),
+         title="System call：int 0x80、呼叫慣例與不信任使用者的指標", rev="60cbf26", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
