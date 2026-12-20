@@ -1,0 +1,540 @@
+<!--LEDE-->
+<p>到 Step 15 為止，kernel 能執行的東西都編在它自己的映像裡，資料也一樣：想給使用者程式一個文字檔，只能重編 kernel。真的作業系統會把檔案放在磁碟上，用<strong class="k">檔案系統</strong>記錄哪個檔名對應哪些磁區。這一章做最簡單、也最常見的一種：<strong class="k">FAT12</strong>。<code>scripts/mkfat.py</code> 把 <code>fs/</code> 目錄做成一個 FAT12 映像，接在開機映像後面；Stage 1 改用 BIOS 的 <strong class="k">LBA 擴充讀取</strong>，把 kernel 和這個映像都讀進記憶體；kernel 把映像當成 <strong class="k">RAM disk</strong>（放在記憶體裡的磁碟），寫一個唯讀的 FAT 驅動，shell 多了 <code>ls</code> 與 <code>cat</code>。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>開機時 Stage 1 用 <code>int 0x13 AH=42h</code> 把 128 KB 的 FAT12 映像讀到 0x60000；kernel 讀 BPB、列出根目錄的三個檔案，照 FAT 走完 NOTES.TXT 散在 cluster 2、9、16、23 的四段，<code>cat notes.txt</code> 印出完整的 30 行。</dd>
+<dt>誰和誰互動</dt><dd>Stage 1 的 <code>read_lba</code> 填 DAP、呼叫 BIOS，分批把 kernel 讀到 0x7E00、把檔案系統讀到 0x60000 → kernel 的 <code>ramdisk_read</code> 以磁區為單位從那裡複製 → <code>fat_mount</code> 讀 BPB 算出 FAT、根目錄、資料區的位置 → <code>fat_dir</code> / <code>fat_open</code> 找目錄項 → <code>fat_read</code> 用 <code>fat_next</code> 沿著 cluster 鏈讀 → shell 的 <code>ls</code>、<code>cat</code>。</dd>
+<dt>這一章不講</dt><dd>寫入（建立、刪除、改檔案）；子目錄；長檔名（VFAT）；FAT16 / FAT32；真的磁碟控制器（IDE、AHCI）；檔案描述子與 <code>read</code> system call（下一章讀 ELF 時再接起來）。</dd>
+<!--FILES-->
+tests/boot.expect | 新增 RAM disk、FAT 的開機自我測試與 <code>ls</code>、<code>cat</code> 的輸出 | run
+tests/boot.keys | 最後多打 <code>ls</code>、<code>cat notes.txt</code>、<code>cat nosuch.txt</code> | run
+kernel/layout.h | 新檔：磁區數與 RAM disk 的位址，只寫在這裡 | load
+boot/boot.S | 改用 LBA 擴充讀取，分批讀，順便載入 RAM disk | load
+Makefile | 從 layout.h 讀磁區數；<code>boot.S</code> 改由 <code>$(CC)</code> 組譯；做 <code>build/fs.img</code> 接在 os.img 後面 | load
+kernel/pmm.c | bitmap 的上限改成 <code>RAMDISK_ADDR</code> | load
+scripts/mkfat.py | 新檔：<code>fs/</code> → FAT12 映像（只用 Python 標準函式庫），cluster 故意散開 | fatmap
+fs/README.TXT、NOTES.TXT、EMPTY.TXT | 磁碟上的三個檔案：一個 cluster、四個 cluster、零個 | fatmap
+kernel/fat.h | <code>struct fat_file</code> 與驅動的五個函式 | fatmap
+kernel/fat.c | 唯讀的 FAT12 驅動：BPB 檢查、12 位元的 FAT 項目、根目錄、照鏈讀 | chain
+kernel/ramdisk.h | block device 的介面：以磁區為單位讀 | layers
+kernel/ramdisk.c | RAM disk：從 0x60000 複製磁區 | layers
+kernel/kernel.c | <code>ramdisk_init</code>、<code>fat_mount</code> 與 <code>fat_selftest</code> | run
+kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
+<!--BODY-->
+<h2 id="run">磁碟上有檔案了</h2>
+<h3>先跑一次：建置、開機、看 FAT 的自我測試與 ls、cat</h3>
+@@C run=step16/boot@@
+@@O run=step16/boot lines=1,4,38,40-43,46-55,57-63,92-94 marks=1,38,41,43,47,48,49,50,51,52,53,58,61,63,94@@
+<ol class="marks">
+<li><code>boot.S</code> 現在交給 <code>i686-elf-gcc</code>：它要 <code>#include</code> 共用的 <code>layout.h</code>，得先過 C preprocessor（@@S:load@@）。</li>
+<li>payload 33000 bytes。舊的讀法最多 62 個磁區（31744 bytes），已經裝不下了；現在補零到 128 個磁區。</li>
+<li>mkfat 把 NOTES.TXT 放在 cluster 2、9、16、23：故意不相鄰（@@S:chain@@）。</li>
+<li>映像 256 個磁區、249 個 cluster，資料區從磁區 7 起（@@S:fatmap@@）。</li>
+<li>Stage 1 讀進來的映像就在 0x60000，128 KB。</li>
+<li>BPB 的重點：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項。這些數字都是 kernel 從第 0 個磁區讀出來的。</li>
+<li>根目錄裡其實有 5 項，卷標與刪除了的那一項沒算進來（@@S:dir@@）。</li>
+<li>kernel 照 FAT 走出來的鏈，和 mkfat 印的一樣。</li>
+<li>整檔讀出 1600 bytes，最後一行在最後一個 cluster（只用了 64 bytes）。</li>
+<li>從 500 起讀 20 bytes，跨過 cluster 2 與 9 的交界，和整檔讀出來的那一段一樣。</li>
+<li>大小 0 的檔案讀到 0 bytes：它的目錄項裡 cluster 是 0，根本沒有鏈。</li>
+<li>shell 的 <code>ls</code>：名稱靠左、大小靠右。</li>
+<li>最後一行統計：3 個檔案、共 1731 bytes。</li>
+<li><code>cat notes.txt</code>：檔名不分大小寫（磁碟上存的是 <code>NOTES   TXT</code>）。</li>
+<li>不存在的檔案印錯誤訊息，回到提示字元。</li>
+</ol>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 63 行沒有出現…'ramdisk: 256 sectors (128 KB) at 0x00060000'</code>）。實作之後第一次就綠了；自審又抓到幾個真正的硬體才會遇到的問題（讀失敗重試時 DAP 被 BIOS 改過、一次傳輸跨 64 KB 邊界、沒檢查 AH=42h 的支援位元），修完再跑一次，還是綠的。</p>
+@@L path=tests/boot.expect lines=105-119 hot=106,108,110,112,113,115,117,118 cap="期望：開機自我測試的 FAT 段落"@@
+
+<h2 id="load">換一種讀磁碟的方法：LBA</h2>
+<h3>先跑一次：還用 62 個磁區會怎樣</h3>
+<p>把 <code>layout.h</code> 的 <code>KERNEL_SECTORS</code> 改回 Step 14 的 62，建置：</p>
+@@C run=step16/chs@@
+@@O run=step16/chs lines=1-2 marks=1,2@@
+<ol class="marks">
+<li>這一步加的 FAT 驅動與 shell 指令讓 payload 長到 33000 bytes，超過 62 個磁區。Makefile 在建置時就擋下來，不會做出一個開機才當掉的映像。</li>
+<li>提示改去 <code>layout.h</code>：磁區數現在只寫在那裡。</li>
+</ol>
+<p>Step 2 的 Stage 1 用 <code>int 0x13 AH=02h</code>，位置用 <strong class="k">CHS</strong>（磁柱、磁頭、磁區）表示。QEMU 的硬碟每條磁軌 63 個磁區，有些 BIOS 不接受一次讀跨過磁軌，所以 Step 14 把上限定在「從磁區 2 讀到 63」的 62 個。要讀更多，CHS 得自己換算下一條磁軌、下一個磁頭。</p>
+<p>LBA 擴充讀取（<code>AH=42h</code>）把磁碟看成一長串從 0 起編號的磁區：LBA 0 是 Stage 1 自己，LBA 1 起是 kernel。參數太多放不進暫存器，所以放在記憶體裡一個 16 bytes 的封包 <strong class="k">DAP</strong>，暫存器只帶它的位址。先用 <code>AH=41h</code> 問 BIOS 有沒有這組擴充：有的話 CF 是 0、BX 從 0x55AA 變成 0xAA55，而且 CX 的第 0 位表示「支援用 DAP 存取」。</p>
+<!--gen:f-disk-->
+<figure class="fig" id="f-disk">
+<svg viewBox="0 0 900 400" role="img" aria-label="上面是 os.img：LBA 0 是 Stage 1（512 bytes），LBA 1 到 128 是 Stage 2 加 kernel（補零到 64 KB），LBA 129 到 384 是 FAT12 映像（128 KB）。下面是第一個 1 MB 的記憶體：Stage 1 在 0x7C00，kernel 讀到 0x7E00（含 .bss 到 0x124A0），之後是 PMM 的 bitmap；FAT12 映像讀到 0x60000 到 0x7FFFF；0x80000 到 0x90000 是 kernel_main 的堆疊；0x9FC00 之後是 BIOS 與 VGA">
+<defs><marker id="f-disk-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">os.img（磁碟，以 LBA 編號）</text>
+<rect class="s-box r-asm" x="20" y="38" width="66" height="44" rx="3"/>
+<text class="s-sm" x="53" y="65" text-anchor="middle">Stage 1</text>
+<text class="s-mono" x="53" y="100" text-anchor="middle">LBA 0</text>
+<rect class="s-box r-c" x="90" y="38" width="259.333" height="44" rx="3"/>
+<text class="s-sm" x="219.667" y="65" text-anchor="middle">Stage 2 + kernel（64 KB）</text>
+<text class="s-mono" x="219.667" y="100" text-anchor="middle">LBA 1–128</text>
+<rect class="s-box r-dev" x="353.333" y="38" width="522.667" height="44" rx="3"/>
+<text class="s-sm" x="614.667" y="65" text-anchor="middle">FAT12 映像（128 KB，fs/ 做的）</text>
+<text class="s-mono" x="614.667" y="100" text-anchor="middle">LBA 129–384</text>
+<rect class="s-box r-asm" x="20" y="172" width="64" height="44" rx="3"/>
+<text class="s-sm" x="52" y="199" text-anchor="middle">Stage 1</text>
+<text class="s-mono" x="20" y="236">0x7C00</text>
+<rect class="s-box r-c" x="90" y="172" width="164" height="44" rx="3"/>
+<text class="s-sm" x="172" y="199" text-anchor="middle">kernel + .bss</text>
+<text class="s-mono" x="90" y="236">0x7E00</text>
+<rect class="s-box" x="260" y="172" width="104" height="44" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="312" y="199" text-anchor="middle">bitmap、空著</text>
+<text class="s-mono" x="260" y="236">0x124A0</text>
+<rect class="s-box r-dev" x="370" y="172" width="194" height="44" rx="3"/>
+<text class="s-sm" x="467" y="199" text-anchor="middle">RAM disk</text>
+<text class="s-mono" x="370" y="236">0x60000</text>
+<rect class="s-box r-bios" x="570" y="172" width="124" height="44" rx="3"/>
+<text class="s-sm" x="632" y="199" text-anchor="middle">堆疊（往下長）</text>
+<text class="s-mono" x="570" y="236">0x80000</text>
+<rect class="s-box" x="700" y="172" width="144" height="44" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="772" y="199" text-anchor="middle">BIOS、VGA</text>
+<text class="s-mono" x="700" y="236">0x9FC00</text>
+<line x1="53" y1="106" x2="52" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-disk-ar)"/>
+<line x1="219.667" y1="106" x2="172" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-disk-ar)"/>
+<line x1="614.667" y1="106" x2="467" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-disk-ar)"/>
+<text class="s-head" x="20" y="270">↑ 記憶體（第一個 1 MB，PMM 一律不配出去；圖不照比例）</text>
+<text class="s-sm" x="20" y="306">BIOS 只讀 LBA 0；其餘都是 Stage 1 用 int 0x13 AH=42h 讀的，分兩段：</text>
+<text class="s-sm" x="20" y="328">① LBA 1 起 128 個 → 0x7E00　② 接著 256 個 → 0x60000。數字只寫在 kernel/layout.h。</text>
+<text class="s-sm" x="20" y="362">bitmap 要在 RAMDISK_ADDR 之前結束：PMM_LOW_LIMIT 的預設值改成 0x60000。</text>
+</svg>
+<figcaption>@@FIG:f-disk@@ — 磁碟上連續的三段，讀進記憶體後分在兩個地方：kernel 照舊在 0x7E00，檔案系統整塊放在 0x60000，當成 RAM disk。</figcaption>
+</figure>
+<!--/gen:f-disk-->
+<p>一次讀多少？<code>read_lba</code> 每次最多讀 32 個磁區（16 KB），目的地用 段:偏移 表示，偏移固定 0、只推段：一次讀完，段加上「磁區數 × 32」（512 bytes = 32 個 16-byte 的段）。如果改推偏移，第 4 次就超過 0xFFFF 繞回 0，把前面讀的蓋掉。</p>
+<!--gen:f-chunks-->
+<figure class="fig" id="f-chunks">
+<svg viewBox="0 0 900 330" role="img" aria-label="kernel 的 128 個磁區分五次讀：0x7E00 起 32 個、0xBE00 起 32 個、0xFE00 起只讀 1 個（到 0x10000 為止）、0x10000 起 32 個、0x14000 起剩下的 31 個。每次讀完，段加上 磁區數 × 32。RAM disk 從 0x60000 起，八次各 32 個">
+<defs><marker id="f-chunks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">kernel：128 個磁區 → 0x7E00（每格寬度照磁區數）</text>
+<rect class="s-box r-c" x="20" y="40" width="212" height="46" rx="3"/>
+<text class="s-sm" x="126" y="60" text-anchor="middle">第 1 次：32 個</text>
+<text class="s-mono" x="126" y="78" text-anchor="middle">段 0x07E0</text>
+<rect class="s-box r-c" x="235" y="40" width="212" height="46" rx="3"/>
+<text class="s-sm" x="341" y="60" text-anchor="middle">第 2 次：32 個</text>
+<text class="s-mono" x="341" y="78" text-anchor="middle">段 0x0BE0</text>
+<rect class="s-box r-bios" x="450" y="40" width="11" height="46" rx="3"/>
+<rect class="s-box r-c" x="464" y="40" width="212" height="46" rx="3"/>
+<text class="s-sm" x="570" y="60" text-anchor="middle">第 4 次：32 個</text>
+<text class="s-mono" x="570" y="78" text-anchor="middle">段 0x1000</text>
+<rect class="s-box r-c" x="679" y="40" width="205.281" height="46" rx="3"/>
+<text class="s-sm" x="781.641" y="60" text-anchor="middle">第 5 次：31 個</text>
+<text class="s-mono" x="781.641" y="78" text-anchor="middle">段 0x1400</text>
+<line class="axis" x1="463" y1="34" x2="463" y2="96"/>
+<text class="s-sm" x="394" y="114">0x10000（64 KB 邊界）</text>
+<text class="s-sm" x="394" y="132">第 3 次只讀 1 個：</text>
+<text class="s-sm" x="394" y="150">0xFE00 到 0x10000 剛好 512 bytes</text>
+<text class="s-head" x="20" y="192">每一次（read_lba 的迴圈）</text>
+<rect class="s-box r-asm" x="20" y="204" width="204" height="44" rx="6"/>
+<text class="s-sm" x="122" y="230.5" text-anchor="middle">BX = min(剩下, 32, 到邊界的磁區數)</text>
+<rect class="s-box r-asm" x="238" y="204" width="204" height="44" rx="6"/>
+<text class="s-sm" x="340" y="230.5" text-anchor="middle">填 DAP：數量、段、LBA</text>
+<line x1="226" y1="226" x2="236" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunks-ar)"/>
+<rect class="s-box r-bios" x="456" y="204" width="204" height="44" rx="6"/>
+<text class="s-sm" x="558" y="230.5" text-anchor="middle">int 0x13 AH=42h，失敗重試 3 次</text>
+<line x1="444" y1="226" x2="454" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunks-ar)"/>
+<rect class="s-box r-asm" x="674" y="204" width="204" height="44" rx="6"/>
+<text class="s-sm" x="776" y="230.5" text-anchor="middle">LBA += BX；段 += BX × 32</text>
+<line x1="662" y1="226" x2="672" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunks-ar)"/>
+<text class="s-sm" x="20" y="282">段:偏移 的偏移固定是 0，只動段：一次讀 16 KB，偏移若跟著加，第 4 次就會繞回 0。</text>
+<text class="s-sm" x="20" y="304">RAM disk 從段 0x6000 起，0x60000 本身就對齊 64 KB：八次各 32 個，不會碰到邊界。</text>
+</svg>
+<figcaption>@@FIG:f-chunks@@ — 一次讀不完就分批讀；每批的目的地用段來推，而且不讓一次傳輸跨過 64 KB 邊界（有些 BIOS 用 ISA DMA 搬資料，跨不過去）。</figcaption>
+</figure>
+<!--/gen:f-chunks-->
+<p>第 3 次只讀 1 個磁區，是為了不跨過實體位址 0x10000。老 PC 的 BIOS 用 ISA 的 DMA 控制器搬資料，它的位址暫存器只有 16 位元加一個「頁」暫存器，一次傳輸跨不過 64 KB 邊界，會回錯誤碼 09h。QEMU 不在意，但真的機器可能在意；Step 2 的舊讀法剛好停在 0xF9FF，從沒碰過這個問題。</p>
+<!--gen:f-dap-->
+<figure class="fig" id="f-dap">
+<svg viewBox="0 0 900 250" role="img" aria-label="DAP（Disk Address Packet）16 bytes：第 0 byte 是大小 0x10，第 1 byte 保留 0，第 2–3 是磁區數，第 4–5 是目的地的偏移，第 6–7 是段，第 8–15 是 64 位元的起始 LBA。呼叫前 DS:SI 指向它，AH=42h，DL=磁碟號碼；回來 CF=0 表示成功">
+<defs><marker id="f-dap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">DAP：以第一次讀 kernel 為例</text>
+<rect class="s-box" x="20" y="40" width="50.75" height="50" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="45.375" y="70" text-anchor="middle">0x10</text>
+<text class="s-sm" x="45.375" y="112" text-anchor="middle">大小</text>
+<text class="s-mono" x="45.375" y="132" text-anchor="middle">0</text>
+<rect class="s-box" x="73.75" y="40" width="50.75" height="50" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="99.125" y="70" text-anchor="middle">0</text>
+<text class="s-sm" x="99.125" y="112" text-anchor="middle">保留</text>
+<text class="s-mono" x="99.125" y="132" text-anchor="middle">1</text>
+<rect class="s-box r-bios" x="127.5" y="40" width="104.5" height="50" rx="3"/>
+<text class="s-mono" x="179.75" y="70" text-anchor="middle">32</text>
+<text class="s-sm" x="179.75" y="112" text-anchor="middle">磁區數</text>
+<text class="s-mono" x="179.75" y="132" text-anchor="middle">byte 2–3</text>
+<rect class="s-box" x="235" y="40" width="104.5" height="50" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="287.25" y="70" text-anchor="middle">0</text>
+<text class="s-sm" x="287.25" y="112" text-anchor="middle">偏移</text>
+<text class="s-mono" x="287.25" y="132" text-anchor="middle">byte 4–5</text>
+<rect class="s-box r-bios" x="342.5" y="40" width="104.5" height="50" rx="3"/>
+<text class="s-mono" x="394.75" y="70" text-anchor="middle">0x07E0</text>
+<text class="s-sm" x="394.75" y="112" text-anchor="middle">段</text>
+<text class="s-mono" x="394.75" y="132" text-anchor="middle">byte 6–7</text>
+<rect class="s-box r-bios" x="450" y="40" width="427" height="50" rx="3"/>
+<text class="s-mono" x="663.5" y="70" text-anchor="middle">1</text>
+<text class="s-sm" x="663.5" y="112" text-anchor="middle">起始 LBA（64 位元）</text>
+<text class="s-mono" x="663.5" y="132" text-anchor="middle">byte 8–15</text>
+<text class="s-sm" x="20" y="172">呼叫：AH = 0x42、DL = 開機磁碟、DS:SI = dap。回來：CF = 0 成功；CF = 1 失敗，AH 是錯誤碼。</text>
+<text class="s-sm" x="20" y="196">讀失敗時 BIOS 會把「磁區數」改成實際讀到的數量：重試前要重填（自審抓到的）。</text>
+<text class="s-sm" x="20" y="220">對照 Step 2 的 AH=02h：磁柱、磁頭、磁區全放在暫存器，AL 一次最多 255 個、而且不能跨磁軌。</text>
+</svg>
+<figcaption>@@FIG:f-dap@@ — LBA 擴充讀取的參數放在記憶體裡的一個小封包，暫存器只帶它的位址；這樣才裝得下 64 位元的磁區編號。</figcaption>
+</figure>
+<!--/gen:f-dap-->
+@@L path=kernel/layout.h lines=20-30 hot=23,24,26,27,28 cap="layout.h：磁區數與位址只寫一次，組語、C、Makefile 都讀它"@@
+@@L path=boot/boot.S lines=58-79 hot=59,60,62,64,66,70,71,72,76,77,78 cap="Stage 1：先問有沒有擴充，再分兩段讀"@@
+@@L path=boot/boot.S lines=103-141 hot=106,110,113,114,117,119,120,121,124,126,128,136,137,138,139,140 cap="read_lba：一次最多 32 個、不跨 64 KB、重試時重填 DAP"@@
+@@L path=Makefile lines=68-79 hot=71,72,73,74 cap="Makefile 用 sed 從 layout.h 讀出磁區數，讀不到就停"@@
+@@L path=Makefile lines=172-177 hot=172,174,177 cap="os.img = Stage 1 ++ kernel ++ FAT12 映像"@@
+<p>為什麼放在 0x60000？第一個 1 MB 本來就整塊不給 PMM 配（Step 9），放在這裡不用另外保留；kernel 從 0x7E00 起、含 .bss 到 0x124A0，bitmap 緊接在後面；堆疊從 0x90000 往下長。把 RAM disk 放在 0x60000 到 0x7FFFF，剛好夾在中間，PMM 的 <code>PMM_LOW_LIMIT</code>（bitmap 不准超過的線）預設值改成 <code>RAMDISK_ADDR</code>。ROADMAP 原本寫「stage2 讀」，實作時改成 Stage 1 一起讀：同一段 <code>read_lba</code> 用兩次，stage2 完全不用改。</p>
+
+<div class="ask"><p class="q">BIOS 的 int 0x13 AH=02h（CHS）和 AH=42h（LBA）差在哪裡？為什麼現代的開機程式都用 LBA？</p>
+<p>可以順便問：64 KB 的 DMA 邊界是怎麼來的？UEFI 開機的時候還需要 int 0x13 嗎？</p></div>
+
+<h2 id="fatmap">FAT12 映像長什麼樣子</h2>
+<h3>先跑一次：用 file 與 od 看 fs.img</h3>
+@@C run=step16/disk@@
+@@O run=step16/disk lines=1-4,6-15 marks=1,2,3,4,6,8,12,13@@
+<ol class="marks">
+<li>Linux 的 <code>file</code> 認得它：OEM 名稱、根目錄 64 項、256 個磁區、FAT 一個磁區、卷標、FAT (12 bit)。這些都是 mkfat 寫進 BPB 的。</li>
+<li>FAT 從 byte 512 起（磁區 1）。開頭 <code>f8 ff ff</code> 是第 0、1 項（0xFF8、0xFFF），保留不用；接著 <code>09 00 00</code> 是第 2、3 項：cluster 2 的下一個是 9。</li>
+<li>byte 24、25 的 <code>17 00</code> 是第 16 項：下一個是 0x17 = 23。</li>
+<li>byte 34、35 的 <code>f0 ff</code> 取高 12 位是 0xFFF：第 23 項是最後一個。byte 45、46 的 <code>ff 0f</code> 是第 30 項（README.TXT 唯一的 cluster）（@@S:fat12@@）。</li>
+<li>根目錄從 byte 1536 起（磁區 3）。第 0 項是卷標 VIBEOS，屬性 <code>\b</code>（0x08）。</li>
+<li>第 1 項第一個 byte 是 <code>345</code>（八進位 = 0xE5）：刪除了的檔案（@@S:dir@@）。</li>
+<li>NOTES.TXT 的名稱：<code>NOTES</code> 加三個空白再加 <code>TXT</code>，沒有「.」。</li>
+<li>同一項的後半：日期 <code>224 ]</code>（0x5DE0）、第一個 cluster <code>002 \0</code> = 2、大小 <code>@ 006 \0 \0</code> = 0x640 = 1600。</li>
+</ol>
+<!--gen:f-fatmap-->
+<figure class="fig" id="f-fatmap">
+<svg viewBox="0 0 900 300" role="img" aria-label="fs.img 的 256 個磁區：磁區 0 是 boot sector（BPB），磁區 1 是 FAT #1，磁區 2 是 FAT #2，磁區 3 到 6 是根目錄（64 項 × 32 bytes），磁區 7 起是資料區，cluster 2 就是磁區 7，cluster n 在磁區 7 + (n − 2)，最後一個是 cluster 250">
+<defs><marker id="f-fatmap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">fs.img：256 個磁區，一個 cluster = 1 個磁區</text>
+<rect class="s-box r-asm" x="20" y="40" width="124" height="56" rx="6"/>
+<text class="s-lbl" x="82" y="65" text-anchor="middle">boot sector</text>
+<text class="s-sm" x="82" y="82" text-anchor="middle">BPB</text>
+<text class="s-mono" x="82" y="116" text-anchor="middle">磁區 0</text>
+<rect class="s-box r-bios" x="150" y="40" width="84" height="56" rx="6"/>
+<text class="s-lbl" x="192" y="72.5" text-anchor="middle">FAT #1</text>
+<text class="s-mono" x="192" y="116" text-anchor="middle">磁區 1</text>
+<rect class="s-box r-bios" x="240" y="40" width="84" height="56" rx="6"/>
+<text class="s-lbl" x="282" y="65" text-anchor="middle">FAT #2</text>
+<text class="s-sm" x="282" y="82" text-anchor="middle">備份</text>
+<text class="s-mono" x="282" y="116" text-anchor="middle">磁區 2</text>
+<rect class="s-box r-dev" x="330" y="40" width="154" height="56" rx="6"/>
+<text class="s-lbl" x="407" y="65" text-anchor="middle">根目錄</text>
+<text class="s-sm" x="407" y="82" text-anchor="middle">64 × 32 bytes</text>
+<text class="s-mono" x="407" y="116" text-anchor="middle">磁區 3–6</text>
+<rect class="s-box r-c" x="490" y="40" width="384" height="56" rx="6"/>
+<text class="s-lbl" x="682" y="65" text-anchor="middle">資料區</text>
+<text class="s-sm" x="682" y="82" text-anchor="middle">cluster 2 … 250</text>
+<text class="s-mono" x="682" y="116" text-anchor="middle">磁區 7–255</text>
+<text class="s-sm" x="20" y="158">BPB 裡的數字決定其他三塊在哪裡（fat_mount 全部算出來，不寫死）：</text>
+<text class="s-mono" x="36" y="186">root_start</text>
+<text class="s-mono" x="170" y="186">= reserved + nfats × fatsz</text>
+<text class="s-sm" x="520" y="186">= 1 + 2 × 1 = 3</text>
+<text class="s-mono" x="36" y="212">data_start</text>
+<text class="s-mono" x="170" y="212">= root_start + 64 × 32 / 512</text>
+<text class="s-sm" x="520" y="212">= 3 + 4 = 7</text>
+<text class="s-mono" x="36" y="238">clusters</text>
+<text class="s-mono" x="170" y="238">= (256 − 7) / 1</text>
+<text class="s-sm" x="520" y="238">= 249（&lt; 4085 才是 FAT12）</text>
+<text class="s-mono" x="36" y="264">cluster n</text>
+<text class="s-mono" x="170" y="264">在磁區 data_start + (n − 2)</text>
+<text class="s-sm" x="520" y="264">cluster 2 = 磁區 7</text>
+</svg>
+<figcaption>@@FIG:f-fatmap@@ — FAT 檔案系統只有四塊，大小全寫在第 0 個磁區的 BPB 裡。cluster 從 2 起算，是 FAT 最容易算錯的地方。</figcaption>
+</figure>
+<!--/gen:f-fatmap-->
+<!--gen:f-dirent-->
+<figure class="fig" id="f-dirent">
+<svg viewBox="0 0 900 250" role="img" aria-label="NOTES.TXT 的目錄項 32 bytes：0–10 是名稱 NOTES 加三個空白再加 TXT，11 是屬性 0x20，12–21 保留，22–23 時間 0，24–25 日期 0x5DE0（2026-12-20），26–27 第一個 cluster 2，28–31 大小 0x640 = 1600">
+<defs><marker id="f-dirent-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">根目錄的第 3 項（從 0 算起；位址 1632，就是上面 od 的那一行）</text>
+<rect class="s-box r-dev" x="20" y="40" width="292.625" height="50" rx="3"/>
+<text class="s-mono" x="166.312" y="70" text-anchor="middle">NOTES␣␣␣TXT</text>
+<text class="s-sm" x="166.312" y="112" text-anchor="middle">名稱（8 + 3）</text>
+<text class="s-mono" x="166.312" y="132" text-anchor="middle">0–10</text>
+<rect class="s-box r-bios" x="315.625" y="40" width="23.875" height="50" rx="3"/>
+<text class="s-mono" x="327.562" y="70" text-anchor="middle">20</text>
+<text class="s-mono" x="327.562" y="132" text-anchor="middle">11</text>
+<rect class="s-box" x="342.5" y="40" width="265.75" height="50" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="475.375" y="70" text-anchor="middle">0…</text>
+<text class="s-sm" x="475.375" y="112" text-anchor="middle">保留</text>
+<text class="s-mono" x="475.375" y="132" text-anchor="middle">12–21</text>
+<rect class="s-box" x="611.25" y="40" width="50.75" height="50" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="636.625" y="70" text-anchor="middle">0</text>
+<text class="s-sm" x="636.625" y="112" text-anchor="middle">時間</text>
+<text class="s-mono" x="636.625" y="132" text-anchor="middle">22–23</text>
+<rect class="s-box" x="665" y="40" width="50.75" height="50" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="690.375" y="70" text-anchor="middle">5DE0</text>
+<text class="s-sm" x="690.375" y="112" text-anchor="middle">日期</text>
+<text class="s-mono" x="690.375" y="132" text-anchor="middle">24–25</text>
+<rect class="s-box r-c" x="718.75" y="40" width="50.75" height="50" rx="3"/>
+<text class="s-mono" x="744.125" y="70" text-anchor="middle">2</text>
+<text class="s-sm" x="744.125" y="112" text-anchor="middle">cluster</text>
+<text class="s-mono" x="744.125" y="132" text-anchor="middle">26–27</text>
+<rect class="s-box r-c" x="772.5" y="40" width="104.5" height="50" rx="3"/>
+<text class="s-mono" x="824.75" y="70" text-anchor="middle">1600</text>
+<text class="s-sm" x="824.75" y="112" text-anchor="middle">大小</text>
+<text class="s-mono" x="824.75" y="132" text-anchor="middle">28–31</text>
+<text class="s-sm" x="20" y="172">名稱不存「.」：8 個字的主檔名與 3 個字的副檔名，不夠的用空白補，全部大寫。</text>
+<text class="s-sm" x="20" y="196">屬性 0x20 是 archive（一般檔案）；0x08 是卷標、0x10 是子目錄、0x0F 是長檔名的片段。</text>
+<text class="s-sm" x="20" y="220">大小 0 的 EMPTY.TXT 沒有 cluster：第一個 cluster 是 0。</text>
+</svg>
+<figcaption>@@FIG:f-dirent@@ — 目錄項只告訴你「從哪個 cluster 開始」與「一共多長」；中間經過哪些 cluster，要去問 FAT。</figcaption>
+</figure>
+<!--/gen:f-dirent-->
+<p>mkfat 的寫法就是照這張圖排：boot sector 放 BPB 與結尾的 0x55AA，兩份一樣的 FAT，根目錄一項 32 bytes，資料一個 cluster 一個磁區。它還做了兩件「為了測驅動」的事：cluster 不連續配（第 k 個是 2 + (7k mod 249)；7 與 249 互質，每個 cluster 剛好輪到一次），以及在根目錄放一個卷標和一個刪除了的目錄項。日期寫死成 2026-12-20，映像每次建出來都一樣。</p>
+@@L path=scripts/mkfat.py lines=64-90 hot=66,67,69,70,79,83,84,86,89 cap="mkfat：配 cluster、串 FAT、放資料、寫目錄項"@@
+<p>kernel 這一邊，<code>fat_mount</code> 只相信 BPB：每磁區幾 bytes、每 cluster 幾個磁區、保留幾個磁區、幾份 FAT、每份多大、根目錄幾項、一共幾個磁區，其他全用算的。算出來的 cluster 數 ≥ 4085 就不是 FAT12（那是 FAT16 的範圍）；FAT 讀進 <code>fat_buf</code> 之前，也先確認它真的裝得下最後一項。</p>
+@@L path=kernel/fat.c lines=53-81 hot=57,59,60,61,62,63,64,65,73,74,76,77,78,80 cap="fat_mount：數字都從 BPB 來，算出四塊的位置"@@
+
+<div class="ask"><p class="q">FAT12、FAT16、FAT32 差在哪裡？為什麼 cluster 數決定了它是哪一種？</p>
+<p>可以順便問：USB 隨身碟與 SD 卡為什麼到現在還常用 FAT？exFAT 又改了什麼？</p></div>
+
+<h2 id="chain">照 FAT 走：cluster 鏈</h2>
+<h3>先跑一次：不看 FAT，以為檔案是連續的</h3>
+<p>把 <code>fat.c</code> 裡兩處 <code>c = fat_next(c)</code> 都改成 <code>c = c + 1</code>：</p>
+@@C run=step16/nofat@@
+@@O run=step16/nofat lines=2,4-5,8-18 marks=2,4,5,17,18@@
+<ol class="marks">
+<li>開機測試紅了：最後一行不對。</li>
+<li>印 cluster 鏈的那一段用的是 <code>fat_next</code> 本身，沒改到，所以鏈還是對的；壞的是讀檔。</li>
+<li>讀 1600 bytes 沒有失敗，但最後一行從第 10 行的一半開始，後面全是 0（<code>^@</code>）。</li>
+<li><code>cat</code> 也一樣：第一個 cluster（cluster 2，512 bytes）讀得對，到第 10 行的「take」為止。</li>
+<li>之後讀的是 cluster 3、4、5：根本沒人用，全是 0。真正的第 2 段在 cluster 9。</li>
+</ol>
+<!--gen:f-chain-->
+<figure class="fig" id="f-chain">
+<svg viewBox="0 0 900 330" role="img" aria-label="NOTES.TXT 的 cluster 鏈：目錄項說第一個是 2；FAT[2] = 9，FAT[9] = 16，FAT[16] = 23，FAT[23] = 0xFFF（最後一個）。資料區裡它們不相鄰：2、9、16、23，中間的 cluster 3 到 8 是空的，README.TXT 在 cluster 30。最後一個 cluster 只用了 64 bytes">
+<defs><marker id="f-chain-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="34" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="105" y="56" text-anchor="middle">目錄項 NOTES.TXT</text>
+<text class="s-sm" x="105" y="73" text-anchor="middle">cluster 2、1600 bytes</text>
+<rect class="s-box r-bios" x="240" y="34" width="130" height="50" rx="6"/>
+<text class="s-mono" x="305" y="63.5" text-anchor="middle">FAT[2] = 9</text>
+<line x1="204" y1="59" x2="238" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chain-ar)"/>
+<rect class="s-box r-bios" x="400" y="34" width="130" height="50" rx="6"/>
+<text class="s-mono" x="465" y="63.5" text-anchor="middle">FAT[9] = 16</text>
+<line x1="372" y1="59" x2="398" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chain-ar)"/>
+<rect class="s-box r-bios" x="560" y="34" width="130" height="50" rx="6"/>
+<text class="s-mono" x="625" y="63.5" text-anchor="middle">FAT[16] = 23</text>
+<line x1="532" y1="59" x2="558" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chain-ar)"/>
+<rect class="s-box r-bios" x="720" y="34" width="130" height="50" rx="6"/>
+<text class="s-mono" x="785" y="63.5" text-anchor="middle">FAT[23] = 0xFFF</text>
+<line x1="692" y1="59" x2="718" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chain-ar)"/>
+<text class="s-head" x="20" y="128">資料區（每格一個 cluster；深色的是 NOTES.TXT）</text>
+<rect class="s-box r-c" x="20" y="140" width="24" height="40" rx="2"/>
+<text class="s-mono" x="32" y="198" text-anchor="middle">2</text>
+<rect class="s-box" x="47" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="74" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="101" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="113" y="198" text-anchor="middle">5</text>
+<rect class="s-box" x="128" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="155" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="182" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="209" y="140" width="24" height="40" rx="2"/>
+<text class="s-mono" x="221" y="198" text-anchor="middle">9</text>
+<rect class="s-box" x="236" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="248" y="198" text-anchor="middle">10</text>
+<rect class="s-box" x="263" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="290" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="317" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="344" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="371" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="383" y="198" text-anchor="middle">15</text>
+<rect class="s-box r-c" x="398" y="140" width="24" height="40" rx="2"/>
+<text class="s-mono" x="410" y="198" text-anchor="middle">16</text>
+<rect class="s-box" x="425" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="452" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="479" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="506" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="518" y="198" text-anchor="middle">20</text>
+<rect class="s-box" x="533" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="560" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="587" y="140" width="24" height="40" rx="2"/>
+<text class="s-mono" x="599" y="198" text-anchor="middle">23</text>
+<rect class="s-box" x="614" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="641" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="653" y="198" text-anchor="middle">25</text>
+<rect class="s-box" x="668" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="695" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="722" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="749" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box r-dev" x="776" y="140" width="24" height="40" rx="2"/>
+<text class="s-mono" x="788" y="198" text-anchor="middle">30</text>
+<rect class="s-box" x="803" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="830" y="140" width="24" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="32" y="165" text-anchor="middle">1</text>
+<text class="s-sm" x="221" y="165" text-anchor="middle">2</text>
+<text class="s-sm" x="410" y="165" text-anchor="middle">3</text>
+<text class="s-sm" x="599" y="165" text-anchor="middle">4</text>
+<text class="s-sm" x="20" y="236">1–4：讀的順序。照 FAT 走，2 → 9 → 16 → 23；以為檔案連續的話，2 之後讀的是空著的 3。</text>
+<text class="s-sm" x="20" y="260">30 是 README.TXT。mkfat 的第 k 個 cluster 是 2 + (7k mod 249)：EMPTY 不佔，NOTES 拿 k = 0–3，README 拿 k = 4。</text>
+<text class="s-sm" x="20" y="284">1600 = 3 × 512 + 64：最後一個 cluster（23）只用 64 bytes，其餘是 0，要靠目錄項的大小停下來。</text>
+</svg>
+<figcaption>@@FIG:f-chain@@ — 檔案 = 一串 cluster，串法寫在 FAT 裡。mkfat 故意讓它們不相鄰，驅動只要偷懶不查 FAT，馬上就讀錯。</figcaption>
+</figure>
+<!--/gen:f-chain-->
+<p><code>fat_read(f, off, buf, len)</code> 做三件事。第一，把 len 截到檔案大小為止：最後一個 cluster 只用了一部分，剩下的是 0，不能印出來。第二，從第一個 cluster 起照 FAT 走 off / 512 步，走到 off 所在的 cluster。第三，一個磁區一個磁區複製，一個 cluster 讀完就問 FAT 下一個。路上任何一個 cluster 編號不在 2 到 250 之間，表示鏈斷了，回 -1；走過的 cluster 比整個磁碟還多，表示鏈繞成一圈，也回 -1。目錄項說的大小如果比整個磁碟還大，一開始就拒絕，所以 <code>cat</code> 不會因為一個壞掉的映像卡死在迴圈裡（自審抓到的）。</p>
+@@L path=kernel/fat.c lines=155-185 hot=157,158,161,163,165,170,171,173,174,178,179,180 cap="fat_read：截到檔案大小、走到起點、一個 cluster 讀完就問 FAT"@@
+
+<div class="ask"><p class="q">FAT 檔案系統的「碎片化」是什麼？磁碟重組在做什麼？為什麼 SSD 不太需要重組？</p>
+<p>可以順便問：ext4 用的 extent 和 FAT 的 cluster 鏈比起來有什麼好處？</p></div>
+
+<h2 id="fat12">12 位元的 FAT 項目</h2>
+<h3>先跑一次：奇數項也取低 12 位</h3>
+@@C run=step16/parity@@
+@@O run=step16/parity lines=2-4 marks=2,3,4@@
+<ol class="marks">
+<li>cluster 2 是偶數，第一步對（2 → 9）；第 9 項是奇數，讀成 256，超出 2 到 250 的範圍。</li>
+<li><code>fat_read</code> 走到 256 就發現鏈斷了，回 -1。</li>
+<li>FAT 的自我測試失敗。shell 的 <code>cat</code> 也會在讀到第 9 項的下一個時停下、印出 broken FAT chain（推論，這次沒跑 shell）。</li>
+</ol>
+<!--gen:f-fat12-->
+<figure class="fig" id="f-fat12">
+<svg viewBox="0 0 900 330" role="img" aria-label="FAT 的第 12、13、14 個 byte 是 00 00 01，裝第 8 項與第 9 項。第 8 項是偶數：從 byte 12 讀 16 位元字 0x0000，取低 12 位 = 0。第 9 項是奇數：從 byte 13 讀 16 位元字 0x0100，取高 12 位（右移 4）= 0x010 = 16。如果奇數項也取低 12 位，會得到 0x100 = 256，超出範圍">
+<defs><marker id="f-fat12-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">第 8、9 項擠在 byte 12–14（小端序）</text>
+<rect class="s-box r-bios" x="120" y="40" width="100" height="46" rx="3"/>
+<rect class="s-box r-bios" x="224" y="40" width="100" height="46" rx="3"/>
+<text class="s-mono" x="170" y="69" text-anchor="middle">0</text>
+<text class="s-mono" x="274" y="69" text-anchor="middle">0</text>
+<text class="s-sm" x="222" y="106" text-anchor="middle">byte 12：低半 / 高半</text>
+<rect class="s-box r-bios" x="340" y="40" width="100" height="46" rx="3"/>
+<rect class="s-box r-bios" x="444" y="40" width="100" height="46" rx="3"/>
+<text class="s-mono" x="390" y="69" text-anchor="middle">0</text>
+<text class="s-mono" x="494" y="69" text-anchor="middle">0</text>
+<text class="s-sm" x="442" y="106" text-anchor="middle">byte 13：低半 / 高半</text>
+<rect class="s-box r-bios" x="560" y="40" width="100" height="46" rx="3"/>
+<rect class="s-box r-bios" x="664" y="40" width="100" height="46" rx="3"/>
+<text class="s-mono" x="610" y="69" text-anchor="middle">1</text>
+<text class="s-mono" x="714" y="69" text-anchor="middle">0</text>
+<text class="s-sm" x="662" y="106" text-anchor="middle">byte 14：低半 / 高半</text>
+<rect class="s-box r-c" x="120" y="120" width="320" height="12" rx="2"/>
+<text class="s-mono" x="120" y="152">第 8 項（偶數）= 0x000</text>
+<rect class="s-box r-dev" x="444" y="120" width="320" height="12" rx="2"/>
+<text class="s-mono" x="444" y="152">第 9 項（奇數）= 0x010 = 16</text>
+<text class="s-mono" x="20" y="196">fat_next(n)：off = n + n / 2；w = byte[off] | byte[off+1] &lt;&lt; 8</text>
+<text class="s-mono" x="20" y="222">　偶數 n → w &amp; 0x0FFF　　奇數 n → w &gt;&gt; 4</text>
+<text class="s-sm" x="20" y="262">實驗：奇數項也取低 12 位 → 第 9 項讀成 0x100 = 256，鏈變成 2 9 256，讀檔失敗。</text>
+<text class="s-sm" x="20" y="286">（每格一個 16 進位數字＝4 位元；一項 3 個數字，兩項 6 個數字 = 3 bytes。）</text>
+</svg>
+<figcaption>@@FIG:f-fat12@@ — FAT12 為了省空間，每一項只有 12 位元，兩項共用 3 bytes。偶數項與奇數項的取法不同，是 FAT12 驅動最常寫錯的一行。</figcaption>
+</figure>
+<!--/gen:f-fat12-->
+<p>FAT12 的「12」就是每一項 12 位元：能表示 0 到 4095，所以 cluster 數不能超過 4084 左右（還要留一些特殊值：0 表示空、0xFF7 表示壞軌、0xFF8 以上表示最後一個）。兩項共用 3 bytes，第 n 項從 byte n × 1.5（取整數）起讀一個 16 位元的字：偶數項要低 12 位，奇數項要高 12 位。mkfat 寫的時候是同一個規則反過來：讀出那個字，只改屬於自己的 12 位，再寫回去。</p>
+@@L path=kernel/fat.c lines=101-105 hot=102,103,104 cap="fat_next：一行判斷奇偶"@@
+@@L path=scripts/mkfat.py lines=103-109 hot=106,107,108,109 cap="mkfat 寫 FAT：讀出 16 位元的字，只改自己那 12 位"@@
+
+<h2 id="dir">根目錄：不是每一項都是檔案</h2>
+<h3>先跑一次：不跳過卷標與刪除了的項目</h3>
+@@C run=step16/deleted@@
+@@O run=step16/deleted lines=2 marks=2@@
+<ol class="marks">
+<li>多了兩個「檔案」：卷標 VIBEOS，和一個名字開頭是 0xE5（<code>cat -v</code> 印成 <code>M-e</code>）的 OLDFILE.TXT。</li>
+</ol>
+<!--gen:f-skip-->
+<figure class="fig" id="f-skip">
+<svg viewBox="0 0 900 330" role="img" aria-label="fat_dir 走根目錄：第 0 項 VIBEOS 屬性 0x08 是卷標，跳過；第 1 項第一個 byte 0xE5 是刪除了的 OLDFILE.TXT，跳過；第 2、3、4 項 EMPTY.TXT、NOTES.TXT、README.TXT 是檔案；第 5 項第一個 byte 0x00，後面都是空的，停止。實驗：拿掉兩個跳過的條件，ls 多出 VIBEOS 與一個開頭是 0xE5 的名字">
+<defs><marker id="f-skip-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">項</text>
+<text class="s-head" x="60" y="26">名稱（11 bytes）</text>
+<text class="s-head" x="300" y="26">怎麼認</text>
+<text class="s-head" x="760" y="26">fat_dir</text>
+<rect class="s-box r-bios" x="14" y="38" width="866" height="34" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="26" y="60">0</text>
+<text class="s-mono" x="60" y="60">VIBEOS</text>
+<text class="s-sm" x="300" y="60">屬性 0x08：卷標</text>
+<text class="s-key" x="760" y="60">跳過</text>
+<rect class="s-box r-bios" x="14" y="78" width="866" height="34" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="26" y="100">1</text>
+<text class="s-mono" x="60" y="100">0xE5 LDFILE␣TXT</text>
+<text class="s-sm" x="300" y="100">第一個 byte 0xE5：刪除了</text>
+<text class="s-key" x="760" y="100">跳過</text>
+<rect class="s-box r-c" x="14" y="118" width="866" height="34" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="26" y="140">2</text>
+<text class="s-mono" x="60" y="140">EMPTY␣␣␣TXT</text>
+<text class="s-sm" x="300" y="140">檔案，0 bytes，cluster 0</text>
+<text class="s-lbl" x="760" y="140">列出</text>
+<rect class="s-box r-c" x="14" y="158" width="866" height="34" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="26" y="180">3</text>
+<text class="s-mono" x="60" y="180">NOTES␣␣␣TXT</text>
+<text class="s-sm" x="300" y="180">檔案，1600 bytes，cluster 2</text>
+<text class="s-lbl" x="760" y="180">列出</text>
+<rect class="s-box r-c" x="14" y="198" width="866" height="34" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="26" y="220">4</text>
+<text class="s-mono" x="60" y="220">README␣␣TXT</text>
+<text class="s-sm" x="300" y="220">檔案，131 bytes，cluster 30</text>
+<text class="s-lbl" x="760" y="220">列出</text>
+<rect class="s-box r-asm" x="14" y="238" width="866" height="34" rx="3" fill-opacity="0.35"/>
+<text class="s-mono" x="26" y="260">5</text>
+<text class="s-mono" x="60" y="260">0x00 …</text>
+<text class="s-sm" x="300" y="260">第一個 byte 0x00：之後都空</text>
+<text class="s-key" x="760" y="260">停</text>
+<text class="s-mono" x="20" y="296">實驗（拿掉兩個 continue）：root directory: VIBEOS 0, M-eLDFILE.TXT 0, EMPTY.TXT 0, …</text>
+</svg>
+<figcaption>@@FIG:f-skip@@ — 根目錄裡不是每一項都是檔案。0x00 與 0xE5 看第一個 byte，卷標與子目錄看屬性；漏掉任何一種，ls 就會多出怪東西。</figcaption>
+</figure>
+<!--/gen:f-skip-->
+<p>FAT 刪除檔案時不清掉目錄項，只把名字的第一個 byte 改成 0xE5、把 FAT 裡那串 cluster 標成空的；資料都還在（所以早年的「救回刪除檔案」工具只要你記得檔名的第一個字）。第一個 byte 是 0x00 表示這一項從沒用過，後面也不會有，可以直接停。名字真的以 0xE5 開頭的檔案，目錄項裡存成 0x05，讀出來時要換回去。屬性的 0x08 是卷標、0x10 是子目錄、0x0F（四個屬性全開）是長檔名的片段，這一章都不當成檔案。</p>
+<p>找檔案時，<code>fat_open</code> 把使用者給的名字轉成大寫，和 <code>fat_dir</code> 給的「去掉空白、加上點」的名字比；所以 <code>cat notes.txt</code> 找得到 <code>NOTES   TXT</code>。</p>
+@@L path=kernel/fat.c lines=111-153 hot=114,115,116,118,121,122,132,133,134,135,149,150 cap="fat_dir 與 fat_open：跳過不是檔案的項目，名稱不分大小寫"@@
+
+<div class="ask"><p class="q">FAT 刪除一個檔案時，磁碟上實際改了哪些地方？為什麼資料救得回來？</p>
+<p>可以順便問：長檔名（VFAT）是怎麼塞進 8.3 的目錄項裡、又讓舊的 DOS 看不見的？</p></div>
+
+<h2 id="layers">block device 與 shell</h2>
+<!--norun: 實跑結果是 16.1 的 ls 與 cat-->
+<!--gen:f-layers-->
+<figure class="fig" id="f-layers">
+<svg viewBox="0 0 900 320" role="img" aria-label="cat notes.txt 的分層：shell 的 cmd_cat 呼叫 fat_open 找目錄項、fat_read 一次要 512 bytes；fat_read 照 FAT 算出磁區號，呼叫 ramdisk_read；ramdisk_read 從 0x60000 加 磁區號 × 512 複製。下面一層只認磁區號，上面一層只認檔名與位移">
+<defs><marker id="f-layers-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="120" y="20" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="330" y="50.5" text-anchor="middle">shell：cmd_ls、cmd_cat</text>
+<text class="s-sm" x="570" y="51">檔名、位移（off）</text>
+<rect class="s-box r-c" x="120" y="92" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="330" y="122.5" text-anchor="middle">fat.c：fat_dir、fat_open、fat_read</text>
+<text class="s-sm" x="570" y="123">cluster → 磁區號</text>
+<line x1="330" y1="74" x2="330" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<rect class="s-box r-bios" x="120" y="164" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="330" y="194.5" text-anchor="middle">ramdisk.c：ramdisk_read(lba, n, buf)</text>
+<text class="s-sm" x="570" y="195">磁區號 → 位址 0x60000 + lba × 512</text>
+<line x1="330" y1="146" x2="330" y2="162" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<rect class="s-box r-asm" x="120" y="236" width="420" height="52" rx="6"/>
+<text class="s-lbl" x="330" y="266.5" text-anchor="middle">記憶體 0x60000–0x7FFFF</text>
+<text class="s-sm" x="570" y="267">Stage 1 開機時讀進來的</text>
+<line x1="330" y1="218" x2="330" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<text class="s-head" x="20" y="46">上</text>
+<text class="s-head" x="20" y="262">下</text>
+<text class="s-sm" x="20" y="304">換成真的磁碟（IDE、AHCI）時只換 ramdisk.c 那一層；FAT 驅動不用改。</text>
+</svg>
+<figcaption>@@FIG:f-layers@@ — block device 是「以磁區為單位讀寫」的介面。檔案系統只跟這個介面說話，不管磁區其實在記憶體裡還是在碟片上。</figcaption>
+</figure>
+<!--/gen:f-layers-->
+<p>FAT 驅動不直接碰 0x60000，它只呼叫 <code>ramdisk_read(lba, count, buf)</code>：給我第幾個磁區、幾個、放哪裡。這就是 <strong class="k">block device</strong> 的介面。<code>ramdisk_read</code> 先檢查範圍（寫成 <code>count &gt; RAMDISK_SECTORS - lba</code>，因為 <code>lba + count</code> 可能溢位繞回 0），再從 <code>RAMDISK_ADDR + lba × 512</code> 複製。FAT 驅動自己留一個磁區的緩衝區，連續讀同一個磁區（例如掃根目錄）時不重複複製。</p>
+@@L path=kernel/ramdisk.c lines=28-38 hot=29,32,34,35 cap="ramdisk_read：檢查範圍、複製"@@
+<p>shell 的 <code>cat</code> 一次跟 <code>fat_read</code> 要 512 bytes，直到回傳 0（讀完）或 -1（鏈壞了）。每一次 <code>fat_read</code> 都從頭沿著鏈走到 off 所在的 cluster，檔案越大越慢（n 個 cluster 要走 n² / 2 步）；這一章的檔案只有幾個 cluster，先求簡單。</p>
+@@L path=kernel/shell.c lines=201-232 hot=208,217,218,224,229,231 cap="cmd_cat：一次 512 bytes，直到讀完"@@
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>kernel 長大了，磁區數沒跟著改</h3><dl><dt>症狀</dt><dd>開機到一半跳進沒載入的地方</dd><dt>後果</dt><dd>Makefile 有檢查才在建置時擋下（@@S:load@@ 的實驗）</dd><dt>正解</dt><dd>數字只寫在 <code>layout.h</code>，Makefile 用它檢查</dd></dl></div>
+<div class="pit"><h3>以為檔案是連續的</h3><dl><dt>症狀</dt><dd>第一個 cluster 之後讀到 0 或別的檔案</dd><dt>後果</dt><dd>只有剛做好、沒刪過檔的磁碟碰巧對（@@S:chain@@ 的實驗）</dd><dt>正解</dt><dd>每個 cluster 讀完都問 FAT</dd></dl></div>
+<div class="pit"><h3>奇數項與偶數項取法一樣</h3><dl><dt>症狀</dt><dd>鏈走到 256 之類的值</dd><dt>後果</dt><dd>FAT12 兩項共用 3 bytes（@@S:fat12@@ 的實驗）</dd><dt>正解</dt><dd>偶數 <code>w &amp; 0xFFF</code>，奇數 <code>w &gt;&gt; 4</code></dd></dl></div>
+<div class="pit"><h3>cluster 從 0 算起</h3><dl><dt>症狀</dt><dd>每個檔案都讀到後面第二個 cluster</dd><dt>後果</dt><dd>cluster 2 才是資料區的第一個（推論）</dd><dt>正解</dt><dd>磁區 = data_start + (n − 2) × spc</dd></dl></div>
+<div class="pit"><h3>沒跳過 0xE5 與卷標</h3><dl><dt>症狀</dt><dd>ls 多出刪除了的檔案與磁碟的名字</dd><dt>後果</dt><dd>目錄項還在，只是做了記號（@@S:dir@@ 的實驗）</dd><dt>正解</dt><dd>看第一個 byte 與屬性</dd></dl></div>
+<div class="pit"><h3>讀超過檔案大小</h3><dl><dt>症狀</dt><dd>cat 的最後多印一堆 0</dd><dt>後果</dt><dd>最後一個 cluster 只用一部分（推論）</dd><dt>正解</dt><dd>len 截到 size − off</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>Stage 1 改用 LBA 擴充讀取：DAP 帶參數，分批讀、只推段、不跨 64 KB；kernel 與 RAM disk 一起讀（@@S:load@@）。</li>
+<li>FAT12 映像只有四塊：boot sector、FAT、根目錄、資料區，位置都從 BPB 算（@@S:fatmap@@）。</li>
+<li>目錄項給第一個 cluster 與大小，FAT 給下一個 cluster；檔案不一定連續（@@S:chain@@）。</li>
+<li>FAT12 一項 12 位元，偶數取低、奇數取高（@@S:fat12@@）。</li>
+<li>根目錄裡 0x00、0xE5、卷標、子目錄都不是檔案（@@S:dir@@）。</li>
+<li>檔案系統只認 block device 的介面：以磁區為單位讀（@@S:layers@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：唯讀、只有根目錄、沒有長檔名；使用者程式還是編在 kernel 裡的平面二進位，而且所有程式共用同一個 page directory。下一步是 <strong>載入 ELF</strong>：使用者程式連結成 ELF 放進 <code>fs/</code>，<code>run</code> 從檔案系統讀出來，照 program header 一段一段放進它自己的位址空間（每個程式一個 page directory，切換 task 時換 CR3），兩個程式同時跑也互不干擾。</p>
+
+<details class="quiz"><summary>自我測驗 1：NOTES.TXT 的第 700 個 byte 在哪個 cluster、哪個磁區？</summary><p>700 / 512 = 1（整數），是第 2 段：照鏈 2 → 9，所以在 cluster 9。磁區 = 7 + (9 − 2) = 14，段內位移 700 − 512 = 188。整個 os.img 裡是 LBA 129 + 14 = 143。</p></details>
+<details class="quiz"><summary>自我測驗 2：kernel 再長到 70 KB 會怎樣？要改哪裡？</summary><p>超過 128 個磁區（64 KB），Makefile 在建置時就報錯，提示去改 <code>layout.h</code>。把 <code>KERNEL_SECTORS</code> 加大即可，RAM disk 的磁區位置跟著往後挪（boot.S 用 <code>1 + KERNEL_SECTORS</code>）；但 kernel 加 .bss 加 bitmap 必須在 0x60000 之前結束，否則 PMM 會把 bitmap 改放 1 MB 以上。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 mkfat 的跨距用 7，不用 2？</summary><p>跨距 2 時相鄰的 cluster 都是同一種奇偶（2、4、6…），奇數項的取法永遠測不到；而且 249 是奇數，2 與 249 互質雖然也能輪完一圈，但前半圈全是偶數。7 是奇數，相鄰兩個奇偶交錯，前幾個 cluster 就同時用到兩種取法。</p></details>
+<details class="quiz"><summary>自我測驗 4：在 <code>fs/</code> 裡多放一個 600 bytes 的 A.TXT，它會拿到哪些 cluster？NOTES.TXT 會變嗎？</summary><p>mkfat 照檔名排序配：A.TXT 排第一個，拿 k = 0、1，也就是 cluster 2、9；EMPTY.TXT 不拿；NOTES.TXT 變成 k = 2 到 5，cluster 16、23、30、37；README.TXT 是 k = 6，cluster 44。開機測試裡的鏈與 ls 的輸出都要跟著改。</p></details>

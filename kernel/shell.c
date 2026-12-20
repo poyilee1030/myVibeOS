@@ -25,6 +25,7 @@
 #include "io.h"
 #include "task.h"
 #include "process.h"
+#include "fat.h"
 
 /* wait_char：等到鍵盤給出一個字元（Step 8；hlt 與空窗的說明見 Step 8 的章）*/
 static char wait_char(void) {
@@ -175,6 +176,61 @@ static void cmd_run(int argc, char **argv) {
     vga_putchar('\n');
 }
 
+/* ls：根目錄的檔案與大小（Step 16）。名稱靠左 12 格、大小靠右 6 格 */
+static void cmd_ls(int argc, char **argv) {
+    (void)argc; (void)argv;
+    struct fat_file f;
+    uint32_t n = 0, total = 0;
+    for (; fat_dir(n, &f); n++) {
+        vga_write("  ");
+        vga_write(f.name);
+        uint32_t w = 0, v = f.size;
+        do { w++; v /= 10; } while (v);
+        for (uint32_t i = 0; f.name[i]; i++) w++;
+        for (; w < 18; w++) vga_putchar(' ');
+        print_dec(f.size);
+        vga_putchar('\n');
+        total += f.size;
+    }
+    print_dec(n);
+    vga_write(n == 1 ? " file, " : " files, ");
+    print_dec(total);
+    vga_write(" bytes\n");
+}
+
+/* cat：一次讀一個磁區那麼多，照原樣印出來（Step 16） */
+static void cmd_cat(int argc, char **argv) {
+    if (argc != 2) {
+        vga_write("usage: cat <file>\n");
+        return;
+    }
+    struct fat_file f;
+    if (fat_open(argv[1], &f) != 0) {
+        vga_write("cat: ");
+        vga_write(argv[1]);
+        vga_write(": no such file\n");
+        return;
+    }
+    char buf[512];
+    uint32_t off = 0;
+    for (;;) {
+        int n = fat_read(&f, off, buf, sizeof buf);
+        if (n < 0) {
+            vga_write("cat: ");
+            vga_write(argv[1]);
+            vga_write(": broken FAT chain\n");
+            return;
+        }
+        if (n == 0) {
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            vga_putchar(buf[i]);
+        }
+        off += (uint32_t)n;
+    }
+}
+
 static void cmd_mem(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -225,6 +281,8 @@ static const struct command commands[] = {
     { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
     { "ps",     "list the tasks",                  cmd_ps },
     { "run",    "run a user program (run hello)",  cmd_run },
+    { "ls",     "list the files on the RAM disk",  cmd_ls },
+    { "cat",    "print a file (cat notes.txt)",    cmd_cat },
     { "reboot", "reset the machine",               cmd_reboot },
 };
 #define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))

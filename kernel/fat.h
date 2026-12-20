@@ -1,0 +1,27 @@
+/* =============================================================================
+ * fat.h — 唯讀的 FAT12 驅動（Step 16）
+ * =============================================================================
+ *  只看根目錄、只讀不寫。下面一層是 ramdisk_read（以磁區為單位），上面一層是 shell 的 ls / cat
+ *  （Step 17 也會用它把 ELF 檔讀進來）。
+ * ========================================================================== */
+#ifndef FAT_H
+#define FAT_H
+
+#include "types.h"
+
+#define FAT_EOC  0xFF8                 /* FAT12 的項目 ≥ 0xFF8：這是檔案的最後一個 cluster */
+
+struct fat_file {
+    char     name[13];                 /* "NOTES.TXT"（8.3 去掉填充的空白，最多 12 個字 + 0）*/
+    uint32_t size;                     /* bytes */
+    uint16_t cluster;                  /* 第一個 cluster；大小 0 的檔案是 0 */
+};
+
+int      fat_mount(void);                                  /* 檢查 BPB、讀進 FAT。成功 0，不認得就 -1 */
+int      fat_dir(uint32_t index, struct fat_file *f);      /* 根目錄的第 index 個檔案（從 0 起）。有 1、沒有了 0 */
+int      fat_open(const char *name, struct fat_file *f);   /* 找檔案，不分大小寫。找到 0、沒有 -1 */
+int      fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len);
+                                                           /* 從 off 起讀最多 len bytes，回傳讀了幾個；FAT 壞了 -1 */
+uint16_t fat_next(uint16_t cluster);                       /* FAT 裡這個 cluster 的下一個 */
+
+#endif /* FAT_H */

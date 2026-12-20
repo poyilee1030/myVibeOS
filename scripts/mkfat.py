@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""mkfat.py — 把一個目錄做成 FAT12 磁碟映像（Step 16）
+
+  python3 scripts/mkfat.py fs build/fs.img 256
+
+只用 Python 標準函式庫。只做根目錄（不支援子目錄），檔名要是 8.3、全部大寫。
+
+佈局（每個磁區 512 bytes，一個 cluster = 1 個磁區）：
+  磁區 0        boot sector（BPB：其他部分有多大）
+  磁區 1        FAT #1
+  磁區 2        FAT #2（一模一樣的備份）
+  磁區 3–6      根目錄：64 個目錄項 × 32 bytes = 2048 bytes
+  磁區 7 起     資料區：cluster 2 = 磁區 7，cluster n = 磁區 7 + (n − 2)
+
+為了讓 kernel 的 FAT 驅動「一定要照 FAT 走」，cluster 故意不連續配：
+第 k 個配出去的 cluster 是 2 + (7k mod 249)。7 與 249 互質，所以每個 cluster 剛好輪到一次，
+相鄰兩個差 7（奇數），FAT12 的奇數項與偶數項都會用到。
+
+根目錄裡另外放兩個「不是檔案」的目錄項，測驅動有沒有跳過：
+  一個卷標（屬性 0x08）、一個已刪除的檔案（第一個 byte 0xE5）。
+"""
+import os
+import struct
+import sys
+
+SECTOR = 512
+RESERVED = 1          # boot sector
+NFATS = 2
+FAT_SECTORS = 1       # 249 個 cluster × 1.5 bytes = 374 bytes，一個磁區放得下
+ROOT_ENTRIES = 64
+ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR
+MEDIA = 0xF8          # 硬碟
+EOC = 0xFFF           # 檔案的最後一個 cluster
+STRIDE = 7
+DATE = ((2026 - 1980) << 9) | (12 << 5) | 20     # 2026-12-20，固定值，映像才會每次都一樣
+
+ATTR_ARCHIVE = 0x20
+ATTR_VOLUME = 0x08
+
+
+def name83(fname):
+    base, _, ext = fname.partition(".")
+    if not (1 <= len(base) <= 8 and len(ext) <= 3) or fname != fname.upper():
+        sys.exit(f"mkfat: {fname!r} is not an upper-case 8.3 name")
+    return base.ljust(8).encode("ascii") + ext.ljust(3).encode("ascii")
+
+
+def dirent(name11, attr, cluster, size):
+    # 名稱 11、屬性、保留 10（NT 旗標、建立時間…都填 0）、時間、日期、第一個 cluster、大小
+    return struct.pack("<11sB10xHHHI", name11, attr, 0, DATE, cluster, size)
+
+
+def main():
+    if len(sys.argv) != 4:
+        sys.exit("usage: mkfat.py <dir> <out.img> <total sectors>")
+    src, out, total = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    data_start = RESERVED + NFATS * FAT_SECTORS + ROOT_SECTORS
+    nclusters = total - data_start
+    if not (STRIDE < nclusters < 4085) or nclusters % STRIDE == 0:
+        sys.exit(f"mkfat: {nclusters} data clusters does not fit this layout")
+    if (nclusters + 1) * 3 // 2 + 2 > FAT_SECTORS * SECTOR:     # 最後一項要讀 2 bytes
+        sys.exit("mkfat: FAT does not fit in one sector")
+
+    img = bytearray(total * SECTOR)
+    fat = [0] * (nclusters + 2)
+    fat[0] = 0xF00 | MEDIA
+    fat[1] = 0xFFF
+
+    entries = [dirent(b"VIBEOS     ", ATTR_VOLUME, 0, 0),
+               b"\xe5" + dirent(b"OLDFILE TXT", ATTR_ARCHIVE, 0, 0)[1:]]
+    k = 0
+    for fname in sorted(os.listdir(src)):
+        if fname.startswith(".") or not os.path.isfile(os.path.join(src, fname)):
+            continue                                   # .gitkeep 之類、子目錄：不放進映像
+        data = open(os.path.join(src, fname), "rb").read()
+        n = (len(data) + SECTOR - 1) // SECTOR
+        chain = []
+        for _ in range(n):
+            chain.append(2 + (STRIDE * k) % nclusters)
+            k += 1
+            if k > nclusters:
+                sys.exit("mkfat: disk full")
+        for a, b in zip(chain, chain[1:] + [EOC]):
+            fat[a] = b
+        for i, c in enumerate(chain):
+            off = (data_start + c - 2) * SECTOR
+            piece = data[i * SECTOR:(i + 1) * SECTOR]
+            img[off:off + len(piece)] = piece
+        entries.append(dirent(name83(fname), ATTR_ARCHIVE, chain[0] if chain else 0, len(data)))
+        print(f"mkfat: {fname:12} {len(data):6} bytes  clusters {' '.join(map(str, chain)) or '-'}")
+    if len(entries) > ROOT_ENTRIES:
+        sys.exit("mkfat: too many files")
+
+    # boot sector：跳躍指令、OEM 名稱、BPB、延伸 BPB、結尾簽名
+    bpb = struct.pack("<3s8sHBHBHHBHHHII", b"\xeb\x3c\x90", b"VIBEOS  ",
+                      SECTOR, 1, RESERVED, NFATS, ROOT_ENTRIES, total, MEDIA,
+                      FAT_SECTORS, 63, 16, 0, 0)
+    ebpb = struct.pack("<BBBI11s8s", 0x80, 0, 0x29, 0x20261220, b"VIBEOS     ", b"FAT12   ")
+    img[0:len(bpb)] = bpb
+    img[36:36 + len(ebpb)] = ebpb
+    img[510:512] = b"\x55\xaa"
+
+    # FAT12：兩個項目擠在 3 bytes。偶數項 = 低 12 位，奇數項 = 高 12 位
+    fatbytes = bytearray(FAT_SECTORS * SECTOR)
+    for n, v in enumerate(fat):
+        off = n * 3 // 2
+        word = fatbytes[off] | (fatbytes[off + 1] << 8)
+        word = (word & 0xF000) | v if n % 2 == 0 else (word & 0x000F) | (v << 4)
+        fatbytes[off], fatbytes[off + 1] = word & 0xFF, word >> 8
+    for i in range(NFATS):
+        off = (RESERVED + i * FAT_SECTORS) * SECTOR
+        img[off:off + len(fatbytes)] = fatbytes
+
+    root = (RESERVED + NFATS * FAT_SECTORS) * SECTOR
+    for i, e in enumerate(entries):
+        img[root + i * 32:root + i * 32 + 32] = e
+
+    with open(out, "wb") as f:
+        f.write(img)
+    print(f"mkfat: {out}: {total} sectors, {nclusters} clusters, data from sector {data_start}")
+
+
+if __name__ == "__main__":
+    main()

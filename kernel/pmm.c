@@ -15,7 +15,7 @@
  *  初始化時先把 bitmap 全部填 1（預設不能用），再逐頁問 frame_allocatable()，是的才清成 0；
  *  還頁時也問同一個函式。一頁要同時滿足三條才能配：
  *  1. 不在第一個 1 MB：BIOS 資料、VGA 的 0xB8000、kernel 自己（0x7E00 起）、
- *     堆疊（0x90000 往下長）、bitmap 本身全都在這裡面，E820 卻把 0–0x9FBFF 報成 usable
+ *     RAM disk（Step 16，0x60000 起）、堆疊（0x90000 往下長）、bitmap 本身全都在這裡面，E820 卻把 0–0x9FBFF 報成 usable
  *  2. 整頁落在某一筆 usable 裡（不滿一頁的頭尾不要；地圖上沒寫到的洞自然不算）
  *  3. 不碰到任何一筆不能用的：BIOS 有時會回彼此重疊的兩筆，重疊時保留的那一筆贏
  *  另外，bitmap 若放不下第一個 1 MB（見 pmm_init 的 ②），它在 1 MB 以上佔的那幾頁也不能配。
@@ -23,12 +23,13 @@
 
 #include "pmm.h"
 #include "e820.h"
+#include "layout.h"
 #include "print.h"
 #include "vga.h"
 
 #define LOW_RESERVED   0x100000u      /* 第一個 1 MB：整塊不給配置器 */
 #ifndef PMM_LOW_LIMIT                 /* 測試時可以用 -D 往下拉（tests/pmm-high.expect）*/
-#define PMM_LOW_LIMIT  0x80000u       /* 堆疊從 0x90000 往下長；放在 kernel 後面的 bitmap 不准超過這裡（留 64 KB 給堆疊）*/
+#define PMM_LOW_LIMIT  RAMDISK_ADDR   /* 放在 kernel 後面的 bitmap 不准超過這裡：之後是 RAM disk（Step 16），再之後是堆疊 */
 #endif
 #define FOUR_GB        0x100000000ull /* 32-bit 位址只到 4 GB；以上的 RAM 這一步不管 */
 #define HIGH_LIMIT     0x400000u      /* 改放 1 MB 以上時，bitmap 要在這之前結束：Step 10 只一對一映射前 4 MB，

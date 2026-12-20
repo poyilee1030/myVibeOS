@@ -102,6 +102,21 @@ write(2, "x", 1) = -9
 # main 回傳 7：crt0 把它交給 exit，kernel 的 task_wait 收到結束碼
 [test] hello (pid 7) exited with code 7
 [test] PASS: syscall
+# Step 16：Stage 1 用 BIOS 的 LBA 擴充讀取（int 0x13 AH=42h）把檔案系統映像讀到 0x60000，kernel 把它當成 RAM disk
+ramdisk: 256 sectors (128 KB) at 0x00060000
+# boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
+fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
+# 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案
+[test] root directory: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
+# scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
+[test] NOTES.TXT clusters: 2 9 16 23
+[test] read NOTES.TXT: 1600 bytes, last line "30 end of notes"
+# 從 500 起讀 20 bytes：跨過 cluster 2 和 9 的交界，要和整檔讀出來的那一段一樣
+[test] read 20 bytes at offset 500 (crosses a cluster): same as the full read
+# 大小 0 的檔案沒有 cluster（目錄項裡的 cluster 是 0）
+[test] read EMPTY.TXT: 0 bytes
+[test] open NOSUCH.TXT: not found
+[test] PASS: fat
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help
@@ -113,6 +128,8 @@ vibeOS> help
   sleep   - wait N seconds, not reading keys
   ps      - list the tasks
   run     - run a user program (run hello)
+  ls      - list the files on the RAM disk
+  cat     - print a file (cat notes.txt)
   reboot  - reset the machine
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
@@ -150,3 +167,17 @@ vibeOS> run hello
 hello from ring 3
 my pid is 8
 hello exited with code 7
+# Step 16：ls 與 cat。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
+vibeOS> ls
+  EMPTY.TXT        0
+  NOTES.TXT     1600
+  README.TXT     131
+3 files, 1731 bytes
+vibeOS> cat notes.txt
+01 how a file is found on this disk
+02 the boot sector holds the BPB: sizes of everything else
+# 第 13 行在第 2 個 cluster（cluster 9），第 30 行在最後一個 cluster（cluster 23，只用了 64 bytes）
+13 the k-th cluster it hands out is 2 + (7 * k mod 249)
+30 end of notes
+vibeOS> cat nosuch.txt
+cat: nosuch.txt: no such file

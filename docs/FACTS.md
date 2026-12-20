@@ -267,3 +267,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 開機自我測試裡 hello 是 pid 7，shell 的 `run hello` 是 pid 8；結束碼都是 7。
 - 實驗：0x80 設成 DPL 0 → `#GP`、eip 0x400000A6、error code 0x402（(0x80 << 3) | 2）、結束碼 -1；sys_write 不檢查 → 印出 `#^P^P^@`（page directory[0] = 0x00101023），接著 kernel 讀 0x40300000 → #PF 停機；忘了寫 regs->eax → `my pid is 2`、write 回 1、syscall 99 回 99，結束碼仍是 7（exit 用 ebx）。
 
+## Step 16（2026-12-20，替身工具鏈）
+
+- payload 33000 bytes（替身），補零到 128 個磁區（65536）；os.img 197120 bytes = 1 + 128 + 256 個磁區。`__kernel_end` = 0x124A0。
+- kernel 分五次讀：段 0x07E0 起 32 個、0x0BE0 起 32 個、0x0FE0 起 1 個（到 0x10000）、0x1000 起 32 個、0x1400 起 31 個；RAM disk 從 0x6000 起八次各 32 個。
+- fs.img：256 個磁區、249 個 cluster、資料區從磁區 7 起；NOTES.TXT 1600 bytes 在 cluster 2 9 16 23，README.TXT 131 bytes 在 cluster 30，EMPTY.TXT 0 bytes 沒有 cluster。FAT 的 byte 0–5 是 `f8 ff ff 09 00 00`，byte 13–14 是 `00 01`（第 9 項 = 16）。NOTES 的目錄項在 byte 1632（根目錄的第 3 項，從 0 算起）。
+- 實驗：62 個磁區 → `ERROR: stage2 image is 33000 bytes > 31744`；c + 1 → 第 10 行 `an even entry take` 之後全是 0；奇數項取低 12 位 → `2 9 256`；不跳過 → `VIBEOS 0, M-eLDFILE.TXT 0, ...`。
+
