@@ -300,3 +300,12 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - pid：hello 7、COUNTER 8 與 9、FILES 10、SPAWN 11（子行程 12、13、14、15，BAD.ELF 被拒、不佔 pid）、shell 的 run hello 16。開機測試 182 行期望；本地用 `-t 55`，CI 的 timeout 改成 60 秒。
 - 實驗：`process_wait` 拿掉 `parent == me` → SPAWN 卡在 wait(自己)，最後一行是 `spawn("BAD.ELF") = -8`；開機測試不呼叫 `process_reap_orphans` → `orphan 15 is still in the process table (leaked)`、`5 missing`；`read_console` 拿掉 `sti; hlt; cli` → `run echoline` 之後整台機器停住。
 - 兩個讀者同時搶鍵盤在 QEMU 測不出來（只修、沒有測試），章裡用圖說明。
+
+## Step 21（2026-12-20，替身工具鏈）
+
+- payload 42416 bytes（替身），比 Step 20 少 1508 bytes。SHELL.ELF 12236 bytes（text 0x1b30 左右、2 頁）；ls 列出 11 個檔案、55583 bytes。
+- pid：SHELL.ELF 16、run hello 17、run echoline 18、exit 之後的新 shell 19。開機測試 194 行期望；本地用 `-t 70`。
+- mem：32462 free frames（比 Step 20 少 6 頁：shell 的 pd、pt、text 2 頁、data、堆疊）；heap 4 頁、3 塊、12144 bytes（shell 的 PCB 96+16、kernel 堆疊 4096+16）。
+- sleep 測試：`read(0)` 原本把緩衝區現有的都拿走時，丟掉的 scancode 在 0、1 之間跳（Enter 的放開碼有時被讀走）；拿到 Enter 就停之後連跑三次都是 1。
+- 實驗：init 不重啟 → exit 後沒有回應；readdir 抄 `struct fat_file` → `S.TXT 1163153230`、`LINE.ELF1330135877`、總數 724579112；行緩衝區放 `.rodata.line` → `#PF at 0x40001c60 (protection, write, user)`、每秒重啟一次。
+

@@ -20,7 +20,11 @@
 #define SYS_CLOSE   6     /* close(fd)               回傳 0（Step 19）*/
 #define SYS_SPAWN   7     /* spawn(name)             回傳子行程的 pid（Step 20）*/
 #define SYS_WAIT    8     /* wait(pid, &code)        等子行程結束、收結束碼，回傳 0（Step 20）*/
-#define SYS_COUNT   9
+#define SYS_READDIR 9     /* readdir(i, &d)          根目錄的第 i 個檔案：有 1、沒有了 0（Step 21）*/
+#define SYS_SYSINFO 10    /* sysinfo(&info)          tick、空頁框、heap、丟掉的 scancode，回傳 0（Step 21）*/
+#define SYS_PS      11    /* ps(list, max)           task 的快照，回傳抄了幾個（Step 21）*/
+#define SYS_REBOOT  12    /* reboot()                重新開機，不返回（Step 21）*/
+#define SYS_COUNT   13
 
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
 #define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
@@ -35,5 +39,30 @@
 #define ENOSYS      38    /* 沒有這個 system call */
 
 #define NAME_MAX    12    /* 8.3 檔名最多 12 個字（"ABCDEFGH.TXT"），不含結尾的 0（Step 19）*/
+
+/* Step 21：kernel 交給使用者的資料。只有固定大小的數字與字元陣列，沒有指標、沒有 kernel 的型別：
+ * 這是 kernel 與使用者程式之間的合約（ABI），kernel 內部的 struct 怎麼改都不影響它。
+ * 欄位都是 4 bytes 或字元陣列、長度湊成 4 的倍數，中間沒有填充的空隙。 */
+struct dirent {
+    unsigned int size;              /* bytes */
+    char name[16];                  /* "NOTES.TXT"，0 結尾 */
+};
+
+struct sysinfo {
+    unsigned int ticks;             /* 開機以來的 PIT tick */
+    unsigned int hz;                /* 一秒幾個 tick */
+    unsigned int free_frames;       /* 空的實體頁框 */
+    unsigned int heap_pages;        /* kernel heap 佔幾頁 */
+    unsigned int heap_blocks;       /* heap 裡有幾塊（用了的加空的）*/
+    unsigned int heap_free;         /* heap 裡空著的 bytes */
+    unsigned int heap_ok;           /* heap 走得完：1；壞了：0 */
+    unsigned int kbd_dropped;       /* 鍵盤緩衝區滿了、丟掉的 scancode 總數 */
+};
+
+struct psent {
+    unsigned int pid;
+    char state[12];                 /* "running"、"ready"、"blocked"、"zombie"…… */
+    char name[16];
+};
 
 #endif /* SYSCALL_NR_H */

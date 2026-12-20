@@ -95,7 +95,7 @@ ramdisk: 256 sectors (128 KB) at 0x00060000
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -108,7 +108,7 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] PASS: fat
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
@@ -198,7 +198,13 @@ spawn: spawned 15 and exits without waiting for it
 [test] SPAWN.ELF (pid 11) exited with code 15; its orphan 15 was adopted and reaped by pid 0
 [test] free frames after SPAWN.ELF and its children: all returned
 [test] PASS: spawn
-# Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
+# Step 21：新的 system call 給的是 kernel 自己填好的結構，經過 copy_to_user：指到 kernel 的位址 -14；
+# ps 的個數是負的 -22（不當成很大的無號數）
+[test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22
+[test] PASS: abi
+# Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
+# 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
+init: started SHELL.ELF (pid 16)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -212,6 +218,7 @@ vibeOS> help
   ls      - list the files on the RAM disk
   cat     - print a file (cat notes.txt)
   reboot  - reset the machine
+  exit    - leave the shell (init starts a new one)
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
 hello world
@@ -219,11 +226,12 @@ hello world
 abcd
 vibeOS> uptime
 uptime: 
-# 空頁框 = Step 9 的 32480 − 分頁用掉的 6 頁 − heap 的 4 頁與它的 page table − Step 14 替 0x40000000 那一區配的 page table；
-# heap 原本 3 頁，Step 13 的 4 個 task 各要 PCB（40 → 48 bytes + 標頭 16）與 4096 bytes 的堆疊（+ 標頭 16），
-# 共 4 × 4176 = 16704 > 12272，長到 4 頁；全部回收後是 1 塊 16368，再被 shell 的行緩衝區（96）切掉一塊
+# Step 21：shell 在 ring 3，資料都經過 sysinfo 拿。空頁框比 Step 20 的 32468 少了 SHELL.ELF 用的頁
+# 6 頁：page directory、page table、text 2 頁、data、堆疊。
+# heap：Step 12 的 kernel shell 的行緩衝區（96 bytes）不在了；多了 shell 這個 task 的 PCB（96 + 標頭 16）
+# 與 kernel 堆疊（4096 + 標頭 16）：16368 − 4224 = 12144 bytes、3 塊（兩塊用了、一塊空的）
 vibeOS> mem
-mem: 32468 free frames (126 MB); heap 4 pages, 2 blocks, 16272 bytes free
+mem: 32462 free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -231,7 +239,9 @@ vibeOS> echo 1 2 3 4 5 6 7 8
 too many arguments (at most 8)
 # 待辦三：sleep 5 秒不讀鍵盤，這段時間打 30 個 a 再按 Shift+a。
 # 環狀緩衝區 64 格：Enter 的放開碼 1 + 30 個 a 各一按一放 60 + Shift 按下 2a、A 按下 1e、A 放開 9e = 64，
-# 最後一個 byte——Shift 的放開碼 aa——被丟掉
+# 最後一個 byte——Shift 的放開碼 aa——被丟掉。
+# （Step 21：shell 的 read(0) 拿到 Enter 就返回，Enter 的放開碼一定留在緩衝區；
+#   如果 read 把緩衝區裡現有的都拿走，放開碼有時候被讀走、有時候還沒到，丟掉的個數就時 0 時 1）
 vibeOS> sleep 5
 sleep: 5 s without reading the keyboard; 1 scancode dropped
 # 醒來之後 shell 讀到 30 個 a 和一個 A。Shift 的放開碼沒收到：沒修正的話 Shift 一直「按著」，
@@ -240,13 +250,15 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaA: unknown command (try help)
 vibeOS> echo ok
 ok
 # Step 13：ps 列出 task（測試跑完只剩 kernel 自己）
+# Step 21：ps 經過 system call 拿 task 的快照。正在跑的是 shell 自己；pid 0（init）在等它，所以是 ready
 vibeOS> ps
   PID  STATE    NAME
-    0  running  kernel
+    0  ready    kernel
+   16  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 16
+my pid is 17
 hello exited with code 7
 # Step 16：ls 與 cat。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -261,7 +273,8 @@ vibeOS> ls
   FILES.ELF
   SPAWN.ELF
   ECHOLINE.ELF
-10 files, 
+  SHELL.ELF
+11 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -276,3 +289,10 @@ echoline: type a line and press Enter
 hi there
 echoline: read "hi there" (8 chars)
 echoline exited with code 8
+# Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
+vibeOS> exit
+init: SHELL.ELF (pid 16) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 19)
+shell: type help for a list of commands.
+vibeOS> echo again
+again

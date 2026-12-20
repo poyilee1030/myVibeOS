@@ -109,7 +109,7 @@ void process_exited(uint32_t pid) {
     irq_restore(irq);
 }
 
-/* process_reap_orphans：pid 0 定期呼叫（shell 等按鍵時、開機測試裡）。已經結束的孤兒才收：
+/* process_reap_orphans：pid 0 定期呼叫（Step 21 起是 init 等 shell 的迴圈裡、開機測試裡）。已經結束的孤兒才收：
  *  它是 zombie，process_wait 不用等就拿到結束碼、回收 PCB、還頁。還在跑的下一次再看。
  *  只收「孤兒」，不收 pid 0 自己 spawn、還打算自己 wait 的子行程。 */
 void process_reap_orphans(void) {

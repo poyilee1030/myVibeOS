@@ -1,0 +1,88 @@
+i686-elf-gcc -Ikernel -c -o build/boot.o boot/boot.S
+i686-elf-ld --no-warn-rwx-segments -T boot/boot.ld -o build/boot.elf build/boot.o
+i686-elf-objcopy -O binary build/boot.elf build/boot.bin
+Built build/boot.bin (512 bytes)
+i686-elf-as -o build/stage2.o boot/stage2.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/kernel.o kernel/kernel.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/vga.o kernel/vga.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/serial.o kernel/serial.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/idt.o kernel/idt.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/isr.o kernel/isr.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/isr_stubs.o kernel/isr_stubs.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/pic.o kernel/pic.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/irq.o kernel/irq.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/pit.o kernel/pit.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/keyboard.o kernel/keyboard.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/print.o kernel/print.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/pmm.o kernel/pmm.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/paging.o kernel/paging.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/heap.o kernel/heap.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/init.o kernel/init.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/task.o kernel/task.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/switch.o kernel/switch.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/gdt.o kernel/gdt.c
+i686-elf-as -o build/ring3.o user/ring3.S
+i686-elf-ld --no-warn-rwx-segments -T user/user.ld -o build/ring3.elf build/ring3.o
+i686-elf-objcopy -O binary build/ring3.elf build/ring3.bin
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/user_blob.o kernel/user_blob.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/syscall.o kernel/syscall.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/process.o kernel/process.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/ramdisk.o kernel/ramdisk.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/fat.o kernel/fat.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/elf.o kernel/elf.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/uaccess.o kernel/uaccess.c
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/file.o kernel/file.c
+i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o build/keyboard.o build/print.o build/pmm.o build/paging.o build/heap.o build/init.o build/task.o build/switch.o build/gdt.o build/user_blob.o build/syscall.o build/process.o build/ramdisk.o build/fat.o build/elf.o build/uaccess.o build/file.o
+i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
+Built build/stage2.bin (42416 bytes payload, padded to 65536 = 128 sectors)
+i686-elf-as -o build/crt0.o user/crt0.S
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_hello.o user/hello.c
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/hello.elf build/crt0.o build/user_hello.o
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_counter.o user/counter.c
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/counter.elf build/crt0.o build/user_counter.o
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_files.o user/files.c
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/files.elf build/crt0.o build/user_files.o
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_spawn.o user/spawn.c
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/spawn.elf build/crt0.o build/user_spawn.o
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_echoline.o user/echoline.c
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/echoline.elf build/crt0.o build/user_echoline.o
+i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_shell.o user/shell.c
+i686-elf-ld --no-warn-rwx-segments -T user/elf.ld -o build/shell.elf build/crt0.o build/user_shell.o
+python3 scripts/badelf.py magic build/hello.elf build/bad.elf
+python3 scripts/badelf.py vaddr build/hello.elf build/evil.elf
+python3 scripts/mkfat.py fs build/fs.img 256 HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
+	BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
+	SPAWN.ELF=build/spawn.elf ECHOLINE.ELF=build/echoline.elf \
+	SHELL.ELF=build/shell.elf
+mkfat: EMPTY.TXT         0 bytes  clusters -
+mkfat: NOTES.TXT      1600 bytes  clusters 2 9 16 23
+mkfat: README.TXT      131 bytes  clusters 30
+mkfat: HELLO.ELF      5132 bytes  clusters 37 44 51 58 65 72 79 86 93 100 107
+mkfat: COUNTER.ELF    8700 bytes  clusters 114 121 128 135 142 149 156 163 170 177 184 191 198 205 212 219 226
+mkfat: BAD.ELF        5132 bytes  clusters 233 240 247 5 12 19 26 33 40 47 54
+mkfat: EVIL.ELF       5132 bytes  clusters 61 68 75 82 89 96 103 110 117 124 131
+mkfat: FILES.ELF      6480 bytes  clusters 138 145 152 159 166 173 180 187 194 201 208 215 222
+mkfat: SPAWN.ELF      6060 bytes  clusters 229 236 243 250 8 15 22 29 36 43 50 57
+mkfat: ECHOLINE.ELF   4980 bytes  clusters 64 71 78 85 92 99 106 113 120 127
+mkfat: SHELL.ELF     12236 bytes  clusters 134 141 148 155 162 169 176 183 190 197 204 211 218 225 232 239 246 4 11 18 25 32 39 46
+mkfat: build/fs.img: 256 sectors, 249 clusters, data from sector 7
+cat build/boot.bin build/stage2.bin build/fs.img > build/os.img
+Built build/os.img (197120 bytes total)
+rm build/user_hello.o build/user_counter.o build/user_shell.o build/user_echoline.o build/user_files.o build/user_spawn.o
+PASS: 194 行期望全部依序出現（tests/boot.expect）
+[test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22
+init: started SHELL.ELF (pid 16)
+shell: type help for a list of commands.
+vibeOS> mem
+mem: 32462 free frames (126 MB); heap 4 pages, 3 blocks, 12144 bytes free
+vibeOS> ps
+  PID  STATE    NAME
+    0  ready    kernel
+   16  running  SHELL.ELF
+vibeOS> exit
+init: SHELL.ELF (pid 16) exited with code 0; starting a new one
+elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments
+init: started SHELL.ELF (pid 19)
+shell: type help for a list of commands.
+vibeOS> echo again
+again
