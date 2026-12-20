@@ -18,6 +18,7 @@
  *     堆疊（0x90000 往下長）、bitmap 本身全都在這裡面，E820 卻把 0–0x9FBFF 報成 usable
  *  2. 整頁落在某一筆 usable 裡（不滿一頁的頭尾不要；地圖上沒寫到的洞自然不算）
  *  3. 不碰到任何一筆不能用的：BIOS 有時會回彼此重疊的兩筆，重疊時保留的那一筆贏
+ *  另外，bitmap 若放不下第一個 1 MB（見 pmm_init 的 ②），它在 1 MB 以上佔的那幾頁也不能配。
  * ========================================================================== */
 
 #include "pmm.h"
@@ -26,8 +27,12 @@
 #include "vga.h"
 
 #define LOW_RESERVED   0x100000u      /* 第一個 1 MB：整塊不給配置器 */
-#define STACK_BOTTOM   0x80000u       /* 堆疊從 0x90000 往下長；bitmap 不准超過這裡（留 64 KB 給堆疊）*/
+#ifndef PMM_LOW_LIMIT                 /* 測試時可以用 -D 往下拉（tests/pmm-high.expect）*/
+#define PMM_LOW_LIMIT  0x80000u       /* 堆疊從 0x90000 往下長；放在 kernel 後面的 bitmap 不准超過這裡（留 64 KB 給堆疊）*/
+#endif
 #define FOUR_GB        0x100000000ull /* 32-bit 位址只到 4 GB；以上的 RAM 這一步不管 */
+#define HIGH_LIMIT     0x400000u      /* 改放 1 MB 以上時，bitmap 要在這之前結束：Step 10 只一對一映射前 4 MB，
+                                       * 開分頁之後 PMM 仍用實體位址當指標讀 bitmap */
 
 extern char __kernel_end[];           /* stage2.ld 定義：kernel（含 .bss）結束的位址 */
 
@@ -37,6 +42,7 @@ static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pm
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
 static uint32_t  next_word;           /* 下一次從 bitmap 的第幾個 word 開始找（找空格的起點）*/
+static uint32_t  bm_first, bm_frames;  /* bitmap 放在 1 MB 以上時，它佔的頁框 [bm_first, bm_first + bm_frames)；放在低處時 0 */
 
 /* 第 f 格：在哪個 word、哪個 bit */
 static inline void frame_set(uint32_t f)   { bitmap[f / 32] |=  (1u << (f % 32)); }
@@ -67,6 +73,9 @@ static int frame_allocatable(uint32_t f) {
     uint64_t hi = lo + PAGE_SIZE;
     if (lo < LOW_RESERVED) {
         return 0;                                  /* 規則 1 */
+    }
+    if (f - bm_first < bm_frames) {
+        return 0;                                  /* bitmap 自己佔的頁（只有放在 1 MB 以上時才有）*/
     }
     int inside_usable = 0;
     for (uint32_t i = 0; i < e820_n; i++) {
@@ -136,14 +145,31 @@ void pmm_init(void) {
     }
     total_frames = (uint32_t)(top >> 12);                    /* ÷ 4096，無條件捨去 */
 
-    /* ② bitmap 放在 kernel 後面的第一個 4 KB 邊界。它在第一個 1 MB 裡，規則 1 會一起保留。 */
+    /* ② bitmap 先放在 kernel 後面的第一個 4 KB 邊界。它在第一個 1 MB 裡，規則 1 會一起保留。
+     *    放不下（kernel 長大、或 RAM 多到 bitmap 要上百 KB，會蓋到堆疊）就改放 1 MB 以上：
+     *    找第一段「連續 n 頁都能配」的頁框，而且整段在一對一映射的 4 MB 以內。 */
     uint32_t words = (total_frames + 31) / 32;
+    uint32_t bytes = words * 4;
     uint32_t start = ((uint32_t)__kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-    bitmap = (uint32_t *)start;
-    if (start + words * 4 > STACK_BOTTOM) {
-        vga_write("pmm: PANIC: bitmap would overlap the stack\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    if (start + bytes > PMM_LOW_LIMIT) {
+        uint32_t n = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+        uint32_t run = 0;
+        start = 0;
+        for (uint32_t f = LOW_RESERVED / PAGE_SIZE; f < HIGH_LIMIT / PAGE_SIZE && f < total_frames; f++) {
+            run = frame_allocatable(f) ? run + 1 : 0;
+            if (run == n) {
+                bm_first  = f + 1 - n;
+                bm_frames = n;               /* 從這裡起，frame_allocatable 把這幾頁當成不能配 */
+                start     = bm_first * PAGE_SIZE;
+                break;
+            }
+        }
+        if (start == 0) {
+            vga_write("pmm: PANIC: no room for the bitmap below the stack or in 1-4 MB\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
+    bitmap = (uint32_t *)start;
 
     /* ③ 先全部當成用掉：地圖上沒寫到的洞、保留區都不會被誤配 */
     for (uint32_t i = 0; i < words; i++) {
@@ -161,10 +187,16 @@ void pmm_init(void) {
     next_word = 0;
 
     vga_write("pmm: bitmap ");
-    print_dec(words * 4);
+    print_dec(bytes);
     vga_write(" bytes at ");
     print_hex32(start);
-    vga_write("; first 1 MB reserved\n");
+    if (bm_frames) {
+        vga_write(" (above 1 MB, ");
+        print_dec(bm_frames);
+        vga_write(bm_frames == 1 ? " frame reserved)\n" : " frames reserved)\n");
+    } else {
+        vga_write("; first 1 MB reserved\n");
+    }
     vga_write("pmm: ");
     print_dec(free_frames);
     vga_write(" free frames (");

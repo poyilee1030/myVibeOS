@@ -33,6 +33,9 @@ QEMU    = qemu-system-x86_64
 #   --param=min-pagesize=0  （Step 9）gcc 12 起預設把 4 KB 以下的位址當成「NULL 附近、不會有物件」，
 #                           讀 0x500 的 E820 地圖會報 -Warray-bounds；裸機的低位址是真的記憶體，關掉這個假設
 CFLAGS  = -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0
+# 額外的旗標（平常是空的）。測試用：make EXTRA_CFLAGS=-DPMM_LOW_LIMIT=0x8000 走 PMM 的另一條路（tests/pmm-high.expect）
+EXTRA_CFLAGS ?=
+CFLAGS += $(EXTRA_CFLAGS)
 
 # 我們的開機映像是「程式碼+資料同在一塊、整塊載入」的扁平二進位，
 # 一個 LOAD segment 同時可讀寫可執行(RWX)是必然且正確的，
