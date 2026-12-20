@@ -7,16 +7,18 @@
  *  stub 推向量 → syscall_common 存暫存器 → syscall_handler(regs)。
  *  回傳值寫進 regs->eax：syscall_common 還原暫存器時會把它 pop 回 eax，iret 之後使用者看到的就是它。
  *
- * 【不信任使用者】參數是使用者給的任何數字。指標一定要先檢查（user_range_ok）：
- *  在使用者區、每一頁都存在、都有 PG_USER。不檢查的話，使用者可以叫 kernel 替它讀 kernel 的記憶體，
+ * 【不信任使用者】參數是使用者給的任何數字。指標一定要先檢查：在使用者區、每一頁都存在、
+ *  都有 PG_USER。不檢查的話，使用者可以叫 kernel 替它讀 kernel 的記憶體，
  *  或給一個沒映射的位址，讓 kernel 自己在 ring 0 #PF（整台機器停下來）。
+ *  Step 18 起 system call 不直接解參考使用者的指標：一律用 uaccess.h 的 copy_from_user / copy_to_user
+ *  （檢查和複製綁在一起，不會有「檢查了、卻讀了別的位址」或「忘了檢查」的地方）。
  * ========================================================================== */
 
 #include "syscall.h"
 #include "idt.h"
 #include "isr.h"
 #include "task.h"
-#include "paging.h"
+#include "uaccess.h"
 #include "vga.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
@@ -35,12 +37,19 @@ static int32_t sys_write(struct regs *r) {
     if (len > 4096) {
         return -EINVAL;
     }
-    if (!user_range_ok(buf, len)) {
-        return -EFAULT;
-    }
-    const char *p = (const char *)buf;
-    for (uint32_t i = 0; i < len; i++) {
-        vga_putchar(p[i]);
+    /* Step 18：一段一段抄進 kernel 堆疊上的緩衝區再印，不直接讀使用者的記憶體。
+     * 中途某一段抄不到（後面跑進沒映射的頁）：回傳已經寫出去的數量，一個都沒寫才回 -EFAULT（和 Linux 一樣）。 */
+    char chunk[128];
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t n = len - done < sizeof chunk ? len - done : sizeof chunk;
+        if (copy_from_user(chunk, buf + done, n) != 0) {
+            return done ? (int32_t)done : -EFAULT;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            vga_putchar(chunk[i]);
+        }
+        done += n;
     }
     return (int32_t)len;
 }

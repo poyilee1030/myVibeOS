@@ -35,6 +35,8 @@
 #define PF_WRITE      0x2   /* 0 = 讀；1 = 寫 */
 #define PF_USER       0x4   /* 0 = kernel（ring 0）；1 = user（ring 3）*/
 
+#define CR0_WP        0x00010000u   /* CR0 bit 16：ring 0 也遵守唯讀（Step 18）*/
+
 static uint32_t *page_directory;               /* 實體位址 = 虛擬位址（在一對一映射裡）*/
 
 /* 開分頁之前出事就停在這裡：印出原因，不要帶著不完整的頁表打開 CR0.PG（那會 triple fault，什麼都印不出來）*/
@@ -107,21 +109,24 @@ int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
 /* user_range_ok（Step 15）：[addr, addr + len) 是不是每一頁都存在、而且 ring 3 可以用。
  *  system call 拿到使用者的指標，先問這個函式再去讀。要擋的有三種：
  *    加法溢位（addr + len 繞回 0 附近）、kernel 的頁（沒有 PG_USER）、沒映射的頁。
- *  PDE 與 PTE 的 U/S 都要是 1（和 CPU 的檢查一樣，Step 14）。len = 0 也要求 addr 本身合理。 */
-int user_range_ok(uint32_t addr, uint32_t len) {
+ *  PDE 與 PTE 的 U/S 都要是 1（和 CPU 的檢查一樣，Step 14）。len = 0 也要求 addr 本身合理。
+ *  Step 18：write = 1（kernel 要往使用者的記憶體寫）時，PDE 與 PTE 的 R/W 也都要是 1。
+ *  CR0.WP 開了之後，漏了這個檢查的話 kernel 會自己 #PF；沒開的話會默默寫進唯讀的頁。 */
+int user_range_ok(uint32_t addr, uint32_t len, int write) {
     uint32_t end = addr + len;
     if (end < addr) {
         return 0;                                   /* 溢位 */
     }
     uint32_t last = len ? end - 1 : addr;
     const uint32_t *pd = (const uint32_t *)read_cr3();   /* Step 17：查「目前這個行程」的表，不是 kernel 那一份 */
+    uint32_t need = PG_PRESENT | PG_USER | (write ? PG_WRITE : 0);
     for (uint32_t v = addr & 0xFFFFF000u; ; v += PAGE_SIZE) {
         uint32_t pde = pd[PD_INDEX(v)];
-        if ((pde & (PG_PRESENT | PG_USER)) != (PG_PRESENT | PG_USER)) {
+        if ((pde & need) != need) {
             return 0;
         }
         uint32_t pte = ((uint32_t *)FRAME(pde))[PT_INDEX(v)];
-        if ((pte & (PG_PRESENT | PG_USER)) != (PG_PRESENT | PG_USER)) {
+        if ((pte & need) != need) {
             return 0;
         }
         if (v >= (last & 0xFFFFF000u)) {
@@ -335,4 +340,15 @@ void paging_init(void) {
     vga_write(", CR0.PG = ");
     print_dec(cr0 >> 31);
     vga_write(" -- paging is on\n");
+
+    /* Step 18：CR0 的 bit 16（WP，Write Protect）。沒開時 ring 0 寫入不看 PTE 的 R/W 位元：
+     * kernel 可以默默寫進使用者唯讀的頁（ELF 的 text 段）。開了之後 ring 0 也要遵守，
+     * 寫唯讀的頁一樣 #PF——kernel 往使用者記憶體寫一律先經過 copy_to_user 檢查（uaccess.c）。 */
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= CR0_WP;
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    vga_write("paging: CR0.WP = ");
+    print_dec((cr0 & CR0_WP) ? 1 : 0);
+    vga_write(" -- ring 0 obeys read-only pages too\n");
 }

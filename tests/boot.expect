@@ -30,6 +30,8 @@ paging: page directory at 0x00100000
 paging: identity-mapped 0x00000000 - 0x003fffff (1024 pages, page table at 0x00101000)
 # 打開 CR0.PG 之後還能印字：VGA（0xB8000）、堆疊、kernel 都在一對一映射裡
 paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
+# Step 18：同時打開 CR0.WP（bit 16）。沒開的話 ring 0 寫入時不看 PTE 的 R/W 位元，唯讀的頁照寫不誤
+paging: CR0.WP = 1 -- ring 0 obeys read-only pages too
 # 把高位址 0xC0000000 映射到一個新頁框（先配資料頁 0x102000，map_page 再替 0xC0000000 那一區配 page table 0x103000），
 # 寫進去，再從那個頁框的實體位址（一對一映射）讀回來
 [test] map 0xc0000000 -> 0x00102000, write 0xcafebabe, read back via 0x00102000: 0xcafebabe
@@ -134,6 +136,17 @@ elf: EVIL.ELF: segment at 0x00100000 is outside user space
 # 兩份都結束之後，page directory、page table、程式的頁全部還給 PMM
 [test] free frames after the two copies: all returned
 [test] PASS: elf
+# Step 18：kernel 碰使用者記憶體。在一份新的位址空間裡映射兩頁使用者頁：0x40000000 唯讀、0x40001000 可寫
+[test] user pages: 0x40000000 read-only, 0x40001000 writable
+# kernel 直接寫唯讀的那一頁：CR0.WP = 1，所以 ring 0 也 #PF（error code 3：存在、寫入、kernel）
+[test] kernel writes 0x40000000 directly -> #PF (protection, write, kernel)
+# copy_to_user 先檢查整段範圍，往使用者寫的那一邊還要 PG_WRITE：唯讀頁回 -14（EFAULT），什麼都不寫
+[test] copy_to_user(0x40000000, 4) = -14 (read-only page)
+[test] copy_to_user(0x40001000, 4) = 0, copy_from_user reads it back
+# 使用者給的指標指到 kernel（沒有 PG_USER）、或是後半段跑進沒映射的頁：都回 -14
+[test] copy_from_user(0x00100000, 4) = -14 (kernel page)
+[test] copy_to_user(0x40001ffe, 4) = -14 (runs into an unmapped page)
+[test] PASS: uaccess
 # Shell：開機最後進入互動式 shell，下面每一段都是 tests/boot.keys 打進去的一行
 shell: type help for a list of commands.
 vibeOS> help

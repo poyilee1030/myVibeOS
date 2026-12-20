@@ -25,7 +25,9 @@ int      map_page(uint32_t virt, uint32_t phys, uint32_t flags);  /* 0 = 成功�
 void     unmap_page(uint32_t virt);                         /* 清掉 PTE 並 invlpg */
 uint32_t virt_to_phys(uint32_t virt);                       /* 查兩層表；沒映射回 0xFFFFFFFF */
 
-int  user_range_ok(uint32_t addr, uint32_t len);   /* [addr, addr+len) 每一頁都存在且有 PG_USER（Step 15；Step 17 起查目前的 CR3）*/
+/* [addr, addr+len) 每一頁都存在且有 PG_USER；write = 1 時還要可寫（Step 15；Step 17 起查目前的 CR3；Step 18 加 write）。
+ * system call 不直接呼叫它：一律走 uaccess.h 的 copy_from_user / copy_to_user。 */
+int  user_range_ok(uint32_t addr, uint32_t len, int write);
 
 /* Step 17：每個行程一份 page directory。kernel 的 PDE 共用，使用者區的 PDE 私有。
  *  pd 一律是 page directory 的實體位址（也就是寫進 CR3 的值）；0 代表 kernel 自己那一份。 */
