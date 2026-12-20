@@ -21,6 +21,7 @@
 #include "task.h"
 #include "heap.h"
 #include "io.h"
+#include "vga.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -146,8 +147,11 @@ void task_exit(void) {
     irq_save();                          /* 不還原：這個 task 不會再回來 */
     current->state = TASK_ZOMBIE;
     schedule();
-    for (;;) {                           /* pid 0 不會 exit，所以 schedule 一定換得走 */
-        __asm__ volatile ("hlt");
+    /* 走到這裡表示 schedule 找不到任何 READY 的 task（pid 0 不會 exit，正常不會發生）：
+     * 印出來再停，不要關著中斷默默 hlt，否則整台機器靜悄悄地卡住 */
+    vga_write("task_exit: PANIC: no task left to run\n");
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
     }
 }
 
@@ -197,8 +201,24 @@ uint32_t task_count(void) {
 }
 
 struct task *task_current(void) { return current; }
-struct task *task_first(void)   { return &task0; }
 uint32_t task_switches(void)    { return switches; }
+
+uint32_t task_snapshot(struct task_info *out, uint32_t max) {
+    uint32_t flags = irq_save();
+    uint32_t n = 0;
+    struct task *t = &task0;
+    do {
+        if (n < max) {
+            out[n].pid   = t->pid;
+            out[n].state = t->state;
+            copy_name(out[n].name, t->name);
+            n++;
+        }
+        t = t->next;
+    } while (t != &task0);
+    irq_restore(flags);
+    return n;
+}
 
 const char *task_state_name(enum task_state s) {
     switch (s) {

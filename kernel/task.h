@@ -45,7 +45,14 @@ int  task_alive(uint32_t pid);                         /* 這個 pid 還在、�
 uint32_t task_count(void);                             /* 環上有幾個 task（含還沒回收的 zombie）*/
 uint32_t task_switches(void);                          /* 開機以來 context switch 的次數 */
 const char *task_state_name(enum task_state s);
-struct task *task_first(void);                         /* 給 ps 走訪：從 pid 0 起，沿 next 走回 pid 0 為止 */
+/* 給 ps：關著中斷把環上每個 task 的 pid、狀態、名字抄一份（最多 max 個），回傳抄了幾個。
+ * 不能邊走環邊印：印字時中斷開著，IRQ0 可能在中途 reap 掉下一個 PCB。 */
+struct task_info {
+    uint32_t pid;
+    enum task_state state;
+    char name[TASK_MAX_NAME];
+};
+uint32_t task_snapshot(struct task_info *out, uint32_t max);
 
 /* 給 PIT 與 irq.c 用 */
 void sched_tick(void);                                 /* IRQ0 每 tick 呼叫：扣時間片，用完就設「需要重排」*/

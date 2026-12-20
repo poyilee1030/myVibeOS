@@ -106,29 +106,42 @@ static void cmd_sleep(int argc, char **argv) {
     vga_write(lost == 1 ? " scancode dropped\n" : " scancodes dropped\n");
 }
 
-/* ps：沿著 task 的環走一圈，列出每個 task（Step 13）*/
+/* pad：先印空白，讓接著印的東西佔滿 width 欄（靠右對齊用；width 以內才補）*/
+static void pad(uint32_t len, uint32_t width) {
+    for (; len < width; len++) {
+        vga_putchar(' ');
+    }
+}
+
+static uint32_t dec_len(uint32_t v) {
+    uint32_t n = 1;
+    while (v >= 10) {
+        v /= 10;
+        n++;
+    }
+    return n;
+}
+
+/* ps：列出每個 task（Step 13）。先關中斷抄一份快照再印，不邊走環邊印（見 task_snapshot）*/
+#define PS_MAX 16
 static void cmd_ps(int argc, char **argv) {
     (void)argc;
     (void)argv;
+    struct task_info info[PS_MAX];
+    uint32_t n = task_snapshot(info, PS_MAX);
     vga_write("  PID  STATE    NAME\n");
-    struct task *t = task_first();
-    do {
-        uint32_t pid = t->pid;
-        for (uint32_t w = 10; w <= 1000; w *= 10) {
-            if (pid < w) vga_putchar(' ');          /* pid 靠右對齊在 5 欄裡 */
-        }
-        vga_write(" ");
-        print_dec(pid);
+    for (uint32_t i = 0; i < n; i++) {
+        pad(dec_len(info[i].pid), 5);        /* pid 靠右對齊在 5 欄 */
+        print_dec(info[i].pid);
         vga_write("  ");
-        const char *st = task_state_name(t->state);
-        vga_write(st);
+        const char *st = task_state_name(info[i].state);
         uint32_t len = 0;
         while (st[len]) len++;
-        for (; len < 9; len++) vga_putchar(' ');   /* 狀態欄寬 9 */
-        vga_write(t->name);
+        vga_write(st);
+        pad(len, 9);                         /* 狀態欄寬 9 */
+        vga_write(info[i].name);
         vga_putchar('\n');
-        t = t->next;
-    } while (t != task_first());
+    }
 }
 
 static void cmd_mem(int argc, char **argv) {
