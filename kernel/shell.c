@@ -78,6 +78,33 @@ static void cmd_uptime(int argc, char **argv) {
     vga_write(" s)\n");
 }
 
+/* sleep N：N 秒不讀鍵盤（ROADMAP 待辦三的驗收工具）。這段時間 IRQ1 照樣把 scancode 放進
+ * 64 格的環狀緩衝區，打太多就會滿、開始丟；醒來之後印出丟了幾個，剩下的按鍵交給下一行。 */
+static void cmd_sleep(int argc, char **argv) {
+    uint32_t sec = 0;
+    const char *p = argc == 2 ? argv[1] : "";
+    while (*p >= '0' && *p <= '9' && sec <= 60) {
+        sec = sec * 10 + (uint32_t)(*p++ - '0');
+    }
+    if (argc != 2 || *p || sec == 0 || sec > 60) {
+        vga_write("usage: sleep <seconds, 1-60>\n");
+        return;
+    }
+    struct kbd_stats before, after;
+    keyboard_stats(&before);
+    uint32_t start = pit_ticks();
+    while (pit_ticks() - start < sec * PIT_HZ) {
+        __asm__ volatile ("hlt");            /* 只等計時器，不呼叫 keyboard_getchar */
+    }
+    keyboard_stats(&after);
+    vga_write("sleep: ");
+    print_dec(sec);
+    vga_write(" s without reading the keyboard; ");
+    uint32_t lost = after.dropped - before.dropped;
+    print_dec(lost);
+    vga_write(lost == 1 ? " scancode dropped\n" : " scancodes dropped\n");
+}
+
 static void cmd_mem(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -125,6 +152,7 @@ static const struct command commands[] = {
     { "clear",  "clear the screen",                cmd_clear },
     { "uptime", "time since boot (PIT ticks)",     cmd_uptime },
     { "mem",    "free frames and heap usage",      cmd_mem },
+    { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
     { "reboot", "reset the machine",               cmd_reboot },
 };
 #define NCOMMANDS (sizeof(commands) / sizeof(commands[0]))

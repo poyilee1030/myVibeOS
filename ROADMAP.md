@@ -166,7 +166,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 
 - [ ] **PMM 的 bitmap 放不下時改放 1 MB 以上**（PR #9 自審記下）：bitmap 固定放在 `__kernel_end` 之後、要在 0x80000（堆疊）以下。4 GB 的機器要 128 KB；kernel 長到 `__kernel_end` 超過約 0x60000 時會 PANIC。到時候改成放在第一塊夠大的 1 MB 以上 usable 區，並把它佔的頁標成用掉。
 
-- [ ] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
+- [x] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
+  - **修正**：IRQ1 丟 byte 時記下當時的 head（`gap_at`）；主迴圈的 `keyboard_getchar` 讀到那個位置時（關中斷讀這兩個變數），把左右 Shift、Caps Lock 按著與否、`extended` 歸零（Caps Lock 的開關不動）。之後連續丟好幾次時只記最後一個斷點。shell 加 `sleep N`（N 秒只等計時器、不讀鍵盤，醒來印出丟了幾個 scancode），當驗收工具；CI 的按鍵測試 timeout 25 → 40 秒。**驗收**：`sleep 5` 期間打 30 個 a 再按 Shift+a：Enter 的放開碼 + 60 + 2a 1e 9e 剛好 64，Shift 的放開碼被丟、印 `1 scancode dropped`；下一行打 `echo ok` 印 `ok`（修正前變成 `ECHO OK`、unknown command）。
 
 ## 階段五（選修，做完還想深入）
 

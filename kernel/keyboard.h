@@ -19,6 +19,7 @@ struct kbd_stats {
     uint32_t makes;       /* 其中「按下」（bit 7 = 0）的個數 */
     uint32_t breaks;      /* 其中「放開」（bit 7 = 1）的個數 */
     uint32_t dropped;     /* 緩衝區滿了、IRQ1 只好丟掉的個數 */
+    uint32_t resyncs;     /* 主迴圈讀到「丟過 byte 的位置」、把修飾鍵狀態歸零的次數 */
 };
 
 void keyboard_init(void);          /* 清掉控制器裡殘留的 byte、掛上 IRQ1（要先 irq_install）*/

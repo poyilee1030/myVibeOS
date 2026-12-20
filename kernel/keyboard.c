@@ -50,6 +50,8 @@ static volatile uint8_t  buf[KBD_BUF_SIZE];
 static volatile uint32_t head;      /* 下一個要寫的位置（IRQ1 寫）*/
 static volatile uint32_t tail;      /* 下一個要讀的位置（主迴圈寫）*/
 static volatile uint32_t dropped;   /* 緩衝區滿時丟掉的個數（IRQ1 寫）*/
+static volatile uint32_t gap_at;    /* 最近一次丟 byte 時的 head：資料流在這個位置斷過（IRQ1 寫）*/
+static volatile int      gap_seen;  /* 1 = 有一個斷點還沒被主迴圈走到（IRQ1 設、主迴圈清）*/
 
 /* 主迴圈這一半的狀態（只有 keyboard_getchar 讀寫）*/
 static int lshift, rshift;          /* 左右 Shift 各自記：按著右 Shift 放開左 Shift 仍是大寫 */
@@ -96,6 +98,8 @@ static void keyboard_irq1(struct regs *r) {
     }
     if (head - tail >= KBD_BUF_SIZE) {
         dropped++;                      /* 滿了：丟掉新的，不覆蓋還沒讀的舊資料 */
+        gap_at   = head;                /* 記下斷在哪：主迴圈讀到這個位置時，丟掉的 byte 本來在這裡 */
+        gap_seen = 1;
         return;
     }
     buf[head & (KBD_BUF_SIZE - 1)] = sc;
@@ -109,6 +113,24 @@ void keyboard_init(void) {
         (void)inb(KBD_DATA);
     }
     irq_set_handler(1, keyboard_irq1);  /* 掛上 IRQ1 並打開遮罩（irq.c：先填表再開線）*/
+}
+
+/* resync_if_gap：主迴圈讀到斷點時，把「靠前後 byte 才知道的狀態」全部歸零。
+ *  丟掉的可能是 Shift 的放開碼（不歸零的話之後一直是大寫）、或 0xE0 後面那個 byte
+ *  （extended 會吃掉下一個鍵）。丟了什麼已經不知道，最安全的是當成所有修飾鍵都放開了：
+ *  真的還按著的話，鍵盤長按會重送 make，狀態馬上又對了。Caps Lock 的開關狀態不動（它不是「按著」）。
+ *  gap_at 與 gap_seen 是 IRQ1 寫的兩個變數，讀的時候關中斷，免得讀到一半被改。 */
+static void resync_if_gap(void) {
+    uint32_t flags;
+    __asm__ volatile ("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+    if (gap_seen && tail == gap_at) {
+        gap_seen = 0;
+        lshift = rshift = 0;
+        capslock_down = 0;
+        extended = 0;
+        stats.resyncs++;
+    }
+    __asm__ volatile ("push %0; popf" :: "r"(flags) : "memory", "cc");
 }
 
 /* translate：一個 scancode → 一個字元（-1 = 這個 scancode 不產生字元）。主迴圈這一半。 */
@@ -155,6 +177,7 @@ int keyboard_getchar(void) {
     /* 一直取到「拿到一個字元」或「緩衝區空了」為止：Shift 的 make/break 這類不產生字元的
      * scancode 在這裡就消化掉，呼叫的人只會看到字元。 */
     while (tail != head) {
+        resync_if_gap();                /* 走到丟過 byte 的位置：修飾鍵狀態歸零 */
         uint8_t sc = buf[tail & (KBD_BUF_SIZE - 1)];
         tail++;                         /* 先讀資料、再移 tail：移了之後那一格才可能被 IRQ1 覆寫 */
 
