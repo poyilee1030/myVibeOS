@@ -4,7 +4,7 @@
 >
 > **目標平台**：x86 32-bit Protected Mode（最經典、文件最齊全的教學路線）。
 >
-> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標。
+> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標；階段五的 PR #13–#17 是選修的延伸（多工、user mode、system call、檔案系統、ELF）。
 
 ---
 
@@ -62,6 +62,11 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 | **#10** | 分頁 Paging | **L** | 11 | 概念最難，不可分割 |
 | **#11** | Heap / kmalloc | M | 12 | |
 | **#12** | 互動式 Shell 🎯 | M–L | 13 | 目標達成 |
+| **#13** | 多工與排程 | **L** | 階段五 | 階段五（選修）從這裡起，順序在 2026-12-20 重排 |
+| **#14** | User mode（ring 3、TSS）| M–L | 階段五 | 原本沒有這一步：system call 的前提，獨立成步 |
+| **#15** | System call（`int 0x80`）| M | 階段五 | |
+| **#16** | RAM disk + 簡易 FAT 檔案系統 | **L** | 階段五 | |
+| **#17** | 載入 ELF、每個程式自己的位址空間 | **L** | 階段五 | 把 #13–#16 串起來 |
 
 **重整重點：**
 - **唯一的合併**：原 Step 7（PIC）+ Step 8（PIT）→ 本 repo PR #7。PIT 原本是全表唯一的「特小號」，而且功能上就是拿來驗證 PIC remap 有沒有成功，兩者天生綁定。
@@ -170,11 +175,41 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 - [x] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
   - **修正**：IRQ1 丟 byte 時記下當時的 head（`gap_at`）；主迴圈的 `keyboard_getchar` 讀到那個位置時（關中斷讀這兩個變數），把左右 Shift、Caps Lock 按著與否、`extended` 歸零（Caps Lock 的開關不動）。之後連續丟好幾次時只記最後一個斷點。shell 加 `sleep N`（N 秒只等計時器、不讀鍵盤，醒來印出丟了幾個 scancode），當驗收工具；CI 的按鍵測試 timeout 25 → 40 秒。**驗收**：`sleep 5` 期間打 30 個 a 再按 Shift+a：Enter 的放開碼 + 60 + 2a 1e 9e 剛好 64，Shift 的放開碼被丟、印 `1 scancode dropped`；下一行打 `echo ok` 印 `ok`（修正前變成 `ECHO OK`、unknown command）。
 
-## 階段五（選修，做完還想深入）
+## 階段五（選修：多工、user mode、檔案系統、ELF）
 
-- [ ] **PR #13 — 檔案系統**（先做 RAM disk / 簡易 FAT）
-- [ ] **PR #14 — 多工與排程**（context switch、PCB、round-robin）
-- [ ] **PR #15 — System call 介面**（讓使用者程式透過 `int 0x80` 呼叫 kernel）
+> 2026-12-20 重排：原本的順序是檔案系統 → 多工 → system call。改成先做多工（面試最常問、也是後面每一步的地基），
+> 再把 user mode 從 system call 拆出來（ring 3 與 TSS 是 `int 0x80` 的前提），檔案系統放在後面，
+> 最後用 ELF 載入把四步串起來：從檔案系統讀出使用者程式、放進它自己的位址空間、在 ring 3 跑、用 system call 跟 kernel 說話。
+
+- [ ] **PR #13 — 多工與排程（context switch、PCB、round-robin）**　`L`（不可分割：沒有 context switch 就沒有排程可驗證）
+  - **三大觀念**：①PCB（行程控制塊：pid、狀態、存起來的 esp、自己的 kernel stack）　②context switch：存 callee-saved 暫存器與 esp、換成另一個 task 的 esp、還原、`ret` 到它上次停下的地方　③round-robin：PIT 每 tick 扣時間片，用完就在 IRQ0 返回之前換下一個 task（搶佔式）；`task_yield()` 是自願讓出
+  - **設計**：kernel thread（全部共用 kernel 的位址空間，第 17 步才分開）。PCB 與 4 KB 的 kernel stack 都從 heap 拿；新 task 的堆疊先「假造」成剛被 switch 出去的樣子，第一次被換進來時 `ret` 到 trampoline（`sti` → 呼叫進入函式 → 回來就 `task_exit`）。開機的 kernel_main 變成 pid 0（之後的 shell）。IRQ0 的 handler 只扣時間片、設「需要重排」；`irq_handler` **送完 EOI 之後**才呼叫 `schedule()`。結束的 task 變成 zombie，由別的 task 回收堆疊（不能在自己的堆疊上釋放自己的堆疊）。shell 加 `ps`。
+  - **常見錯誤**：在送 EOI 之前就 switch（換過去的 task 可能很久才回到 irq_handler，這段時間 PIC 不送 IRQ0，排程停擺）；新 task 的假堆疊排列和 switch 的 pop 順序不一致（第一次換進去就跳到亂碼）；新 task 第一次執行時沒有 `sti`（從 IRQ0 裡換進來，IF=0，從此收不到中斷）；task 在自己的堆疊上 `kfree` 自己的堆疊；排程佇列在中斷裡被改到一半（改佇列時要關中斷）。
+  - **驗收**：兩個 task 各迴圈 3 次、每次記一個字母再 `task_yield()`，記錄是 `ABABAB`；兩個從不讓出的 task 只靠計時器搶佔也都跑得到；結束的 task 被回收、`ps` 只剩 shell、heap 回到原本的大小。
+
+- [ ] **PR #14 — User mode：ring 3 與 TSS**　`M–L`
+  - **三大觀念**：①特權等級：CS 的低 2 位是 CPL，GDT 加 DPL=3 的 code / data 描述符　②TSS：ring 3 被中斷時 CPU 從 TSS 的 `esp0`/`ss0` 拿 kernel 堆疊（每次 context switch 都要更新 `esp0`）　③用 `iret` 「返回」到 ring 3：手動推 `ss`、`esp`、`eflags`、`cs`、`eip`
+  - **設計**：kernel 自己建新的 GDT（`gdt.c`）：null、kernel code 0x08、kernel data 0x10、user code 0x1B、user data 0x23、TSS 0x28，`ltr`。使用者程式是一小段組語，獨立連結在 0x40000000、做成平面二進位、用 `.incbin` 放進 kernel；執行時複製到一個帶 `PG_USER` 的頁（PDE 與 PTE 都要 `PG_USER`），使用者堆疊另配一頁。`struct regs` 加 `useresp`、`ss`（從 ring 3 進來時 CPU 才會推）。例外來自 ring 3（`cs & 3 == 3`）時只殺掉那個 task，kernel 照常跑。
+  - **常見錯誤**：只在 PTE 設 `PG_USER`、PDE 沒設（ring 3 一碰就 #PF）；忘了 `ltr` 或 `esp0` 沒更新（ring 3 一被中斷就 #TS / 堆疊踩壞）；`iret` 推的 selector 沒有把 RPL 設成 3（#GP）；中斷進來後段暫存器還是 user 的（isr_common 已經切 kernel data，要確認）；把 ring 3 的錯誤當成 kernel 的錯誤停機。
+  - **驗收**：使用者程式把自己的 CS 寫進資料頁，kernel 讀到 0x1b（CPL 3）；它在 ring 3 迴圈期間計時器照樣搶佔（計數器有前進）；它執行 `cli` 觸發 #GP，kernel 印出「來自 ring 3、task 被終止」並繼續進 shell；從 ring 3 讀 kernel 的頁觸發 #PF（error code 的 U 位 = 1）。
+
+- [ ] **PR #15 — System call 介面（`int 0x80`）**　`M`
+  - **三大觀念**：①DPL=3 的 IDT gate（DPL=0 的 gate 從 ring 3 打會 #GP）　②呼叫慣例：`eax` = 號碼，`ebx`/`ecx`/`edx` = 參數，回傳值寫回 `regs->eax`　③不信任使用者給的指標：位址範圍要在 user 區、頁要存在且帶 `PG_USER`
+  - **設計**：`syscall.c` 的分派表：`exit`、`write`、`getpid`、`yield`。錯誤回負的 errno（`-EFAULT`、`-ENOSYS`、`-EBADF`）。使用者程式改用 C 寫（`user/` 目錄、freestanding、自己的 `syscall.h` inline 組語），仍連結成 0x40000000 的平面二進位。shell 加 `run`（跑內建的使用者程式、等它結束、印出結束碼）。
+  - **常見錯誤**：gate 的 DPL 沒設 3；在 syscall 裡直接解參考使用者指標（kernel 的頁被讀走、或 #PF 在 kernel 裡）；修改 `regs->eax` 之外的暫存器忘記還原；`exit` 之後還返回到使用者程式。
+  - **驗收**：使用者程式透過 `write` 印出 `hello from ring 3`、`getpid` 拿到自己的 pid；傳 kernel 位址給 `write` 回 `-14`（EFAULT）；不存在的號碼回 `-38`（ENOSYS）；`exit(7)` 之後 kernel 印出結束碼 7。
+
+- [ ] **PR #16 — RAM disk 與簡易 FAT 檔案系統**　`L`
+  - **三大觀念**：①block device：以 512 bytes 磁區為單位讀寫的介面，RAM disk 是「放在記憶體裡的磁碟」　②FAT12 的佈局：boot sector 的 BPB → FAT → 根目錄 → 資料區；檔案 = FAT 裡的一串 cluster　③8.3 檔名與目錄項（32 bytes）
+  - **設計**：`scripts/mkfat.py`（只用 Python 標準函式庫）把 `fs/` 目錄做成 FAT12 映像；`os.img` = boot ++ stage2 ++ 檔案系統映像。stage2 在 real mode 用 `int 0x13` 的 AH=42h（LBA 擴充讀取）把它讀到固定位址（第一個 1 MB 裡，PMM 不會配出去），kernel 當成 RAM disk。FAT 驅動只讀：掛載時檢查 BPB、`fs_open`/`fs_read` 照 cluster 鏈讀。shell 加 `ls`、`cat`。
+  - **常見錯誤**：FAT12 一個項目 12 bits，奇數與偶數項目的取法不同；忘了 cluster 編號從 2 起算；目錄項的第一個 byte 是 0x00（之後都空）與 0xE5（刪除）沒處理；檔名的空白填充與大小寫；讀檔時超過檔案大小（最後一個 cluster 只用一部分）。
+  - **驗收**：開機印出 FAT12 的 BPB 重點（每磁區 bytes、FAT 數、根目錄項數）；`ls` 列出檔名與大小；`cat` 一個跨好幾個 cluster 的檔案內容完整；`cat` 不存在的檔案印錯誤訊息。
+
+- [ ] **PR #17 — 載入 ELF：從檔案系統執行使用者程式**　`L`
+  - **三大觀念**：①ELF 標頭與 program header：只看 `PT_LOAD` 段（`p_vaddr`、`p_filesz`、`p_memsz`，多出來的部分是 .bss 要清零）　②每個行程自己的 page directory：kernel 那幾個 PDE 共用，使用者區私有；context switch 時換 CR3　③行程的生命週期：建立位址空間 → 載入 → 進 ring 3 → `exit` → 收回頁框與頁表
+  - **設計**：使用者程式連結成 ELF 放進檔案系統（取代 #15 的 `.incbin`）。`elf.c` 驗證 magic、32-bit、i386、可執行檔，逐段配頁、複製、清 .bss。task 多一個 CR3；`switch` 時有變才寫 CR3。shell 的 `run` 改成從檔案系統找檔案。
+  - **常見錯誤**：只複製 `p_filesz`、沒把 `p_memsz` 多出來的部分清零；段不是頁對齊時算錯要映射的頁；載入時寫的是「目前的」位址空間而不是新行程的；行程結束沒收回頁框（`mem` 越用越少）；不檢查 ELF 欄位就相信它（`p_vaddr` 指到 kernel 區）。
+  - **驗收**：`run HELLO.ELF` 從 FAT 讀出、載入、在 ring 3 印出訊息並回傳結束碼；同一個程式同時跑兩份，同一個虛擬位址上的全域變數各自獨立；壞掉的 ELF（magic 不對）被拒絕；跑完之後 `mem` 的空頁框回到原本的數字。
 
 ---
 
