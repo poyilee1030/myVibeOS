@@ -21,6 +21,7 @@
 #define SYS_COUNT   7
 
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
+#define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
 #define EBADF       9     /* 沒有這個 fd */
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */

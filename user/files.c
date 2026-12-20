@@ -69,5 +69,9 @@ int main(void) {
     putd(close(fd));
     more(", close(3) again = ", close(fd));
     say("open(\"readme.txt\") = ", open("readme.txt"));
+
+    const char *err = "files: this line went to fd 2 (stderr)\n";
+    say("write(2, ...) = ", write(2, err, strlen(err)));
+    say("read(3, kernel address, 0) = ", read(3, (char *)0x00100000, 0));
     return 0;                          /* fd 3–7 都還開著：交給 kernel 關 */
 }

@@ -59,12 +59,15 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
         return -EBADF;
     }
     uint8_t buf[READ_CHUNK];           /* kernel 堆疊上（每個 task 4 KB，夠用）*/
+    if (copy_to_user(ubuf, "", 0) != 0) {
+        return -EFAULT;                /* 長度 0、或已經在檔尾，也要求指標本身合理（和 write 一樣）*/
+    }
     uint32_t done = 0;
     while (done < len) {
         uint32_t n = len - done < READ_CHUNK ? len - done : READ_CHUNK;
         int got = fat_read(&f->f, f->off, buf, n);
         if (got < 0) {
-            return done ? (int)done : -EINVAL;   /* FAT 壞了：之前讀到的先交出去 */
+            return done ? (int)done : -EIO;      /* FAT 壞了：之前讀到的先交出去 */
         }
         if (got == 0) {
             break;                     /* 檔尾 */
