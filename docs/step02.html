@@ -259,15 +259,54 @@ Stage2: this text lives in the 2nd sector -&gt; multi-sector read OKqemu-system-
 <p>Stage 1 的訊息寫的是「reading kernel from disk」，其實讀進來的是 Stage 2；常數也叫 <code>KERNEL_SECTORS</code>。到了 <a href="step04.html">Step 4</a>，Stage 2 和 C kernel 連成一塊，這兩個名字才名副其實。</p>
 
 <h2 id="why"><span class="no">2.2</span>為什麼要分兩段</h2>
-<p>BIOS 只會讀一個磁區，這件事改不了；能改的是讓這個磁區去讀其他磁區。兩段的分工：</p>
-<div class="tablewrap"><table>
-<tr><th>考量</th><th>Stage 1（boot.S）</th><th>Stage 2（stage2.S）</th></tr>
-<tr><td>誰載入它</td><td>BIOS</td><td>Stage 1，用 <code>int 0x13</code></td></tr>
-<tr><td>大小限制</td><td>510 bytes（加簽名剛好 512）</td><td>只受讀幾個磁區、記憶體放得下多少限制。這一步 2 個磁區，Step 6 變成 16 個</td></tr>
-<tr><td>位置</td><td>磁碟第 1 個磁區 → 記憶體 0x7C00</td><td>磁碟第 2 個磁區起 → 記憶體 0x7E00</td></tr>
-<tr><td>要做的事</td><td>設段暫存器與堆疊、讀磁碟、失敗時報錯、跳過去</td><td>這一步只印字證明自己被載入；之後開 A20、切 protected mode、呼叫 C</td></tr>
-</table></div>
-<p>0x7E00 是 0x7C00 + 512，緊接在 Stage 1 後面。Stage 1 跳過去之後就用不到了，但它沒被覆蓋，<code>print_string</code> 這些程式碼還留在那裡。</p>
+<p>BIOS 只會讀一個磁區，這件事改不了。兩段的分工：</p>
+<!--gen:f-stages-->
+<figure class="fig" id="f-stages">
+<svg viewBox="0 0 900 260" role="img" aria-label="左：Stage 1 是 boot.S，由 BIOS 載入磁碟第 1 個磁區到 0x7C00，最多 510 bytes，工作是設段暫存器、用 int 0x13 讀磁碟、失敗報錯、跳過去。右：Stage 2 是 stage2.S，由 Stage 1 從第 2 個磁區起載到 0x7E00，大小只受讀幾個磁區限制，這一步 2 個磁區，Step 6 變成 16 個；這一步只印字，之後開 A20、切 protected mode、呼叫 C">
+<defs><marker id="f-stages-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="20" width="140" height="40" rx="6"/>
+<text class="s-lbl" x="90" y="37" text-anchor="middle">BIOS</text>
+<text class="s-sm" x="90" y="54" text-anchor="middle">只讀一個磁區</text>
+<line x1="160" y1="40" x2="208" y2="40" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stages-ar)"/>
+<rect class="s-box r-asm" x="210" y="14" width="300" height="220" rx="6"/>
+<text class="s-lbl" x="360" y="40" text-anchor="middle" font-weight="700">Stage 1：boot/boot.S</text>
+<text class="s-sm" x="226" y="70">誰載入</text>
+<text class="s-lbl" x="296" y="70">BIOS</text>
+<text class="s-sm" x="226" y="92">磁碟</text>
+<text class="s-lbl" x="296" y="92">第 1 個磁區</text>
+<text class="s-sm" x="226" y="114">記憶體</text>
+<text class="s-lbl" x="296" y="114">0x7C00–0x7DFF</text>
+<text class="s-sm" x="226" y="136">大小</text>
+<text class="s-lbl" x="296" y="136">最多 510 bytes＋簽名</text>
+<text class="s-sm" x="226" y="158">要做的事</text>
+<text class="s-sm" x="296" y="158">設段暫存器與堆疊</text>
+<text class="s-sm" x="226" y="180"></text>
+<text class="s-sm" x="296" y="180">int 0x13 讀磁碟、失敗報錯</text>
+<text class="s-sm" x="226" y="202"></text>
+<text class="s-sm" x="296" y="202">ljmp 到 0x7E00</text>
+<line x1="510" y1="124" x2="576" y2="124" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stages-ar)"/>
+<text class="s-key" x="543" y="116" text-anchor="middle">int 0x13</text>
+<rect class="s-box r-asm" x="578" y="14" width="302" height="220" rx="6"/>
+<text class="s-lbl" x="729" y="40" text-anchor="middle" font-weight="700">Stage 2：boot/stage2.S</text>
+<text class="s-sm" x="594" y="70">誰載入</text>
+<text class="s-lbl" x="664" y="70">Stage 1</text>
+<text class="s-sm" x="594" y="92">磁碟</text>
+<text class="s-lbl" x="664" y="92">第 2 個磁區起</text>
+<text class="s-sm" x="594" y="114">記憶體</text>
+<text class="s-lbl" x="664" y="114">0x7E00 起</text>
+<text class="s-sm" x="594" y="136">大小</text>
+<text class="s-lbl" x="664" y="136">這一步 2 個磁區，Step 6 起 16 個</text>
+<text class="s-sm" x="594" y="158">要做的事</text>
+<text class="s-sm" x="664" y="158">這一步：印兩行字</text>
+<text class="s-sm" x="594" y="180"></text>
+<text class="s-sm" x="664" y="180">之後：A20、GDT、protected mode</text>
+<text class="s-sm" x="594" y="202"></text>
+<text class="s-sm" x="664" y="202">Step 4 起：呼叫 C kernel</text>
+<text class="s-sm" x="20" y="254">0x7E00 = 0x7C00 + 512：Stage 2 緊接在 Stage 1 後面。跳過去之後 Stage 1 用不到了，但沒被覆蓋。</text>
+</svg>
+<figcaption>圖 2.1 — BIOS 只肯讀一個磁區，這改不了；能改的是讓那個磁區去讀其他磁區。Stage 1 只做搬運，真正的工作在沒有大小限制的 Stage 2。</figcaption>
+</figure>
+<!--/gen:f-stages-->
 <div class="ask"><p class="q">bootloader 為什麼常分成兩段（two-stage）？</p>
 <p><strong>因為 BIOS 只載入一個 512 bytes 的磁區，</strong>扣掉簽名只剩 510 bytes，放不下切換模式、載入 kernel 的程式。第一段只做「從磁碟讀第二段、跳過去」，第二段就沒有大小限制。</p>
 <p>myVibeOS 的做法：Stage 1 用 BIOS 的 <code>int 0x13</code> 把第 2 個磁區起的 N 個磁區讀到 0x7E00（緊接在 0x7C00 的 Stage 1 之後），再 <code>ljmp 0:0x7E00</code>。我驗證過記憶體 0x7E00 的 bytes 和磁碟上 <code>stage2.bin</code> 的開頭一樣。</p>
@@ -338,9 +377,9 @@ grep ': 0x' build/mon.log</pre></div>
 <line class="axis" x1="390" y1="244" x2="390" y2="268"/>
 <text class="s-sm" x="450" y="316" text-anchor="middle">IVT = 中斷向量表、BDA = BIOS 資料區；0x7E00–0x81FF 都在第一個 64 KB 裡，int 0x13 的緩衝區不會跨過 64 KB 的邊界</text>
 </svg>
-<figcaption>圖 2.1 — 兩次搬運：BIOS 把磁區 1 搬到 0x7C00，Stage 1 再把磁區 2、3 搬到 0x7E00。</figcaption>
+<figcaption>圖 2.2 — 兩次搬運：BIOS 把磁區 1 搬到 0x7C00，Stage 1 再把磁區 2、3 搬到 0x7E00。</figcaption>
 </figure>
-<p>這張地圖裡的位置都不是隨便挑的：0x0000–0x04FF 是 BIOS 的中斷向量表與資料區，蓋掉它們，<code>int 0x10</code>、<code>int 0x13</code> 就不能用了；0xA0000 以上是顯示卡與 BIOS ROM。Stage 2 放在 0x7E00，往上一路到 0x9FFFF 左右都可以長（之後的 Step 用到 16 個磁區，也才到 0x9DFF）。</p>
+<p>這些位置都不是隨便挑的：0x0000–0x04FF 是 BIOS 的中斷向量表與資料區，蓋掉它們 <code>int 0x10</code>、<code>int 0x13</code> 就不能用了；0xA0000 以上是顯示卡與 BIOS ROM（完整的地圖在 <a href="step01.html#f-memmap">Step 1 的圖 1.6</a>）。Stage 2 從 0x7E00 往上一路到 0x9FBFF 都可以長，之後的 Step 用到 16 個磁區，也才到 0x9DFF。</p>
 
 <h2 id="int13"><span class="no">2.4</span>int 0x13：用暫存器告訴 BIOS 讀哪裡、放哪裡</h2>
 <h3>先跑一次：磁碟上沒有第 2 個磁區時</h3>
@@ -354,30 +393,226 @@ Stage1: DISK READ ERRORqemu-system-x86_64: terminating on signal 15 from pid 346
 </ol>
 <p>BIOS 的磁碟服務用暫存器傳參數，像呼叫一個函式：</p>
 <figure class="listing" data-src="boot/boot.S" data-rev="cc48004" data-lines="61-98"><figcaption>boot/boot.S@cc48004:61–98 — 設好 ES:BX、填參數、int 0x13、檢查 CF、失敗重試，成功就 ljmp</figcaption><pre><span class="ln" data-n="61">    <span class="t-cmt">/* --- 設定讀取目的緩衝區 ES:BX = LOAD_SEG:LOAD_OFF ---</span></span><span class="ln" data-n="62"><span class="t-cmt">     * 讀 2 個磁區(1024 bytes) 到 0x7E00 → 0x7E00~0x8200，沒有跨越 64KB 段邊界，安全。</span></span><span class="ln" data-n="63"><span class="t-cmt">     */</span></span><span class="ln hot" data-n="64">    movw    <span class="t-num">$LOAD_SEG</span>, <span class="t-reg">%ax</span></span><span class="ln hot" data-n="65">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%es</span></span><span class="ln hot" data-n="66">    movw    <span class="t-num">$LOAD_OFF</span>, <span class="t-reg">%bx</span></span><span class="ln" data-n="67"></span><span class="ln" data-n="68">    movb    <span class="t-num">$3</span>, retry_count     <span class="t-cmt">/* 最多嘗試 3 次（磁碟讀取偶爾會暫時失敗）*/</span></span><span class="ln" data-n="69"></span><span class="ln" data-n="70">read_retry:</span><span class="ln hot" data-n="71">    movb    <span class="t-num">$0x02</span>, <span class="t-reg">%ah</span>          <span class="t-cmt">/* AH=02h：Read Sectors */</span></span><span class="ln hot" data-n="72">    movb    <span class="t-num">$KERNEL_SECTORS</span>, <span class="t-reg">%al</span><span class="t-cmt">/* AL：要讀幾個磁區 */</span></span><span class="ln hot" data-n="73">    movb    <span class="t-num">$0</span>, <span class="t-reg">%ch</span>             <span class="t-cmt">/* CH：磁柱(cylinder) 低 8 位 = 0 */</span></span><span class="ln hot" data-n="74">    movb    <span class="t-num">$START_SECTOR</span>, <span class="t-reg">%cl</span>  <span class="t-cmt">/* CL：磁區號(1-based)=2；bit6-7 是磁柱高位，這裡為 0 */</span></span><span class="ln hot" data-n="75">    movb    <span class="t-num">$0</span>, <span class="t-reg">%dh</span>             <span class="t-cmt">/* DH：磁頭(head) = 0 */</span></span><span class="ln hot" data-n="76">    movb    boot_drive, <span class="t-reg">%dl</span>     <span class="t-cmt">/* DL：磁碟號碼（先前保存的）*/</span></span><span class="ln hot" data-n="77">    int     <span class="t-num">$0x13</span></span><span class="ln hot" data-n="78">    jnc     read_ok             <span class="t-cmt">/* CF=0 → 讀取成功 */</span></span><span class="ln" data-n="79"></span><span class="ln" data-n="80">    <span class="t-cmt">/* 失敗：重置磁碟控制器後重試 */</span></span><span class="ln hot" data-n="81">    decb    retry_count</span><span class="ln hot" data-n="82">    jz      read_fail           <span class="t-cmt">/* 重試次數用完 → 放棄 */</span></span><span class="ln hot" data-n="83">    xorb    <span class="t-reg">%ah</span>, <span class="t-reg">%ah</span>            <span class="t-cmt">/* AH=00h：Reset Disk System */</span></span><span class="ln" data-n="84">    movb    boot_drive, <span class="t-reg">%dl</span></span><span class="ln hot" data-n="85">    int     <span class="t-num">$0x13</span></span><span class="ln" data-n="86">    movw    <span class="t-num">$LOAD_OFF</span>, <span class="t-reg">%bx</span>      <span class="t-cmt">/* 保險：重設緩衝區偏移再試一次 */</span></span><span class="ln" data-n="87">    jmp     read_retry</span><span class="ln" data-n="88"></span><span class="ln" data-n="89">read_fail:</span><span class="ln" data-n="90">    movw    <span class="t-num">$msg_err</span>, <span class="t-reg">%si</span></span><span class="ln" data-n="91">    call    print_string</span><span class="ln" data-n="92">    jmp     halt</span><span class="ln" data-n="93"></span><span class="ln" data-n="94">read_ok:</span><span class="ln" data-n="95">    movw    <span class="t-num">$msg_ok</span>, <span class="t-reg">%si</span></span><span class="ln" data-n="96">    call    print_string</span><span class="ln" data-n="97">    <span class="t-cmt">/* far jump 到 Stage 2：同時設好 CS=LOAD_SEG、IP=LOAD_OFF */</span></span><span class="ln hot" data-n="98">    ljmp    <span class="t-num">$LOAD_SEG</span>, <span class="t-num">$LOAD_OFF</span></span></pre></figure>
-<div class="tablewrap"><table>
-<tr><th>暫存器</th><th>AH = 02h（讀磁區）的意思</th><th>這裡填什麼</th></tr>
-<tr><td>AH</td><td>功能號</td><td><code>0x02</code> 讀磁區（<code>0x00</code> 是重置）</td></tr>
-<tr><td>AL</td><td>要讀幾個磁區</td><td><code>KERNEL_SECTORS</code> = 2</td></tr>
-<tr><td>CH</td><td>磁柱（cylinder）號碼的低 8 bits</td><td>0</td></tr>
-<tr><td>CL</td><td>bit 0–5：磁區號（<strong class="k">從 1 起算</strong>）；bit 6–7：磁柱號碼的高 2 bits</td><td><code>START_SECTOR</code> = 2</td></tr>
-<tr><td>DH</td><td>磁頭（head）</td><td>0</td></tr>
-<tr><td>DL</td><td>磁碟編號</td><td>BIOS 開機時給的值（<a href="#dl">2.5</a>）</td></tr>
-<tr><td>ES:BX</td><td>讀進來的資料放哪裡</td><td><code>0000:7E00</code></td></tr>
-<tr><td>回傳：CF</td><td>0 = 成功、1 = 失敗（AH 是錯誤碼）</td><td><code>jnc read_ok</code></td></tr>
-</table></div>
-<p><strong>CHS</strong> 是「磁柱 / 磁頭 / 磁區」三個座標，來自真正的旋轉磁碟：磁頭選一面、磁柱選一圈、磁區選圈上的一段。磁區號從 1 起算，所以磁碟的第一個磁區是 CHS 0/0/1，Stage 2 從 0/0/2 開始。只要不超過第一條磁軌（硬碟一圈通常 63 個磁區、1.44 MB 軟碟 18 個），C 和 H 都是 0，不用知道這顆磁碟的幾何就能讀，這是 repo 選這種簡單寫法的前提。磁碟大了以後一般改用 LBA（從 0 起算的磁區編號）與 <code>int 0x13</code> 的 AH = 42h。</p>
-<p>失敗重試的流程：第 81 行把剩餘次數減 1，到 0 就放棄；否則用 AH = 00h 重置磁碟控制器（真的軟碟機常需要這一步讓馬達轉起來），第 86 行把 BX 恢復成 0x7E00，再跳回 <code>read_retry</code> 重新填一次所有參數。<code>retry_count</code> 從 3 開始，所以最多讀 3 次。第 98 行的 <code>ljmp $0, $0x7E00</code> 同時設定 CS 與 IP（預備 A 的 <a href="pa.html#att">預備 A 的 A.3</a> 規則表最後一列）。</p>
+<!--gen:f-regs-->
+<figure class="fig" id="f-regs">
+<svg viewBox="0 0 900 330" role="img" aria-label="int 0x13 AH = 02h 讀磁區的參數全放在暫存器：AX 的 AH 是功能號 02h、AL 是磁區數 2；CX 的 CH 是磁柱低 8 位 0，CL 的 bit 0 到 5 是磁區號 2（從 1 起算）、bit 6 到 7 是磁柱高 2 位；DX 的 DH 是磁頭 0、DL 是開機時存下的磁碟編號；ES:BX 是 0000:7E00，讀進來的資料放這裡。回來時 CF 等於 0 表示成功，等於 1 表示失敗、AH 是錯誤碼">
+<defs><marker id="f-regs-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">呼叫前要填的暫存器（boot.S 第 64–76 行），每格是一個 byte</text>
+<text class="s-key" x="20" y="70">AX</text>
+<rect class="s-box r-cpu" x="60" y="40" width="196" height="50" rx="6"/>
+<text class="s-key" x="158" y="62" text-anchor="middle">AH = 0x02</text>
+<text class="s-sm" x="158" y="79" text-anchor="middle">功能：讀磁區</text>
+<rect class="s-box r-cpu" x="260" y="40" width="196" height="50" rx="6"/>
+<text class="s-key" x="358" y="62" text-anchor="middle">AL = 2</text>
+<text class="s-sm" x="358" y="79" text-anchor="middle">讀幾個磁區（KERNEL_SECTORS）</text>
+<text class="s-key" x="20" y="132">CX</text>
+<rect class="s-box r-cpu" x="60" y="102" width="196" height="50" rx="6"/>
+<text class="s-key" x="158" y="124" text-anchor="middle">CH = 0</text>
+<text class="s-sm" x="158" y="141" text-anchor="middle">磁柱低 8 位</text>
+<rect class="s-box r-cpu" x="260" y="102" width="196" height="50" rx="6"/>
+<text class="s-key" x="358" y="124" text-anchor="middle">CL = 2</text>
+<text class="s-sm" x="358" y="141" text-anchor="middle">磁區號（從 1 起算）</text>
+<text class="s-key" x="20" y="194">DX</text>
+<rect class="s-box r-cpu" x="60" y="164" width="196" height="50" rx="6"/>
+<text class="s-key" x="158" y="186" text-anchor="middle">DH = 0</text>
+<text class="s-sm" x="158" y="203" text-anchor="middle">磁頭</text>
+<rect class="s-box r-cpu" x="260" y="164" width="196" height="50" rx="6"/>
+<text class="s-key" x="358" y="186" text-anchor="middle">DL = boot_drive</text>
+<text class="s-sm" x="358" y="203" text-anchor="middle">磁碟編號（BIOS 給的）</text>
+<text class="s-lbl" x="480" y="124">CL 拆開來看</text>
+<rect class="s-box" x="480" y="132" width="42" height="30" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="501" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="501" y="176" text-anchor="middle">7</text>
+<rect class="s-box" x="526" y="132" width="42" height="30" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="547" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="547" y="176" text-anchor="middle">6</text>
+<rect class="s-box r-cpu" x="572" y="132" width="42" height="30" rx="3"/>
+<text class="s-key" x="593" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="593" y="176" text-anchor="middle">5</text>
+<rect class="s-box r-cpu" x="618" y="132" width="42" height="30" rx="3"/>
+<text class="s-key" x="639" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="639" y="176" text-anchor="middle">4</text>
+<rect class="s-box r-cpu" x="664" y="132" width="42" height="30" rx="3"/>
+<text class="s-key" x="685" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="685" y="176" text-anchor="middle">3</text>
+<rect class="s-box r-cpu" x="710" y="132" width="42" height="30" rx="3"/>
+<text class="s-key" x="731" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="731" y="176" text-anchor="middle">2</text>
+<rect class="s-box r-cpu" x="756" y="132" width="42" height="30" rx="3"/>
+<text class="s-key" x="777" y="152" text-anchor="middle">1</text>
+<text class="s-mono" x="777" y="176" text-anchor="middle">1</text>
+<rect class="s-box r-cpu" x="802" y="132" width="42" height="30" rx="3"/>
+<text class="s-key" x="823" y="152" text-anchor="middle">0</text>
+<text class="s-mono" x="823" y="176" text-anchor="middle">0</text>
+<text class="s-sm" x="526" y="196" text-anchor="middle">磁柱高 2 位</text>
+<text class="s-sm" x="710" y="196" text-anchor="middle">磁區號 = 000010 = 2</text>
+<text class="s-key" x="20" y="256">ES:BX</text>
+<rect class="s-box r-cpu" x="60" y="226" width="196" height="50" rx="6"/>
+<text class="s-key" x="158" y="248" text-anchor="middle">ES = 0x0000</text>
+<text class="s-sm" x="158" y="265" text-anchor="middle">段</text>
+<rect class="s-box r-cpu" x="260" y="226" width="196" height="50" rx="6"/>
+<text class="s-key" x="358" y="248" text-anchor="middle">BX = 0x7E00</text>
+<text class="s-sm" x="358" y="265" text-anchor="middle">偏移</text>
+<text class="s-lbl" x="470" y="248">→ 實體位址 0x0000 × 16 + 0x7E00 = 0x7E00</text>
+<text class="s-sm" x="470" y="268">BIOS 把讀到的 bytes 原封不動放在這裡</text>
+<text class="s-sm" x="20" y="318">回來時：CF = 0 成功（jnc read_ok）；CF = 1 失敗，AH 是錯誤碼。AX 會被改掉，所以 boot_drive、retry_count 都存在記憶體。</text>
+</svg>
+<figcaption>圖 2.3 — <code>int 0x13</code> 像一個用暫存器傳參數的函式呼叫：AH 選功能，其他暫存器各管一件事，CF 是回傳值。</figcaption>
+</figure>
+<!--/gen:f-regs-->
+<p><strong>CHS</strong> 是「磁柱 / 磁頭 / 磁區」三個座標，來自真正的旋轉磁碟。CL 填 2 是因為磁區號從 1 起算：</p>
+<!--gen:f-chs-->
+<figure class="fig" id="f-chs">
+<svg viewBox="0 0 900 300" role="img" aria-label="旋轉磁碟的三個座標：磁頭選哪一面，磁柱選哪一圈，磁區選圈上的哪一段，磁區號從 1 起算。磁柱 0、磁頭 0 的那一圈上，磁區 1 是開機磁區（Stage 1），磁區 2、3 是 Stage 2。只讀第一圈時磁柱與磁頭都是 0，不需要知道磁碟的幾何。LBA 從 0 起算，LBA 等於 CHS 的磁區號減 1">
+<defs><marker id="f-chs-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<circle cx="200" cy="150" r="120" fill="none" stroke="var(--hair)" stroke-width="1.5"/>
+<circle cx="200" cy="150" r="84" fill="none" stroke="var(--hair)" stroke-width="1.5"/>
+<circle cx="200" cy="150" r="48" fill="none" stroke="var(--hair)" stroke-width="1.5"/>
+<circle cx="200" cy="150" r="14" fill="var(--panel-2)" stroke="var(--hair)"/>
+<line x1="200.0" y1="66.0" x2="200.0" y2="30.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="242.0" y1="77.3" x2="260.0" y2="46.1" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="272.7" y1="108.0" x2="303.9" y2="90.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="284.0" y1="150.0" x2="320.0" y2="150.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="272.7" y1="192.0" x2="303.9" y2="210.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="242.0" y1="222.7" x2="260.0" y2="253.9" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="200.0" y1="234.0" x2="200.0" y2="270.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="158.0" y1="222.7" x2="140.0" y2="253.9" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="127.3" y1="192.0" x2="96.1" y2="210.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="116.0" y1="150.0" x2="80.0" y2="150.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="127.3" y1="108.0" x2="96.1" y2="90.0" stroke="var(--hair)" stroke-width="1.2"/>
+<line x1="158.0" y1="77.3" x2="140.0" y2="46.1" stroke="var(--hair)" stroke-width="1.2"/>
+<path d="M200.0,30.0 A120,120 0 0 1 260.0,46.1 L242.0,77.3 A84,84 0 0 0 200.0,66.0 Z" fill="var(--c-asm)" fill-opacity="0.25" stroke="var(--c-asm)" stroke-width="1.5"/>
+<text class="s-key" x="226.4" y="55.4756" text-anchor="middle">1</text>
+<path d="M260.0,46.1 A120,120 0 0 1 303.9,90.0 L272.7,108.0 A84,84 0 0 0 242.0,77.3 Z" fill="var(--c-asm)" fill-opacity="0.25" stroke="var(--c-asm)" stroke-width="1.5"/>
+<text class="s-key" x="272.125" y="81.8751" text-anchor="middle">2</text>
+<path d="M303.9,90.0 A120,120 0 0 1 320.0,150.0 L284.0,150.0 A84,84 0 0 0 272.7,108.0 Z" fill="var(--c-asm)" fill-opacity="0.25" stroke="var(--c-asm)" stroke-width="1.5"/>
+<text class="s-key" x="298.524" y="127.6" text-anchor="middle">3</text>
+<text class="s-sm" x="200" y="18" text-anchor="middle">磁頭 0 這一面，從上往下看</text>
+<text class="s-sm" x="316" y="266">最外圈 = 磁柱 0</text>
+<text class="s-head" x="420" y="30">CHS 座標（磁柱 / 磁頭 / 磁區）</text>
+<rect class="s-box r-asm" x="420" y="44" width="100" height="36" rx="6"/>
+<text class="s-key" x="470" y="66.5" text-anchor="middle">0 / 0 / 1</text>
+<text class="s-lbl" x="532" y="67">開機磁區：Stage 1（boot.bin）</text>
+<text class="s-mono" x="880" y="67" text-anchor="end">LBA 0</text>
+<rect class="s-box r-asm" x="420" y="88" width="100" height="36" rx="6"/>
+<text class="s-key" x="470" y="110.5" text-anchor="middle">0 / 0 / 2</text>
+<text class="s-lbl" x="532" y="111">Stage 2 的第 1 個磁區</text>
+<text class="s-mono" x="880" y="111" text-anchor="end">LBA 1</text>
+<rect class="s-box r-asm" x="420" y="132" width="100" height="36" rx="6"/>
+<text class="s-key" x="470" y="154.5" text-anchor="middle">0 / 0 / 3</text>
+<text class="s-lbl" x="532" y="155">Stage 2 的第 2 個磁區</text>
+<text class="s-mono" x="880" y="155" text-anchor="end">LBA 2</text>
+<text class="s-sm" x="420" y="196">磁區號從 1 起算，所以 CL = 2 是第二個磁區。</text>
+<text class="s-sm" x="420" y="216">只讀第一圈（硬碟通常 63 個磁區、1.44 MB 軟碟 18 個）：</text>
+<text class="s-sm" x="420" y="236">磁柱、磁頭都是 0，不必知道這顆磁碟的幾何。</text>
+<text class="s-sm" x="420" y="262">LBA（從 0 起算的磁區編號）= 這一圈上的 CHS 磁區號 − 1</text>
+<text class="s-sm" x="20" y="292">磁區數畫成 12 格只是示意；實際每圈的磁區數依磁碟而定。</text>
+</svg>
+<figcaption>圖 2.4 — CHS 是旋轉磁碟的座標。Stage 2 只占第一圈的第 2、3 格，所以 C 和 H 都填 0 就好，這是 repo 能用最簡單寫法的前提。</figcaption>
+</figure>
+<!--/gen:f-chs-->
+<p>磁碟大了以後一般改用 LBA（從 0 起算的磁區編號）與 <code>int 0x13</code> 的 AH = 42h，下一個小標會比較兩者。</p>
+<p>讀取與失敗重試的完整流程：</p>
+<!--gen:f-retry-->
+<figure class="fig" id="f-retry">
+<svg viewBox="0 0 900 400" role="img" aria-label="Stage 1 的讀取流程：設 ES:BX 為 0x7E00、retry_count 設 3；read_retry 填好 AH 等參數、呼叫 int 0x13；CF 為 0 就印 read OK、ljmp 到 0x7E00。CF 為 1 時 retry_count 減一，變成 0 就印 DISK READ ERROR 停機；否則用 AH 等於 0 重置磁碟、把 BX 恢復成 0x7E00，回到 read_retry">
+<defs><marker id="f-retry-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="20" width="250" height="44" rx="6"/>
+<text class="s-key" x="145" y="39" text-anchor="middle">ES:BX = 0000:7E00</text>
+<text class="s-sm" x="145" y="56" text-anchor="middle">retry_count = 3（第 64–68 行）</text>
+<line x1="145" y1="64" x2="145" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<rect class="s-box r-asm" x="20" y="86" width="250" height="44" rx="6"/>
+<text class="s-lbl" x="145" y="105" text-anchor="middle">read_retry：填參數</text>
+<text class="s-sm" x="145" y="122" text-anchor="middle">AH=02、AL、CH、CL、DH、DL（第 71–76 行）</text>
+<line x1="145" y1="130" x2="145" y2="150" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<rect class="s-box r-bios" x="20" y="152" width="250" height="44" rx="6"/>
+<text class="s-key" x="145" y="171" text-anchor="middle">int $0x13</text>
+<text class="s-sm" x="145" y="188" text-anchor="middle">BIOS 去讀虛擬磁碟（第 77 行）</text>
+<line x1="145" y1="196" x2="145" y2="216" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<rect class="s-box r-asm" x="20" y="218" width="250" height="44" rx="6"/>
+<text class="s-lbl" x="145" y="237" text-anchor="middle">CF = 0？</text>
+<text class="s-sm" x="145" y="254" text-anchor="middle">jnc read_ok（第 78 行）</text>
+<line x1="270" y1="240" x2="330" y2="240" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<text class="s-sm" x="300" y="233" text-anchor="middle">是</text>
+<rect class="s-box r-asm" x="332" y="218" width="250" height="44" rx="6"/>
+<text class="s-lbl" x="457" y="237" text-anchor="middle">印 read OK</text>
+<text class="s-sm" x="457" y="254" text-anchor="middle">ljmp $0, $0x7E00（第 98 行）</text>
+<line x1="145" y1="262" x2="145" y2="284" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<text class="s-sm" x="155" y="278">否</text>
+<rect class="s-box r-asm" x="20" y="286" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="310.5" text-anchor="middle">retry_count 減 1（第 81 行）</text>
+<line x1="270" y1="306" x2="330" y2="306" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<text class="s-sm" x="300" y="299" text-anchor="middle">是 0</text>
+<rect class="s-box r-asm" x="332" y="286" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="457" y="310.5" text-anchor="middle">印 DISK READ ERROR、停機</text>
+<path d="M145,326 V365 H618" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<text class="s-sm" x="155" y="352">不是 0</text>
+<rect class="s-box r-bios" x="620" y="340" width="260" height="50" rx="6"/>
+<text class="s-lbl" x="750" y="362" text-anchor="middle">AH = 00h：重置磁碟</text>
+<text class="s-sm" x="750" y="379" text-anchor="middle">BX 恢復成 0x7E00（第 83–86 行）</text>
+<path d="M750,340 V108 H272" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-retry-ar)"/>
+<text class="s-key" x="760" y="220">jmp read_retry</text>
+</svg>
+<figcaption>圖 2.5 — 最多讀三次。每次重試都從 <code>read_retry</code> 重新填全部參數，因為 <code>int 0x13</code> 會改掉 AX，連 BX 也重設一次保險。映像只有 512 bytes 時，實跑走的就是右下那條路。</figcaption>
+</figure>
+<!--/gen:f-retry-->
+<p>第 98 行的 <code>ljmp $0, $0x7E00</code> 同時設定 CS 與 IP（預備 A 的 <a href="pa.html#att">預備 A 的 A.3</a> 規則表最後一列）。真的軟碟機常需要 AH = 00h 的重置讓馬達轉起來，這是重試前先重置的原因。這一節開頭那次實跑（映像只有 512 bytes），走的就是三次都失敗、印出錯誤訊息的那條路。</p>
 <h3>為什麼用 CHS 的 AH = 02h，不用 LBA 的 AH = 42h</h3>
 <p>repo 沒有記錄這個選擇的理由。下面是事後對照：用 Step 2 到 Step 7 實際的需求，回頭檢查 AH = 02h 合不合適。</p>
-<div class="tablewrap"><table>
-<tr><th>考量</th><th>AH = 02h（CHS）</th><th>AH = 42h（LBA，擴充讀取）</th><th>這裡的情況</th></tr>
-<tr><td>參數怎麼給</td><td>全部放暫存器</td><td>在記憶體裡準備一個 16 bytes 的「磁碟位址封包」，DS:SI 指向它</td><td>510 bytes 的空間裡，少一個資料結構就少幾個 byte</td></tr>
-<tr><td>能讀到多遠</td><td>受磁碟幾何限制，傳統上約 8 GB 以內</td><td>64-bit 的磁區編號</td><td>只讀開頭的 2 到 16 個磁區，都在第一條磁軌內</td></tr>
-<tr><td>支援度</td><td>所有 BIOS、軟碟也能用</td><td>要先用 AH = 41h 確認支援；軟碟通常不支援</td><td><a href="#dl">2.5</a> 的軟碟開機實驗用到了這一點</td></tr>
-<tr><td>要不要知道幾何</td><td>超過第一條磁軌就要換算磁柱與磁頭</td><td>不用</td><td>不超過第一條磁軌，C = H = 0，不用換算</td></tr>
-</table></div>
+<!--gen:f-lba-->
+<figure class="fig" id="f-lba">
+<svg viewBox="0 0 900 310" role="img" aria-label="左：AH 等於 02h 時所有參數放在暫存器，用 CHS 座標，所有 BIOS 和軟碟都支援。右：AH 等於 42h 時暫存器只放 DL 和 DS:SI，DS:SI 指向記憶體裡 16 bytes 的磁碟位址封包，內容依序是封包大小、保留、磁區數、緩衝區的偏移與段、8 bytes 的 LBA；要先用 AH 等於 41h 確認支援，軟碟通常不支援">
+<defs><marker id="f-lba-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">AH = 02h（repo 用的）</text>
+<rect class="s-box r-cpu" x="20" y="40" width="110" height="30" rx="6"/>
+<text class="s-key" x="75" y="59.5" text-anchor="middle">AH</text>
+<text class="s-sm" x="140" y="60">02h</text>
+<rect class="s-box r-cpu" x="20" y="76" width="110" height="30" rx="6"/>
+<text class="s-key" x="75" y="95.5" text-anchor="middle">AL</text>
+<text class="s-sm" x="140" y="96">磁區數</text>
+<rect class="s-box r-cpu" x="20" y="112" width="110" height="30" rx="6"/>
+<text class="s-key" x="75" y="131.5" text-anchor="middle">CH/CL/DH</text>
+<text class="s-sm" x="140" y="132">CHS 座標</text>
+<rect class="s-box r-cpu" x="20" y="148" width="110" height="30" rx="6"/>
+<text class="s-key" x="75" y="167.5" text-anchor="middle">DL</text>
+<text class="s-sm" x="140" y="168">磁碟</text>
+<rect class="s-box r-cpu" x="20" y="184" width="110" height="30" rx="6"/>
+<text class="s-key" x="75" y="203.5" text-anchor="middle">ES:BX</text>
+<text class="s-sm" x="140" y="204">緩衝區</text>
+<text class="s-sm" x="20" y="236">全部在暫存器；只到約 8 GB；軟碟也能用</text>
+<text class="s-head" x="470" y="26">AH = 42h（擴充讀取，LBA）</text>
+<rect class="s-box r-cpu" x="470" y="40" width="90" height="30" rx="6"/>
+<text class="s-key" x="515" y="59.5" text-anchor="middle">AH</text>
+<text class="s-sm" x="568" y="60">42h</text>
+<rect class="s-box r-cpu" x="470" y="76" width="90" height="30" rx="6"/>
+<text class="s-key" x="515" y="95.5" text-anchor="middle">DL</text>
+<text class="s-sm" x="568" y="96">磁碟</text>
+<rect class="s-box r-cpu" x="470" y="112" width="90" height="30" rx="6"/>
+<text class="s-key" x="515" y="131.5" text-anchor="middle">DS:SI</text>
+<text class="s-sm" x="568" y="132">指向封包 ↓</text>
+<rect class="s-box r-asm" x="470" y="180" width="25" height="34" rx="2"/>
+<text class="s-mono" x="482.5" y="230" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="495" y="180" width="25" height="34" rx="2"/>
+<text class="s-mono" x="507.5" y="230" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="520" y="180" width="50" height="34" rx="2"/>
+<text class="s-mono" x="545" y="230" text-anchor="middle">2</text>
+<rect class="s-box r-asm" x="570" y="180" width="100" height="34" rx="2"/>
+<text class="s-mono" x="620" y="230" text-anchor="middle">4</text>
+<text class="s-sm" x="620" y="202" text-anchor="middle">緩衝區 偏移:段</text>
+<rect class="s-box r-asm" x="670" y="180" width="200" height="34" rx="2"/>
+<text class="s-mono" x="770" y="230" text-anchor="middle">8</text>
+<text class="s-sm" x="770" y="202" text-anchor="middle">LBA（64-bit）</text>
+<line x1="515" y1="142" x2="515" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lba-ar)"/>
+<text class="s-sm" x="530" y="168">磁碟位址封包（16 bytes，在記憶體裡）</text>
+<text class="s-sm" x="470" y="252">前三格：大小 0x10、保留 0、磁區數（太窄，字寫在這裡）</text>
+<text class="s-sm" x="470" y="270">要先用 AH = 41h 確認支援；軟碟通常不支援</text>
+<text class="s-sm" x="20" y="296">Step 2 只讀第一圈、要能從軟碟開機、空間只有 510 bytes：AH = 02h 最省事。</text>
+</svg>
+<figcaption>圖 2.6 — 兩種讀法的差別在參數放哪裡：AH = 02h 全在暫存器，AH = 42h 在記憶體裡多一個 16 bytes 的封包。repo 沒寫理由，這是事後對照。</figcaption>
+</figure>
+<!--/gen:f-lba-->
 <p>結論：在「只讀第一條磁軌、要能從軟碟開機、空間只有 510 bytes」這組條件下，AH = 02h 是最省事的。kernel 長到超過一條磁軌時，就得加上 CHS 換算或改用 AH = 42h。</p>
-<p>另外注意 <code>retry_count</code> 與 <code>boot_drive</code> 都放在記憶體，不放在暫存器：<code>int 0x13</code> 會用 AX 回傳狀態，BIOS 服務也不保證保留其他暫存器，所以會跨過 BIOS 呼叫的值要存在記憶體裡。</p>
+
 <div class="ask"><p class="q">用 BIOS 的 <code>int 0x13</code> 讀磁區要注意什麼？怎麼知道讀取失敗？</p>
 <p><strong>AH = 02h，參數全放暫存器：</strong>AL 磁區數、CH/CL/DH 是 CHS 座標（磁區號從 1 起算）、DL 是磁碟編號、ES:BX 是目的位址。BIOS 用 CF 回報結果，CF = 1 表示失敗、AH 是錯誤碼。</p>
 <p>實務上要做三件事：DL 用 BIOS 開機時給的值；失敗時用 AH = 00h 重置再重試幾次；緩衝區不要跨過 64 KB 的實體邊界（舊式 DMA 的限制）。我拿只有 512 bytes 的映像開機測過，讀不到第 2 個磁區時 Stage 1 重試三次後印出錯誤訊息。</p>
@@ -415,6 +650,37 @@ Updated 1 path from the index</pre></div>
 <ol class="marks">
 <li><b>①</b>Stage 1 自己是從軟碟載入的，卻去讀 0x80（第一顆硬碟）；這台模擬機沒有硬碟，讀取失敗。在有硬碟的機器上更糟：會讀到別顆磁碟的內容並跳過去執行。</li>
 </ol>
+<!--gen:f-dl-->
+<figure class="fig" id="f-dl">
+<svg viewBox="0 0 900 260" role="img" aria-label="同一個 os.img 從軟碟開機。BIOS 交棒時 DL 是 0x00，Stage 1 存進 boot_drive。用 boot_drive 讀的版本讀到軟碟，兩行都印出來；把 DL 寫死成 0x80 的版本去讀第一顆硬碟，這台機器沒有硬碟，印出 DISK READ ERROR">
+<defs><marker id="f-dl-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="20" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="120" y="42" text-anchor="middle">BIOS 從軟碟開機</text>
+<text class="s-sm" x="120" y="59" text-anchor="middle">DL = 0x00</text>
+<line x1="220" y1="45" x2="268" y2="45" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dl-ar)"/>
+<rect class="s-box r-asm" x="270" y="20" width="230" height="50" rx="6"/>
+<text class="s-key" x="385" y="42" text-anchor="middle">movb %dl, boot_drive</text>
+<text class="s-sm" x="385" y="59" text-anchor="middle">第 56 行：趁 DL 還沒被改</text>
+<path d="M385,70 V100 H140 V126" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dl-ar)"/>
+<path d="M385,100 H630 V126" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dl-ar)"/>
+<rect class="s-box r-asm" x="20" y="128" width="240" height="50" rx="6"/>
+<text class="s-key" x="140" y="150" text-anchor="middle">movb boot_drive, %dl</text>
+<text class="s-sm" x="140" y="167" text-anchor="middle">repo 的寫法：DL = 0x00</text>
+<rect class="s-box r-asm" x="500" y="128" width="260" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="630" y="150" text-anchor="middle">movb $0x80, %dl</text>
+<text class="s-sm" x="630" y="167" text-anchor="middle">實驗：寫死成第一顆硬碟</text>
+<line x1="140" y1="178" x2="140" y2="196" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dl-ar)"/>
+<line x1="630" y1="178" x2="630" y2="196" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dl-ar)"/>
+<rect class="s-box r-dev" x="20" y="198" width="240" height="46" rx="6"/>
+<text class="s-lbl" x="140" y="218" text-anchor="middle">讀軟碟（0x00）</text>
+<text class="s-sm" x="140" y="235" text-anchor="middle">Stage 2 的兩行都印出</text>
+<rect class="s-box r-dev" x="500" y="198" width="260" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="630" y="218" text-anchor="middle">讀第一顆硬碟（0x80）</text>
+<text class="s-sm" x="630" y="235" text-anchor="middle">沒有硬碟 → DISK READ ERROR</text>
+</svg>
+<figcaption>圖 2.7 — DL 是 BIOS 告訴我們「你是從哪顆磁碟來的」。照它讀就一定讀到自己；寫死 0x80 只在剛好從第一顆硬碟開機時對。</figcaption>
+</figure>
+<!--/gen:f-dl-->
 <div class="ask"><p class="q">bootloader 讀磁碟時，磁碟編號為什麼不能寫死成 0x80？</p>
 <p><strong>因為 BIOS 會把「這次是從哪顆磁碟開機」放在 DL，那才是 bootloader 所在的磁碟。</strong>0x80 是第一顆硬碟，從軟碟（0x00）、USB 或第二顆硬碟開機時都不對。</p>
 <p>我用同一個映像從軟碟開機測過：用 DL 的版本照常載入 Stage 2；把 DL 寫死成 0x80 的版本印出讀取錯誤。repo 的做法是一進來就 <code>movb %dl, boot_drive</code> 存進記憶體，因為之後的 BIOS 呼叫可能改掉 DL，每次呼叫 <code>int 0x13</code> 前再載回來。</p>
@@ -442,6 +708,34 @@ Updated 1 path from the index</pre></div>
 <li><b>①</b>第一行照常印出，第二行不見了：它的字串在沒有被讀進來的第二個磁區。</li>
 <li><b>②</b>0x8000 起全是 0。stage2.S 的註解預測「若 Stage 1 只讀 1 個磁區，這塊就是全 0，印不出任何字」，在 QEMU 上成立；實體機器開機時的記憶體內容不保證是 0，可能印出亂碼。</li>
 </ol>
+<!--gen:f-org-->
+<figure class="fig" id="f-org">
+<svg viewBox="0 0 900 250" role="img" aria-label="stage2.bin 的 1024 bytes：第 0 到 511 byte 是程式與第一個字串，後面補 0；.org 512 把 msg_sector2 推到第 512 byte，載入後在 0x8000；.org 1024 補到兩個磁區。讀 2 個磁區時 0x8000 是 Stage2: this text…，讀 1 個磁區時 0x8000 起全是 0，第二行印不出來">
+<defs><marker id="f-org-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">stage2.bin（0x7E00 起），寬度照比例</text>
+<text class="s-lbl" x="20" y="54">KERNEL_SECTORS = 2（repo）</text>
+<rect class="s-box r-asm" x="20" y="62" width="409.6" height="40" rx="2"/>
+<text class="s-sm" x="116" y="87" text-anchor="middle">程式＋msg_hello</text>
+<text class="s-mono" x="324" y="87" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="429.6" y="62" width="409.6" height="40" rx="2"/>
+<text class="s-key" x="634.4" y="87" text-anchor="middle">Stage2: this text lives in the 2nd sector…</text>
+<text class="s-lbl" x="20" y="142">KERNEL_SECTORS = 1（實驗）</text>
+<rect class="s-box r-asm" x="20" y="150" width="409.6" height="40" rx="2"/>
+<text class="s-sm" x="116" y="175" text-anchor="middle">程式＋msg_hello</text>
+<text class="s-mono" x="324" y="175" text-anchor="middle">0</text>
+<rect class="s-box" x="429.6" y="150" width="409.6" height="40" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="634.4" y="175" text-anchor="middle">沒讀進來：0x8000 起全是 00</text>
+<line class="axis" x1="20" y1="40" x2="20" y2="200"/>
+<text class="s-mono" x="20" y="216" text-anchor="start">0x7E00</text>
+<line class="axis" x1="429.6" y1="40" x2="429.6" y2="200"/>
+<text class="s-mono" x="429.6" y="216" text-anchor="middle">0x8000（.org 512）</text>
+<line class="axis" x1="839.2" y1="40" x2="839.2" y2="200"/>
+<text class="s-mono" x="839.2" y="216" text-anchor="end">0x8200（.org 1024）</text>
+<text class="s-sm" x="20" y="240">只讀一個磁區時，第一行照常印出、第二行不見；QEMU 的記憶體是 0，實體機可能是亂碼。</text>
+</svg>
+<figcaption>圖 2.8 — <code>.org 512</code> 把一個字串故意放進第二個磁區：印得出來，就證明第二個磁區真的被讀進來了。</figcaption>
+</figure>
+<!--/gen:f-org-->
 <p>Stage 2 的程式本身很短，關鍵在 <code>.org 512</code>：</p>
 <figure class="listing" data-src="boot/stage2.S" data-rev="cc48004" data-lines="29-38"><figcaption>boot/stage2.S@cc48004:29–38 — _stage2：印兩行字就停</figcaption><pre><span class="ln" data-n="29">_stage2:</span><span class="ln hot" data-n="30">    movw    <span class="t-num">$msg_hello</span>, <span class="t-reg">%si</span></span><span class="ln" data-n="31">    call    s2_print</span><span class="ln hot" data-n="32">    movw    <span class="t-num">$msg_sector2</span>, <span class="t-reg">%si</span>   <span class="t-cmt">/* 這個字串住在第二個磁區（見下方 .org 512）*/</span></span><span class="ln" data-n="33">    call    s2_print</span><span class="ln" data-n="34"></span><span class="ln" data-n="35">halt2:</span><span class="ln" data-n="36">    cli</span><span class="ln" data-n="37">    hlt</span><span class="ln" data-n="38">    jmp     halt2</span></pre></figure>
 <figure class="listing" data-src="boot/stage2.S" data-rev="cc48004" data-lines="57-72"><figcaption>boot/stage2.S@cc48004:57–72 — 第一個字串在磁區內，.org 512 把第二個字串推到第二個磁區，.org 1024 補滿兩個磁區</figcaption><pre><span class="ln" data-n="57"><span class="t-cmt">/* --- 第一個磁區內的字串 --- */</span></span><span class="ln" data-n="58">msg_hello:</span><span class="ln" data-n="59">    <span class="t-kw">.asciz</span> <span class="t-str">"Stage2: running! loaded from disk via int 0x13.\r\n"</span></span><span class="ln" data-n="60"></span><span class="ln" data-n="61"><span class="t-cmt">/* -----------------------------------------------------------------------------</span></span><span class="ln" data-n="62"><span class="t-cmt"> * 把下面的字串強制放到 stage2 的「第二個磁區」（offset 512 起）。</span></span><span class="ln" data-n="63"><span class="t-cmt"> * .org 會用 0 把中間的空隙補滿。若 Stage 1 只讀 1 個磁區，這塊就是全 0，</span></span><span class="ln" data-n="64"><span class="t-cmt"> * 印不出任何字 —— 能看到它，就證明多磁區讀取成功。</span></span><span class="ln" data-n="65"><span class="t-cmt"> * --------------------------------------------------------------------------- */</span></span><span class="ln hot" data-n="66"><span class="t-kw">.org</span> <span class="t-num">512</span></span><span class="ln" data-n="67">msg_sector2:</span><span class="ln hot" data-n="68">    <span class="t-kw">.asciz</span> <span class="t-str">"Stage2: this text lives in the 2nd sector -&gt; multi-sector read OK!\r\n"</span></span><span class="ln" data-n="69"></span><span class="ln" data-n="70"><span class="t-cmt">/* 補零到剛好 2 個磁區（1024 bytes），讓磁碟映像對齊磁區邊界。</span></span><span class="ln" data-n="71"><span class="t-cmt"> * 這個大小必須與 boot.S 的 KERNEL_SECTORS(=2) 一致。*/</span></span><span class="ln hot" data-n="72"><span class="t-kw">.org</span> <span class="t-num">1024</span></span></pre></figure>
@@ -469,7 +763,44 @@ xxd -s 1024 -l 32 build/os.img</pre></div>
 <li><b>④</b>第 1024 byte（磁區 3）起是第二個字串。</li>
 </ol>
 <figure class="listing" data-src="Makefile" data-rev="cc48004" data-lines="60-82"><figcaption>Makefile@cc48004:60–82 — stage2.bin 必須是 512 的倍數；兩段依磁區順序串接</figcaption><pre><span class="ln" data-n="60"><span class="t-cmt"># -----------------------------------------------------------------------------</span></span><span class="ln" data-n="61"><span class="t-cmt"># Stage 2：stage2.S → stage2.bin（大小必須是 512 的倍數，且對齊 boot.S 的 KERNEL_SECTORS）</span></span><span class="ln" data-n="62"><span class="t-cmt"># -----------------------------------------------------------------------------</span></span><span class="ln" data-n="63">$(STAGE2_OBJ): $(STAGE2_SRC)</span><span class="ln" data-n="64">	@mkdir -p build</span><span class="ln" data-n="65">	$(AS) --<span class="t-num">32</span> -o $@ $&lt;</span><span class="ln" data-n="66"></span><span class="ln" data-n="67">$(STAGE2_ELF): $(STAGE2_OBJ) boot/stage2.ld</span><span class="ln" data-n="68">	$(LD) -m elf_i386 -T boot/stage2.ld -o $@ $&lt;</span><span class="ln" data-n="69"></span><span class="ln" data-n="70">$(STAGE2_BIN): $(STAGE2_ELF)</span><span class="ln" data-n="71">	objcopy -O binary $&lt; $@</span><span class="ln" data-n="72">	@size=$$(stat -c%s $@); \</span><span class="ln hot" data-n="73">	if [ $$((size % <span class="t-num">512</span>)) -ne <span class="t-num">0</span> ] || [ $$size -eq <span class="t-num">0</span> ]; then \</span><span class="ln hot" data-n="74">		echo <span class="t-str">"ERROR: stage2.bin is $$size bytes, must be a non-zero multiple of 512"</span>; exit <span class="t-num">1</span>; fi</span><span class="ln" data-n="75">	@echo <span class="t-str">"Built $@ ($$(stat -c%s $@) bytes = $$(( $$(stat -c%s $@) / 512 )) sectors)"</span></span><span class="ln" data-n="76"></span><span class="ln" data-n="77"><span class="t-cmt"># -----------------------------------------------------------------------------</span></span><span class="ln" data-n="78"><span class="t-cmt"># 磁碟映像：把 Stage 1 與 Stage 2 依磁區順序串接</span></span><span class="ln" data-n="79"><span class="t-cmt"># -----------------------------------------------------------------------------</span></span><span class="ln" data-n="80">$(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN)</span><span class="ln hot" data-n="81">	cat $(BOOT_BIN) $(STAGE2_BIN) &gt; $@</span><span class="ln" data-n="82">	@echo <span class="t-str">"Built $@ ($$(stat -c%s $@) bytes total)"</span></span></pre></figure>
-<p>磁碟映像就是一個普通檔案，「第 N 個磁區」只是第 (N − 1) × 512 個 byte 起的 512 bytes，所以第 81 行用 <code>cat</code> 串接就做出了一顆磁碟。第 73–74 行檢查 <code>stage2.bin</code> 是 512 的非零倍數，但<strong>不檢查它和 boot.S 的 <code>KERNEL_SECTORS</code> 一致</strong>：stage2.bin 長到三個磁區、Stage 1 還是只讀兩個，建置照樣成功，開機才出錯。<a href="step04.html">Step 4</a> 改成「補零到固定的磁區數」，並在 Makefile 與 boot.S 各寫一次這個數字、要求兩邊一起改。</p>
+<p>磁碟映像就是一個普通檔案，所以第 81 行用 <code>cat</code> 串接就做出了一顆磁碟。第 73–74 行檢查 <code>stage2.bin</code> 是 512 的非零倍數，但<strong>不檢查它和 boot.S 的 <code>KERNEL_SECTORS</code> 一致</strong>：</p>
+<!--gen:f-image-->
+<figure class="fig" id="f-image">
+<svg viewBox="0 0 900 250" role="img" aria-label="三種情況：stage2.bin 1024 bytes、Stage 1 讀 2 個磁區，建置與開機都正常；stage2.bin 1000 bytes 不是 512 的倍數，Makefile 讓建置失敗；stage2.bin 長到 1536 bytes、Stage 1 仍讀 2 個磁區，建置成功，第三個磁區永遠不會被讀進來">
+<defs><marker id="f-image-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">os.img = cat boot.bin stage2.bin；磁區 N 是第 (N − 1) × 512 個 byte 起的 512 bytes</text>
+<text class="s-lbl" x="20" y="74">repo：1024 bytes，讀 2 個</text>
+<rect class="s-box r-bios" x="230" y="50" width="90" height="36" rx="2"/>
+<text class="s-sm" x="275" y="73" text-anchor="middle">boot.bin</text>
+<rect class="s-box r-asm" x="322" y="50" width="90" height="36" rx="2"/>
+<text class="s-sm" x="367" y="73" text-anchor="middle">磁區 2</text>
+<rect class="s-box r-asm" x="414" y="50" width="90" height="36" rx="2"/>
+<text class="s-sm" x="459" y="73" text-anchor="middle">磁區 3</text>
+<text class="s-sm" x="520" y="73">建置 ✓、開機 ✓</text>
+<text class="s-lbl" x="20" y="138">1000 bytes</text>
+<rect class="s-box r-bios" x="230" y="114" width="90" height="36" rx="2"/>
+<text class="s-sm" x="275" y="137" text-anchor="middle">boot.bin</text>
+<rect class="s-box r-asm" x="322" y="114" width="90" height="36" rx="2"/>
+<text class="s-sm" x="367" y="137" text-anchor="middle">磁區 2</text>
+<rect class="s-box r-asm" x="414" y="114" width="49.5" height="36" rx="2"/>
+<text class="s-sm" x="438.75" y="137" text-anchor="middle">488 B</text>
+<text class="s-sm" x="479.5" y="137">Makefile：不是 512 的倍數 → 建置失敗</text>
+<text class="s-lbl" x="20" y="202">1536 bytes，仍讀 2 個</text>
+<rect class="s-box r-bios" x="230" y="178" width="90" height="36" rx="2"/>
+<text class="s-sm" x="275" y="201" text-anchor="middle">boot.bin</text>
+<rect class="s-box r-asm" x="322" y="178" width="90" height="36" rx="2"/>
+<text class="s-sm" x="367" y="201" text-anchor="middle">磁區 2</text>
+<rect class="s-box r-asm" x="414" y="178" width="90" height="36" rx="2"/>
+<text class="s-sm" x="459" y="201" text-anchor="middle">磁區 3</text>
+<rect class="s-box" x="506" y="178" width="90" height="36" rx="2" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="551" y="201" text-anchor="middle">磁區 4</text>
+<text class="s-sm" x="612" y="201">建置 ✓，磁區 4 沒人讀 ✗</text>
+<text class="s-sm" x="20" y="244">Makefile 只檢查「512 的倍數」，不知道 boot.S 的 KERNEL_SECTORS；Step 4 改成補零到固定的磁區數。</text>
+</svg>
+<figcaption>圖 2.9 — 建置期的檢查只擋得住它知道的事。stage2.bin 和 <code>KERNEL_SECTORS</code> 對不上，要到開機才看得出來。</figcaption>
+</figure>
+<!--/gen:f-image-->
+<p><a href="step04.html">Step 4</a> 改成「補零到固定的磁區數」，並在 Makefile 與 boot.S 各寫一次這個數字、要求兩邊一起改。</p>
 
 <h2 id="pitfalls"><span class="no">2.8</span>常見錯誤</h2>
 <div class="pitfalls">
