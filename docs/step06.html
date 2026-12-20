@@ -270,16 +270,81 @@ Unrecoverable fault. System halted.  <span class="mk">⑦</span></pre></div><p c
 <li><b>①</b><code>int3</code> 在 0x7F93，只有 1 個 byte（<code>cc</code>）。handler 印的是 0x7F94：<strong class="k">trap 推上堆疊的是下一條指令的位址</strong>，所以返回之後不會再執行一次 <code>int3</code>。</li>
 <li><b>②</b><code>div %ecx</code> 在 0x7FCB，handler 印的就是 0x7FCB：<strong class="k">fault 推的是出事的那條指令</strong>。原因修好之後返回，CPU 會重新執行它；現在沒有東西可修，返回只會再除一次零、再進來一次，所以 handler 停機。</li>
 </ol>
+<!--gen:f-trapfault-->
+<figure class="fig" id="f-trapfault">
+<svg viewBox="0 0 900 250" role="img" aria-label="上：int3 在 0x7F93、只佔 1 byte，trap 推上堆疊的返回位址是下一條指令 0x7F94，返回之後繼續往下。下：div %ecx 在 0x7FCB，fault 推的是出事的那條指令 0x7FCB，返回會重新執行它；沒有東西可修，所以 handler 停機">
+<defs><marker id="f-trapfault-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">trap：int $3（objdump 與 handler 印的 eip）</text>
+<rect class="s-box r-c" x="20" y="36" width="150" height="40" rx="6"/>
+<text class="s-key" x="95" y="53" text-anchor="middle">0x7F93：cc</text>
+<text class="s-sm" x="95" y="70" text-anchor="middle">int3</text>
+<rect class="s-box r-c" x="176" y="36" width="180" height="40" rx="6"/>
+<text class="s-key" x="266" y="53" text-anchor="middle">0x7F94：下一條</text>
+<text class="s-sm" x="266" y="70" text-anchor="middle">印出 back from ISR…</text>
+<path d="M265,76 V96" fill="none" stroke="var(--c-cpu)" stroke-width="2"/>
+<text class="s-sm" x="278" y="98">eip = 0x7F94：返回就從這裡繼續</text>
+<text class="s-head" x="20" y="140">fault：除以零</text>
+<rect class="s-box r-c" x="20" y="152" width="180" height="40" rx="6"/>
+<text class="s-key" x="110" y="169" text-anchor="middle">0x7FCB：f7 f1</text>
+<text class="s-sm" x="110" y="186" text-anchor="middle">div %ecx</text>
+<rect class="s-box" x="206" y="152" width="150" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="281" y="169" text-anchor="middle">下一條</text>
+<text class="s-sm" x="281" y="186" text-anchor="middle">沒有執行到</text>
+<path d="M110,192 V212" fill="none" stroke="var(--c-cpu)" stroke-width="2"/>
+<text class="s-sm" x="124" y="214">eip = 0x7FCB：返回會再除一次零，所以停機</text>
+<text class="s-head" x="560" y="24">三種例外，差在返回位址</text>
+<rect class="s-box r-cpu" x="560" y="36" width="90" height="46" rx="6"/>
+<text class="s-key" x="605" y="63.5" text-anchor="middle">trap</text>
+<text class="s-lbl" x="664" y="56">推下一條指令</text>
+<text class="s-sm" x="664" y="74">返回就繼續（#BP、#OF）</text>
+<rect class="s-box r-cpu" x="560" y="96" width="90" height="46" rx="6"/>
+<text class="s-key" x="605" y="123.5" text-anchor="middle">fault</text>
+<text class="s-lbl" x="664" y="116">推出事的指令</text>
+<text class="s-sm" x="664" y="134">修好原因再重來（#PF）</text>
+<rect class="s-box r-cpu" x="560" y="156" width="90" height="46" rx="6"/>
+<text class="s-key" x="605" y="183.5" text-anchor="middle">abort</text>
+<text class="s-lbl" x="664" y="176">位置不可靠</text>
+<text class="s-sm" x="664" y="194">只能停機（#DF、#MC）</text>
+</svg>
+<figcaption>圖 6.1 — handler 印的 eip 不是一定指著出事的指令：trap 指下一條、fault 指它自己。這決定了 handler 能不能直接返回。</figcaption>
+</figure>
+<!--/gen:f-trapfault-->
 
 <h2 id="why"><span class="no">6.2</span>例外、中斷，與沒有 IDT 的下場</h2>
-<p>CPU 在兩種情況下會中途跳去執行別的程式：</p>
-<div class="tablewrap"><table>
-<tr><th>種類</th><th>誰引起</th><th>向量</th><th>這本書在哪裡</th></tr>
-<tr><td>例外（exception）</td><td>CPU 執行指令時自己發現問題：除以零、無效指令、存取錯誤…</td><td>0–31，Intel 規定</td><td>這一章</td></tr>
-<tr><td>軟體中斷</td><td><code>int n</code> 指令（例如 <code>int $3</code>、之後的系統呼叫 <code>int $0x80</code>）</td><td>任選</td><td>這一章的 <code>int $3</code></td></tr>
-<tr><td>硬體中斷（IRQ）</td><td>計時器、鍵盤等裝置經過 PIC 送來</td><td>由 PIC 設定，myVibeOS 用 32–47</td><td><a href="step07.html#why">Step 7 的 7.2</a></td></tr>
-</table></div>
-<p>三種都經過同一張 IDT。例外依「發生後能不能繼續」再分成 trap（推下一條指令，返回就繼續）、fault（推出事的指令，修好原因可以重來）與 abort（無法恢復，例如 double fault）。例外<strong>不受 IF 旗標影響</strong>：這一章沒有 <code>sti</code>，<code>int $3</code> 與除以零照樣會進來。</p>
+<p>CPU 會中途跳去執行別的程式的情況有三種，全部經過同一張 IDT：</p>
+<!--gen:f-kinds-->
+<figure class="fig" id="f-kinds">
+<svg viewBox="0 0 900 260" role="img" aria-label="三種來源都經過同一張 IDT：例外是 CPU 執行指令時自己發現的，向量 0 到 31 由 Intel 規定；軟體中斷是 int n 指令，向量任選；硬體中斷由計時器、鍵盤經過 PIC 送來，myVibeOS 用 32 到 47。cli 清掉的 IF 只擋硬體中斷，例外與 int n 照樣進來">
+<defs><marker id="f-kinds-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-cpu" x="20" y="24" width="330" height="56" rx="6"/>
+<text class="s-lbl" x="185" y="49" text-anchor="middle">例外</text>
+<text class="s-sm" x="185" y="66" text-anchor="middle">CPU 執行指令時發現：除以零、無效指令…</text>
+<text class="s-key" x="362" y="50">0–31（Intel 規定）</text>
+<text class="s-sm" x="362" y="68">這一章</text>
+<path d="M520,52 H600 V130 H640" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-kinds-ar)"/>
+<rect class="s-box r-c" x="20" y="96" width="330" height="56" rx="6"/>
+<text class="s-lbl" x="185" y="121" text-anchor="middle">軟體中斷</text>
+<text class="s-sm" x="185" y="138" text-anchor="middle">int n 指令（int $3、之後的 int $0x80）</text>
+<text class="s-key" x="362" y="122">任選</text>
+<text class="s-sm" x="362" y="140">這一章的 int $3</text>
+<path d="M520,124 H600 V130 H640" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-kinds-ar)"/>
+<rect class="s-box r-dev" x="20" y="168" width="330" height="56" rx="6"/>
+<text class="s-lbl" x="185" y="193" text-anchor="middle">硬體中斷 IRQ</text>
+<text class="s-sm" x="185" y="210" text-anchor="middle">計時器、鍵盤經過 PIC</text>
+<text class="s-key" x="362" y="194">32–47（PIC 設定）</text>
+<text class="s-sm" x="362" y="212">Step 7</text>
+<path d="M520,196 H600 V130 H640" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-kinds-ar)"/>
+<rect x="530" y="187" width="44" height="18" rx="3" fill="var(--panel)" stroke="var(--c-dev)" stroke-dasharray="4 3"/>
+<text class="s-key" x="552" y="200" text-anchor="middle">IF</text>
+<rect class="s-box r-cpu" x="642" y="98" width="238" height="64" rx="6"/>
+<text class="s-lbl" x="761" y="127" text-anchor="middle">IDT（256 格）</text>
+<text class="s-sm" x="761" y="144" text-anchor="middle">IDTR 指到它；每格一個處理程式</text>
+<text class="s-sm" x="20" y="248">cli 只擋最下面那條路（IF 閘門）；例外和 int n 不看 IF，這一章從頭到尾 IF = 0，照樣進了 handler。</text>
+</svg>
+<figcaption>圖 6.2 — 三種事件共用一張表。差別在誰引起、能不能被 <code>cli</code> 擋住，以及處理完要不要通知 PIC（Step 7 的 EOI）。</figcaption>
+</figure>
+<!--/gen:f-kinds-->
+<p>例外再依「發生後能不能繼續」分成 trap、fault 與 abort（<a href="#f-trapfault">圖 6.1</a> 右邊）。</p>
 <p>沒有 IDT 時，CPU 找不到處理程式，處理這個錯誤又出錯變成 double fault，再錯就是 triple fault，整台機器重置（<a href="step03.html#farjump">Step 3 的 3.6</a> 實測過 #GP → #DF → triple fault）。有了 IDT，就算只是印出來再停機，也能知道是哪一種例外、在哪一條指令、當時的暫存器是什麼。</p>
 <div class="ask"><p class="q">例外（exception）和硬體中斷（IRQ）有什麼不同？<code>cli</code> 擋得住哪一種？</p>
 <p><strong>例外是 CPU 執行某條指令時自己發現的錯誤，和那條指令同步發生；硬體中斷是外部裝置在任意時間送來的，和正在執行的指令無關。</strong>兩者都經過 IDT，x86 把向量 0–31 保留給例外，IRQ 要由 PIC 搬到 32 以上。</p>
@@ -323,7 +388,7 @@ Unrecoverable fault. System halted.  <span class="mk">⑦</span></pre></div><p c
 <text class="s-sm" x="30" y="240">trap 回到 kernel_main 的下一條指令；fault 停在 handler 裡</text>
 <text class="s-sm" x="30" y="258">例外不受 IF 影響；CPU 進 interrupt gate 時清 IF，處理期間硬體中斷進不來</text>
 </svg>
-<figcaption>圖 6.1 — 一次除以零的完整旅程。上排是 CPU 自動做的事，下排是我們的程式；方框可以點，跳到講它的小節。</figcaption>
+<figcaption>圖 6.3 — 一次除以零的完整旅程。上排是 CPU 自動做的事，下排是我們的程式；方框可以點，跳到講它的小節。</figcaption>
 </figure>
 
 <h2 id="idt"><span class="no">6.3</span>IDT：256 格 gate descriptor</h2>
@@ -349,14 +414,65 @@ IDT=     00008fe0 000007ff  <span class="mk">③</span>
 <li><b>④</b>第 0 格的 8 bytes：<code>2c 89</code>（處理程式位址的低 16 bits，0x892C）、<code>08 00</code>（選擇子 0x08）、<code>00</code>、<code>8e</code>（型態）、<code>00 00</code>（位址的高 16 bits）。合起來就是「用 code 段 0x08、跳到 0x0000892C」。</li>
 <li><b>⑤</b>第 3 格指向 0x8947，就是 <code>isr3</code>。</li>
 </ol>
-<p>gate descriptor 的格式和 <a href="step03.html#gdt">Step 3 的 3.5</a> 的段描述符一樣把位址拆開放，型態 byte <code>0x8E</code> 的意思：</p>
-<div class="tablewrap"><table>
-<tr><th>位元</th><th>值</th><th>意思</th></tr>
-<tr><td>bit 7：P</td><td>1</td><td>這一格有效。<code>.bss</code> 清零的格子 P = 0，誤觸會變成一個查得到的 #NP / #GP，而不是跳到位址 0</td></tr>
-<tr><td>bit 6–5：DPL</td><td>00</td><td>只有 ring 0 能用 <code>int n</code> 觸發這一格；之後給 user mode 的系統呼叫要設成 3</td></tr>
-<tr><td>bit 4</td><td>0</td><td>系統描述符</td></tr>
-<tr><td>bit 3–0：type</td><td>1110</td><td>32-bit <strong>interrupt gate</strong>：進入時 CPU 自動清 IF。另一種 trap gate（1111）不清 IF</td></tr>
-</table></div>
+<p>gate descriptor 的格式和 <a href="step03.html#gdt">Step 3 的 3.5</a> 的段描述符一樣把位址拆開放：</p>
+<!--gen:f-gate-->
+<figure class="fig" id="f-gate">
+<svg viewBox="0 0 900 330" role="img" aria-label="IDTR 是位址 0x8FE0、上限 0x7FF，指到 256 格、每格 8 bytes 的 IDT。第 0 格的 8 bytes 是 2c 89 08 00 00 8e 00 00：前兩個 byte 是處理程式位址的低 16 位 0x892C，接著是選擇子 0x0008，一個 0，型態 0x8E，最後兩個 byte 是位址的高 16 位 0。0x8E 展開是 P 等於 1、DPL 等於 00、bit 4 等於 0、type 1110 也就是 32-bit interrupt gate，進入時自動清 IF">
+<defs><marker id="f-gate-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">IDTR = 0x8FE0、上限 0x7FF（256 × 8 − 1）</text>
+<rect class="s-box r-cpu" x="20" y="36" width="200" height="40" rx="6"/>
+<text class="s-key" x="120" y="53" text-anchor="middle">IDT[0]  0x8FE0</text>
+<text class="s-sm" x="120" y="70" text-anchor="middle">→ isr0 = 0x892C</text>
+<rect class="s-box r-cpu" x="226" y="36" width="200" height="40" rx="6"/>
+<text class="s-key" x="326" y="53" text-anchor="middle">IDT[3]  0x8FF8</text>
+<text class="s-sm" x="326" y="70" text-anchor="middle">→ isr3 = 0x8947</text>
+<rect class="s-box" x="432" y="36" width="200" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="532" y="53" text-anchor="middle">IDT[32…255]</text>
+<text class="s-sm" x="532" y="70" text-anchor="middle">.bss 清零：P = 0</text>
+<text class="s-head" x="20" y="112">第 0 格的 8 bytes（monitor 讀到的）</text>
+<rect class="s-box r-c" x="20" y="124" width="156" height="36" rx="3"/>
+<text class="s-key" x="98" y="147" text-anchor="middle">2c 89</text>
+<text class="s-sm" x="98" y="178" text-anchor="middle">位址低 16 位</text>
+<text class="s-mono" x="98" y="196" text-anchor="middle">0x892C</text>
+<rect class="s-box r-c" x="180" y="124" width="156" height="36" rx="3"/>
+<text class="s-key" x="258" y="147" text-anchor="middle">08 00</text>
+<text class="s-sm" x="258" y="178" text-anchor="middle">選擇子</text>
+<text class="s-mono" x="258" y="196" text-anchor="middle">0x0008</text>
+<rect class="s-box r-c" x="340" y="124" width="76" height="36" rx="3"/>
+<text class="s-key" x="378" y="147" text-anchor="middle">00</text>
+<text class="s-sm" x="378" y="178" text-anchor="middle">保留</text>
+<text class="s-mono" x="378" y="196" text-anchor="middle">0</text>
+<rect class="s-box r-cpu" x="420" y="124" width="76" height="36" rx="3"/>
+<text class="s-key" x="458" y="147" text-anchor="middle">8e</text>
+<text class="s-sm" x="458" y="178" text-anchor="middle">型態</text>
+<text class="s-mono" x="458" y="196" text-anchor="middle">見下</text>
+<rect class="s-box r-c" x="500" y="124" width="156" height="36" rx="3"/>
+<text class="s-key" x="578" y="147" text-anchor="middle">00 00</text>
+<text class="s-sm" x="578" y="178" text-anchor="middle">位址高 16 位</text>
+<text class="s-mono" x="578" y="196" text-anchor="middle">0x0000</text>
+<text class="s-sm" x="670" y="147">＝「跳到 0x08:0x0000892C」</text>
+<text class="s-head" x="20" y="236">型態 byte 0x8E = 1000 1110</text>
+<rect class="s-box r-cpu" x="20" y="248" width="66" height="36" rx="6"/>
+<text class="s-key" x="53" y="263" text-anchor="middle">1</text>
+<text class="s-sm" x="53" y="280" text-anchor="middle">P</text>
+<text class="s-sm" x="53" y="304" text-anchor="middle">這格有效</text>
+<rect class="s-box r-cpu" x="156" y="248" width="92" height="36" rx="6"/>
+<text class="s-key" x="202" y="263" text-anchor="middle">00</text>
+<text class="s-sm" x="202" y="280" text-anchor="middle">DPL</text>
+<text class="s-sm" x="202" y="304" text-anchor="middle">只有 ring 0 能 int n</text>
+<rect class="s-box r-cpu" x="318" y="248" width="66" height="36" rx="6"/>
+<text class="s-key" x="351" y="263" text-anchor="middle">0</text>
+<text class="s-sm" x="351" y="280" text-anchor="middle">0</text>
+<text class="s-sm" x="351" y="304" text-anchor="middle">系統描述符</text>
+<rect class="s-box r-cpu" x="454" y="248" width="144" height="36" rx="6"/>
+<text class="s-key" x="526" y="263" text-anchor="middle">1110</text>
+<text class="s-sm" x="526" y="280" text-anchor="middle">type</text>
+<text class="s-sm" x="526" y="304" text-anchor="middle">32-bit interrupt gate：進門清 IF</text>
+<text class="s-sm" x="20" y="324">trap gate 是 type 1111，差別只在進門時不清 IF。P = 0 的格子被觸發會變成 #NP / #GP，查得到原因，不會跳到位址 0。</text>
+</svg>
+<figcaption>圖 6.4 — IDT 的一格和 GDT 的一格一樣把位址拆開放（為了和 80286 相容）。中間那個 <code>8e</code> 決定了它是 interrupt gate、只給 ring 0 用、而且有效。</figcaption>
+</figure>
+<!--/gen:f-gate-->
 <figure class="listing" data-src="kernel/idt.c" data-rev="338e072" data-lines="33-45"><figcaption>kernel/idt.c@338e072:33–45 — 一格 gate descriptor 與 lidt 的 6-byte 運算元，都要 packed</figcaption><pre><span class="ln hot" data-n="33"><span class="t-kw">struct</span> idt_entry {</span><span class="ln" data-n="34">    <span class="t-kw">uint16_t</span> offset_low;      <span class="t-cmt">/* handler 位址 [15:0] */</span></span><span class="ln" data-n="35">    <span class="t-kw">uint16_t</span> selector;        <span class="t-cmt">/* code segment 選擇子 */</span></span><span class="ln" data-n="36">    <span class="t-kw">uint8_t</span>  zero;            <span class="t-cmt">/* 保留 */</span></span><span class="ln" data-n="37">    <span class="t-kw">uint8_t</span>  type_attr;       <span class="t-cmt">/* P/DPL/S/type */</span></span><span class="ln" data-n="38">    <span class="t-kw">uint16_t</span> offset_high;     <span class="t-cmt">/* handler 位址 [31:16] */</span></span><span class="ln hot" data-n="39">} <span class="t-kw">__attribute__</span>((packed));</span><span class="ln" data-n="40"></span><span class="ln" data-n="41"><span class="t-cmt">/* lidt 要吃的 6-byte 描述：表的大小-1 與線性位址（和 GDT 的 gdt_descriptor 同款）*/</span></span><span class="ln hot" data-n="42"><span class="t-kw">struct</span> idt_ptr {</span><span class="ln" data-n="43">    <span class="t-kw">uint16_t</span> limit;</span><span class="ln" data-n="44">    <span class="t-kw">uint32_t</span> base;</span><span class="ln hot" data-n="45">} <span class="t-kw">__attribute__</span>((packed));</span></pre></figure>
 <figure class="listing" data-src="kernel/idt.c" data-rev="338e072" data-lines="49-67"><figcaption>kernel/idt.c@338e072:49–67 — IDT 本體在 .bss；idt_set_gate 填一格；idt_init 用 lidt 告訴 CPU 表在哪</figcaption><pre><span class="ln hot" data-n="49"><span class="t-kw">static</span> <span class="t-kw">struct</span> idt_entry idt[IDT_ENTRIES];</span><span class="ln" data-n="50"><span class="t-kw">static</span> <span class="t-kw">struct</span> idt_ptr   idtp;</span><span class="ln" data-n="51"></span><span class="ln hot" data-n="52"><span class="t-kw">void</span> idt_set_gate(<span class="t-kw">uint8_t</span> n, <span class="t-kw">uint32_t</span> handler) {</span><span class="ln hot" data-n="53">    idt[n].offset_low  = (<span class="t-kw">uint16_t</span>)(handler &amp; <span class="t-num">0xFFFF</span>);</span><span class="ln" data-n="54">    idt[n].selector    = CODE_SEL;</span><span class="ln" data-n="55">    idt[n].zero        = <span class="t-num">0</span>;</span><span class="ln hot" data-n="56">    idt[n].type_attr   = GATE_INT32;</span><span class="ln hot" data-n="57">    idt[n].offset_high = (<span class="t-kw">uint16_t</span>)((handler &gt;&gt; <span class="t-num">16</span>) &amp; <span class="t-num">0xFFFF</span>);</span><span class="ln" data-n="58">}</span><span class="ln" data-n="59"></span><span class="ln" data-n="60"><span class="t-kw">void</span> idt_init(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="61">    idtp.limit = (<span class="t-kw">uint16_t</span>)(<span class="t-kw">sizeof</span>(idt) - <span class="t-num">1</span>);   <span class="t-cmt">/* 和 GDT 一樣：大小要減 1 */</span></span><span class="ln hot" data-n="62">    idtp.base  = (<span class="t-kw">uint32_t</span>)&amp;idt;</span><span class="ln" data-n="63"></span><span class="ln" data-n="64">    <span class="t-cmt">/* lidt 只是把「表在哪」記進 CPU 的 IDTR 暫存器；之後 CPU 每次接到中斷</span></span><span class="ln" data-n="65"><span class="t-cmt">     * 都會即時來查這塊記憶體，所以先 lidt、後填格子也完全沒問題。 */</span></span><span class="ln hot" data-n="66">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"lidt %0"</span> : : <span class="t-str">"m"</span>(idtp));</span><span class="ln" data-n="67">}</span></pre></figure>
 <p><code>__attribute__((packed))</code> 是必要的：<code>struct idt_ptr</code> 是 2 bytes 加 4 bytes，不加的話 gcc 會在中間補 2 bytes 讓 <code>base</code> 對齊，<code>lidt</code> 讀到的位址就錯了。<code>idt_init</code> 先 <code>lidt</code>、之後才由 <code>isr_install</code> 填格子，中間沒有中斷能進來（IF 一直是 0），所以順序無所謂；註解也提醒 CPU 每次都即時查這塊記憶體，不是把整張表複製進去。</p>
@@ -368,17 +484,111 @@ IDT=     00008fe0 000007ff  <span class="mk">③</span>
 
 <h2 id="stubs"><span class="no">6.4</span>isr_stubs.S：把 32 種例外整理成同一個形狀</h2>
 <!--norun: 實跑結果是 6.1 的兩次例外-->
-<p>為什麼不能直接把 C 函式的位址填進 IDT？檔案開頭的註解列了三個理由，這裡整理成表：</p>
-<div class="tablewrap"><table>
-<tr><th>C 函式做不到的事</th><th>stub 怎麼做</th></tr>
-<tr><td>返回要用 <code>iret</code>，一次彈回 EIP、CS、EFLAGS；C 的函式結尾是 <code>ret</code>，只彈 EIP</td><td><code>isr_common</code> 最後一條是 <code>iret</code></td></tr>
-<tr><td>中斷可能發生在任何兩條指令之間，所有暫存器都要原樣還原；cdecl 只保證 EBX、ESI、EDI、EBP（<a href="step04.html#cdecl">Step 4 的 4.6</a>）</td><td><code>pusha</code> 存 8 個通用暫存器，再逐一存 4 個段暫存器</td></tr>
-<tr><td>8、10–14、17 號例外 CPU 會多推一個 error code，其他不會，兩種堆疊長得不一樣</td><td>沒有 error code 的 stub 自己推一個 0，兩種從此一樣</td></tr>
-</table></div>
+<p>為什麼不能直接把 C 函式的位址填進 IDT？檔案開頭的註解列了三個理由：返回要用 <code>iret</code> 一次彈回 EIP、CS、EFLAGS，C 的 <code>ret</code> 只彈 EIP；中斷可能發生在任何兩條指令之間，所有暫存器都要原樣還原，cdecl 只保證 EBX、ESI、EDI、EBP（<a href="step04.html#cdecl">Step 4 的 4.6</a>）；有些例外 CPU 會多推一個 error code，兩種堆疊長得不一樣。第三點由兩個巨集解決：</p>
+<!--gen:f-shapes-->
+<figure class="fig" id="f-shapes">
+<svg viewBox="0 0 900 300" role="img" aria-label="左：沒有 error code 的例外，例如 0 號，CPU 推 EFLAGS、CS、EIP；ISR_NOERR 的 stub 再推一個 0 和向量編號。右：有 error code 的例外，例如 8 號，CPU 多推一個 error code；ISR_ERR 的 stub 只推向量編號。兩邊從此長一樣：EFLAGS、CS、EIP、error code、向量編號，再跳到同一個 isr_common">
+<defs><marker id="f-shapes-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">0 號 #DE：ISR_NOERR</text>
+<rect class="s-box r-cpu" x="20" y="36" width="190" height="30" rx="6"/>
+<text class="s-key" x="115" y="55.5" text-anchor="middle">EFLAGS</text>
+<text class="s-sm" x="220" y="56">CPU 推</text>
+<rect class="s-box r-cpu" x="20" y="72" width="190" height="30" rx="6"/>
+<text class="s-key" x="115" y="91.5" text-anchor="middle">CS</text>
+<text class="s-sm" x="220" y="92">CPU 推</text>
+<rect class="s-box r-cpu" x="20" y="108" width="190" height="30" rx="6"/>
+<text class="s-key" x="115" y="127.5" text-anchor="middle">EIP</text>
+<text class="s-sm" x="220" y="128">CPU 推</text>
+<rect class="s-box r-asm" x="20" y="144" width="190" height="30" rx="6"/>
+<text class="s-key" x="115" y="163.5" text-anchor="middle">0（假的 error code）</text>
+<text class="s-sm" x="220" y="164">stub 推</text>
+<rect class="s-box r-asm" x="20" y="180" width="190" height="30" rx="6"/>
+<text class="s-key" x="115" y="199.5" text-anchor="middle">0（向量編號）</text>
+<text class="s-sm" x="220" y="200">stub 推</text>
+<text class="s-head" x="470" y="24">8 號 #DF：ISR_ERR</text>
+<rect class="s-box r-cpu" x="470" y="36" width="190" height="30" rx="6"/>
+<text class="s-key" x="565" y="55.5" text-anchor="middle">EFLAGS</text>
+<text class="s-sm" x="670" y="56">CPU 推</text>
+<rect class="s-box r-cpu" x="470" y="72" width="190" height="30" rx="6"/>
+<text class="s-key" x="565" y="91.5" text-anchor="middle">CS</text>
+<text class="s-sm" x="670" y="92">CPU 推</text>
+<rect class="s-box r-cpu" x="470" y="108" width="190" height="30" rx="6"/>
+<text class="s-key" x="565" y="127.5" text-anchor="middle">EIP</text>
+<text class="s-sm" x="670" y="128">CPU 推</text>
+<rect class="s-box r-cpu" x="470" y="144" width="190" height="30" rx="6"/>
+<text class="s-key" x="565" y="163.5" text-anchor="middle">error code</text>
+<text class="s-sm" x="670" y="164">CPU 推</text>
+<rect class="s-box r-asm" x="470" y="180" width="190" height="30" rx="6"/>
+<text class="s-key" x="565" y="199.5" text-anchor="middle">8（向量編號）</text>
+<text class="s-sm" x="670" y="200">stub 推</text>
+<path d="M115,216 V246 H440 V262" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shapes-ar)"/>
+<path d="M565,216 V246 H460" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<rect class="s-box r-asm" x="300" y="264" width="300" height="32" rx="6"/>
+<text class="s-lbl" x="450" y="284.5" text-anchor="middle">jmp isr_common：同一個形狀</text>
+<text class="s-sm" x="640" y="284">高位址在上，往下 push</text>
+</svg>
+<figcaption>圖 6.5 — Intel 規定 8、10–14、17 號會多推一個 error code。沒有的 stub 自己補一個 0，<code>isr_common</code> 和 C 就只要認一種框架。</figcaption>
+</figure>
+<!--/gen:f-shapes-->
 <figure class="listing" data-src="kernel/isr_stubs.S" data-rev="338e072" data-lines="36-49"><figcaption>kernel/isr_stubs.S@338e072:36–49 — 兩個巨集：沒有 error code 的補 0，再推向量編號，跳到共同流程</figcaption><pre><span class="ln" data-n="36"><span class="t-kw">.macro</span> ISR_NOERR n</span><span class="ln" data-n="37">    <span class="t-kw">.global</span> isr\n</span><span class="ln" data-n="38">isr\n:</span><span class="ln hot" data-n="39">    pushl   <span class="t-num">$0</span>                  <span class="t-cmt">/* 補一個假 error code，讓堆疊框架統一 */</span></span><span class="ln hot" data-n="40">    pushl   $\n                 <span class="t-cmt">/* 向量編號 */</span></span><span class="ln hot" data-n="41">    jmp     isr_common</span><span class="ln" data-n="42"><span class="t-kw">.endm</span></span><span class="ln" data-n="43"></span><span class="ln" data-n="44"><span class="t-kw">.macro</span> ISR_ERR n</span><span class="ln" data-n="45">    <span class="t-kw">.global</span> isr\n</span><span class="ln" data-n="46">isr\n:                          <span class="t-cmt">/* CPU 已經替我們推了 error code */</span></span><span class="ln hot" data-n="47">    pushl   $\n                 <span class="t-cmt">/* 向量編號 */</span></span><span class="ln" data-n="48">    jmp     isr_common</span><span class="ln" data-n="49"><span class="t-kw">.endm</span></span></pre></figure>
 <figure class="listing" data-src="kernel/isr_stubs.S" data-rev="338e072" data-lines="53-70"><figcaption>kernel/isr_stubs.S@338e072:53–70 — 32 個例外各展開一次；哪些有 error code 是 Intel 規定的</figcaption><pre><span class="ln hot" data-n="53">ISR_NOERR  <span class="t-num">0</span>    <span class="t-cmt">/* #DE  除以零 */</span></span><span class="ln" data-n="54">ISR_NOERR  <span class="t-num">1</span>    <span class="t-cmt">/* #DB  除錯 */</span></span><span class="ln" data-n="55">ISR_NOERR  <span class="t-num">2</span>    <span class="t-cmt">/*      NMI 不可遮罩中斷 */</span></span><span class="ln hot" data-n="56">ISR_NOERR  <span class="t-num">3</span>    <span class="t-cmt">/* #BP  中斷點（int $3）—— trap，可以繼續執行 */</span></span><span class="ln" data-n="57">ISR_NOERR  <span class="t-num">4</span>    <span class="t-cmt">/* #OF  溢位（into）—— trap */</span></span><span class="ln" data-n="58">ISR_NOERR  <span class="t-num">5</span>    <span class="t-cmt">/* #BR  BOUND 範圍檢查失敗 */</span></span><span class="ln" data-n="59">ISR_NOERR  <span class="t-num">6</span>    <span class="t-cmt">/* #UD  無效指令 */</span></span><span class="ln" data-n="60">ISR_NOERR  <span class="t-num">7</span>    <span class="t-cmt">/* #NM  FPU 不可用 */</span></span><span class="ln hot" data-n="61">ISR_ERR    <span class="t-num">8</span>    <span class="t-cmt">/* #DF  double fault（error code 恆為 0）*/</span></span><span class="ln" data-n="62">ISR_NOERR  <span class="t-num">9</span>    <span class="t-cmt">/*      協同處理器區段跨越（386 之後不用）*/</span></span><span class="ln" data-n="63">ISR_ERR   <span class="t-num">10</span>    <span class="t-cmt">/* #TS  無效 TSS */</span></span><span class="ln" data-n="64">ISR_ERR   <span class="t-num">11</span>    <span class="t-cmt">/* #NP  區段不存在 */</span></span><span class="ln" data-n="65">ISR_ERR   <span class="t-num">12</span>    <span class="t-cmt">/* #SS  堆疊區段錯誤 */</span></span><span class="ln hot" data-n="66">ISR_ERR   <span class="t-num">13</span>    <span class="t-cmt">/* #GP  一般保護錯誤 */</span></span><span class="ln hot" data-n="67">ISR_ERR   <span class="t-num">14</span>    <span class="t-cmt">/* #PF  page fault（Step 10 分頁時的主角）*/</span></span><span class="ln" data-n="68">ISR_NOERR <span class="t-num">15</span>    <span class="t-cmt">/*      保留 */</span></span><span class="ln" data-n="69">ISR_NOERR <span class="t-num">16</span>    <span class="t-cmt">/* #MF  x87 浮點錯誤 */</span></span><span class="ln hot" data-n="70">ISR_ERR   <span class="t-num">17</span>    <span class="t-cmt">/* #AC  對齊檢查 */</span></span></pre></figure>
 <figure class="listing" data-src="kernel/isr_stubs.S" data-rev="338e072" data-lines="89-120"><figcaption>kernel/isr_stubs.S@338e072:89–120 — isr_common：存、切資料段、cld、call C、逆序還原、丟掉兩個 dword、iret</figcaption><pre><span class="ln" data-n="89">isr_common:</span><span class="ln hot" data-n="90">    pusha                       <span class="t-cmt">/* 存 8 個通用暫存器（eax~edi）*/</span></span><span class="ln hot" data-n="91">    push    <span class="t-reg">%ds</span>                 <span class="t-cmt">/* 段暫存器也要存：中斷打斷的程式碼 */</span></span><span class="ln" data-n="92">    push    <span class="t-reg">%es</span>                 <span class="t-cmt">/*   將來可能跑在別的資料段（user mode）*/</span></span><span class="ln" data-n="93">    push    <span class="t-reg">%fs</span></span><span class="ln" data-n="94">    push    <span class="t-reg">%gs</span></span><span class="ln" data-n="95"></span><span class="ln hot" data-n="96">    movw    <span class="t-num">$DATA_SEL</span>, <span class="t-reg">%ax</span>      <span class="t-cmt">/* 切到 kernel 資料段，C 程式碼才能正常讀寫資料 */</span></span><span class="ln" data-n="97">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%ds</span></span><span class="ln" data-n="98">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%es</span></span><span class="ln" data-n="99">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%fs</span></span><span class="ln" data-n="100">    movw    <span class="t-reg">%ax</span>, <span class="t-reg">%gs</span></span><span class="ln" data-n="101"></span><span class="ln" data-n="102">    <span class="t-cmt">/* System V ABI 規定：進入任何 C 函式時方向旗標 DF 必須為 0（字串指令往</span></span><span class="ln" data-n="103"><span class="t-cmt">     * 位址遞增方向走）。gcc -O2 會放心地用 rep movs/stos 展開結構複製，</span></span><span class="ln" data-n="104"><span class="t-cmt">     * 而中斷可能落在被打斷程式「std 之後、cld 之前」的任何一條指令上——</span></span><span class="ln" data-n="105"><span class="t-cmt">     * 若不清 DF 就 call C，rep 會反向寫記憶體，造成極難追查的資料損毀。</span></span><span class="ln" data-n="106"><span class="t-cmt">     * 被打斷程式的 DF 不必手動救回：它存在 CPU 推的 eflags 裡，iret 會還原。 */</span></span><span class="ln hot" data-n="107">    cld</span><span class="ln" data-n="108"></span><span class="ln hot" data-n="109">    movl    <span class="t-reg">%esp</span>, <span class="t-reg">%eax</span>          <span class="t-cmt">/* 此刻 esp 指向框架最低處 = struct regs 的起點 */</span></span><span class="ln hot" data-n="110">    pushl   <span class="t-reg">%eax</span>                <span class="t-cmt">/* cdecl：參數（regs*）推上堆疊 */</span></span><span class="ln hot" data-n="111">    call    isr_handler         <span class="t-cmt">/* → C 的世界（kernel/isr.c）*/</span></span><span class="ln hot" data-n="112">    addl    <span class="t-num">$4</span>, <span class="t-reg">%esp</span>            <span class="t-cmt">/* 丟掉參數 */</span></span><span class="ln" data-n="113"></span><span class="ln" data-n="114">    pop     <span class="t-reg">%gs</span>                 <span class="t-cmt">/* 以下嚴格逆序還原 */</span></span><span class="ln" data-n="115">    pop     <span class="t-reg">%fs</span></span><span class="ln" data-n="116">    pop     <span class="t-reg">%es</span></span><span class="ln" data-n="117">    pop     <span class="t-reg">%ds</span></span><span class="ln hot" data-n="118">    popa</span><span class="ln hot" data-n="119">    addl    <span class="t-num">$8</span>, <span class="t-reg">%esp</span>            <span class="t-cmt">/* 丟掉 int_no + err_code（stub/CPU 推的）*/</span></span><span class="ln hot" data-n="120">    iret                        <span class="t-cmt">/* 彈回 eip/cs/eflags——不是 ret！ */</span></span></pre></figure>
-<p>第 107 行的 <code>cld</code> 是 <a href="pa.html#labels">預備 A 的 A.5</a> 旗標表裡預告過的：C 編譯器假設進入函式時 DF = 0，而中斷可能打斷一段剛好設了 DF 的程式。被打斷程式的 DF 存在 CPU 推的 EFLAGS 裡，<code>iret</code> 會還原，不必另外存。第 109–112 行就是 <a href="step04.html#cdecl">Step 4 的 4.6</a> 的規則：此刻的 ESP 正好指向框架的最低處，把它當成指標 push 上去、<code>call</code>、回來後 <code>addl $4, %esp</code> 清掉參數。</p>
+<!--gen:f-common-->
+<figure class="fig" id="f-common">
+<svg viewBox="0 0 900 352" role="img" aria-label="isr_common 的順序：pusha 存 8 個通用暫存器、push ds es fs gs、段暫存器換成 0x10、cld、把 ESP 當成 struct regs 指標 push 上去、call isr_handler、丟掉參數；回來後逆序 pop gs fs es ds、popa、丟掉向量編號與 error code 兩個 dword、iret 彈回 EIP、CS、EFLAGS">
+<defs><marker id="f-common-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">存起來、呼叫 C</text>
+<rect class="s-box r-asm" x="20" y="36" width="220" height="38" rx="6"/>
+<text class="s-key" x="130" y="59.5" text-anchor="middle">pusha</text>
+<text class="s-sm" x="250" y="60">第 90 行：eax…edi 8 個</text>
+<line x1="130" y1="74" x2="130" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="20" y="82" width="220" height="38" rx="6"/>
+<text class="s-key" x="130" y="105.5" text-anchor="middle">push ds, es, fs, gs</text>
+<text class="s-sm" x="250" y="106">第 91–94 行</text>
+<line x1="130" y1="120" x2="130" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="20" y="128" width="220" height="38" rx="6"/>
+<text class="s-key" x="130" y="151.5" text-anchor="middle">段暫存器 = 0x10</text>
+<text class="s-sm" x="250" y="152">第 96–100 行</text>
+<line x1="130" y1="166" x2="130" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="20" y="174" width="220" height="38" rx="6"/>
+<text class="s-key" x="130" y="197.5" text-anchor="middle">cld</text>
+<text class="s-sm" x="250" y="198">第 107 行：C 假設 DF = 0</text>
+<line x1="130" y1="212" x2="130" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="20" y="220" width="220" height="38" rx="6"/>
+<text class="s-key" x="130" y="243.5" text-anchor="middle">push %esp（= regs*）</text>
+<text class="s-sm" x="250" y="244">第 109–110 行：cdecl 的參數</text>
+<line x1="130" y1="258" x2="130" y2="264" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-c" x="20" y="266" width="220" height="38" rx="6"/>
+<text class="s-key" x="130" y="289.5" text-anchor="middle">call isr_handler</text>
+<text class="s-sm" x="250" y="290">第 111 行 → C</text>
+<text class="s-head" x="480" y="24">回來、還原、返回</text>
+<rect class="s-box r-asm" x="480" y="36" width="200" height="38" rx="6"/>
+<text class="s-key" x="580" y="59.5" text-anchor="middle">addl $4, %esp</text>
+<text class="s-sm" x="690" y="60">第 112 行：丟掉參數</text>
+<line x1="580" y1="74" x2="580" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="480" y="82" width="200" height="38" rx="6"/>
+<text class="s-key" x="580" y="105.5" text-anchor="middle">pop gs, fs, es, ds</text>
+<text class="s-sm" x="690" y="106">第 114–117 行：逆序</text>
+<line x1="580" y1="120" x2="580" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="480" y="128" width="200" height="38" rx="6"/>
+<text class="s-key" x="580" y="151.5" text-anchor="middle">popa</text>
+<text class="s-sm" x="690" y="152">第 118 行</text>
+<line x1="580" y1="166" x2="580" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="480" y="174" width="200" height="38" rx="6"/>
+<text class="s-key" x="580" y="197.5" text-anchor="middle">addl $8, %esp</text>
+<text class="s-sm" x="690" y="198">第 119 行：丟掉 int_no、err_code</text>
+<line x1="580" y1="212" x2="580" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<rect class="s-box r-asm" x="480" y="220" width="200" height="38" rx="6"/>
+<text class="s-key" x="580" y="243.5" text-anchor="middle">iret</text>
+<text class="s-sm" x="690" y="244">第 120 行：EIP、CS、EFLAGS</text>
+<path d="M130,304 V320 H440 V55 H478" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-common-ar)"/>
+<text class="s-sm" x="450" y="314">C 回來</text>
+<text class="s-sm" x="20" y="344">左邊每一個 push，右邊都有一個對應的 pop，順序相反；最後的 iret 一次彈三個值，這是 C 的 ret 做不到的。</text>
+</svg>
+<figcaption>圖 6.6 — <code>isr_common</code> 是一個「存、叫、還」的三明治。C 函式只看到一個 <code>struct regs *</code>，堆疊的事全部由這 30 行組語處理。</figcaption>
+</figure>
+<!--/gen:f-common-->
+<p>第 107 行的 <code>cld</code> 是 <a href="pa.html#labels">預備 A 的 A.5</a> 旗標表裡預告過的：C 編譯器假設進入函式時 DF = 0，而中斷可能打斷一段剛好設了 DF 的程式。被打斷程式的 DF 存在 CPU 推的 EFLAGS 裡，<code>iret</code> 會還原，不必另外存。</p>
 <figure class="listing" data-src="kernel/isr_stubs.S" data-rev="338e072" data-lines="126-131"><figcaption>kernel/isr_stubs.S@338e072:126–131 — isr_stub_table：用 .irp 產生 32 個位址，C 那邊迴圈讀表</figcaption><pre><span class="ln" data-n="126"><span class="t-kw">.global</span> isr_stub_table</span><span class="ln" data-n="127"><span class="t-kw">.align</span> <span class="t-num">4</span></span><span class="ln hot" data-n="128">isr_stub_table:</span><span class="ln hot" data-n="129"><span class="t-kw">.irp</span> n, <span class="t-num">0</span>,<span class="t-num">1</span>,<span class="t-num">2</span>,<span class="t-num">3</span>,<span class="t-num">4</span>,<span class="t-num">5</span>,<span class="t-num">6</span>,<span class="t-num">7</span>,<span class="t-num">8</span>,<span class="t-num">9</span>,<span class="t-num">10</span>,<span class="t-num">11</span>,<span class="t-num">12</span>,<span class="t-num">13</span>,<span class="t-num">14</span>,<span class="t-num">15</span>,<span class="t-num">16</span>,<span class="t-num">17</span>,<span class="t-num">18</span>,<span class="t-num">19</span>,<span class="t-num">20</span>,<span class="t-num">21</span>,<span class="t-num">22</span>,<span class="t-num">23</span>,<span class="t-num">24</span>,<span class="t-num">25</span>,<span class="t-num">26</span>,<span class="t-num">27</span>,<span class="t-num">28</span>,<span class="t-num">29</span>,<span class="t-num">30</span>,<span class="t-num">31</span></span><span class="ln hot" data-n="130">    <span class="t-kw">.long</span> isr\n</span><span class="ln" data-n="131"><span class="t-kw">.endr</span></span></pre></figure>
 <p><code>.irp</code> 把 <code>.long isr\n</code> 對 0 到 31 各展開一次（<a href="pa.html#directives">預備 A 的 A.6</a> 的假指令表）。C 的 <code>isr_install</code> 只要一個 <code>for</code> 迴圈讀這張表呼叫 <code>idt_set_gate</code>，不必寫 32 行 <code>extern</code>。</p>
 
@@ -469,7 +679,7 @@ v=00 IP=0008:0000000000007fcb SP=0010:000000000008ffe0  <span class="mk">②</sp
 <text class="s-key" x="20" y="347">ESP = regs*</text>
 <text class="s-sm" x="450" y="378" text-anchor="middle">struct regs 從 gs（+0）讀到 eflags（+64）；pusha 存的 esp 指向 int_no，被打斷時的 ESP 再往上跳 5 格（+20 bytes）</text>
 </svg>
-<figcaption>圖 6.2 — 同一塊堆疊，左邊是 C 看到的位移，右邊是誰推上去的。push 的順序與結構欄位的順序正好相反。</figcaption>
+<figcaption>圖 6.7 — 同一塊堆疊，左邊是 C 看到的位移，右邊是誰推上去的。push 的順序與結構欄位的順序正好相反。</figcaption>
 </figure>
 <figure class="listing" data-src="kernel/isr.h" data-rev="338e072" data-lines="13-24"><figcaption>kernel/isr.h@338e072:13–24 — struct regs：欄位由低位址往高位址，等於由最後 push 的往最先 push 的排</figcaption><pre><span class="ln" data-n="13"><span class="t-cmt">/* 中斷當下的暫存器快照。欄位由低位址往高位址排 = 由「最後 push」往「最先 push」排：</span></span><span class="ln" data-n="14"><span class="t-cmt"> *   ① stub push 的段暫存器（gs 最後推，所以位址最低）</span></span><span class="ln" data-n="15"><span class="t-cmt"> *   ② pusha 推的 8 個通用暫存器（esp 是 pusha 之前的值，僅供參考）</span></span><span class="ln" data-n="16"><span class="t-cmt"> *   ③ stub 推的向量編號與 error code（沒有 error code 的例外補 0）</span></span><span class="ln" data-n="17"><span class="t-cmt"> *   ④ CPU 進中斷時自動推的 eip/cs/eflags（ring0 內不會多推 useresp/ss）</span></span><span class="ln" data-n="18"><span class="t-cmt"> */</span></span><span class="ln" data-n="19"><span class="t-kw">struct</span> regs {</span><span class="ln hot" data-n="20">    <span class="t-kw">uint32_t</span> gs, fs, es, ds;                          <span class="t-cmt">/* ① */</span></span><span class="ln hot" data-n="21">    <span class="t-kw">uint32_t</span> edi, esi, ebp, esp, ebx, edx, ecx, eax;  <span class="t-cmt">/* ② pusha 的順序 */</span></span><span class="ln hot" data-n="22">    <span class="t-kw">uint32_t</span> int_no, err_code;                        <span class="t-cmt">/* ③ */</span></span><span class="ln hot" data-n="23">    <span class="t-kw">uint32_t</span> eip, cs, eflags;                         <span class="t-cmt">/* ④ */</span></span><span class="ln" data-n="24">};</span></pre></figure>
 <p><code>struct regs</code> 的欄位順序必須和 push 的順序完全相反，這是整個框架最容易錯的地方。<code>pusha</code> 依序推 EAX、ECX、EDX、EBX、ESP、EBP、ESI、EDI，所以結構裡反過來是 <code>edi, esi, ebp, esp, ebx, edx, ecx, eax</code>。<code>pusha</code> 推的 ESP 是「執行 <code>pusha</code> 之前」的值，指向 <code>int_no</code>；要得到被打斷時的 ESP，還要跳過 <code>int_no</code>、<code>err_code</code>、<code>eip</code>、<code>cs</code>、<code>eflags</code> 五個 dword，也就是 + 20，上面的實測證實了這一點。有了 user mode 之後，從 ring 3 進來的中斷 CPU 還會多推 SS 和 ESP，這個算法要改（<code>isr.c</code> 的註解寫了）。</p>
@@ -492,6 +702,51 @@ Updated 1 path from the index</pre></div>
 <li><b>①</b>每個欄位都往上錯了一格：<code>err</code> 印出的是 EIP（0x7FCB），<code>eip</code> 印出的是 CS（0x8）。</li>
 <li><b>②</b><code>cs</code> 印出 EFLAGS（0x46），<code>eflags</code> 印出框架之外的一個值；<code>esp</code> 也差了 4。CPU 本身沒有出錯，只是 C 讀框架的位置錯了，所以 handler 印出一堆看起來合理、其實全錯的數字。</li>
 </ol>
+<!--gen:f-errcode-->
+<figure class="fig" id="f-errcode">
+<svg viewBox="0 0 900 340" role="img" aria-label="把 0 號標成有 error code 之後：stub 不再補 0，但 CPU 對除以零其實不推 error code，框架少了一格。C 照原本的位移讀，每個欄位都往上錯一格：err 讀到 EIP 0x7FCB，eip 讀到 CS 0x8，cs 讀到 EFLAGS 0x46，eflags 讀到框架之外的值">
+<defs><marker id="f-errcode-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">堆疊上實際有的（沒有補 0）</text>
+<text class="s-head" x="420" y="24">C 以為的欄位</text>
+<text class="s-head" x="640" y="24">handler 印出</text>
+<rect class="s-box" x="20" y="36" width="260" height="34" rx="3" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="150" y="58" text-anchor="middle">（框架之外）</text>
+<rect class="s-box r-cpu" x="20" y="76" width="260" height="34" rx="6"/>
+<text class="s-key" x="150" y="97.5" text-anchor="middle">EFLAGS 0x46</text>
+<rect class="s-box r-cpu" x="20" y="116" width="260" height="34" rx="6"/>
+<text class="s-key" x="150" y="137.5" text-anchor="middle">CS 0x08</text>
+<rect class="s-box r-cpu" x="20" y="156" width="260" height="34" rx="6"/>
+<text class="s-key" x="150" y="177.5" text-anchor="middle">EIP 0x7FCB</text>
+<rect class="s-box r-asm" x="20" y="196" width="260" height="34" rx="6"/>
+<text class="s-key" x="150" y="217.5" text-anchor="middle">0（向量編號）</text>
+<rect class="s-box r-asm" x="20" y="236" width="260" height="34" rx="6"/>
+<text class="s-key" x="150" y="257.5" text-anchor="middle">pusha、段暫存器…</text>
+<rect class="s-box r-c" x="420" y="36" width="180" height="34" rx="6"/>
+<text class="s-key" x="510" y="57.5" text-anchor="middle">eflags</text>
+<text class="s-key" x="640" y="58">框架外：0x8C68</text>
+<line x1="282" y1="53" x2="416" y2="53" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-errcode-ar)"/>
+<rect class="s-box r-c" x="420" y="76" width="180" height="34" rx="6"/>
+<text class="s-key" x="510" y="97.5" text-anchor="middle">cs</text>
+<text class="s-key" x="640" y="98">0x46</text>
+<line x1="282" y1="93" x2="416" y2="93" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-errcode-ar)"/>
+<rect class="s-box r-c" x="420" y="116" width="180" height="34" rx="6"/>
+<text class="s-key" x="510" y="137.5" text-anchor="middle">eip</text>
+<text class="s-key" x="640" y="138">0x8</text>
+<line x1="282" y1="133" x2="416" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-errcode-ar)"/>
+<rect class="s-box r-c" x="420" y="156" width="180" height="34" rx="6"/>
+<text class="s-key" x="510" y="177.5" text-anchor="middle">err_code</text>
+<text class="s-key" x="640" y="178">0x7FCB</text>
+<line x1="282" y1="173" x2="416" y2="173" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-errcode-ar)"/>
+<rect class="s-box r-c" x="420" y="196" width="180" height="34" rx="6"/>
+<text class="s-key" x="510" y="217.5" text-anchor="middle">int_no</text>
+<text class="s-sm" x="640" y="218">0</text>
+<line x1="282" y1="213" x2="416" y2="213" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-errcode-ar)"/>
+<text class="s-sm" x="20" y="306">每一行都錯一格，但每個數字看起來都合理：CPU 沒有出錯，錯的是 C 讀框架的位置。</text>
+<text class="s-mono" x="20" y="328">實跑：EXC 0x00000000: Divide Error (#DE)  err=0x00007FCB  eip=0x00000008</text>
+</svg>
+<figcaption>圖 6.8 — <code>struct regs</code> 是用位移去讀堆疊的。push 少一個，C 讀到的每一個欄位就整排偏一格，而且不會報錯。</figcaption>
+</figure>
+<!--/gen:f-errcode-->
 <div class="ask"><p class="q">中斷處理程式的組語 stub 要做哪些事？為什麼不能直接用 C 函式？</p>
 <p><strong>stub 要讓所有例外的堆疊長成同一個形狀、保存所有暫存器、照 C 的呼叫慣例呼叫處理函式，最後用 <code>iret</code> 返回。</strong>C 函式不能直接放進 IDT，因為它用 <code>ret</code> 返回、只保存 callee-saved 的暫存器，也不知道 CPU 有沒有多推 error code。</p>
 <p>myVibeOS 的做法：沒有 error code 的例外 stub 先推一個 0，再推向量編號；共同的 <code>isr_common</code> 做 <code>pusha</code>、推四個段暫存器、載入 kernel 的資料段、<code>cld</code>，把 ESP 當成 <code>struct regs*</code> 傳給 C，回來後逆序還原、丟掉兩個 dword、<code>iret</code>。我故意把 0 號例外標成有 error code 試過：所有欄位錯一格，handler 印出的 eip 變成 0x8。</p>
@@ -539,7 +794,43 @@ i686-elf-objdump -d build/stage2.elf | awk '/&lt;kernel_main&gt;:/,/^$/' | grep 
 <li><b>②</b>之後的區域變數用 EBP 或往下長的 ESP 存取，堆疊多了 8 bytes 不影響，</li>
 <li><b>③</b>結尾的 <code>leave</code>（= <code>mov %ebp,%esp; pop %ebp</code>）把 ESP 還原成進來時的值，錯位就消失了。</li>
 </ol>
-<p>所以註解說的「堆疊立刻歪掉」是對的（ESP 確實少了 8），只是這一次剛好沒有後果。真正的問題在 EFLAGS 沒被還原：interrupt gate 進門時清了 IF，<code>iret</code> 才會把它恢復成原本的值。這一章從頭到尾 IF 都是 0，看不出差別；<a href="step07.html">Step 7</a> 開了中斷之後，用 <code>ret</code> 返回的第一個中斷就會讓 IF 永遠停在 0，之後再也收不到任何中斷。</p>
+<!--gen:f-iret-->
+<figure class="fig" id="f-iret">
+<svg viewBox="0 0 900 300" role="img" aria-label="左：iret 從堆疊彈出 EIP、CS、EFLAGS 三個 dword，ESP 回到被打斷之前的位置，EFLAGS 裡的 IF 也被還原。右：ret 只彈 EIP 0x7F94，跳回的位置剛好是對的，但 CS 和 EFLAGS 兩個 dword 留在堆疊上，ESP 少了 8；kernel_main 用 EBP 存取自己的東西，結尾的 leave 把 ESP 還原成 EBP，錯位就消失了；EFLAGS 沒被還原，Step 7 開中斷之後就會出事">
+<defs><marker id="f-iret-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">iret（正確）</text>
+<rect class="s-box r-cpu" x="20" y="36" width="180" height="34" rx="6"/>
+<text class="s-key" x="110" y="57.5" text-anchor="middle">EFLAGS</text>
+<text class="s-sm" x="210" y="58">彈出</text>
+<rect class="s-box r-cpu" x="20" y="76" width="180" height="34" rx="6"/>
+<text class="s-key" x="110" y="97.5" text-anchor="middle">CS 0x08</text>
+<text class="s-sm" x="210" y="98">彈出</text>
+<rect class="s-box r-cpu" x="20" y="116" width="180" height="34" rx="6"/>
+<text class="s-key" x="110" y="137.5" text-anchor="middle">EIP 0x7F94</text>
+<text class="s-sm" x="210" y="138">彈出</text>
+<text class="s-sm" x="20" y="176">ESP 回到被打斷之前</text>
+<text class="s-sm" x="20" y="196">EFLAGS（含 IF）也還原了</text>
+<text class="s-head" x="470" y="24">ret（實驗）</text>
+<rect class="s-box" x="470" y="36" width="180" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="560" y="57.5" text-anchor="middle">EFLAGS</text>
+<text class="s-sm" x="660" y="58">留在堆疊上</text>
+<rect class="s-box" x="470" y="76" width="180" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="560" y="97.5" text-anchor="middle">CS 0x08</text>
+<text class="s-sm" x="660" y="98">留在堆疊上</text>
+<rect class="s-box r-cpu" x="470" y="116" width="180" height="34" rx="6"/>
+<text class="s-key" x="560" y="137.5" text-anchor="middle">EIP 0x7F94</text>
+<text class="s-sm" x="660" y="138">彈出</text>
+<text class="s-sm" x="470" y="176">跳回 0x7F94：位置剛好對</text>
+<text class="s-sm" x="470" y="196">ESP 少了 8 bytes、IF 沒還原</text>
+<rect class="s-box r-c" x="470" y="214" width="410" height="40" rx="6"/>
+<text class="s-mono" x="675" y="231" text-anchor="middle">kernel_main 結尾 leave：mov %ebp,%esp；pop %ebp</text>
+<text class="s-sm" x="675" y="248" text-anchor="middle">ESP 從 EBP 還原，多出的 8 bytes 一起丟掉</text>
+<text class="s-sm" x="20" y="290">這一章 IF 一直是 0，看不出 EFLAGS 沒還原的後果；QEMU 結束碼 124 是 timeout 停的，沒有 triple fault。</text>
+</svg>
+<figcaption>圖 6.9 — <code>ret</code> 代替 <code>iret</code> 在這一章沒出事，是因為兩個巧合：EIP 剛好在最上面、呼叫者剛好用 <code>leave</code> 收尾。規則不能靠「跑起來沒事」來驗證。</figcaption>
+</figure>
+<!--/gen:f-iret-->
+<p>所以註解說的「堆疊立刻歪掉」是對的，只是這一次剛好沒有後果。<a href="step07.html">Step 7</a> 開了中斷之後，用 <code>ret</code> 返回的第一個中斷就會讓 IF 永遠停在 0（interrupt gate 進門時清了它，只有 <code>iret</code> 會恢復），之後再也收不到任何中斷。</p>
 <div class="ask"><p class="q">trap 和 fault 有什麼不同？處理程式該怎麼對待它們？</p>
 <p><strong>差別在 CPU 推上堆疊的返回位址：</strong>trap 推的是下一條指令，返回就繼續；fault 推的是出事的那條指令，返回會重新執行它。我在 QEMU 上量過：<code>int3</code> 在 0x7F93，handler 收到的 eip 是 0x7F94；<code>div</code> 在 0x7FCB，收到的 eip 就是 0x7FCB。</p>
 <p>所以 fault 的處理程式要嘛修好原因再返回（典型例子是 page fault：把頁載進來，重新執行那條存取記憶體的指令就成功了），要嘛結束那個程式或整個停機。修不好又直接返回，就會無限迴圈地觸發同一個例外。myVibeOS 目前沒有東西可修，所以 3、4 號以外一律印出暫存器後停機。</p>
