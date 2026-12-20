@@ -88,6 +88,12 @@ CHAPTERS = [
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
+    ("STEP 18", "Step 18", "Kernel 遵守頁的權限：CR0.WP 與 copy_from_user"),
+    ("STEP 19", "Step 19", "檔案的 system call：open、read、close"),
+    ("STEP 20", "Step 20", "行程的 system call：spawn、wait 與讀鍵盤"),
+    ("STEP 21", "Step 21", "Shell 搬到 ring 3"),
+    ("STEP 22", "Step 22", "ATA PIO 硬碟驅動"),
+    ("STEP 23", "Step 23", "可寫入的 FAT12"),
 ]
 
 BY_KEY = {c["key"]: c for c in CHAPTERS}
