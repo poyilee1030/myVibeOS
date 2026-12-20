@@ -274,3 +274,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - fs.img：256 個磁區、249 個 cluster、資料區從磁區 7 起；NOTES.TXT 1600 bytes 在 cluster 2 9 16 23，README.TXT 131 bytes 在 cluster 30，EMPTY.TXT 0 bytes 沒有 cluster。FAT 的 byte 0–5 是 `f8 ff ff 09 00 00`，byte 13–14 是 `00 01`（第 9 項 = 16）。NOTES 的目錄項在 byte 1632（根目錄的第 3 項，從 0 算起）。
 - 實驗：62 個磁區 → `ERROR: stage2 image is 33000 bytes > 31744`；c + 1 → 第 10 行 `an even entry take` 之後全是 0；奇數項取低 12 位 → `2 9 256`；不跳過 → `VIBEOS 0, M-eLDFILE.TXT 0, ...`。
 
+## Step 17（2026-12-20，替身工具鏈）
+
+- payload 36668 bytes（替身），128 個磁區以內。HELLO.ELF 5132 bytes（text 0x285，data 段空的），COUNTER.ELF 8700 bytes：text 0x1000 起 0x153 bytes → 0x40000000（R E），data 0x2000 起 4 bytes → 0x40001000、memsz 0x820（RW）；`value` 0x40001000、`zeros` 0x40001020。ELF 標頭：phoff 52、phentsize 32、phnum 2、shoff 0x20bc。
+- mkfat：HELLO.ELF cluster 37 起、COUNTER.ELF 114 起、BAD.ELF 233 起（會繞回 5）、EVIL.ELF 61 起；文字檔的 cluster 和 Step 16 一樣。
+- pid：hello 7、兩份 COUNTER 8 與 9、shell 的 run hello 10。`mem` 32468、heap 4 頁 2 塊 16272 bytes（和 Step 15、16 一樣）。
+- 實驗：共用 page directory → 兩份都回傳 9；不換 CR3 → `#PF at 0x40000000 (not-present, read, user)`、`err 0x00000004`；拿掉段位址檢查 → `entry point 0x40000000 is not in an executable segment`。新配的頁不清 0 的實驗看不出差別（頁框剛好是 0），沒放進章裡。
+
