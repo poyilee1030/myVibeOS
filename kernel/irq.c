@@ -19,6 +19,7 @@
 extern uint32_t irq_stub_table[16];
 
 static irq_handler_t handlers[16];   /* .bss，開機清零 = 全部未註冊 */
+static uint32_t spurious[16];        /* 每條線被判定成假中斷的次數（只有 7 與 15 會用到）*/
 
 void irq_install(void) {
     pic_remap();     /* IRQ 0~15 → 向量 32~47，並全部遮罩 */
@@ -41,24 +42,47 @@ void irq_set_handler(uint8_t irq, irq_handler_t h) {
     pic_clear_mask(irq);
 }
 
+uint32_t irq_spurious_count(uint8_t irq) {
+    return spurious[irq & 15];
+}
+
+irq_handler_t irq_get_handler(uint8_t irq) {
+    return handlers[irq & 15];
+}
+
 /* -----------------------------------------------------------------------------
  * irq_handler：所有硬體中斷的共同 C 入口（由 irq_common 呼叫）
  * --------------------------------------------------------------------------- */
 void irq_handler(struct regs *r);   /* 給 -Wmissing-prototypes 類警告一個交代 */
 
 void irq_handler(struct regs *r) {
-    uint8_t irq = (uint8_t)(r->int_no - PIC_IRQ_BASE);
+    uint8_t irq = (uint8_t)(r->int_no - PIC_IRQ_BASE) & 15;
 
-    if (handlers[irq & 15]) {
-        handlers[irq & 15](r);
+    /* 假中斷（spurious IRQ）：PIC 拉了 INTR、CPU 來要向量時，那條 IRQ 線上的訊號已經消失
+     * （雜訊、裝置太快放掉）。PIC 沒東西可給，只好給「最低優先權的那條線」的向量：
+     * 主 PIC 給 IRQ7、從 PIC 給 IRQ15——而且不會把它記進 ISR。所以只有 7 和 15 要查，
+     * 查法是讀 ISR：那一位是 0 就是假的。
+     *  - 假的 IRQ7：什麼都不送。這時送 non-specific EOI，會清掉 ISR 裡優先權最高的那一位，
+     *    也就是另一條「真的還在服務中」的線。
+     *  - 假的 IRQ15：從 PIC 不送；但主 PIC 確實把 IRQ2（cascade）交給了 CPU、ISR bit 2 = 1，
+     *    要清掉它，只對 IRQ2 送 specific EOI（不用 non-specific，免得清到別條線）。
+     *  兩種都不呼叫裝置的 handler：根本沒有裝置要服務。 */
+    if (irq == 7 || irq == 15) {
+        uint16_t isr = pic_read_isr();
+        if (!(isr & (1u << irq))) {
+            spurious[irq]++;
+            if (irq == 15) {
+                pic_send_eoi_specific(PIC_CASCADE_IRQ);
+            }
+            return;
+        }
+    }
+
+    if (handlers[irq]) {
+        handlers[irq](r);
     }
 
     /* EOI 統一在這裡送，裝置 handler 不必自己記得。順序上「先處理、後 EOI」：
-     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。
-     *
-     * ⚠ spurious IRQ（IRQ7/15 的幽靈中斷）暫未處理：它進來時 handler 是
-     * NULL 會被跳過，但這裡照樣送出 non-specific EOI——真硬體上可能誤清
-     * 另一條真正服務中的 in-service bit。QEMU 不會產生；真硬體上開了 IRQ1 就可能遇到（ROADMAP 待辦）；開更多
-     * 線時，IRQ7/15 要先讀 ISR 暫存器（OCW3 0x0B）確認不是幽靈才送 EOI。 */
+     * 這段期間 CPU 的 IF=0（interrupt gate 進門自動關），不怕同線重入。 */
     pic_send_eoi(irq);
 }
