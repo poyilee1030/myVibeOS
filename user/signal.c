@@ -65,13 +65,11 @@ static char fake_stack[512];
 static void landed(void) {
     unsigned cs, ef;
     __asm__ volatile ("mov %%cs, %0; pushf; pop %1" : "=r"(cs), "=r"(ef));
-    puts("signal: sigreturn with cs = 8, IF = 0, IOPL = 3 came back with cs = ");
-    putd((int)(cs & 0xFFFF));
-    puts(", IF = ");
-    putd((int)(ef >> 9 & 1));
-    puts(", IOPL = ");
-    putd((int)(ef >> 12 & 3));
-    puts("\n");
+    /* 只印現成的字串：在 ring 0 的話 esp 還是 kernel 的堆疊，putd 放在堆疊上的數字交給 write 會被擋掉 */
+    puts("signal: sigreturn with cs = 8, IF = 0, IOPL = 3: came back in ring ");
+    puts((cs & 3) == 3 ? "3" : "0");
+    puts(ef & 0x200 ? ", interrupts on" : ", interrupts OFF");
+    puts(ef & 0x3000 ? ", IOPL not 0\n" : ", IOPL 0\n");
     exit((cs & 3) == 3 && (ef & 0x3200) == 0x200 ? 0 : 1);
 }
 
