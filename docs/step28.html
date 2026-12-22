@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 28：signal 與 Ctrl+C</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step27.html">← 前章 Step 27：pipe 與重導向</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 28</span><span class="phase">階段七 · 行程之間怎麼合作（選修）</span></div>
+  <h1>signal 與 Ctrl+C：停掉一個不理你的程式</h1>
+  <div class="lede"><p>到 Step 27 為止，單獨打一個 <code>wc</code>，這台機器就只能重開機：它在等鍵盤，而鍵盤沒有檔尾。這一步加上 <strong class="k">signal</strong>：從外面叫一個行程停下來。難的地方不是「結束它」，而是<strong>什麼時候</strong>結束：按下 Ctrl+C 的那一刻，在跑的可能是別人，目標可能睡著、可能正拿著鎖。做法是先記一個位元，等目標自己走到回 ring 3 的門口才處理。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code class="new">tests/signal.expect</code></td><td>Ctrl+C 與 kill 的期望</td></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code class="new">tests/signal.keys</code></td><td>按鍵，用 <code>waitfor</code> 等畫面</td></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>SIGNAL.ELF 的期望</td></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code>scripts/qemu-check.sh</code>（修改）</td><td><code>waitfor</code></td></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code class="new">user/loop.c</code></td><td>新檔：停不下來的程式</td></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code class="new">user/signal.c</code></td><td>新檔：SIGNAL.ELF</td></tr>
+<tr><td class="num"><a href="#run">28.1</a></td><td><code>Makefile</code>（修改）</td><td>兩個新程式；連結加 <code>-n</code></td></tr>
+<tr><td class="num"><a href="#door">28.2</a></td><td><code class="new">kernel/signal.h</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#door">28.2</a></td><td><code class="new">kernel/signal.c</code></td><td>新檔：送、收、框架、process group</td></tr>
+<tr><td class="num"><a href="#door">28.2</a></td><td><code>kernel/task.h</code>（修改）</td><td>PCB 多了 <code>pending</code>、<code>handler</code>、<code>pgid</code></td></tr>
+<tr><td class="num"><a href="#door">28.2</a></td><td><code>kernel/syscall.c</code>（修改）</td><td>五個新的 system call；結尾看 signal</td></tr>
+<tr><td class="num"><a href="#door">28.2</a></td><td><code>kernel/irq.c</code>（修改）</td><td>結尾看 signal</td></tr>
+<tr><td class="num"><a href="#wake">28.3</a></td><td><code>kernel/wait.c</code>（修改）</td><td><code>sleep_on_intr</code></td></tr>
+<tr><td class="num"><a href="#wake">28.3</a></td><td><code>kernel/pipe.c</code>（修改）</td><td><code>SIGPIPE</code>；等待可以被打斷</td></tr>
+<tr><td class="num"><a href="#ctrl">28.4</a></td><td><code>kernel/keyboard.c</code>（修改）</td><td>在 IRQ1 裡認 Ctrl+C</td></tr>
+<tr><td class="num"><a href="#handler">28.5</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>signal</code>、<code>sig_return</code>、<code>kill</code></td></tr>
+<tr><td class="num"><a href="#group">28.7</a></td><td><code>user/shell.c</code>（修改）</td><td>前景、<code>kill</code>、換一行重來</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>死迴圈的 <code>loop</code> 按 Ctrl+C 就停，結束碼 130；<code>cat | wc</code> 整條一起停，shell 還是原來的 pid；程式可以接 SIGINT，處理完從原本的地方接著跑；假造的現場拿不到 ring 0。</dd>
+<dt>誰和誰互動</dt><dd>鍵盤 IRQ1 → <code>signal_foreground</code> → <code>signal_send</code>（記位元、叫醒）→ 目標的 <code>signal_deliver</code> → 結束，或處理函式 → <code>sig_return</code> → <code>signal_return</code>。shell：<code>setpgid</code>、<code>tcsetpgrp</code>。</dd>
+<dt>這一章不講</dt><dd><code>sigaction</code>、<code>sigprocmask</code> 與自動重做被打斷的 system call；Ctrl+Z、<code>bg</code>、<code>fg</code>；session 與終端機的權限；SIGCHLD、SIGSEGV；使用者帳號（所以任何程式都能 kill 別的程式）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>cfb39a5</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step28 cfb39a5
+cd ../myvibeos-step28</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step28</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">28.1</span>停得掉了</h2>
+<h3>先跑一次：在 shell 裡按 Ctrl+C</h3>
+<div class="cmdblock" data-run="step28/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 60 -k tests/signal.keys tests/signal.expect
+tr -d '\r' &lt; build/serial.log &gt; build/s.log
+sed -n '/^signal: a loop/,/^\[test\] PASS: signal/p' build/s.log
+sed -n '/^vibeOS&gt; loop$/,$p' build/s.log</pre></div>
+<div class="outblock" data-run="step28/boot" data-lines="109-121,122-154"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">signal: a loop in ring 3 was interrupted by signal 2, then went on where it was  <span class="mk">①</span>
+signal: interrupted: sleep = -4, read = -4, wait = -4; wait again = 0, exit code 7  <span class="mk">②</span>
+signal: the same signal inside its handler: 2 calls, 1 at a time
+signal: ignored: kill = 0, still 2 calls
+signal: exit codes: loop 130, asleep 143, ignores SIGTERM 137, writes to nobody 141, handler lost in exec 130  <span class="mk">③</span>
+signal: signal(9) = -22, kill(me, 5) = -22, kill(0) = -1, kill(9999) = -3
+signal: setpgid(0, 9999) = -1, setpgid(1, 0) = -3, tcsetpgrp(9999) = -3
+signal: sigreturn with cs = 8, IF = 0, IOPL = 3: came back in ring 3, interrupts on, IOPL 0  <span class="mk">④</span>
+signal: pid 67 has no usable stack, killed
+signal: pid 68 has no usable stack, killed
+signal: forged frame 0, no frame -1, no stack for the handler -1
+[test] SIGNAL.ELF (pid 56) exited with code 0; frames and heap as before
+[test] PASS: signal
+<span class="gap">...</span>
+vibeOS&gt; loop  <span class="mk">⑤</span>
+loop: running, press Ctrl+C
+
+vibeOS&gt; run loop
+loop: running, press Ctrl+C
+
+loop exited with code 130  <span class="mk">⑥</span>
+vibeOS&gt; cat
+
+vibeOS&gt; cat | wc  <span class="mk">⑦</span>
+
+vibeOS&gt; sleep 30
+
+vibeOS&gt; echo xx
+vibeOS&gt; ps
+  PID  STATE    NAME
+    0  ready    kernel
+   69  running  SHELL.ELF  <span class="mk">⑧</span>
+vibeOS&gt; loop orphan
+loop: left pid 76 running  <span class="mk">⑨</span>
+vibeOS&gt;
+vibeOS&gt; ps
+  PID  STATE    NAME
+    0  ready    kernel
+   69  running  SHELL.ELF
+   76  ready    LOOP.ELF
+vibeOS&gt; ps | wc
+6 18 147
+vibeOS&gt; kill 76  <span class="mk">⑩</span>
+vibeOS&gt; ps | wc
+5 15 122
+vibeOS&gt; kill 76
+kill: 76: no such process</pre></div><p class="outnote">節錄：只列出第 109–121,122–154 行，完整輸出共 166 行（存檔 docs/_build/runs/step28/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>前半是 SIGNAL.ELF 自己測的。死迴圈的程式跑了處理函式，又回到迴圈裡（<a href="#handler">28.5</a>）。</li>
+<li><b>②</b>睡著的都叫得醒：三種等待都回 -4（<code>EINTR</code>，<a href="#wake">28.3</a>）。</li>
+<li><b>③</b>沒有處理函式就結束，結束碼是 128 + 號碼。</li>
+<li><b>④</b>假造的現場：想回 ring 0，回來的還是 ring 3（<a href="#forge">28.6</a>）。</li>
+<li><b>⑤</b>後半是真的在 shell 裡按。<code>loop</code> 不讀鍵盤、不呼叫 kernel，照樣停（<a href="#door">28.2</a>）。</li>
+<li><b>⑥</b><code>run</code> 會印結束碼：130 = 128 + 2。</li>
+<li><b>⑦</b>一個睡在鍵盤、一個睡在 pipe，一次停掉兩個（<a href="#group">28.7</a>）。</li>
+<li><b>⑧</b>按了這麼多次，shell 還是 pid 69。</li>
+<li><b>⑨</b>留下一個孤兒：它不在前景，接著按的 Ctrl+C 碰不到它。</li>
+<li><b>⑩</b>用 <code>kill</code> 停掉，<code>ps | wc</code> 從 6 行變 5 行。</li>
+</ol>
+<p>多了兩個程式，128 KB 的檔案系統差點放不下。原因是每個 ELF 開頭都有將近 4 KB 的空白，那是 <code>ld</code> 為了「直接把檔案的頁映射進記憶體」留的對齊。我們的 loader 是用讀的，用不到，所以連結時加 <code>-n</code> 拿掉它，HELLO.ELF 從 5192 變成 1224 bytes。</p>
+
+<h2 id="door"><span class="no">28.2</span>先記著，到門口才處理</h2>
+<h3>先跑一次：在 IRQ1 裡直接結束</h3>
+<p>最直覺的寫法是在鍵盤中斷裡呼叫 <code>task_exit_with</code>。打 <code>cat</code>、等它睡著，再按 Ctrl+C：</p>
+<div class="cmdblock" data-run="step28/inirq"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/keyboard.c'
+s = open(p).read()
+old = '        signal_foreground(SIGINT);\n'
+assert old in s
+s = s.replace(old, '        task_exit_with(128 + SIGINT);   /* 實驗：在 IRQ1 裡直接結束「目前的」task */\n')
+open(p, 'w').write(s.replace('#include "signal.h"\n', '#include "signal.h"\n#include "task.h"\n'))
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \nsendkey c\nsendkey a\nsendkey t\nsendkey ret\nsleep 1\nsendkey ctrl-c\nsleep 2\nquit\n' &gt; build/x.keys
+printf 'vibeOS&gt; cat\nvibeOS&gt; \n' &gt; build/x.expect
+scripts/qemu-check.sh -t 30 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; cat/,$p'
+git checkout kernel/keyboard.c</pre></div>
+<div class="outblock" data-run="step28/inirq" data-lines="2-3"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">vibeOS&gt; cat
+task_exit: PANIC: no task left to run  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 2–3 行，完整輸出共 4 行（存檔 docs/_build/runs/step28/inirq.txt）。</p>
+<ol class="marks">
+<li><b>①</b><code>cat</code> 睡著了，在跑的是 pid 0。被結束的是 kernel 自己，整台機器停住。</li>
+</ol>
+<!--gen:f-split-->
+<figure class="fig" id="f-split">
+<svg viewBox="0 0 900 270" role="img" aria-label="送和收是兩件事。上面是送的人：IRQ1 看到 Ctrl+C，在 loop 的 PCB 設 pending 的第 2 個位元，就結束了。下面是 loop 自己：在 ring 3 轉，被中斷打斷、進 kernel，要回 ring 3 之前看到 pending，自己走 task_exit_with(130)">
+<defs><marker id="f-split-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="96" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">送的人：IRQ1（那時在跑的可能是任何人）</text>
+<rect class="s-box r-c" x="300" y="44" width="170" height="48" rx="6"/>
+<text class="s-lbl" x="385" y="72.5" text-anchor="middle">看到 Ctrl+C</text>
+<rect class="s-box r-bios" x="520" y="44" width="190" height="48" rx="6"/>
+<text class="s-mono" x="615" y="72.5" text-anchor="middle">pending |= 1 &lt;&lt; 2</text>
+<line x1="470" y1="68" x2="518" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<text class="s-sm" x="730" y="73">送的人做完了</text>
+<rect x="10" y="124" width="880" height="96" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="142">收的人：loop 自己</text>
+<rect class="s-box r-dev" x="30" y="154" width="190" height="48" rx="6"/>
+<text class="s-mono" x="125" y="182.5" text-anchor="middle">ring 3：for (;;)</text>
+<rect class="s-box r-c" x="300" y="154" width="170" height="48" rx="6"/>
+<text class="s-lbl" x="385" y="182.5" text-anchor="middle">被中斷，進 kernel</text>
+<rect class="s-box r-c" x="520" y="154" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="615" y="182.5" text-anchor="middle">要回 ring 3 了：看一下</text>
+<rect class="s-box r-bios" x="750" y="154" width="130" height="48" rx="6"/>
+<text class="s-key" x="815" y="182.5" text-anchor="middle">結束，130</text>
+<line x1="220" y1="178" x2="298" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<line x1="470" y1="178" x2="518" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<line x1="710" y1="178" x2="748" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<path d="M615,92 L615,152" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-split-ar)"/>
+<text class="s-sm" x="20" y="252">送的人只碰一個位元；結束的動作由目標自己做，在它手上沒有鎖、沒有做到一半的事的時候。</text>
+</svg>
+<figcaption>圖 28.1 — 這一章的圖：綠色是使用者程式、藍綠是它的處理函式、紫色是 kernel、橘色是 signal 與出錯的地方。</figcaption>
+</figure>
+<!--/gen:f-split-->
+<p>送的人只做一件事：在目標的 PCB 設一個位元。這件事在哪裡做都安全，中斷裡也可以。</p>
+<figure class="listing" data-src="kernel/signal.c" data-rev="cfb39a5" data-lines="51-62"><figcaption>kernel/signal.c@cfb39a5:51–62 — signal_send：記一個位元；睡著而且可以打斷的才叫醒</figcaption><pre><span class="ln" data-n="51"><span class="t-kw">void</span> signal_send(<span class="t-kw">struct</span> task *t, <span class="t-kw">int</span> sig) {</span><span class="ln" data-n="52">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln hot" data-n="53">    <span class="t-kw">if</span> (t-&gt;handler[sig] != SIG_IGN) {  <span class="t-cmt">/* 忽略的連記都不記，也不把它吵醒 */</span></span><span class="ln hot" data-n="54">        t-&gt;pending |= BIT(sig);</span><span class="ln hot" data-n="55">        <span class="t-kw">if</span> (t-&gt;state == TASK_BLOCKED &amp;&amp; t-&gt;interruptible &amp;&amp; signal_pending(t)) {</span><span class="ln hot" data-n="56">            wait_remove(t);</span><span class="ln hot" data-n="57">            task_ready(t);</span><span class="ln" data-n="58">        }</span><span class="ln" data-n="59">    }</span><span class="ln" data-n="60">    irq_restore(flags);</span><span class="ln" data-n="61">}</span><span class="ln" data-n="62"></span></pre></figure>
+<p>同一個 signal 送兩次，只會記到一次，因為只有一個位元。signal 不是信箱，它只說「有這件事」，不說「幾次」。</p>
+<!--gen:f-door-->
+<figure class="fig" id="f-door">
+<svg viewBox="0 0 900 300" role="img" aria-label="回 ring 3 只有三條路：system call、硬體中斷、例外。三條路的最後都呼叫 signal_deliver。它先看 cs 的低兩位是不是 3：不是就表示 kernel 做到一半，直接返回；是的話才看 pending">
+<defs><marker id="f-door-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="24" width="210" height="56" rx="6"/>
+<text class="s-mono" x="125" y="49" text-anchor="middle">syscall_handler</text>
+<text class="s-sm" x="125" y="66" text-anchor="middle">read、write、kill…</text>
+<path d="M230,52 L280,52 L280,128 L318,128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-c" x="20" y="100" width="210" height="56" rx="6"/>
+<text class="s-mono" x="125" y="125" text-anchor="middle">irq_handler</text>
+<text class="s-sm" x="125" y="142" text-anchor="middle">時鐘，每秒 100 次</text>
+<path d="M230,128 L280,128 L280,128 L318,128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-c" x="20" y="176" width="210" height="56" rx="6"/>
+<text class="s-mono" x="125" y="201" text-anchor="middle">isr_handler</text>
+<text class="s-sm" x="125" y="218" text-anchor="middle">copy-on-write 之後</text>
+<path d="M230,204 L280,204 L280,128 L318,128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-c" x="320" y="96" width="190" height="64" rx="6"/>
+<text class="s-mono" x="415" y="132.5" text-anchor="middle">signal_deliver(r)</text>
+<rect class="s-box" x="590" y="24" width="290" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="735" y="49" text-anchor="middle">cs &amp; 3 = 0：回 kernel</text>
+<text class="s-sm" x="735" y="66" text-anchor="middle">做到一半，不處理</text>
+<rect class="s-box r-dev" x="590" y="100" width="290" height="56" rx="6"/>
+<text class="s-lbl" x="735" y="125" text-anchor="middle">cs &amp; 3 = 3，沒有 signal</text>
+<text class="s-sm" x="735" y="142" text-anchor="middle">iret，照常回去</text>
+<rect class="s-box r-bios" x="590" y="176" width="290" height="56" rx="6"/>
+<text class="s-lbl" x="735" y="201" text-anchor="middle">cs &amp; 3 = 3，有 signal</text>
+<text class="s-sm" x="735" y="218" text-anchor="middle">結束，或先去跑處理函式</text>
+<path d="M510,128 L550,128 L550,52 L588,52" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<line x1="510" y1="128" x2="588" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<path d="M510,128 L550,128 L550,204 L588,204" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<text class="s-sm" x="20" y="280">死迴圈的程式從不呼叫 kernel，但時鐘每 10 ms 會把它拉進來一次，所以走中間那一條。</text>
+</svg>
+<figcaption>圖 28.2 — 只有一扇門，所以只要在門口看。</figcaption>
+</figure>
+<!--/gen:f-door-->
+<figure class="listing" data-src="kernel/signal.c" data-rev="cfb39a5" data-lines="143-158"><figcaption>kernel/signal.c@cfb39a5:143–158 — signal_deliver 的前半：不是回 ring 3 就不處理；沒有處理函式就自己走出去</figcaption><pre><span class="ln" data-n="143"><span class="t-kw">void</span> signal_deliver(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="144">    <span class="t-kw">struct</span> task *t = task_current();</span><span class="ln hot" data-n="145">    <span class="t-kw">if</span> ((r-&gt;cs &amp; <span class="t-num">3</span>) != <span class="t-num">3</span> || !signal_pending(t)) {</span><span class="ln" data-n="146">        <span class="t-kw">return</span>;                        <span class="t-cmt">/* 回 ring 0：kernel 做到一半，等它做完 */</span></span><span class="ln" data-n="147">    }</span><span class="ln" data-n="148">    <span class="t-kw">uint32_t</span> ready = t-&gt;pending &amp; ~t-&gt;blocked;</span><span class="ln" data-n="149">    <span class="t-kw">int</span> sig = SIGKILL;</span><span class="ln hot" data-n="150">    <span class="t-kw">if</span> (!(ready &amp; BIT(SIGKILL))) {</span><span class="ln" data-n="151">        <span class="t-kw">for</span> (sig = <span class="t-num">1</span>; !(ready &amp; BIT(sig)); sig++) {</span><span class="ln" data-n="152">        }</span><span class="ln" data-n="153">    }</span><span class="ln hot" data-n="154">    t-&gt;pending &amp;= ~BIT(sig);</span><span class="ln" data-n="155">    <span class="t-kw">if</span> (t-&gt;handler[sig] == SIG_DFL) {</span><span class="ln hot" data-n="156">        task_exit_with(<span class="t-num">128</span> + sig);     <span class="t-cmt">/* 自己走出去：fd 當場關掉，pipe 的另一端馬上知道 */</span></span><span class="ln" data-n="157">    }</span><span class="ln" data-n="158"></span></pre></figure>
+<p>為什麼一定要等到門口？在 kernel 做到一半的行程，可能拿著 <code>fat_lock</code>，可能剛配了一塊記憶體還沒記到任何地方。這時候讓它消失，鎖就永遠沒人放。要回 ring 3 的時候，這些一定都做完了。Step 25 的 <code>task_kill</code> 正是「不管它做到哪裡就結束」，所以只留給開機測試用。</p>
+<!--gen:f-fate-->
+<figure class="fig" id="f-fate">
+<svg viewBox="0 0 900 296" role="img" aria-label="四個 signal 與三種下場的對照。SIGINT、SIGPIPE、SIGTERM 三種都可以選：預設結束、忽略、呼叫自己的函式。SIGKILL 只有結束">
+<defs><marker id="f-fate-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="345" y="26" text-anchor="middle">SIG_DFL（預設）</text>
+<text class="s-head" x="565" y="26" text-anchor="middle">SIG_IGN</text>
+<text class="s-head" x="785" y="26" text-anchor="middle">自己的函式</text>
+<rect class="s-box r-bios" x="20" y="40" width="210" height="48" rx="6"/>
+<text class="s-key" x="125" y="61" text-anchor="middle">SIGINT 2</text>
+<text class="s-sm" x="125" y="78" text-anchor="middle">Ctrl+C</text>
+<rect class="s-box r-c" x="250" y="40" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="345" y="68.5" text-anchor="middle">結束，130</text>
+<rect class="s-box r-dev" x="470" y="40" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="565" y="68.5" text-anchor="middle">當作沒收到</text>
+<rect class="s-box r-asm" x="690" y="40" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="785" y="68.5" text-anchor="middle">跑完，回到原處</text>
+<rect class="s-box r-bios" x="20" y="98" width="210" height="48" rx="6"/>
+<text class="s-key" x="125" y="119" text-anchor="middle">SIGPIPE 13</text>
+<text class="s-sm" x="125" y="136" text-anchor="middle">寫到沒人讀的 pipe</text>
+<rect class="s-box r-c" x="250" y="98" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="345" y="126.5" text-anchor="middle">結束，141</text>
+<rect class="s-box r-dev" x="470" y="98" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="565" y="126.5" text-anchor="middle">當作沒收到</text>
+<rect class="s-box r-asm" x="690" y="98" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="785" y="126.5" text-anchor="middle">跑完，回到原處</text>
+<rect class="s-box r-bios" x="20" y="156" width="210" height="48" rx="6"/>
+<text class="s-key" x="125" y="177" text-anchor="middle">SIGTERM 15</text>
+<text class="s-sm" x="125" y="194" text-anchor="middle">shell 的 kill</text>
+<rect class="s-box r-c" x="250" y="156" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="345" y="184.5" text-anchor="middle">結束，143</text>
+<rect class="s-box r-dev" x="470" y="156" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="565" y="184.5" text-anchor="middle">當作沒收到</text>
+<rect class="s-box r-asm" x="690" y="156" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="785" y="184.5" text-anchor="middle">跑完，回到原處</text>
+<rect class="s-box r-bios" x="20" y="214" width="210" height="48" rx="6"/>
+<text class="s-key" x="125" y="235" text-anchor="middle">SIGKILL 9</text>
+<text class="s-sm" x="125" y="252" text-anchor="middle">一定要停</text>
+<rect class="s-box r-c" x="250" y="214" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="345" y="242.5" text-anchor="middle">結束，137</text>
+<rect class="s-box" x="470" y="214" width="410" height="48" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="675" y="242.5" text-anchor="middle">不准：signal(9, …) 回 -22</text>
+</svg>
+<figcaption>圖 28.3 — 結束碼是 128 + 號碼，看結束碼就知道是被哪一個停掉的。</figcaption>
+</figure>
+<!--/gen:f-fate-->
+<div class="ask"><p class="q">按下 Ctrl+C 之後，作業系統做了哪些事？</p>
+<p><strong>鍵盤中斷進到終端機驅動，它認出這是中斷字元，不把它當成輸入，而是送 SIGINT 給前景 process group 的每一個行程。kernel 只在每個行程的 PCB 記下 pending，睡著的把它叫醒。等行程要從 kernel 回使用者模式時，kernel 檢查 pending：沒有處理函式就結束它，有的話先讓它跑處理函式。</strong></p>
+<p>myVibeOS：流程相同；沒有終端機驅動這一層，直接寫在 <code>keyboard_irq1</code> 裡。</p>
+<p>延伸：shell 看到子行程的結束狀態是被 signal 停掉的，<code>$?</code> 就是 128 加上號碼，所以 Ctrl+C 之後是 130。</p></div>
+
+<h2 id="wake"><span class="no">28.3</span>睡著的要先叫醒</h2>
+<h3>先跑一次：只記位元，不叫醒</h3>
+<div class="cmdblock" data-run="step28/nowake"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/signal.c'
+s = open(p).read()
+old = '            wait_remove(t);\n            task_ready(t);\n'
+assert old in s
+open(p, 'w').write(s.replace(old, '            /* 實驗：只記位元，不叫醒 */\n'))
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: signal' &gt; build/x.expect
+scripts/qemu-check.sh -t 16 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^signal: a loop/,$p'
+git checkout kernel/signal.c</pre></div>
+<div class="outblock" data-run="step28/nowake" data-lines="2"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">signal: a loop in ring 3 was interrupted by signal 2, then went on where it was  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 2 行，完整輸出共 3 行（存檔 docs/_build/runs/step28/nowake.txt）。</p>
+<ol class="marks">
+<li><b>①</b>死迴圈那一段過了，接著的 <code>sleep(60000)</code> 沒有醒來，測試停在這裡。</li>
+</ol>
+<p>這個錯很會躲：同一個有錯的 kernel，睡在讀鍵盤的 <code>cat</code> 還是停得掉，因為放開 C 的那個 scancode 順便叫醒了等鍵盤的人。所以測試要挑一個沒有別人會來叫醒的等待。</p>
+<!--gen:f-wake-->
+<figure class="fig" id="f-wake">
+<svg viewBox="0 0 900 330" role="img" aria-label="睡著的行程怎麼處理。上面：能被打斷的睡法，cat 睡在讀鍵盤，signal 來了就從 wait queue 拿掉、醒來，read 回負 4，走到門口結束。下面：等 mutex 的不能被打斷，記著 pending 繼續睡，拿到鎖、做完、放掉，走到門口才結束">
+<defs><marker id="f-wake-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="130" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">sleep_on_intr：讀鍵盤、pipe、sleep、wait</text>
+<rect class="s-box" x="30" y="50" width="160" height="48" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="110" y="78.5" text-anchor="middle">睡在 wait queue</text>
+<rect class="s-box r-bios" x="216" y="50" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="291" y="78.5" text-anchor="middle">signal：叫醒</text>
+<line x1="190" y1="74" x2="214" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="392" y="50" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="482" y="78.5" text-anchor="middle">read 回 -4（EINTR）</text>
+<line x1="366" y1="74" x2="390" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="598" y="50" width="130" height="48" rx="6"/>
+<text class="s-lbl" x="663" y="78.5" text-anchor="middle">走到門口</text>
+<line x1="572" y1="74" x2="596" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-bios" x="754" y="50" width="126" height="48" rx="6"/>
+<text class="s-lbl" x="817" y="78.5" text-anchor="middle">結束</text>
+<line x1="728" y1="74" x2="752" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<text class="s-sm" x="30" y="128">等的事不知道什麼時候來，也可能永遠不來，所以要讓它走。</text>
+<rect x="10" y="158" width="880" height="130" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="176">sleep_on：等 mutex</text>
+<rect class="s-box" x="30" y="194" width="160" height="48" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="110" y="222.5" text-anchor="middle">睡著等鎖</text>
+<rect class="s-box r-bios" x="216" y="194" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="291" y="222.5" text-anchor="middle">signal：只記著</text>
+<line x1="190" y1="218" x2="214" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="392" y="194" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="482" y="222.5" text-anchor="middle">拿到鎖，改完，放掉</text>
+<line x1="366" y1="218" x2="390" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="598" y="194" width="130" height="48" rx="6"/>
+<text class="s-lbl" x="663" y="222.5" text-anchor="middle">走到門口</text>
+<line x1="572" y1="218" x2="596" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-bios" x="754" y="194" width="126" height="48" rx="6"/>
+<text class="s-lbl" x="817" y="222.5" text-anchor="middle">結束</text>
+<line x1="728" y1="218" x2="752" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<text class="s-sm" x="30" y="272">拿著鎖的人馬上就會放；中途走掉的話，FAT 可能改到一半。</text>
+<text class="s-sm" x="20" y="318">兩種都不會在 kernel 中間被結束，都走到同一扇門。</text>
+</svg>
+<figcaption>圖 28.4 — 收到的時候在睡覺，要先讓它走得到門口。</figcaption>
+</figure>
+<!--/gen:f-wake-->
+<figure class="listing" data-src="kernel/wait.c" data-rev="cfb39a5" data-lines="47-56"><figcaption>kernel/wait.c@cfb39a5:47–56 — sleep_on_intr：睡之前看一次，醒來再看一次</figcaption><pre><span class="ln" data-n="47"><span class="t-kw">int</span> sleep_on_intr(<span class="t-kw">struct</span> wait_queue *q) {</span><span class="ln" data-n="48">    <span class="t-kw">struct</span> task *t = task_current();</span><span class="ln hot" data-n="49">    <span class="t-kw">if</span> (!signal_pending(t)) {</span><span class="ln hot" data-n="50">        t-&gt;interruptible = <span class="t-num">1</span>;</span><span class="ln hot" data-n="51">        sleep_on(q);</span><span class="ln" data-n="52">        t-&gt;interruptible = <span class="t-num">0</span>;</span><span class="ln" data-n="53">    }</span><span class="ln hot" data-n="54">    <span class="t-kw">return</span> signal_pending(t) ? -EINTR : <span class="t-num">0</span>;</span><span class="ln" data-n="55">}</span><span class="ln" data-n="56"></span></pre></figure>
+<p>睡之前那一次不能省。signal 如果剛好在睡下去之前到，那時這個行程還沒睡，沒有人會來叫醒它，它就帶著一個已經收到的 signal 睡過去。這和 Step 25 的 lost wakeup 是同一個問題，解法也一樣：檢查與睡著之間，中斷一直是關的。</p>
+<p>鍵盤、pipe、<code>sleep</code>、<code>wait</code> 四個等待都改成 <code>sleep_on_intr</code>，它回 -4 的時候，呼叫的人就放棄、一路返回。有一個例外：<code>pipe_write</code> 已經放進去一部分的話，回的是放了幾個，不然那些資料就說不清楚到底寫了沒有。</p>
+
+<h2 id="ctrl"><span class="no">28.4</span>Ctrl 要在 IRQ1 裡認</h2>
+<!--norun: 實跑結果是 28.1 在 loop 上按 Ctrl+C 的那幾行-->
+<!--gen:f-ctrl-->
+<figure class="fig" id="f-ctrl">
+<svg viewBox="0 0 900 316" role="img" aria-label="鍵盤送來 1D、2E、AE、9D 四個 scancode。IRQ1 先看是不是 Ctrl+C：1D 是 Ctrl 按下，記著，照樣放進緩衝區；2E 是 C，Ctrl 按著，所以送 signal、清掉緩衝區，自己不進去。之後的 AE、9D 是放開，進緩衝區。以前修飾鍵只在 keyboard_getchar 裡認，要有人來讀才會看到">
+<defs><marker id="f-ctrl-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="30" width="96" height="52" rx="6"/>
+<text class="s-key" x="68" y="53" text-anchor="middle">1D</text>
+<text class="s-sm" x="68" y="70" text-anchor="middle">Ctrl 按下</text>
+<rect class="s-box r-bios" x="128" y="30" width="96" height="52" rx="6"/>
+<text class="s-key" x="176" y="53" text-anchor="middle">2E</text>
+<text class="s-sm" x="176" y="70" text-anchor="middle">C 按下</text>
+<rect class="s-box" x="236" y="30" width="96" height="52" rx="6"/>
+<text class="s-key" x="284" y="53" text-anchor="middle">AE</text>
+<text class="s-sm" x="284" y="70" text-anchor="middle">C 放開</text>
+<rect class="s-box" x="344" y="30" width="96" height="52" rx="6"/>
+<text class="s-key" x="392" y="53" text-anchor="middle">9D</text>
+<text class="s-sm" x="392" y="70" text-anchor="middle">Ctrl 放開</text>
+<line x1="224" y1="82" x2="224" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ctrl-ar)"/>
+<rect class="s-box r-c" x="20" y="122" width="420" height="52" rx="6"/>
+<text class="s-key" x="230" y="145" text-anchor="middle">IRQ1：is_ctrl_c(sc)？</text>
+<text class="s-sm" x="230" y="162" text-anchor="middle">自己記著 Ctrl 有沒有按住</text>
+<path d="M440,136 L500,136 L500,56 L558,56" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ctrl-ar)"/>
+<rect class="s-box r-bios" x="560" y="24" width="320" height="64" rx="6"/>
+<text class="s-lbl" x="720" y="53" text-anchor="middle">送 SIGINT 給前景那一組</text>
+<text class="s-sm" x="720" y="70" text-anchor="middle">清掉緩衝區；這個 C 不是字元</text>
+<text class="s-key" x="452" y="128">是</text>
+<path d="M440,160 L558,160" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ctrl-ar)"/>
+<text class="s-key" x="452" y="178">不是</text>
+<rect class="s-box r-c" x="560" y="128" width="320" height="64" rx="6"/>
+<text class="s-lbl" x="720" y="157" text-anchor="middle">64 格的緩衝區</text>
+<text class="s-sm" x="720" y="174" text-anchor="middle">滿了就丟</text>
+<line x1="720" y1="192" x2="720" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ctrl-ar)"/>
+<rect class="s-box r-dev" x="560" y="228" width="320" height="52" rx="6"/>
+<text class="s-lbl" x="720" y="251" text-anchor="middle">keyboard_getchar：翻成字元</text>
+<text class="s-sm" x="720" y="268" text-anchor="middle">有人呼叫 read(0) 才會走到</text>
+<text class="s-sm" x="20" y="250">以前 Shift、Caps 只在右下角認。</text>
+<text class="s-sm" x="20" y="272">死迴圈的程式不讀鍵盤，永遠走不到那裡，</text>
+<text class="s-sm" x="20" y="294">所以 Ctrl 要在 IRQ1 就認出來。</text>
+</svg>
+<figcaption>圖 28.5 — 判斷排在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了。</figcaption>
+</figure>
+<!--/gen:f-ctrl-->
+<figure class="listing" data-src="kernel/keyboard.c" data-rev="cfb39a5" data-lines="119-132"><figcaption>kernel/keyboard.c@cfb39a5:119–132 — keyboard_irq1：先看是不是 Ctrl+C，才看緩衝區滿了沒有</figcaption><pre><span class="ln" data-n="119">    <span class="t-kw">if</span> (is_ctrl_c(sc)) {                <span class="t-cmt">/* 在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了 */</span></span><span class="ln hot" data-n="120">        tail     = head;                <span class="t-cmt">/* 之前打的字都不要了：程式卡住時亂打的，不該變成 shell 的下一行指令 */</span></span><span class="ln" data-n="121">        gap_at   = head;                <span class="t-cmt">/* 丟掉的可能有 Shift 的放開碼：和緩衝區滿了一樣處理 */</span></span><span class="ln hot" data-n="122">        gap_seen = <span class="t-num">1</span>;</span><span class="ln hot" data-n="123">        signal_foreground(SIGINT);</span><span class="ln" data-n="124">        <span class="t-kw">return</span>;                         <span class="t-cmt">/* 這個 C 不是字元，不進緩衝區 */</span></span><span class="ln" data-n="125">    }</span><span class="ln" data-n="126">    <span class="t-kw">if</span> (head - tail &gt;= KBD_BUF_SIZE) {</span><span class="ln hot" data-n="127">        dropped++;                      <span class="t-cmt">/* 滿了：丟掉新的，不覆蓋還沒讀的舊資料 */</span></span><span class="ln" data-n="128">        gap_at   = head;                <span class="t-cmt">/* 記下斷在哪：主迴圈讀到這個位置時，丟掉的 byte 本來在這裡 */</span></span><span class="ln" data-n="129">        gap_seen = <span class="t-num">1</span>;</span><span class="ln" data-n="130">        <span class="t-kw">return</span>;</span><span class="ln" data-n="131">    }</span><span class="ln" data-n="132">    buf[head &amp; (KBD_BUF_SIZE - <span class="t-num">1</span>)] = sc;</span></pre></figure>
+<p>緩衝區也在這裡清掉。程式卡住的時候，人常常會亂打幾個字；那些字如果留著，Ctrl+C 之後 shell 就會把它們當成下一行指令執行。這不是想像的：自審指出來之後，我在測試裡先打 <code>exit</code> 再按 Ctrl+C，修正前 shell 真的就結束了。</p>
+
+<h2 id="handler"><span class="no">28.5</span>讓程式自己處理</h2>
+<!--norun: 實跑結果是 28.1 的 a loop in ring 3 was interrupted 那一行-->
+<p>shell 不想被 Ctrl+C 停掉，它只想換一行。所以程式可以交給 kernel 一個函式，收到 signal 時呼叫它。問題是 kernel 不能真的「呼叫」：那個函式是使用者寫的，在 ring 0 執行它，等於把整台機器交出去。</p>
+<!--gen:f-trip-->
+<figure class="fig" id="f-trip">
+<svg viewBox="0 0 900 336" role="img" aria-label="處理函式的來回。主程式在迴圈裡被打斷，進 kernel；kernel 把現場抄到使用者堆疊、把 eip 換成 handler，iret 到 handler。handler 做完 ret 到 sig_return，它呼叫 sigreturn；kernel 把現場拿回來，iret 回到迴圈裡原本的地方">
+<defs><marker id="f-trip-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="130" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">ring 3</text>
+<rect x="10" y="186" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="204">ring 0</text>
+<rect class="s-box r-dev" x="30" y="52" width="150" height="56" rx="6"/>
+<text class="s-mono" x="105" y="77" text-anchor="middle">while (!calls)</text>
+<text class="s-sm" x="105" y="94" text-anchor="middle">被打斷</text>
+<rect class="s-box r-asm" x="300" y="52" width="150" height="56" rx="6"/>
+<text class="s-mono" x="375" y="77" text-anchor="middle">handler(2)</text>
+<text class="s-sm" x="375" y="94" text-anchor="middle">calls++</text>
+<rect class="s-box r-asm" x="500" y="52" width="150" height="56" rx="6"/>
+<text class="s-mono" x="575" y="77" text-anchor="middle">sig_return</text>
+<text class="s-sm" x="575" y="94" text-anchor="middle">int 0x80</text>
+<rect class="s-box r-dev" x="730" y="52" width="150" height="56" rx="6"/>
+<text class="s-mono" x="805" y="77" text-anchor="middle">while (!calls)</text>
+<text class="s-sm" x="805" y="94" text-anchor="middle">接著跑</text>
+<rect class="s-box r-c" x="160" y="216" width="200" height="54" rx="6"/>
+<text class="s-mono" x="260" y="240" text-anchor="middle">signal_deliver</text>
+<text class="s-sm" x="260" y="257" text-anchor="middle">抄出去、換 eip</text>
+<rect class="s-box r-c" x="590" y="216" width="200" height="54" rx="6"/>
+<text class="s-mono" x="690" y="240" text-anchor="middle">signal_return</text>
+<text class="s-sm" x="690" y="257" text-anchor="middle">拿回來、檢查</text>
+<path d="M105,108 L105,243 L158,243" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<path d="M320,216 L320,150 L375,150 L375,110" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<line x1="450" y1="80" x2="498" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<text class="s-mono" x="458" y="72">ret</text>
+<path d="M575,108 L575,150 L640,150 L640,214" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<path d="M790,243 L805,243 L805,110" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<text class="s-sm" x="20" y="318">kernel 沒有「呼叫」處理函式：它改的是 iret 要回去的地方。所以處理函式從頭到尾都是 ring 3。</text>
+</svg>
+<figcaption>圖 28.6 — 進出 kernel 兩次。中間那一段，主程式完全不知道。</figcaption>
+</figure>
+<!--/gen:f-trip-->
+<p>解法是改 <code>iret</code> 的目的地。中斷進來時，CPU 把「等一下要回哪裡」放在 kernel 堆疊的 <code>struct regs</code>，把裡面的 eip 換成處理函式的位址，回去的時候就到了那裡，而且是 ring 3。原本的現場要找地方放，就放在使用者自己的堆疊上。</p>
+<!--gen:f-frame-->
+<figure class="fig" id="f-frame">
+<svg viewBox="0 0 900 372" role="img" aria-label="使用者堆疊上的框架。由高往低：主程式原本的堆疊、blocked、被打斷時的現場 struct regs 共 76 bytes、參數 sig、返回位址指到 sig_return。進入 handler 時 esp 指在返回位址；ret 之後 esp 指在 sig，這就是 sigreturn 找現場的起點">
+<defs><marker id="f-frame-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="60" y="26">使用者的堆疊（上面是高位址）</text>
+<rect class="s-box r-dev" x="60" y="40" width="320" height="50" rx="6"/>
+<text class="s-key" x="220" y="69.5" text-anchor="middle">主程式原本的資料</text>
+<rect class="s-box r-bios" x="60" y="98" width="320" height="38" rx="6"/>
+<text class="s-key" x="220" y="121.5" text-anchor="middle">blocked</text>
+<rect class="s-box r-c" x="60" y="136" width="320" height="88" rx="6"/>
+<text class="s-key" x="220" y="177" text-anchor="middle">struct regs</text>
+<text class="s-sm" x="220" y="194" text-anchor="middle">76 bytes：eip、esp、eax…</text>
+<rect class="s-box r-asm" x="60" y="224" width="320" height="40" rx="6"/>
+<text class="s-key" x="220" y="248.5" text-anchor="middle">sig = 2</text>
+<rect class="s-box r-asm" x="60" y="264" width="320" height="40" rx="6"/>
+<text class="s-key" x="220" y="288.5" text-anchor="middle">sig_return 的位址</text>
+<line x1="470" y1="94" x2="384" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<text class="s-key" x="480" y="99">被打斷時的 esp</text>
+<line x1="470" y1="284" x2="384" y2="284" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<text class="s-key" x="480" y="280">進入 handler 時的 esp</text>
+<text class="s-sm" x="480" y="300">看起來就像有人 call handler(2)</text>
+<line x1="470" y1="244" x2="384" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<text class="s-key" x="480" y="240">handler ret 之後的 esp</text>
+<text class="s-sm" x="480" y="258">sigreturn 從這裡往上拿</text>
+<text class="s-sm" x="480" y="160">放在使用者改得到的地方，</text>
+<text class="s-sm" x="480" y="180">所以拿回來的時候不能全信。</text>
+<text class="s-sm" x="60" y="344">中間空幾個 byte：進入函式時 esp + 4 要是 16 的倍數，這是編譯器假設的。</text>
+</svg>
+<figcaption>圖 28.7 — kernel 替使用者擺好一次函式呼叫，順便把書籤夾在下面。</figcaption>
+</figure>
+<!--/gen:f-frame-->
+<figure class="listing" data-src="kernel/signal.c" data-rev="cfb39a5" data-lines="159-169"><figcaption>kernel/signal.c@cfb39a5:159–169 — signal_deliver 的後半：擺好框架，換掉 eip</figcaption><pre><span class="ln hot" data-n="159">    <span class="t-kw">struct</span> sigframe f = { t-&gt;restorer, (<span class="t-kw">uint32_t</span>)sig, *r, t-&gt;blocked };</span><span class="ln hot" data-n="160">    <span class="t-kw">uint32_t</span> sp = ((r-&gt;useresp - <span class="t-kw">sizeof</span> f) &amp; ~<span class="t-num">15u</span>) - <span class="t-num">4</span>;   <span class="t-cmt">/* 進入函式時 esp + 4 是 16 的倍數（ABI）*/</span></span><span class="ln hot" data-n="161">    f.regs.esp = f.regs.int_no = f.regs.err_code = <span class="t-num">0</span>;   <span class="t-cmt">/* pusha 存的 esp 是 kernel 堆疊的位址：不給使用者看，回來也用不到 */</span></span><span class="ln hot" data-n="162">    <span class="t-kw">if</span> (copy_to_user(sp, &amp;f, <span class="t-kw">sizeof</span> f) != <span class="t-num">0</span>) {</span><span class="ln" data-n="163">        bad_stack();</span><span class="ln" data-n="164">    }</span><span class="ln hot" data-n="165">    t-&gt;blocked |= BIT(sig);            <span class="t-cmt">/* 處理完之前，同一個先等著 */</span></span><span class="ln" data-n="166">    r-&gt;useresp = sp;</span><span class="ln hot" data-n="167">    r-&gt;eip = t-&gt;handler[sig];</span><span class="ln" data-n="168">    r-&gt;eflags = <span class="t-num">0x202</span>;</span><span class="ln" data-n="169">}</span></pre></figure>
+<p>框架放得下嗎？<code>copy_to_user</code> 會檢查。使用者的 esp 可以是任何數字，甚至指著 kernel；放不下就結束它，因為連一個能用的堆疊都沒有的程式，也沒有地方可以收錯誤碼。</p>
+<figure class="listing" data-src="user/ulib.h" data-rev="cfb39a5" data-lines="50-52"><figcaption>user/ulib.h@cfb39a5:50–52 — sig_return：處理函式 ret 之後到這裡</figcaption><pre><span class="ln" data-n="50"><span class="t-kw">static</span> <span class="t-kw">void</span> <span class="t-kw">__attribute__</span>((naked, unused)) sig_return(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="51">    <span class="t-kw">__asm__</span> (<span class="t-str">"mov %0, %%eax; int $0x80"</span> : : <span class="t-str">"i"</span>(SYS_SIGRETURN));</span><span class="ln" data-n="52">}</span></pre></figure>
+<p>處理的時候，同一個 signal 先擋著（<code>blocked</code>），等處理函式做完才送下一次。不然一直按 Ctrl+C，處理函式會一層疊一層，把 4 KB 的堆疊用完。</p>
+<div class="ask"><p class="q">system call 為什麼會回 EINTR？程式該怎麼辦？</p>
+<p><strong>行程睡在 system call 裡的時候收到 signal，kernel 得先讓它回到使用者模式才能跑處理函式，所以那個 system call 提早結束、回 EINTR，表示「事情沒做完，不是壞了」。一般的作法是再呼叫一次；如果收到 signal 就是該停下來，就照著停。</strong></p>
+<p>myVibeOS：shell 的 <code>wait</code> 遇到 -4 就再等一次；讀鍵盤遇到 -4 則是把這一行丟掉、換行重來。</p>
+<p>延伸：POSIX 的 <code>SA_RESTART</code> 可以叫 kernel 自動重做，但 <code>sleep</code>、<code>poll</code> 這幾個不會。</p></div>
+
+<h2 id="forge"><span class="no">28.6</span>拿回來的現場不能全信</h2>
+<h3>先跑一次：框架裡是什麼就用什麼</h3>
+<p>把 <code>signal_return</code> 裡改寫 cs、ss 與 eflags 的三行拿掉。SIGNAL.ELF 沒有收到任何 signal，自己擺一個假框架，直接呼叫 <code>sigreturn</code>：</p>
+<div class="cmdblock" data-run="step28/trust"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/signal.c'
+s = open(p).read()
+for old in ('    r-&gt;cs = 0x1B; ', '    r-&gt;ss = r-&gt;ds', '    r-&gt;eflags = (r-&gt;eflags'):
+    assert old in s
+    s = s.replace(old, '    // 實驗：框架裡是什麼就用什麼' + old)
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: signal' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^signal: sigreturn/,/FAIL/p'
+git checkout kernel/signal.c</pre></div>
+<div class="outblock" data-run="step28/trust" data-lines="2-7"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">signal: sigreturn with cs = 8, IF = 0, IOPL = 3: came back in ring 0, interrupts OFF, IOPL not 0  <span class="mk">①</span>
+signal: pid 67 has no usable stack, killed
+signal: pid 68 has no usable stack, killed
+signal: forged frame 1, no frame -1, no stack for the handler -1
+[test] SIGNAL.ELF (pid 56) exited with code 1; frames and heap as before
+[test] FAIL: signal</pre></div><p class="outnote">節錄：只列出第 2–7 行，完整輸出共 8 行（存檔 docs/_build/runs/step28/trust.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一個普通的使用者程式，用一個 system call 就到了 ring 0，而且關掉了中斷。從 Step 14 開始蓋的牆全部沒有用了。</li>
+</ol>
+<!--gen:f-forge-->
+<figure class="fig" id="f-forge">
+<svg viewBox="0 0 900 330" role="img" aria-label="sigreturn 對框架裡每一欄的處理。通用暫存器、eip、esp：照用，錯了只害到自己。cs、ss、ds：一律換成 ring 3 的值。eflags：只留運算旗標，IF 一定是 1，IOPL 一定是 0。blocked：不能擋 SIGKILL">
+<defs><marker id="f-forge-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="150" y="26" text-anchor="middle">框架裡寫的</text>
+<text class="s-head" x="450" y="26" text-anchor="middle">kernel 怎麼做</text>
+<text class="s-head" x="750" y="26" text-anchor="middle">照單全收的話</text>
+<rect class="s-box" x="20" y="42" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="150" y="68.5" text-anchor="middle">eax…edi、eip、esp</text>
+<rect class="s-box r-dev" x="320" y="42" width="260" height="44" rx="6"/>
+<text class="s-key" x="450" y="68.5" text-anchor="middle">照用</text>
+<rect class="s-box" x="620" y="42" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="750" y="68.5" text-anchor="middle">指錯了，在 ring 3 自己 #PF</text>
+<line x1="280" y1="64" x2="318" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-forge-ar)"/>
+<rect class="s-box" x="20" y="96" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="150" y="122.5" text-anchor="middle">cs = 8，ss、ds = 0x10</text>
+<rect class="s-box r-c" x="320" y="96" width="260" height="44" rx="6"/>
+<text class="s-key" x="450" y="122.5" text-anchor="middle">一律 0x1B 與 0x23</text>
+<rect class="s-box r-bios" x="620" y="96" width="260" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="750" y="122.5" text-anchor="middle">使用者的程式在 ring 0 跑</text>
+<line x1="280" y1="118" x2="318" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-forge-ar)"/>
+<rect class="s-box" x="20" y="150" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="150" y="176.5" text-anchor="middle">eflags：IF = 0</text>
+<rect class="s-box r-c" x="320" y="150" width="260" height="44" rx="6"/>
+<text class="s-key" x="450" y="176.5" text-anchor="middle">IF 一定 1</text>
+<rect class="s-box r-bios" x="620" y="150" width="260" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="750" y="176.5" text-anchor="middle">沒有時鐘中斷，機器停住</text>
+<line x1="280" y1="172" x2="318" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-forge-ar)"/>
+<rect class="s-box" x="20" y="204" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="150" y="230.5" text-anchor="middle">eflags：IOPL = 3</text>
+<rect class="s-box r-c" x="320" y="204" width="260" height="44" rx="6"/>
+<text class="s-key" x="450" y="230.5" text-anchor="middle">IOPL 一定 0</text>
+<rect class="s-box r-bios" x="620" y="204" width="260" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="750" y="230.5" text-anchor="middle">ring 3 可以直接碰硬碟</text>
+<line x1="280" y1="226" x2="318" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-forge-ar)"/>
+<rect class="s-box" x="20" y="258" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="150" y="284.5" text-anchor="middle">blocked：全部擋</text>
+<rect class="s-box r-c" x="320" y="258" width="260" height="44" rx="6"/>
+<text class="s-key" x="450" y="284.5" text-anchor="middle">SIGKILL 擋不了</text>
+<rect class="s-box r-bios" x="620" y="258" width="260" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="750" y="284.5" text-anchor="middle">停不掉的程式</text>
+<line x1="280" y1="280" x2="318" y2="280" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-forge-ar)"/>
+</svg>
+<figcaption>圖 28.8 — 規則只有一條：會讓權限變大的欄位，不從使用者那裡拿。</figcaption>
+</figure>
+<!--/gen:f-forge-->
+<figure class="listing" data-src="kernel/signal.c" data-rev="cfb39a5" data-lines="172-183"><figcaption>kernel/signal.c@cfb39a5:172–183 — signal_return：權限相關的欄位一律自己填</figcaption><pre><span class="ln" data-n="172">int32_t signal_return(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="173">    <span class="t-kw">struct</span> sigframe f;</span><span class="ln hot" data-n="174">    <span class="t-kw">if</span> (copy_from_user(&amp;f.sig, r-&gt;useresp, <span class="t-kw">sizeof</span> f - <span class="t-kw">sizeof</span> f.ret) != <span class="t-num">0</span>) {</span><span class="ln" data-n="175">        bad_stack();</span><span class="ln" data-n="176">    }</span><span class="ln" data-n="177">    *r = f.regs;</span><span class="ln hot" data-n="178">    r-&gt;cs = <span class="t-num">0x1B</span>;                      <span class="t-cmt">/* 這幾個不能照單全收：cs = 8 就回到 ring 0 了 */</span></span><span class="ln hot" data-n="179">    r-&gt;ss = r-&gt;ds = r-&gt;es = r-&gt;fs = r-&gt;gs = <span class="t-num">0x23</span>;</span><span class="ln hot" data-n="180">    r-&gt;eflags = (r-&gt;eflags &amp; <span class="t-num">0xCD5</span>) | <span class="t-num">0x202</span>;   <span class="t-cmt">/* 只留運算的旗標（CF PF AF ZF SF DF OF）；IF 一定開、IOPL 一定 0 */</span></span><span class="ln hot" data-n="181">    task_current()-&gt;blocked = f.blocked &amp; VALID &amp; ~BIT(SIGKILL);</span><span class="ln" data-n="182">    <span class="t-kw">return</span> (int32_t)r-&gt;eax;            <span class="t-cmt">/* 被打斷的 system call 的回傳值，或迴圈裡的 eax */</span></span><span class="ln" data-n="183">}</span></pre></figure>
+<p>送出去的那一份也要小心。<code>pusha</code> 存的 esp 是 kernel 堆疊的位址，原本會跟著抄到使用者手上。它幫不了攻擊者直接做什麼，但等於告訴別人 kernel 的東西放在哪裡，所以先清成 0。</p>
+
+<h2 id="group"><span class="no">28.7</span>Ctrl+C 送給誰</h2>
+<h3>先跑一次：忘了把前景換回來</h3>
+<p>把 shell 跑完指令後的 <code>foreground(me)</code> 拿掉。先停掉 <code>loop</code>，接著打 <code>ls</code>、按 Ctrl+C，再打 <code>ps</code>：</p>
+<div class="cmdblock" data-run="step28/nofg"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/shell.c'
+s = open(p).read()
+old = '    foreground(me);\n    after_interrupt(stopped'
+assert old in s
+open(p, 'w').write(s.replace(old, '    /* 實驗：跑完忘了把前景換回來 */\n    after_interrupt(stopped'))
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \nsendkey l\nsendkey o\nsendkey o\nsendkey p\nsendkey ret\nwaitfor press\nsendkey ctrl-c\nwaitfor vibeOS&gt; \nsendkey l\nsendkey s\nsleep 0.5\nsendkey ctrl-c\nsleep 0.5\nsendkey p\nsendkey s\nsendkey ret\nsleep 1\nquit\n' &gt; build/x.keys
+printf 'vibeOS&gt; ls\nvibeOS&gt; ps\n' &gt; build/x.expect
+scripts/qemu-check.sh -t 30 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,$p'
+git checkout user/shell.c</pre></div>
+<div class="outblock" data-run="step28/nofg" data-lines="2-6"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">vibeOS&gt; loop
+loop: running, press Ctrl+C
+
+vibeOS&gt; lsps  <span class="mk">①</span>
+lsps: unknown command (try help)</pre></div><p class="outnote">節錄：只列出第 2–6 行，完整輸出共 7 行（存檔 docs/_build/runs/step28/nofg.txt）。</p>
+<ol class="marks">
+<li><b>①</b>第二次 Ctrl+C 沒有人收到。前景還是 <code>loop</code> 那一組，而那一組已經沒有人了，所以 <code>ls</code> 沒有被取消，和後面的 <code>ps</code> 黏在一起。</li>
+</ol>
+<!--gen:f-group-->
+<figure class="fig" id="f-group">
+<svg viewBox="0 0 900 330" role="img" aria-label="三個 process group。shell 自己一組，pgid 69。cat 與 wc 是同一條管線，一組，pgid 77，現在是前景。以前留下的孤兒 loop 在 pgid 75 那一組。Ctrl+C 送給前景那一組的每一個；另外兩組收不到">
+<defs><marker id="f-group-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="24" width="150" height="56" rx="6"/>
+<text class="s-key" x="95" y="49" text-anchor="middle">Ctrl+C</text>
+<text class="s-sm" x="95" y="66" text-anchor="middle">IRQ1</text>
+<rect class="s-box r-c" x="300" y="24" width="250" height="56" rx="6"/>
+<text class="s-mono" x="425" y="49" text-anchor="middle">foreground = 77</text>
+<text class="s-sm" x="425" y="66" text-anchor="middle">kernel 裡的一個變數</text>
+<line x1="170" y1="52" x2="298" y2="52" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-group-ar)"/>
+<rect class="s-box" x="20" y="130" width="240" height="136" rx="8" fill-opacity="0.18" stroke-dasharray="5 4"/>
+<text class="s-head" x="32" y="152">pgid 69</text>
+<rect class="s-box r-bios" x="300" y="130" width="330" height="136" rx="8" fill-opacity="0.18" stroke-dasharray="5 4"/>
+<text class="s-head" x="312" y="152">pgid 77（前景）</text>
+<rect class="s-box" x="670" y="130" width="210" height="136" rx="8" fill-opacity="0.18" stroke-dasharray="5 4"/>
+<text class="s-head" x="682" y="152">pgid 75</text>
+<rect class="s-box r-dev" x="40" y="172" width="200" height="70" rx="6"/>
+<text class="s-key" x="140" y="204" text-anchor="middle">SHELL.ELF</text>
+<text class="s-sm" x="140" y="221" text-anchor="middle">pid 69，睡在 wait</text>
+<rect class="s-box r-dev" x="316" y="172" width="140" height="70" rx="6"/>
+<text class="s-key" x="386" y="204" text-anchor="middle">cat</text>
+<text class="s-sm" x="386" y="221" text-anchor="middle">pid 77</text>
+<rect class="s-box r-dev" x="474" y="172" width="140" height="70" rx="6"/>
+<text class="s-key" x="544" y="204" text-anchor="middle">wc</text>
+<text class="s-sm" x="544" y="221" text-anchor="middle">pid 78</text>
+<rect class="s-box r-dev" x="690" y="172" width="170" height="70" rx="6"/>
+<text class="s-key" x="775" y="204" text-anchor="middle">loop（孤兒）</text>
+<text class="s-sm" x="775" y="221" text-anchor="middle">pid 76</text>
+<path d="M446,80 L446,170" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-group-ar)"/>
+<path d="M530,80 L530,170" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-group-ar)"/>
+<text class="s-sm" x="20" y="304">管線整條一起停，shell 不會跟著死。孤兒不在前景，要用 kill 76。</text>
+</svg>
+<figcaption>圖 28.9 — pgid 就是這一組第一個行程的 pid。</figcaption>
+</figure>
+<!--/gen:f-group-->
+<p>送給「一組」而不是「一個」，管線才會整條停下來。只停 <code>wc</code> 的話，<code>cat</code> 還在等鍵盤；只停 <code>cat</code>，後面的還要等到檔尾。至於誰和誰一組，是 shell 決定的，kernel 只記得每個行程的 <code>pgid</code> 和現在的前景是哪一組。</p>
+<!--gen:f-fg-->
+<figure class="fig" id="f-fg">
+<svg viewBox="0 0 900 300" role="img" aria-label="執行一行指令時前景怎麼換。shell 是前景，等人打字；fork 之後父子兩邊都呼叫 setpgid，shell 呼叫 tcsetpgrp 把前景交給管線；wait 收完每一段之後，shell 把前景換回自己">
+<defs><marker id="f-fg-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="80" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">前景是誰</text>
+<rect class="s-box r-dev" x="30" y="42" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="155" y="66.5" text-anchor="middle">shell</text>
+<rect class="s-box r-bios" x="290" y="42" width="330" height="40" rx="6"/>
+<text class="s-lbl" x="455" y="66.5" text-anchor="middle">管線那一組</text>
+<rect class="s-box r-dev" x="630" y="42" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="755" y="66.5" text-anchor="middle">shell</text>
+<rect x="10" y="108" width="880" height="76" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="126">shell</text>
+<rect class="s-box r-c" x="30" y="134" width="130" height="40" rx="6"/>
+<text class="s-key" x="95" y="158.5" text-anchor="middle">讀一行</text>
+<rect class="s-box r-c" x="170" y="134" width="110" height="40" rx="6"/>
+<text class="s-key" x="225" y="158.5" text-anchor="middle">fork</text>
+<rect class="s-box r-c" x="290" y="134" width="190" height="40" rx="6"/>
+<text class="s-key" x="385" y="158.5" text-anchor="middle">setpgid、tcsetpgrp</text>
+<rect class="s-box r-c" x="490" y="134" width="130" height="40" rx="6"/>
+<text class="s-key" x="555" y="158.5" text-anchor="middle">wait</text>
+<rect class="s-box r-c" x="630" y="134" width="250" height="40" rx="6"/>
+<text class="s-key" x="755" y="158.5" text-anchor="middle">tcsetpgrp(自己)</text>
+<rect x="10" y="198" width="880" height="62" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="216">子行程</text>
+<rect class="s-box r-asm" x="200" y="212" width="180" height="40" rx="6"/>
+<text class="s-key" x="290" y="236.5" text-anchor="middle">SIG_DFL、setpgid</text>
+<rect class="s-box r-asm" x="390" y="212" width="230" height="40" rx="6"/>
+<text class="s-key" x="505" y="236.5" text-anchor="middle">exec，開始跑</text>
+<line x1="225" y1="174" x2="225" y2="210" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<text class="s-sm" x="20" y="286">setpgid 父子兩邊都做：不知道誰先跑，而 Ctrl+C 可能在任何一刻來。</text>
+</svg>
+<figcaption>圖 28.10 — 最後那一格最容易忘：忘了的話，之後的 Ctrl+C 送給已經不在的那一組。</figcaption>
+</figure>
+<!--/gen:f-fg-->
+<figure class="listing" data-src="user/shell.c" data-rev="cfb39a5" data-lines="476-481"><figcaption>user/shell.c@cfb39a5:476–481 — 子行程一出生先做的事</figcaption><pre><span class="ln hot" data-n="476">        <span class="t-kw">int</span> group = started ? pids[<span class="t-num">0</span>] : pid;   <span class="t-cmt">/* 第一段的 pid 當整條的 pgid（Step 28）*/</span></span><span class="ln" data-n="477">        <span class="t-kw">if</span> (pid == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="478">            signal(SIGINT, SIG_DFL);       <span class="t-cmt">/* shell 的處理函式也被複製過來了：改回預設，Ctrl+C 才停得掉 */</span></span><span class="ln hot" data-n="479">            <span class="t-kw">if</span> (interrupted) exit(<span class="t-num">128</span> + SIGINT);   <span class="t-cmt">/* 改回去之前就收到了：不能當作沒看到 */</span></span><span class="ln hot" data-n="480">            <span class="t-kw">if</span> (me) setpgid(<span class="t-num">0</span>, group);     <span class="t-cmt">/* 父子兩邊都設：不知道誰先跑，Ctrl+C 可能在任何時候來 */</span></span><span class="ln" data-n="481">            me = <span class="t-num">0</span>;</span></pre></figure>
+<p>第二行是 Step 26 帶來的陷阱：fork 連處理函式也複製了，子行程要自己改回預設。改回去之前的那一小段時間也可能收到 Ctrl+C，那時跑的是 shell 的處理函式，它只設一個變數，所以改完之後要再看一次那個變數。</p>
+<p>shell 自己排在別人的管線中間時（<code>cat | shell</code>）不管前景：它和 <code>cat</code> 同一組，搶走的話 Ctrl+C 就停不掉 <code>cat</code> 了。</p>
+<div class="ask"><p class="q">行程忽略 SIGTERM，還有什麼辦法停掉它？為什麼不一開始就用 SIGKILL？</p>
+<p><strong>SIGKILL 不能忽略也不能接，一定停得掉。但也因為這樣，程式沒有機會存檔、刪暫存檔、通知對方。所以先送 SIGTERM 請它自己結束，等一下還不走，再送 SIGKILL。</strong></p>
+<p>myVibeOS：shell 的 <code>kill</code> 只送 SIGTERM；SIGKILL 有 system call，SIGNAL.ELF 測過，忽略 SIGTERM 的程式結束碼是 137。</p>
+<p>延伸：Linux 上連 SIGKILL 都停不掉的，多半是睡在不能打斷的等待裡（<code>ps</code> 顯示 D），和這裡等 mutex 的情形一樣。</p></div>
+
+<h2 id="pitfalls"><span class="no">28.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>在中斷裡直接結束</h3><dl><dt>症狀</dt><dd>停掉的是別人，或整台機器停住</dd><dt>後果</dt><dd>被打斷的是誰就結束誰（<a href="#door">28.2</a> 的實驗）</dd><dt>正解</dt><dd>只記位元，讓目標自己走</dd></dl></div>
+<div class="pit"><h3>記了位元，沒叫醒</h3><dl><dt>症狀</dt><dd>忙的停得掉，睡著的停不掉</dd><dt>後果</dt><dd>它走不到門口（<a href="#wake">28.3</a> 的實驗）</dd><dt>正解</dt><dd>從 wait queue 拿掉、改成 READY</dd></dl></div>
+<div class="pit"><h3>相信使用者堆疊上的 cs</h3><dl><dt>症狀</dt><dd>平常完全正常</dd><dt>後果</dt><dd>任何程式都能進 ring 0（<a href="#forge">28.6</a> 的實驗）</dd><dt>正解</dt><dd>權限相關的欄位 kernel 自己填</dd></dl></div>
+<div class="pit"><h3>忘了把前景換回來</h3><dl><dt>症狀</dt><dd>第一次 Ctrl+C 有用，之後都沒用</dd><dt>後果</dt><dd>送給已經不在的那一組（<a href="#group">28.7</a> 的實驗）</dd><dt>正解</dt><dd>wait 完一定換回自己</dd></dl></div>
+<div class="pit"><h3>卡住時打的字留著</h3><dl><dt>症狀</dt><dd>Ctrl+C 之後，shell 自己執行了一行指令</dd><dt>後果</dt><dd>打的如果是 <code>rm</code>，檔案就沒了（<a href="#ctrl">28.4</a>）</dd><dt>正解</dt><dd>認出 Ctrl+C 時清掉緩衝區</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">28.9</span>小結與下一步</h2>
+<ul>
+<li>送和收分開：送的人記一個位元，目標走到回 ring 3 的門口才處理（<a href="#door">28.2</a>）。</li>
+<li>睡著的要先叫醒，等 mutex 的例外（<a href="#wake">28.3</a>）。</li>
+<li>處理函式在 ring 3 跑：kernel 改的是 <code>iret</code> 要回去的地方（<a href="#handler">28.5</a>）。</li>
+<li>放在使用者手上的現場，拿回來時權限欄位一律自己填（<a href="#forge">28.6</a>）。</li>
+<li>Ctrl+C 送給前景那一組，前景由 shell 換來換去（<a href="#group">28.7</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：只有四個 signal；被打斷的 system call 不會自動重做；沒有 Ctrl+Z 與背景執行；任何程式都能停掉別的程式。</p>
+<p>階段七到這裡結束。從 Step 24 開始，程式拿得到參數與記憶體，睡得著也叫得醒，能複製自己、換成別人、用 pipe 接起來，現在也停得掉。一個 shell 該有的基本功都在了。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>loop</code> 從來不呼叫 kernel，為什麼 Ctrl+C 之後馬上就停，不用等下一個 tick？</summary><p>Ctrl+C 本身就是一個中斷。IRQ1 打斷的如果正好是 <code>loop</code>，<code>irq_handler</code> 結尾就會看到剛設好的 pending。打斷的是別人的話，才要等輪到 <code>loop</code> 的時候。</p></details>
+<details class="quiz"><summary>自我測驗 2：處理函式還沒做完，又收到兩次同一個 signal。做完之後會再跑幾次？</summary><p>一次。pending 只有一個位元，擋著的期間收到幾次都只記成「有」。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 exec 要把處理函式改回預設，卻保留「忽略」？</summary><p>處理函式是一個位址，新程式的那個位址上是別的東西，跳過去就壞了。「忽略」不是位址，換了程式還是有意義，父行程可以靠它讓子行程不受某個 signal 影響。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>cat notes.txt | foo</code>，foo 不存在。cat 會怎麼結束？</summary><p>foo 那個子行程印完錯誤就結束，讀端關掉。cat 如果還在寫，就收到 SIGPIPE，預設結束，結束碼 141，不會印任何東西。這就是它的用途：後面沒人聽了，前面不用每個程式都自己檢查。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step27.html">← 前章 Step 27：pipe 與重導向</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>cfb39a5</code>（<code>git show cfb39a5:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step28/</code>，實跑日期 2026-12-22，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step28.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

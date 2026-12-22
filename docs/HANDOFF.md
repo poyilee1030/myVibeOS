@@ -1,6 +1,6 @@
 # 交接文件（寫作用，不進教材）
 
-**現在在做什麼**：階段七（Step 24–28，選修）從 2026-12-22 開始，Step 24–26 完成；階段六（Step 18–23，選修：shell 進 ring 3、ATA 硬碟、可寫的 FAT12）2026-12-20 全部完成；階段五（Step 13–17）已完成；前 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
+**現在在做什麼**：階段七（Step 24–28，選修）從 2026-12-22 開始，2026-12-22 全部完成；階段六（Step 18–23，選修：shell 進 ring 3、ATA 硬碟、可寫的 FAT12）2026-12-20 全部完成；階段五（Step 13–17）已完成；前 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
 **下一步**：每個新 step 照 incremental-html-textbook 加一章（見下方「新章 checklist」）。
 
 ## 使用者的決定（2026-11-18）
@@ -48,6 +48,7 @@
 | Step 25 | 完成 | 中文約 3190 字；13 張 SVG（產生器 tools/svg_step25.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 26 | 完成 | 中文約 3020 字；11 張 SVG（產生器 tools/svg_step26.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 27 | 完成 | 中文約 3000 字；10 張 SVG（產生器 tools/svg_step27.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
+| Step 28 | 完成 | 中文約 3000 字；10 張 SVG（產生器 tools/svg_step28.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM；階段七完成 |
 
 ## 新章 checklist（Step 8 起）
 

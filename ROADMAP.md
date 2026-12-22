@@ -354,7 +354,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **決策（PR #27）**：主控台的讀寫從 `syscall.c` 搬到 `kernel/console.c`；主控台是一個靜態的 `struct file`，`refs` 永遠不到 0。pipe 的 `struct pipe` 只記兩端「還開著嗎」，有幾個人拿著由開檔物件的 `refs` 算（Step 26 的那一個），最後一個關掉才呼叫 `pipe_close`。`copy_to_user` 失敗時沒交出去的留在環裡。`spawn` 只繼承 0–2，`fork` 全部繼承。shell 一行最多 4 段，找不到的指令在子行程裡結束碼 127；單獨一個內建指令仍在 shell 自己裡面跑（`exit` 一定要這樣）。`run` 還是用 `spawnv`。自審補上：錯誤訊息走 fd 2（`eputs`）、寫 fd 1 失敗要回報（`out_error`）、`cat` 寫不出去就停、shell 與 echoline 讀到檔尾就結束（原本會空轉）。沒有收的意見：在管線裡放四個 `run` 會超過 8 個行程，印 `cannot run` 就好。
   - **驗收結果**：`cat notes.txt | wc` 與 `cat notes.txt|cat|wc` 都是 `30 335 1600`；`cat notes.txt > copy.txt` 之後 `wc copy.txt` 是 1600 bytes；`help | wc`、`ls | wc` 內建指令接得上；`cat nosuch.txt | wc` 錯誤訊息到螢幕、`wc` 印 `0 0 0`；讀的人先走，寫的人先拿到 512 再拿到 -32；`echo echo hi | shell` 裡面的 shell 讀到檔尾結束；PIPE.ELF 結束後頁框與 heap 不變。實驗：shell 不關寫端 → 卡住；先等第一段再啟動第二段 → 卡住；`pipe_close` 不叫醒 → 開機測試停住。
 
-- [ ] **PR #28 — signal 與 Ctrl+C**　`L`
+- [x] **PR #28 — signal 與 Ctrl+C**　`L`
   - **三大觀念**：①signal 是 kernel 塞給行程的「軟體中斷」：送的時候只記一個 pending 位元，等那個行程要回 ring 3 時才處理　②三種下場：預設（多半是結束）、忽略、呼叫使用者自己的函式（kernel 在使用者堆疊上擺一個框架，函式做完用 `sigreturn` 回到原本的地方）　③前景 process group：Ctrl+C 不是送給某一個 pid，而是送給「目前佔著鍵盤的那一組」，整條管線一起停、shell 自己不死
   - **設計**：
     - **送與收**：PCB 加 pending、每個 signal 的處理方式、`pgid`。`kill(pid, sig)`（20）只設位元並叫醒；檢查放在 `syscall_handler`、`irq_handler`、`isr_handler` 的結尾，而且只在要回 ring 3（`cs & 3 == 3`）時做，所以在 ring 3 死迴圈的程式下一個 tick 就會被處理。預設動作是行程自己走 `task_exit_with(128 + sig)`，fd 當場關掉；不用 `task_kill`，它只標成 zombie，pipe 的另一端會等到有人 wait 才發現。
@@ -365,6 +365,9 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - 先支援 SIGINT 2、SIGKILL 9（不能忽略、不能接）、SIGPIPE 13、SIGTERM 15。寫到沒人讀的 pipe 從 -32 變成預設被 SIGPIPE 結束。pid 0 與 kernel thread 不能送（`-EPERM` 1），沒有這個 pid 回 `-ESRCH` 3。沒有使用者帳號，所以任何程式都能 kill 別的程式。
   - **常見錯誤**：在 IRQ1 裡直接結束目標（結束掉的是剛好在跑的那一個）；還在 kernel 裡就跑使用者的處理函式；`sigreturn` 相信堆疊上的 cs 與 eflags（ring 3 可以把自己變成 ring 0、或關掉中斷）；Ctrl+C 之後忘了把前景換回 shell（之後按 Ctrl+C 送給已經不在的那一組）；子行程還沒 `setpgid` 就按下 Ctrl+C（父子兩邊都要設）；醒來沒看 pending 又睡回去。
   - **驗收**：死迴圈的程式按 Ctrl+C 後結束碼 130，shell 回到提示字元；沒有檔名的 `cat`（睡在讀鍵盤）與 `cat | wc` 整條也停得掉；在提示字元按 Ctrl+C 只換一行、shell 還是同一個 pid；接了 SIGINT 的程式跑完處理函式後從原本的地方繼續；`sigreturn` 帶假的 cs 不會進 ring 0；程式留下一個死迴圈的孤兒後結束，`ps` 看得到、`kill <pid>` 之後消失；`kill 0` 回 -1、不存在的 pid 回 -3；結束後空頁框與 heap 不變。
+  - **決策（PR #28）**：實作在 `kernel/signal.c`。`signal(sig, fn, restorer)` 多一個參數：處理函式的返回位址（`ulib.h` 的 `sig_return`），kernel 不用知道它在哪裡。處理的時候同一個 signal 先擋著（`blocked`，存在框架裡，`sigreturn` 還原，SIGKILL 擋不了）。能打斷的等待是 `sleep_on_intr`，睡之前先看一次 pending。pid 0 建立的行程自己當一組的第一個。使用者的堆疊放不下或拿不回框架就結束，-1。`kill` 不收負的 pid。使用者程式連結加 `-n`，拿掉每個 ELF 開頭約 4 KB 的對齊空白（檔案系統只剩 25 個 cluster，放不下兩個新程式）。`qemu-check.sh` 的按鍵檔多了 `waitfor 文字`；Ctrl+C 的測試獨立成 `tests/signal.keys`、`tests/signal.expect`，CI 多一步。
+  - **自審補上的**：Ctrl+C 時清掉鍵盤緩衝區（卡住時打的字原本會變成 shell 的下一行指令，測試先紅過）；shell 醒著的時候收到 Ctrl+C 也算數；fork 到改回 `SIG_DFL` 之間收到的不會不見；shell 排在別人的管線中間時不搶前景；框架裡的 kernel 堆疊位址先清成 0。
+  - **驗收結果**：`loop`、沒有檔名的 `cat`、`cat | wc`、`sleep 30` 按 Ctrl+C 都停，`run loop` 印結束碼 130；左右 Ctrl 都認得；提示字元按 Ctrl+C 換一行，shell 還是 pid 69；處理函式做完回到原本的迴圈；`sleep`、`read`、`wait` 被打斷回 -4；假的 cs、IF、IOPL 都不收；孤兒 Ctrl+C 碰不到，`kill 76` 之後 `ps | wc` 少一行；`kill 0` 回 -1、不存在的 pid 回 -3；SIGNAL.ELF 結束後頁框與 heap 不變。實驗：在 IRQ1 直接結束 → pid 0 被結束、機器停住；不叫醒 → `sleep` 不醒；`sigreturn` 照單全收 → 使用者程式進了 ring 0；忘了換回前景 → 第二次 Ctrl+C 沒用。
 
 ---
 
