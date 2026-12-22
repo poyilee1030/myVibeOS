@@ -26,7 +26,8 @@
 #define SYS_REBOOT  12    /* reboot()                重新開機，不返回（Step 21）*/
 #define SYS_UNLINK  13    /* unlink(name)            刪檔，回傳 0（Step 23）*/
 #define SYS_SBRK    14    /* sbrk(n)                 heap 往上長 n bytes，回傳原本的 break（Step 24）*/
-#define SYS_COUNT   15
+#define SYS_SLEEP   15    /* sleep(ms)               睡至少這麼久，不佔 CPU，回傳 0（Step 25）*/
+#define SYS_COUNT   16
 
 #define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
 

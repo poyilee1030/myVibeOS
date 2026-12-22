@@ -17,4 +17,7 @@ uint32_t disk_sectors(void);                                         /* 檔案�
 int      disk_read(uint32_t lba, uint32_t count, void *buf);         /* 成功 0；超出範圍或硬碟出錯 -1 */
 int      disk_write(uint32_t lba, uint32_t count, const void *buf);  /* 同上（Step 23 的 FAT 寫入用）*/
 
+/* 測試用（Step 25）：每次 disk_read 讀完之後呼叫 fn；0 = 不用。拿來把「讀到一半被換走」變成每次都發生 */
+void disk_set_probe(void (*fn)(void));
+
 #endif /* DISK_H */

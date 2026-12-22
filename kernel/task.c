@@ -26,6 +26,7 @@
 #include "gdt.h"
 #include "file.h"
 #include "process.h"
+#include "pit.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -35,6 +36,7 @@ static uint32_t     next_pid = 1;
 static uint32_t     slice;              /* 目前的 task 還剩幾個 tick */
 static volatile int need_resched;       /* IRQ0 設、irq_handler 讀 */
 static uint32_t     switches;
+static struct wait_queue sleepers;      /* task_sleep 的人；sched_tick 每個 tick 看一遍誰的時間到了 */
 
 static void copy_name(char *dst, const char *src) {
     uint32_t i = 0;
@@ -91,6 +93,8 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
     t->user_eip  = u ? u->eip : 0;
     t->user_esp  = u ? u->esp : 0;
     t->brk       = u ? u->brk : 0;
+    t->waiting_on = 0;
+    t->exited.head = t->exited.tail = 0;
     for (uint32_t i = 0; i < TASK_MAX_FILES; i++) {
         t->files[i] = 0;               /* kmalloc 的記憶體不是 0：fd 表一定要清 */
     }
@@ -145,14 +149,14 @@ void schedule(void) {
     struct task *prev = current;
     struct task *next = prev->next;
     while (next != prev && next->state != TASK_READY) {
-        next = next->next;               /* 跳過 zombie */
+        next = next->next;               /* 跳過 blocked 與 zombie */
     }
     if (next == prev || next->state != TASK_READY) {
         irq_restore(flags);              /* 沒有別人可以跑：繼續跑自己 */
         return;
     }
     if (prev->state == TASK_RUNNING) {
-        prev->state = TASK_READY;        /* zombie 保持 zombie */
+        prev->state = TASK_READY;        /* blocked、zombie 保持原樣 */
     }
     next->state = TASK_RUNNING;
     next->runs++;
@@ -169,13 +173,45 @@ void task_yield(void) {
     schedule();
 }
 
+/* task_idle（Step 25）：pid 0 沒事做的時候。別的 task 有 READY 的就讓給它；全都睡著了才 hlt。
+ *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，看完「沒有人 READY」與 hlt 之間不會漏掉叫醒別人的中斷。 */
+void task_idle(void) {
+    for (struct task *t = task0.next; t != &task0; t = t->next) {
+        if (t->state == TASK_READY) {
+            schedule();
+            return;
+        }
+    }
+    __asm__ volatile ("sti; hlt; cli");
+}
+
+void task_ready(struct task *t) {
+    t->state = TASK_READY;
+    need_resched = 1;                   /* irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick */
+}
+
+/* task_sleep：到期的條件用「相減再看正負」，不用 now >= wake_at：tick 是 32-bit，繞回 0 的時候大小關係會反過來。
+ *  迴圈是給 pid 0 的（它不睡，task_idle 一有中斷就回來）；別的 task 只有時間到才會被叫醒。 */
+static int due(const struct task *t) {
+    return (int32_t)(pit_ticks() - t->wake_at) >= 0;
+}
+
+void task_sleep(uint32_t ticks) {
+    uint32_t flags = irq_save();
+    current->wake_at = pit_ticks() + ticks;
+    while (!due(current)) {
+        sleep_on(&sleepers);
+    }
+    irq_restore(flags);
+}
+
 void task_exit_with(int32_t code) {
     irq_save();
     current->exit_code = code;
     task_exit();
 }
 
-/* task_wait：Unix 的 wait() 的簡化版。zombie 這時才真正名副其實：結束了，但 PCB 還留著，
+/* task_wait（Step 25 起睡著等：結束的那個 task 會叫醒它）：Unix 的 wait() 的簡化版。zombie 這時才真正名副其實：結束了，但 PCB 還留著，
  *  因為有人要來拿結束碼。拿走之後清掉 joinable，下一次 schedule 的 reap 就會回收它。 */
 int task_wait(uint32_t pid, int32_t *code) {
     for (;;) {
@@ -194,8 +230,8 @@ int task_wait(uint32_t pid, int32_t *code) {
             irq_restore(flags);
             return 0;
         }
+        sleep_on(&t->exited);            /* 還沒結束：睡在它的 PCB 上，task_exit 會叫醒。醒來從頭找起：t 可能已經被回收 */
         irq_restore(flags);
-        task_yield();                    /* 還在跑：讓它跑，等一下再來看 */
     }
 }
 
@@ -204,6 +240,7 @@ void task_exit(void) {
     file_close_all(current);             /* Step 19：開著的檔案現在就還，不等結束碼被收走 */
     process_exited(current->pid);        /* Step 20：還沒結束的子行程交給 pid 0 */
     current->state = TASK_ZOMBIE;
+    wake_all(&current->exited);          /* Step 25：叫醒在等它的人 */
     schedule();
     /* 走到這裡表示 schedule 找不到任何 READY 的 task（pid 0 不會 exit，正常不會發生）：
      * 印出來再停，不要關著中斷默默 hlt，否則整台機器靜悄悄地卡住 */
@@ -224,9 +261,11 @@ int task_kill(uint32_t pid) {
     int found = -1;
     for (struct task *t = task0.next; t != &task0; t = t->next) {
         if (t->pid == pid && t->state != TASK_ZOMBIE) {
+            wait_remove(t);              /* Step 25：睡著的先從 wait queue 拿掉，不然 queue 會指到還掉的 PCB */
             t->state = TASK_ZOMBIE;      /* 它沒在跑（只有一顆 CPU，在跑的是我）：直接標成 zombie */
             t->exit_code = -1;           /* 被殺的結束碼（Step 15）*/
             process_exited(pid);         /* Step 20：它的子行程交給 pid 0 */
+            wake_all(&t->exited);
             found = 0;
         }
     }
@@ -284,13 +323,21 @@ const char *task_state_name(enum task_state s) {
     switch (s) {
     case TASK_RUNNING: return "running";
     case TASK_READY:   return "ready";
+    case TASK_BLOCKED: return "blocked";
     case TASK_ZOMBIE:  return "zombie";
     }
     return "?";
 }
 
-/* sched_tick：IRQ0 裡、送 EOI 之前呼叫。只扣時間片、做記號；真正換 task 由 irq_handler 在 EOI 之後做 */
+/* sched_tick：IRQ0 裡、送 EOI 之前呼叫。只叫醒時間到的、扣時間片、做記號；真正換 task 由 irq_handler 在 EOI 之後做 */
 void sched_tick(void) {
+    for (struct task *t = sleepers.head, *next; t; t = next) {
+        next = t->wait_next;
+        if (due(t)) {
+            wait_remove(t);
+            task_ready(t);
+        }
+    }
     if (current && slice > 0 && --slice == 0) {
         need_resched = 1;
     }

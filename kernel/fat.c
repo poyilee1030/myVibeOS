@@ -25,6 +25,7 @@ static uint8_t  fat_buf[FAT_MAX_SECTORS * SECTOR_SIZE];   /* 第一份 FAT 整�
 static uint8_t  sec_buf[SECTOR_SIZE];                     /* 讀目錄、讀檔案用的一個磁區 */
 static uint32_t sec_cached = 0xFFFFFFFFu;                 /* sec_buf 現在裝的是哪個磁區 */
 static int      mounted;
+struct mutex    fat_lock;
 
 static uint32_t spc;                   /* sectors per cluster */
 static uint32_t root_start, root_entries, data_start, nclusters;

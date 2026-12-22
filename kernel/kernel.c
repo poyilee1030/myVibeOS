@@ -47,6 +47,8 @@
 #include "elf.h"
 #include "syscall_nr.h"
 #include "io.h"
+#include "wait.h"
+#include "file.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1204,6 +1206,289 @@ static int uheap_selftest(void) {
     return ok;
 }
 
+/* -----------------------------------------------------------------------------
+ * Step 25：睡著與叫醒
+ * --------------------------------------------------------------------------- */
+static void run_others(uint32_t ticks) {       /* pid 0 讓別人跑 ticks 個 tick */
+    uint32_t t0 = pit_ticks();
+    while (pit_ticks() - t0 < ticks) {
+        uint32_t flags = irq_save();
+        task_idle();
+        irq_restore(flags);
+    }
+}
+
+static volatile uint32_t nap_ticks, nap_child;
+
+static void nap_task(void) {
+    uint32_t t0 = pit_ticks();
+    call3(SYS_SLEEP, 500, 0);
+    nap_ticks = pit_ticks() - t0;
+}
+
+static void short_nap(void) { task_sleep(10); }
+
+static void parent_task(void) {
+    int32_t code;
+    struct task *t = task_spawn("child", short_nap, 1);
+    if (t) {
+        nap_child = t->pid;
+        task_wait(t->pid, &code);
+    }
+}
+
+/* 建一個 joinable 的 task，跑 look 個 tick 之後看它的狀態，等它結束，回傳它被換進來幾次（0 = 建不起來）*/
+static uint32_t watch(const char *name, void (*fn)(void), uint32_t look, uint32_t *pid, int *blocked) {
+    struct task *t = task_spawn(name, fn, 1);
+    if (!t) {
+        return 0;
+    }
+    *pid = t->pid;
+    run_others(look);
+    *blocked = t->state == TASK_BLOCKED;
+    while (task_alive(*pid)) {
+        run_others(1);
+    }
+    uint32_t runs = t->runs;                   /* joinable：PCB 還在，直到下面 task_wait 收走 */
+    int32_t code;
+    task_wait(*pid, &code);
+    return runs;
+}
+
+static int wait_selftest(void) {
+    uint32_t nap = 0, parent = 0;
+    int nap_blocked = 0, parent_blocked = 0;
+    uint32_t nap_runs = watch("nap", nap_task, 10, &nap, &nap_blocked);
+    uint32_t parent_runs = watch("parent", parent_task, 5, &parent, &parent_blocked);
+    vga_write("[test] sleep(500): pid ");
+    print_dec(nap);
+    vga_write(nap_blocked ? " is blocked, switched in " : " is NOT blocked, switched in ");
+    print_dec(nap_runs);
+    vga_write(nap_ticks >= 50 ? " times, woke up after 50 ticks or more\n" : " times, woke up TOO EARLY\n");
+    vga_write("[test] wait: pid ");
+    print_dec(parent);
+    vga_write(parent_blocked ? " is blocked while pid " : " is NOT blocked while pid ");
+    print_dec(nap_child);
+    vga_write(" runs, switched in ");
+    print_dec(parent_runs);
+    vga_write(" times\n");
+    return nap_blocked && nap_runs == 2 && nap_ticks >= 50 && nap_ticks < 60 && parent_blocked && parent_runs == 2;
+}
+
+/* 共用的數字：讀出、讓出、加一寫回。讓出是故意的：把「剛好在中間被換走」變成每次都發生 */
+static struct mutex sum_lock;
+static volatile int use_lock;
+static volatile uint32_t sum;
+
+static void adder(void) {
+    for (int i = 0; i < 100; i++) {
+        if (use_lock) mutex_lock(&sum_lock);
+        uint32_t v = sum;
+        task_yield();
+        sum = v + 1;
+        if (use_lock) mutex_unlock(&sum_lock);
+    }
+}
+
+static uint32_t add_with(int lock) {
+    use_lock = lock;
+    sum = 0;
+    struct task *a = task_create("add1", adder), *b = task_create("add2", adder);
+    uint32_t pa = a ? a->pid : 0, pb = b ? b->pid : 0;
+    while ((pa && task_alive(pa)) || (pb && task_alive(pb))) {
+        run_others(1);
+    }
+    return sum;
+}
+
+#define ITEMS 10
+#define SLOTS 4
+static uint8_t slot[SLOTS], got[ITEMS];
+static struct semaphore empty = { SLOTS, { 0, 0 } }, full, go;
+static volatile uint32_t put_n, got_n;
+
+static void producer(void) {
+    for (uint8_t i = 0; i < ITEMS; i++) {
+        sem_down(&empty);
+        slot[put_n % SLOTS] = i;
+        put_n++;
+        sem_up(&full);
+    }
+}
+
+static void consumer(void) {
+    while (got_n < ITEMS) {
+        sem_down(&full);
+        got[got_n] = slot[got_n % SLOTS];
+        got_n++;
+        sem_up(&empty);
+    }
+}
+
+static volatile uint32_t woke;
+static void go_waiter(void) {
+    sem_down(&go);
+    woke = task_current()->pid;
+}
+
+static int sync_selftest(void) {
+    uint32_t bare = add_with(0), locked = add_with(1);
+    vga_write("[test] 2 tasks x 100 additions: ");
+    vga_write(bare < 200 ? "fewer than 200" : "200 or more");
+    vga_write(" without a mutex, ");
+    print_dec(locked);
+    vga_write(" with it\n");
+
+    struct task *p = task_spawn("producer", producer, 1);
+    if (!p) {
+        return 0;
+    }
+    run_others(3);                             /* 還沒有消費者：放滿 4 格就該睡著 */
+    uint32_t filled = put_n;
+    int stopped = p->state == TASK_BLOCKED;
+    struct task *c = task_spawn("consumer", consumer, 1);
+    if (!c) {
+        return 0;
+    }
+    int32_t code;
+    task_wait(p->pid, &code);
+    task_wait(c->pid, &code);
+    int ordered = 1;
+    for (uint32_t i = 0; i < ITEMS; i++) {
+        ordered &= got[i] == i;
+    }
+    vga_write("[test] producer: ");
+    print_dec(filled);
+    vga_write(stopped ? " items in 4 slots, then blocked; consumer: " : " items in 4 slots, NOT blocked; consumer: ");
+    print_dec(got_n);
+    vga_write(ordered ? " items in order\n" : " items OUT OF ORDER\n");
+
+    struct task *w1 = task_create("sleeper1", go_waiter), *w2 = task_create("sleeper2", go_waiter);
+    if (!w1 || !w2) {
+        return 0;
+    }
+    uint32_t pid2 = w2->pid;
+    run_others(2);
+    task_kill(w1->pid);
+    task_yield();                              /* 換走一次：schedule 裡的 reap 把 w1 的 PCB 還掉 */
+    sem_up(&go);
+    run_others(2);
+    vga_write("[test] killed the first sleeper, the second one ");
+    vga_write(woke == pid2 ? "still woke up\n" : "NEVER woke up\n");
+    return bare < 200 && locked == 200 && filled == SLOTS && stopped && ordered && woke == pid2;
+}
+
+/* PMM 的競爭：在 pmm_alloc_frame 的第 k 條指令之後「來了一個 IRQ0、換另一個 task 也來要一頁」。
+ * 真的 IRQ0 剛好落在那幾條指令上的機會很小，所以用 CPU 的單步（EFLAGS.TF = 1：每執行完一條指令就 #DB），
+ * 走到第 k 條時在 #DB 的 handler 裡要一頁。IF = 0 的地方 IRQ0 進不來，就不算。 */
+#define EFL_TF 0x100u
+#define EFL_IF 0x200u
+static volatile uint32_t db_left, db_frame;
+
+static int db_probe(struct regs *r) {
+    if (--db_left == 0) {
+        if (r->eflags & EFL_IF) {
+            db_frame = pmm_alloc_frame();
+        }
+        r->eflags &= ~EFL_TF;                  /* 這一輪只插隊一次：之後不再單步 */
+    }
+    return 1;
+}
+
+static int pmm_race_ok(void) {
+    uint32_t free0 = pmm_free_count();
+    int same = 0, done = 0;
+    exc_handler_t old = isr_set_handler(1, db_probe);
+    for (uint32_t k = 1; k < 2000 && !done; k++) {
+        db_left = k;
+        db_frame = 0;
+        __asm__ volatile ("pushf; orl $0x100, (%%esp); popf" ::: "cc", "memory");
+        uint32_t mine = pmm_alloc_frame();
+        __asm__ volatile ("pushf; andl $~0x100, (%%esp); popf" ::: "cc", "memory");
+        done = db_left != 0;                   /* 還沒走到第 k 條就回來了：每一條都試過了 */
+        same += db_frame == mine;
+        pmm_free_frame(mine);
+        if (db_frame && db_frame != mine) {
+            pmm_free_frame(db_frame);
+        }
+    }
+    isr_set_handler(1, old);
+    vga_write("[test] pmm: another task allocates after every instruction of pmm_alloc_frame: ");
+    if (same) {
+        vga_write("the SAME frame twice, ");
+        print_dec((uint32_t)same);
+        vga_write(" times\n");
+    } else {
+        vga_write(pmm_free_count() == free0 ? "always different frames\n" : "the free count is WRONG\n");
+    }
+    return done && !same && pmm_free_count() == free0;
+}
+
+/* FAT 的競爭：讀完一個磁區就讓出（只在 IF = 1 的地方：IRQ0 本來就可能在那裡把 CPU 搶走）*/
+static void yield_after_read(void) {
+    uint32_t flags = irq_save();
+    irq_restore(flags);
+    if (flags & EFL_IF) {
+        task_yield();
+    }
+}
+
+static volatile int stop_opening;
+static volatile uint32_t opens, bad_opens;
+
+static void opener(void) {
+    while (!stop_opening) {
+        int fd = file_open(task_current(), "notes.txt", 0);
+        if (fd < 0 || task_current()->files[fd]->f.size != 1600) {
+            bad_opens++;
+        }
+        if (fd >= 0) {
+            file_close(task_current(), fd);
+        }
+        opens++;
+        task_yield();
+    }
+}
+
+static int fat_race_ok(void) {
+    struct task *o = task_create("opener", opener);
+    if (!o) {
+        return 0;
+    }
+    uint32_t opid = o->pid, pid = 0, waits0 = fat_lock.waits;
+    int32_t code = -1;
+    process_set_verbose(0);
+    disk_set_probe(yield_after_read);
+    int r = process_spawn("COUNTER.ELF", 0, &pid);
+    disk_set_probe(0);
+    process_set_verbose(1);
+    stop_opening = 1;
+    if (r == 0) {
+        process_wait(pid, &code);
+    }
+    while (task_alive(opid)) {
+        task_yield();
+    }
+    vga_write("[test] fat: ");
+    if (r != 0 || bad_opens) {
+        vga_write("loading COUNTER.ELF while another task opens files went WRONG: spawn ");
+        print_code(r);
+        vga_write(", bad opens ");
+        print_dec(bad_opens);
+        vga_putchar('\n');
+        return 0;
+    }
+    vga_write("loaded COUNTER.ELF (pid ");
+    print_dec(pid);
+    vga_write(") while pid ");
+    print_dec(opid);
+    vga_write(fat_lock.waits > waits0 ? " wanted to open a file: it waited for the lock, exit code "
+                                      : " opened files WITHOUT waiting, exit code ");
+    print_code(code);
+    vga_putchar('\n');
+    return opens && fat_lock.waits > waits0 && code == (int32_t)pid;   /* 沒有人等過鎖的話，這個測試什麼都沒測到 */
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -1262,7 +1547,7 @@ void kernel_main(void) {
     print_result("fat write", fatw_selftest());   /* Step 23：建檔、寫、兩份 FAT、刪檔 */
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
@@ -1273,5 +1558,9 @@ void kernel_main(void) {
     print_result("wfile", wfile_selftest());       /* Step 23：ring 3 寫檔、兩個 fd、開著不准刪 */
     print_result("argv", argv_selftest());         /* Step 24：argc、argv 排進新程式的堆疊 */
     print_result("user heap", uheap_selftest());   /* Step 24：sbrk、malloc、頁框分兩區 */
+    print_result("wait", wait_selftest());         /* Step 25：睡著的不佔 CPU，時間到、子行程結束才叫醒 */
+    print_result("sync", sync_selftest());         /* Step 25：mutex、semaphore、殺掉睡著的 task */
+    int pmm_ok = pmm_race_ok();                    /* Step 25：兩個一直都在、只是沒抓到過的競爭 */
+    print_result("races", fat_race_ok() && pmm_ok);
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

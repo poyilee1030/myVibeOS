@@ -145,7 +145,7 @@ static void cmd_mem(int argc, char **argv) {
     puts(si.heap_ok ? " bytes free\n" : " bytes free (heap corrupted!)\n");
 }
 
-/* sleep N：N 秒不讀鍵盤。kernel 沒有 sleep 的 system call：看 tick 數，沒到就 yield。
+/* sleep N：N 秒不讀鍵盤。Step 25 起是真的睡著（sleep 的 system call），不佔 CPU；
  * 這段時間 IRQ1 照樣把 scancode 放進 64 格的緩衝區，打太多就丟；醒來之後印出丟了幾個 */
 static void cmd_sleep(int argc, char **argv) {
     unsigned sec = 0;
@@ -159,10 +159,8 @@ static void cmd_sleep(int argc, char **argv) {
     }
     struct sysinfo before, now;
     sysinfo(&before);
-    do {
-        yield();
-        sysinfo(&now);
-    } while (now.ticks - before.ticks < sec * before.hz);
+    sleep((int)sec * 1000);            /* Step 25：真的睡著；之前是一直 yield、一直看時間 */
+    sysinfo(&now);
     unsigned lost = now.kbd_dropped - before.kbd_dropped;
     puts("sleep: ");
     putd((int)sec);

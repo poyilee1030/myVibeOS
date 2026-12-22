@@ -23,6 +23,7 @@
 
 #include "pmm.h"
 #include "e820.h"
+#include "io.h"
 #include "layout.h"
 #include "print.h"
 #include "vga.h"
@@ -237,8 +238,13 @@ static uint32_t alloc_from(uint32_t *next) {
     return 0;                             /* 0 不會是合法的答案：第 0 格在保留的 1 MB 裡 */
 }
 
+/* Step 25：「看到空格」與「標成用掉」之間不能被換走，不然另一個 task 會拿到同一頁；bitmap、計數、起點是一起改的。
+ * system call 裡中斷本來就關著，但 pid 0 是開著中斷跑 process_spawn 的（Step 21 起重啟 shell）。 */
 uint32_t pmm_alloc_frame(void) {
-    return alloc_from(&next_word);
+    uint32_t flags = irq_save();
+    uint32_t frame = alloc_from(&next_word);
+    irq_restore(flags);
+    return frame;
 }
 
 /* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），
@@ -247,14 +253,16 @@ uint32_t pmm_alloc_frame(void) {
  * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿，而且低處至少留 PMM_LOW_KEEP 個：
  * 記憶體少的機器上，失敗的該是要不到 heap 的那個程式，不是之後的每一次 spawn。 */
 uint32_t pmm_alloc_user_frame(void) {
+    uint32_t flags = irq_save();
     uint32_t frame = alloc_from(&next_user);
     if (!frame && free_low > PMM_LOW_KEEP) {
         frame = pmm_alloc_frame();
     }
+    irq_restore(flags);
     return frame;
 }
 
-int pmm_free_frame(uint32_t addr) {
+static int free_frame(uint32_t addr) {
     if (addr & (PAGE_SIZE - 1)) {
         return -1;                        /* 沒有對齊 4 KB：不是 alloc 給出去的位址 */
     }
@@ -272,6 +280,13 @@ int pmm_free_frame(uint32_t addr) {
         next_user = f / 32;
     }
     return 0;
+}
+
+int pmm_free_frame(uint32_t addr) {
+    uint32_t flags = irq_save();
+    int r = free_frame(addr);
+    irq_restore(flags);
+    return r;
 }
 
 uint32_t pmm_free_count(void)   { return free_frames; }

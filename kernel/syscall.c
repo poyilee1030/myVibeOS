@@ -95,9 +95,9 @@ static int32_t sys_open(struct regs *r) {
     return file_open(task_current(), name, r->ecx);   /* Step 23：第二個參數是 flags */
 }
 
-/* Step 20：fd 0 是鍵盤。沒有按鍵就等：開中斷、hlt，下一個中斷（IRQ1 的按鍵、IRQ0 的計時器）叫醒它再看一次。
- *  system call 進來時中斷是關的（interrupt gate），如果在這裡關著中斷空轉，IRQ1 永遠進不來，按鍵永遠等不到。
- *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，所以「檢查完沒有按鍵」和「睡下去」之間不會漏掉中斷。
+/* Step 20：fd 0 是鍵盤。沒有按鍵就等。Step 25 起睡在鍵盤的 wait queue 上，IRQ1 收到按鍵時叫醒（之前是每個中斷醒來看一次）。
+ *  system call 進來時中斷是關的（interrupt gate），所以「檢查完沒有按鍵」和「睡下去」之間不會漏掉 IRQ1；
+ *  睡著時換成別的 task，中斷跟著它開回來。只按 Shift 之類翻不出字元的，醒來看一下、再睡。
  *  有按鍵之後，把緩衝區裡現有的都拿走（最多 len 個、到 Enter 為止），不等湊滿 len：使用者要的是「有什麼就先給我」。 */
 static int32_t read_console(uint32_t ubuf, uint32_t len) {
     uint32_t most = len < 64 ? len : 64;   /* 這一次最多交出去的字數 */
@@ -109,7 +109,7 @@ static int32_t read_console(uint32_t ubuf, uint32_t len) {
     }
     int c;
     while ((c = keyboard_getchar()) < 0) {
-        __asm__ volatile ("sti; hlt; cli");   /* 睡到下一個中斷；IRQ0 也可能在這裡把 CPU 換給別的 task */
+        keyboard_wait();
     }
     char buf[64];
     uint32_t n = 0;
@@ -224,7 +224,9 @@ static int32_t sys_readdir(struct regs *r) {
     struct fat_file f;
     struct dirent d;
     zero(&d, sizeof d);
+    mutex_lock(&fat_lock);
     int found = fat_dir(r->ebx, &f);
+    mutex_unlock(&fat_lock);
     if (found) {
         d.size = f.size;
         copy_name(d.name, f.name, sizeof d.name);
@@ -296,6 +298,16 @@ static int32_t sys_sbrk(struct regs *r) {
     return brk_grow(t->cr3, &t->brk, r->ebx);
 }
 
+/* Step 25：毫秒換成 tick 要無條件進位，再加 1：現在這個 tick 已經過了一部分，只等 N 個「下一個 tick」會少睡最多一個 tick */
+static int32_t sys_sleep(struct regs *r) {
+    uint32_t ms = r->ebx, per_tick = 1000 / PIT_HZ;
+    if ((int32_t)ms < 0) {
+        return -EINVAL;
+    }
+    task_sleep(ms / per_tick + (ms % per_tick != 0) + 1);
+    return 0;
+}
+
 /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。
  * 任何使用者程式都能呼叫：這是玩具系統；Linux 要求呼叫者有 CAP_SYS_BOOT 的權限。 */
 static int32_t sys_reboot(struct regs *r) {
@@ -328,6 +340,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_REBOOT] = sys_reboot,
     [SYS_UNLINK] = sys_unlink,
     [SYS_SBRK]   = sys_sbrk,
+    [SYS_SLEEP]  = sys_sleep,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */
