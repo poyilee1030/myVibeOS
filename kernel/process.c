@@ -15,6 +15,8 @@
 #include "io.h"
 #include "print.h"
 #include "vga.h"
+#include "heap.h"
+#include "pmm.h"
 
 #define MAX_PROCS 8
 
@@ -28,10 +30,48 @@ static struct {
 #define SLOT_RESERVED 0xFFFFFFFFu      /* process_spawn 先佔住、還沒填好的格子 */
 
 static void user_entry(void) {
-    enter_user(task_current()->arg, USER_STACK_TOP);   /* arg = ELF 的進入點；不會返回 */
+    enter_user(task_current()->user_eip, task_current()->user_esp);   /* 不會返回；Step 24 起 esp 指在 argc */
 }
 
-int process_spawn(const char *name, uint32_t *pid) {
+static int verbose = 1;                /* Step 24：init 之後關掉，不然 shell 每執行一個程式都會多印一行 */
+
+void process_set_verbose(int on) {
+    verbose = on;
+}
+
+int args_add(struct exec_args *a, const char *s) {
+    uint32_t n = 0;
+    while (s[n]) n++;
+    n++;                               /* 結尾的 0 也要放得下 */
+    if (a->argc == ARG_COUNT_MAX || n > ARG_BYTES_MAX - a->len) {
+        return -1;
+    }
+    a->off[a->argc++] = a->len;
+    for (uint32_t i = 0; i < n; i++) {
+        a->text[a->len++] = s[i];
+    }
+    return 0;
+}
+
+/* load：elf_load，但沒給參數時先做一份「只有 argv[0] = 檔名」的（C 程式都可以假設 argv[0] 存在）。
+ * 那一份在建 task 之前就還掉：先配它、再配 PCB 與堆疊、最後才還它的話，heap 前面會多一個洞 */
+static int load(const struct fat_file *f, const char *name, uint32_t pd,
+                const struct exec_args *args, struct elf_image *img) {
+    if (args && args->argc) {
+        return elf_load(f, pd, args, img);
+    }
+    struct exec_args *own = kmalloc(sizeof *own);
+    if (!own) {
+        return ELF_NO_MEMORY;
+    }
+    own->argc = own->len = 0;
+    args_add(own, name);               /* 檔名最多 12 個字：放得下 */
+    int r = elf_load(f, pd, own, img);
+    kfree(own);
+    return r;
+}
+
+int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
     struct fat_file f;
     if (fat_open(name, &f) != 0) {
         return PROC_NOT_FOUND;
@@ -51,22 +91,25 @@ int process_spawn(const char *name, uint32_t *pid) {
         if (slot >= 0) procs[slot].pid = 0;
         return PROC_NO_MEMORY;
     }
-    uint32_t entry, nseg;
-    int r = elf_load(&f, pd, &entry, &nseg);
+    struct elf_image img;
+    int r = load(&f, name, pd, args, &img);
     if (r != 0) {
         pd_destroy(pd);                /* 載到一半失敗：已經配的頁一起還 */
         procs[slot].pid = 0;
         return r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
     }
-    vga_write("elf: ");
-    vga_write(f.name);
-    vga_write(": entry ");
-    print_hex32(entry);
-    vga_write(", ");
-    print_dec(nseg);
-    vga_write(nseg == 1 ? " PT_LOAD segment\n" : " PT_LOAD segments\n");
+    if (verbose) {
+        vga_write("elf: ");
+        vga_write(f.name);
+        vga_write(": entry ");
+        print_hex32(img.entry);
+        vga_write(", ");
+        print_dec(img.segments);
+        vga_write(img.segments == 1 ? " PT_LOAD segment\n" : " PT_LOAD segments\n");
+    }
 
-    struct task *t = task_spawn_in(f.name, user_entry, 1, pd, entry);
+    struct user_image u = { pd, img.entry, img.esp, img.brk };
+    struct task *t = task_spawn_in(f.name, user_entry, 1, &u);
     if (!t) {
         procs[slot].pid = 0;
         pd_destroy(pd);
@@ -129,8 +172,37 @@ int process_exists(uint32_t pid) {
     return 0;
 }
 
-int process_run(const char *name, uint32_t *pid, int32_t *code) {
-    int r = process_spawn(name, pid);
+/* Step 24：使用者 heap。break 以下、程式段之後的每一頁都已經映射；[break, USER_HEAP_LIMIT) 沒有映射。
+ *  上限在堆疊頁之前再空一頁：堆疊往下寫超過一頁時碰到的是沒映射的頁（#PF），不是 heap 的資料。
+ *  loader 也用同一個上限檢查程式段，所以 *brk 一開始就不會超過它。
+ *  頁當場配好，不等第一次碰到才配：system call 的 user_range_ok 只認已經存在的頁，
+ *  還沒配的頁交給 read 會拿到 -14。 */
+int32_t brk_grow(uint32_t pd, uint32_t *brk, uint32_t n) {
+    uint32_t old = *brk;
+    if (n > USER_HEAP_LIMIT - old) {
+        return -ENOMEM;
+    }
+    uint32_t first = (old + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);        /* 第一個還沒映射的頁 */
+    uint32_t end = (old + n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+    for (uint32_t v = first; v < end; v += PAGE_SIZE) {
+        uint32_t frame = pmm_alloc_user_frame();
+        if (!frame || pd_map(pd, v, frame, PG_USER | PG_WRITE) != 0) {
+            if (frame) pmm_free_frame(frame);
+            while (v > first) {        /* 要就全部、不然就都不要：已經配的還回去 */
+                v -= PAGE_SIZE;
+                pd_unmap(pd, v);
+            }
+            return -ENOMEM;
+        }
+        uint32_t *w = (uint32_t *)v;   /* 經過使用者的虛擬位址清 0：頁框在 4 MB 以上，不能拿實體位址當指標 */
+        for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = 0;
+    }
+    *brk = old + n;
+    return (int32_t)old;
+}
+
+int process_run(const char *name, const struct exec_args *args, uint32_t *pid, int32_t *code) {
+    int r = process_spawn(name, args, pid);
     if (r != 0) {
         return r;
     }

@@ -300,7 +300,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 > 兩邊大概都放得下，但每一步都要看。要加大的話：改 `KERNEL_SECTORS` 會移動 `FS_LBA` 與 `SCRATCH_LBA`（boot.expect、disk-check.py 裡的 129、385 要跟著改）；`FS_SECTORS` 變大會動到 mkfat.py 的 `FAT_SECTORS`（現在 FAT 只佔一個磁區，340 個以上的 cluster 就放不下）與 NOTES.TXT 裡寫的 249。
 > 下面的 system call 號碼從 14 接著編，是預定的，實作時以 `syscall_nr.h` 為準。新的程式會用掉 pid、也會讓 `ls` 多幾個檔案，所以 boot.expect 後段的 pid 與檔案數每一步都要先改。
 
-- [ ] **PR #24 — 程式參數（argv）與使用者 heap（sbrk、malloc）**　`M–L`
+- [x] **PR #24 — 程式參數（argv）與使用者 heap（sbrk、malloc）**　`M–L`
   - **三大觀念**：①程式開始跑的那一刻，堆疊上已經有東西：kernel 在使用者堆疊頂放好字串、`argv[]`（以 0 結尾）與 `argc`，crt0 把它們交給 `main(argc, argv)`　②使用者 heap 分兩層：`sbrk` 向 kernel 要整頁、把 program break 往上推；`malloc` 在 ring 3 把頁切成小塊（和 Step 11 的 kmalloc 同一套，只是不在 kernel 裡）　③兩個位址空間之間搬資料要經過 kernel：呼叫者的 argv 在舊的 CR3 底下，新程式的堆疊在新的 CR3 底下，同一時間只看得到一邊
   - **設計**：
     - **argv**：`spawn(name, argv)` 用上第二個參數（現在的 `ulib.h` 傳 0，0 就當成只有 `argv[0]` = 檔名，舊程式不用改）。`sys_spawn` 先把指標陣列與字串用 `copy_from_user` / `copy_str_from_user` 抄進 kmalloc 的緩衝區（最多 8 個、合計 256 bytes，超過回 `-E2BIG` 7；不放在 4 KB 的 kernel 堆疊上），`process_spawn` 多收這一份，`elf_load` 在切到新 CR3 的第二趟把它排進堆疊頁。進入時的 esp 不再固定是 `USER_STACK_TOP`：PCB 多一個欄位，`user_entry` 傳給 `enter_user`。`crt0.S` 從 esp 讀 argc、算出 argv，推好再 `call main`。
@@ -309,6 +309,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - **程式**：`user/malloc.c`（first-fit、切開、合併）、CAT.ELF、WC.ELF（印行數、字數、bytes）、一個測 argv 與 malloc 的程式；Makefile 的連結規則要能多連一個 .o。shell 找不到內建指令時補 `.ELF` 去 spawn，`cat` 從內建指令表拿掉。`process_spawn` 成功時印的 `elf: …` 那一行改成只有開機測試印，不然每打一個指令都會多一行。
   - **常見錯誤**：切了 CR3 之後才去讀呼叫者的 argv（同一個位址，讀到的是新程式的頁）；`argv[i]` 填成 kernel 緩衝區的位址，而不是字串在新堆疊上的位址；忘了 `argv[argc] = 0`；只檢查 argv 陣列、沒檢查裡面每一個指標；`sbrk` 給的頁沒清 0（漏出上一個行程的資料）；`sbrk` 配到一半失敗沒把已經配的還回去；shell 對找不到的程式與太長的名字都要照舊印 unknown command（回來的是 -2 與 -36）。
   - **驗收**：測試程式印出 argc 與每一個 argv；參數太多回 -7、argv 指到 kernel 回 -14；`malloc` 要幾塊大小不同的、寫滿、釋放、再要，合併之後拿回同一個位址；一個行程 `sbrk` 超過 3 MB 時另一個程式照樣 spawn 得起來；結束後空頁框回到原本的數字。shell：`cat notes.txt` 由 CAT.ELF 印出、`wc notes.txt` 印 `30 335 1600`，`foo` 照舊是 unknown command。
+  - **決策（PR #24）**：`struct exec_args`（argc、總長、位移、256 bytes 的字串）放在 kernel heap，`sys_spawn` 在呼叫者的 CR3 底下填好，`push_args`（elf.c）在新程式的 CR3 底下排進堆疊頁；沒給 argv 時 `process_spawn` 補一份只有檔名的，建 task 之前就還掉（不然 heap 前面會多一個洞）。進入點、esp、brk 用 `struct user_image` 交給 `task_spawn_in`，上環之前填好；PCB 96 → 112 bytes。和原本的設計不同的地方：①`ulib.h` 的 `spawn(name)` 保留，另外加 `spawnv(name, argv)`，舊程式一行都不用改　②測試程式分成 ARGS.ELF（argv）與 HEAP.ELF（malloc、sbrk）兩個　③`wc` 照 Unix 多印檔名　④`pmm_alloc_user_frame` 往下找時低處留 32 個（`PMM_LOW_KEEP`），不然記憶體少的機器上 heap 照樣會吃光 page table 要的頁框　⑤`USER_HEAP_LIMIT` 0x403FE000 也拿來檢查 ELF 的段，堆疊前那一頁任何人都不能映射　⑥`malloc` 的標頭記 `next`：程式自己也能 `sbrk`，兩次要來的空間中間可能不相連。「elf: …」那一行由 `process_set_verbose` 控制，init 開始就關掉；失敗的原因照印。
+  - **驗收結果（PR #24）**：`args: argc = 4: [args] [one] [two words] []`、9 個參數與 257 bytes 都 -7、argv 或 argv[1] 指到 kernel 都 -14；`malloc 10, 100, 32 -> +16 +48 +176`、還中間那塊再要 50 拿回 +48、全部還掉後要 3000 拿回 +16；剩 5 個使用者頁框時 `sbrk` 10 頁回 -12、5 個都還在；`sbrk(3.5 MB)` 全是 0、這時 `spawn("COUNTER.ELF")` 照樣成功；HEAP.ELF 跑兩次後頁框全部收回。shell：`cat notes.txt` 由 CAT.ELF 印出、`wc notes.txt` 得 `30 335 1600 notes.txt`、`foo` 是 unknown command、`notes.txt` 是 `cannot run (-8)`。實驗：argv 填 kernel 的位址 → `#PF at 0xe0000041 (protection, read, user)`；使用者的頁從低處配 → spawn 回 -12；不清 0 → 第二次讀到 0xA5；失敗不還 → 空頁框變 0 個。payload 55800 bytes（替身），比 Step 23 多 4692 bytes。
 
 - [ ] **PR #25 — 阻塞與喚醒：wait queue、sleep、mutex 與 semaphore**　`M–L`
   - **三大觀念**：①BLOCKED 狀態：等待的行程離開排隊、不佔 CPU，事件發生時由別人（中斷或另一個行程）叫醒　②lost wakeup：「檢查條件」與「睡下去」之間不能有空隙，單一 CPU 上靠關中斷；醒來之後要再檢查一次條件（所以是 `while`、不是 `if`）　③mutex 與 semaphore 都是「一個數字 + 一條 wait queue」：拿不到就睡，放的人叫醒下一個
@@ -317,6 +319,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - **pid 0 不准睡**：`schedule` 靠「pid 0 永遠可以跑」才一定找得到下一個，它就是 idle。pid 0 呼叫 `task_wait` 時維持讓出、沒有別人可跑才 `hlt`。`init_run` 的迴圈也改成有別的 READY 就讓出：現在它每一輪都 `hlt` 掉自己的整個時間片。
     - **換掉三個空轉的地方**：`task_wait`（`task_exit` 叫醒父行程）、`read_console`（IRQ1 叫醒；只按 Shift 之類沒有字元的，醒來看一下再睡）、shell 的 `sleep`（新的 `sleep(ms)` 15：PCB 記醒來的 tick，`sched_tick` 檢查）。
     - **mutex / semaphore**：給 kernel 用（行程之間還沒有共用記憶體，ring 3 用不到）。第一個使用者是 FAT：`fat.c` 的 `sec_buf`、`fat_buf` 是全域的，system call 裡中斷關著所以沒事，但 pid 0 開著中斷跑 `process_spawn`（重啟 shell）時可能讀到一半被換走，由另一個行程的 system call 換掉 `sec_buf` 的內容（讀程式碼推論的，還沒重現；先寫出會紅的測試）。鎖要在外層拿（`file.c`、`process_spawn`、`sys_readdir`），不能在 `fat_read` 裡拿：`elf_load` 第二趟換了 CR3，在那裡睡著，醒來時 `schedule` 會換回 `task->cr3`，接著就寫錯位址空間。
+    - **PMM 的競爭**（PR #24 自審讀程式碼推論的，還沒重現）：`pmm_alloc_frame`、`pmm_free_frame` 沒有關中斷。pid 0 開著中斷重啟 shell 時，若在「看到空格」與「標成用掉」之間被換走，另一個行程的 `sbrk` 或 `spawn` 會拿到同一個頁框。先寫出會紅的測試（例如在中間讓出），再像 `kmalloc` 一樣用 `irq_save` 包起來。
     - 等硬碟仍然是輪詢；用 IRQ14 讓它睡著要先解決同一個 CR3 的問題，不在這一步。
   - **常見錯誤**：先檢查、再開中斷、才睡（喚醒剛好落在中間，永遠醒不來）；醒來沒有再檢查條件；在中斷 handler 裡呼叫會睡的函式；拿著 mutex 結束；tick 用 `now >= wake_at` 比（繞回時出錯，要用相減）；`sleep` 沒進位，睡得比要求的短；所有 task 都 BLOCKED 時沒有人可以跑。
   - **驗收**：一個 `sleep` 500 ms 的行程，期間狀態是 blocked、被換進來的次數不超過 2（改之前每一輪都會被換進來）；兩個 kernel thread 各把同一個變數讀出、讓出、加一寫回 100 次，不加 mutex 少於 200、加了剛好 200；semaphore 做的生產者與消費者，緩衝區滿了會停、順序不變；FAT 的競爭測試先紅後綠；`sleep 5` 照舊丟 1 個 scancode，`run echoline` 照舊讀得到整行。

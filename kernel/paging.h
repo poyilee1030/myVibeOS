@@ -39,6 +39,7 @@ void     paging_switch(uint32_t pd);                        /* 換 CR3（0 = ker
 uint32_t pd_create(void);                                   /* 新的 page directory：抄 kernel 的 PDE，使用者區全空；沒頁框回 0 */
 int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 只准映射使用者區；0 / -1 */
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
+int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1 */
 uint32_t pd_destroy(uint32_t pd);                           /* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁 */
 
 #endif /* PAGING_H */

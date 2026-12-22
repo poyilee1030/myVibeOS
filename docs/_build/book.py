@@ -17,6 +17,7 @@ PHASE3 = "階段三 · 記憶體管理"
 PHASE4 = "階段四 · 終端機"
 PHASE5 = "階段五 · 多工、user mode、檔案系統（選修）"
 PHASE6 = "階段六 · shell 進 ring 3、檔案寫回硬碟（選修）"
+PHASE7 = "階段七 · 行程之間怎麼合作（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -103,11 +104,13 @@ CHAPTERS = [
     dict(key="step23", file="step23.html", num="23", badge="STEP 23", phase=PHASE6,
          label="Step 23", short="可寫入的 FAT12",
          title="可寫入的 FAT12：建檔、寫入、刪檔，重開機之後還在", rev="9bda72a", tools=TOOLS_SHIM),
+    dict(key="step24", file="step24.html", num="24", badge="STEP 24", phase=PHASE7,
+         label="Step 24", short="argv 與使用者 heap",
+         title="程式參數與使用者 heap：argv、sbrk 與 ring 3 的 malloc", rev="f1537f9", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 24", "Step 24", "程式參數（argv）與使用者 heap"),
     ("STEP 25", "Step 25", "阻塞與喚醒：wait queue、mutex 與 semaphore"),
     ("STEP 26", "Step 26", "fork、exec 與 copy-on-write"),
     ("STEP 27", "Step 27", "pipe 與重導向"),

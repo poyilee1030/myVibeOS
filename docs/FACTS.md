@@ -323,3 +323,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 刪掉 BIG.TXT 之後空 cluster 121（替身；依 ELF 大小而不同）。ls 13 個檔案、62506 bytes。
 - 實驗：noopencheck（不更新、不檢查開著）→ abcde、unlink 0、creat 6、leaked；onefat → DIFFER（讀回仍然一樣）。寫 12 位元項目蓋掉隔壁的實驗在這個映像看不出來（隔壁剛好是空的），沒有放進章。
 
+
+## Step 24（2026-12-22，替身工具鏈）
+
+- payload 55800 bytes（替身），比 Step 23 多 4692 bytes，上限 65536。CAT.ELF 5120、WC.ELF 5628、ARGS.ELF 6320、HEAP.ELF 7964 bytes；`ls` 16 個檔案（第一次開機寫了 KEEP.TXT 之後 17 個）。
+- pid：ARGS 17（子行程 18–21）、HEAP 22 與 24（子行程 23、25）、SHELL 26、run hello 27、exit 後的新 shell 35。開機測試 272 行、重開機 8 行；鍵盤腳本約 70 秒，本地 `-t 72` 以上，CI 用 110。
+- PCB 100 bytes，kmalloc 湊成 112：mem 的 heap 是 12128 bytes（Step 23 是 12144）。
+- `args one`：esp 0x403fffe0、argv[0] 0x403ffff7、argv[1] 0x403ffffc。HEAP.ELF 的 heap 起點 0x40002000（text、.bss 各一頁）。
+- 實驗：kptr → `#PF at 0xe0000041 (protection, read, user)`；lowzone → spawn 回 -12；nozero → 第二次 WRONG；失敗不還頁 → 5 個空頁框變 0 個。程式段放在 0x403FE000 的 ELF：改之前收、改之後 `outside user space`。

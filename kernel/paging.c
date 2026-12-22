@@ -16,8 +16,9 @@
  *
  * 【頁表要能被 kernel 自己改】改 PTE 就是寫記憶體，而開了分頁之後寫的是虛擬位址。
  *  這裡的頁表都在一對一映射的 4 MB 裡，所以「實體位址當指標用」仍然成立。
- *  ⚠ 這是一個前提：PMM 由低往高配，配出的前 768 頁（3 MB）都在 4 MB 以內。超過的話
- *  新的 page table 不在映射裡，kernel 改不到它——map_page 會檢查並拒絕。
+ *  ⚠ 這是一個前提：page table 用的頁框一律跟 pmm_alloc_frame 要，它由低往高配，前 768 頁（3 MB）都在 4 MB 以內。
+ *  超過的話新的 page table 不在映射裡，kernel 改不到它——map_page 會檢查並拒絕。
+ *  Step 24 起使用者的頁改跟 pmm_alloc_user_frame 要（4 MB 以上），那些頁框不能拿實體位址當指標用。
  * ========================================================================== */
 
 #include "paging.h"
@@ -233,6 +234,23 @@ int pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags) {
 uint32_t pd_lookup(uint32_t pd, uint32_t virt) {
     uint32_t *table = get_table_in((uint32_t *)pd, virt, 0);
     return table ? table[PT_INDEX(virt)] : 0;
+}
+
+int pd_unmap(uint32_t pd, uint32_t virt) {
+    if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
+        return -1;
+    }
+    uint32_t *table = get_table_in((uint32_t *)pd, virt, 0);
+    if (!table || !(table[PT_INDEX(virt)] & PG_PRESENT)) {
+        return -1;
+    }
+    uint32_t frame = FRAME(table[PT_INDEX(virt)]);
+    table[PT_INDEX(virt)] = 0;
+    if (read_cr3() == pd) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    }
+    pmm_free_frame(frame);                     /* 先拿掉翻譯、再還頁框：順序反了，別人可能拿到還看得到的頁 */
+    return 0;
 }
 
 uint32_t pd_destroy(uint32_t pd) {

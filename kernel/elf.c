@@ -26,7 +26,6 @@
 
 #define MAX_PHDRS     8
 #define MAX_NEW_PAGES 64                /* 一個程式最多 256 KB（加堆疊）*/
-#define USER_STACK_PAGE 0x403FF000u     /* 使用者堆疊那一頁：段不能碰到它（以上）*/
 
 /* 印「elf: 檔名: 原因」（原因中間可以夾一個十六進位的數字）、回 -1 */
 static int fail(const struct fat_file *f, const char *why, int has_v, uint32_t v, const char *more) {   /* 回 ELF_BAD */
@@ -69,7 +68,7 @@ static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags, stru
             continue;
         }
         if (nl->n == MAX_NEW_PAGES) return -1;
-        uint32_t frame = pmm_alloc_frame();
+        uint32_t frame = pmm_alloc_user_frame();   /* Step 24：4 MB 以上的頁框；低處留給 page table */
         if (!frame) return -1;
         if (pd_map(pd, v, frame, flags) != 0) {
             pmm_free_frame(frame);
@@ -80,7 +79,27 @@ static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags, stru
     return 0;
 }
 
-int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *segments) {
+/* push_args（Step 24）：把參數排進使用者堆疊頁的頂端，回傳進入時的 esp。目前的 CR3 要已經是新程式的那一份。
+ *  由高往低：字串、（對齊的空隙）、argv[argc] = 0、argv[argc-1] … argv[0]、argc ← esp（16 的倍數）
+ *  argv[i] 是「字串在使用者堆疊上的位址」，不是 kernel 緩衝區的位址：ring 3 讀不到後者。
+ *  最多 256 + 4 × 10 + 對齊 bytes，一頁一定放得下。 */
+static uint32_t push_args(const struct exec_args *a) {
+    uint32_t text = USER_STACK_TOP - a->len;
+    char *dst = (char *)text;
+    for (uint32_t i = 0; i < a->len; i++) {
+        dst[i] = a->text[i];
+    }
+    uint32_t esp = (text - 4 * (a->argc + 2)) & ~15u;
+    uint32_t *w = (uint32_t *)esp;
+    w[0] = a->argc;
+    for (uint32_t i = 0; i < a->argc; i++) {
+        w[1 + i] = text + a->off[i];
+    }
+    w[1 + a->argc] = 0;
+    return esp;
+}
+
+int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args, struct elf_image *img) {
     struct elf_header h;
     struct elf_phdr ph[MAX_PHDRS];
     struct new_list nl;
@@ -99,20 +118,21 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
     if (fat_read(f, h.phoff, ph, phbytes) != (int)phbytes) return fail(f, "program headers past the end of the file", 0, 0, "");
 
     /* ② 每一個 PT_LOAD 段：先全部檢查，一頁都不配 */
-    uint32_t nload = 0;
+    uint32_t nload = 0, top = 0;
     int entry_ok = 0;
     for (uint32_t i = 0; i < h.phnum; i++) {
         const struct elf_phdr *p = &ph[i];
         if (p->type != PT_LOAD || p->memsz == 0) continue;
         if (p->filesz > p->memsz) return fail(f, "segment with filesz > memsz", 0, 0, "");
         uint32_t end = p->vaddr + p->memsz;
-        if (p->vaddr < USER_SPACE_START || end < p->vaddr || end > USER_STACK_PAGE) {
+        if (p->vaddr < USER_SPACE_START || end < p->vaddr || end > USER_HEAP_LIMIT) {
             return fail(f, "segment at ", 1, p->vaddr, " is outside user space");
         }
         if (p->offset + p->filesz < p->offset || p->offset + p->filesz > f->size) {
             return fail(f, "segment data past the end of the file", 0, 0, "");
         }
         if (h.entry >= p->vaddr && h.entry < end && (p->flags & 1)) entry_ok = 1;
+        if (end > top) top = end;
         nload++;
     }
     if (nload == 0) return fail(f, "no PT_LOAD segment", 0, 0, "");
@@ -159,12 +179,16 @@ int elf_load(const struct fat_file *f, uint32_t pd, uint32_t *entry, uint32_t *s
             }
         }
     }
+    if (ok) {
+        img->esp = push_args(args);      /* Step 24：趁 CR3 還是新程式的，把 argc、argv、字串寫進它的堆疊 */
+    }
     paging_switch(task_current()->cr3);
     irq_restore(irq);
     if (!ok) return fail(f, "cannot read a segment", 0, 0, "");
     if (!protected_ok) return fail(f, "cannot make a segment read-only", 0, 0, "");
 
-    *entry = h.entry;
-    *segments = nload;
+    img->entry = h.entry;
+    img->segments = nload;
+    img->brk = (top + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     return 0;
 }

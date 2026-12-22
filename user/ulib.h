@@ -30,6 +30,13 @@ static inline int reboot(void)                            { return syscall3(SYS_
 static inline int creat(const char *name)                 { return syscall3(SYS_OPEN, (int)name, O_CREATE, 0); }   /* Step 23 */
 static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (int)name, 0, 0); }
 
+/* Step 24：argv 以 0 結尾；argv[0] 照慣例是程式的名字。上面的 spawn(name) 不給 argv，新程式只有 argv[0] = 檔名 */
+static inline int spawnv(const char *name, char *const argv[]) { return syscall3(SYS_SPAWN, (int)name, (int)argv, 0); }
+/* sbrk：heap 往上長 n bytes，回傳「原本的」break（新的空間從那裡開始）；負數 = 失敗。sbrk(0) 只問現在在哪裡 */
+static inline int sbrk(int n)                             { return syscall3(SYS_SBRK, n, 0, 0); }
+void *malloc(unsigned size);                              /* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */
+void free(void *p);
+
 static inline int strlen(const char *s) {
     int n = 0;
     while (s[n]) n++;

@@ -10,6 +10,7 @@
 #define PROCESS_H
 
 #include "types.h"
+#include "elf.h"
 
 #define PROC_NOT_FOUND  (-1)          /* 檔案系統裡沒有這個檔案 */
 #define PROC_BAD_ELF    (-2)          /* 不是能執行的 ELF（elf_load 已經印出原因）*/
@@ -17,11 +18,18 @@
 
 /* Step 20：每個行程記下父行程（spawn 它的那個 task 的 pid）。只有父行程能 wait 它；
  * 父行程先結束的話，子行程交給 pid 0（process_exited），由 pid 0 來收。 */
-int process_spawn(const char *name, uint32_t *pid);             /* 0 或上面的負數 */
+/* args（Step 24）：交給 main 的 argc、argv；0 或一個都沒有 = 只有 argv[0] = name */
+int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid);   /* 0 或上面的負數 */
+int args_add(struct exec_args *a, const char *s);               /* 在 a 後面加一個參數；放不下回 -1 */
 int process_wait(uint32_t pid, int32_t *code);                  /* 0；不是呼叫者的子行程（或沒有這個行程）-1 */
 void process_exited(uint32_t pid);                              /* pid 結束了：它的子行程變成孤兒、交給 pid 0（task.c 呼叫）*/
 void process_reap_orphans(void);                                /* pid 0 呼叫：已經結束的孤兒，wait 它、還它的頁 */
 int  process_exists(uint32_t pid);                              /* 行程表裡還有這個 pid（還沒被回收）*/
-int process_run(const char *name, uint32_t *pid, int32_t *code); /* spawn + wait */
+int process_run(const char *name, const struct exec_args *args, uint32_t *pid, int32_t *code); /* spawn + wait */
+void process_set_verbose(int on);                               /* 載入成功時印不印「elf: …」：只有開機測試印（Step 24）*/
+
+/* brk_grow（Step 24）：把 *brk 往上推 n bytes，途中碰到的新頁配好、清 0、映射進 pd（要是目前的 CR3，中斷要關著）。
+ * 回傳原本的 break；放不下 -ENOMEM，而且什麼都沒改變（配到一半的頁會還回去）。 */
+int32_t brk_grow(uint32_t pd, uint32_t *brk, uint32_t n);
 
 #endif /* PROCESS_H */
