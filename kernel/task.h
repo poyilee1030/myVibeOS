@@ -67,6 +67,11 @@ struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
 /* task_spawn_in：同上，再指定使用者程式的位址空間與起點（Step 17）。u = 0：kernel thread，用 kernel 那一份。
  * 也是上環「之前」就填好：上環之後隨時可能被換進去，那時 user_eip、user_esp 都要已經在了。 */
 struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u);
+/* task_fork（Step 26）：目前這個行程的複本。r 是它 system call 的現場：子行程從同一條指令接著跑，只有 eax = 0。
+ *  u 是子行程的位址空間；fd 表共用開檔物件。heap 不夠回 0。 */
+struct regs;
+struct task *task_fork(const struct regs *r, const struct user_image *u);
+void task_exec(const char *name, const struct user_image *u);   /* exec：目前的 task 換上新的名字與位址空間，並切過去（Step 26）*/
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
 void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/

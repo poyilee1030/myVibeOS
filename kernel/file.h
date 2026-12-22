@@ -16,6 +16,7 @@
 
 struct file {                          /* 開檔物件，從 heap 拿 */
     struct fat_file f;                 /* 哪一個檔案（名字、大小、第一個 cluster）*/
+    uint32_t refs;                     /* 幾個 fd 指著它：fork 之後父子共用同一個（Step 26）*/
     uint32_t off;                      /* 目前讀到哪裡：read 讀多少就往前推多少 */
 };
 
@@ -27,6 +28,7 @@ int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf �
 int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
 int  file_unlink(const char *name);                                     /* Step 23：開著的不准刪（-EBUSY）*/
 int  file_close(struct task *t, int fd);
+void file_share_all(struct task *to, const struct task *from);     /* fork：fd 表照抄，每個開檔物件多一個人用（Step 26）*/
 void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
 uint32_t file_count(const struct task *t);                        /* 開著幾個（觀察用）*/
 

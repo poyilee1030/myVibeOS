@@ -155,8 +155,8 @@ static int args_from_user(struct exec_args *a, uint32_t uargv) {
     }
 }
 
-/* Step 20：行程。spawn 回傳子行程的 pid；它和呼叫者同時存在、輪流跑，呼叫者用 wait 收它的結束碼 */
-static int32_t sys_spawn(struct regs *r) {
+/* spawn 與 exec 的前半一樣（Step 26）：檔名與 argv 都先抄進 kernel，之後不再碰使用者的記憶體 */
+static int32_t start_program(struct regs *r, int in_place) {
     char name[NAME_MAX + 1];
     int n = copy_str_from_user(name, r->ebx, sizeof name);
     if (n < 0) {
@@ -174,13 +174,27 @@ static int32_t sys_spawn(struct regs *r) {
             return n;
         }
     }
-    uint32_t pid;
-    int e = process_spawn(name, args, &pid);
+    uint32_t pid = 0;
+    int e = in_place ? process_exec(name, args, r) : process_spawn(name, args, &pid);
     kfree(args);                       /* 已經排進新程式的堆疊了（kfree(0) 什麼都不做）*/
     if (e == PROC_NOT_FOUND) return -ENOENT;
     if (e == PROC_BAD_ELF)   return -ENOEXEC;
     if (e != 0)              return -ENOMEM;
     return (int32_t)pid;
+}
+
+/* Step 20：行程。spawn 回傳子行程的 pid；它和呼叫者同時存在、輪流跑，呼叫者用 wait 收它的結束碼 */
+static int32_t sys_spawn(struct regs *r) {
+    return start_program(r, 0);
+}
+
+static int32_t sys_fork(struct regs *r) {
+    return process_fork(r);
+}
+
+/* Step 26：成功的話 r 已經是新程式的起點，這裡的 0 變成它一開始的 eax，舊程式永遠看不到 */
+static int32_t sys_exec(struct regs *r) {
+    return start_program(r, 1);
 }
 
 static int32_t sys_wait(struct regs *r) {
@@ -341,6 +355,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_UNLINK] = sys_unlink,
     [SYS_SBRK]   = sys_sbrk,
     [SYS_SLEEP]  = sys_sleep,
+    [SYS_FORK]   = sys_fork,
+    [SYS_EXEC]   = sys_exec,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

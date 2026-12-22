@@ -16,6 +16,12 @@ uint32_t pmm_alloc_frame(void);        /* 配一個頁框，回傳它的實體�
 #define  PMM_LOW_KEEP 32u              /* Step 24：4 MB 以下至少留這麼多個，不給使用者的頁（8 個行程各要 2 個，加上 kernel heap）*/
 uint32_t pmm_alloc_user_frame(void);   /* Step 24：同上，但先從 4 MB 以上找、低處留 PMM_LOW_KEEP 個；給只經過虛擬位址用的頁 */
 int      pmm_free_frame(uint32_t addr);/* 還回一個頁框；0 = 成功，-1 = 位址不對或本來就是空的 */
+
+/* Step 26：一個頁框可以有好幾個行程在用（fork 之後）。bitmap 只記「有沒有人用」，另外記「多出來幾個人」。
+ *  pmm_free_frame 遇到還有別人在用的，只把人數減一，不會真的還掉。 */
+void     pmm_share_init(void);         /* 從 heap 拿一張表：每個頁框 1 byte，全部 0（heap_init 之後呼叫一次）*/
+int      pmm_share_frame(uint32_t addr);   /* 多一個人用；0 = 成功，-1 = 沒有這張表或人太多 */
+int      pmm_frame_shared(uint32_t addr);  /* 除了自己，還有別人在用嗎 */
 uint32_t pmm_free_count(void);         /* 目前空著的頁框數 */
 uint32_t pmm_total_frames(void);       /* bitmap 管的頁框總數（0 到最高的可用位址）*/
 

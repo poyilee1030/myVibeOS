@@ -17,6 +17,8 @@
 #include "vga.h"
 #include "heap.h"
 #include "pmm.h"
+#include "isr.h"
+#include "syscall_nr.h"
 
 #define MAX_PROCS 8
 
@@ -71,71 +73,127 @@ static int load(const struct fat_file *f, const char *name, uint32_t pd,
     return r;
 }
 
-/* prepare：spawn 裡要用到檔案的那一半，呼叫時拿著 fat_lock：從找到檔案到讀完它，中間不能有人刪它或改它。
- * 成功時佔好一格行程表（*pslot）、建好位址空間（*ppd） */
-static int prepare(const char *name, const struct exec_args *args, struct fat_file *f,
-                   int *pslot, uint32_t *ppd, struct elf_image *img) {
-    if (fat_open(name, f) != 0) {
-        return PROC_NOT_FOUND;
-    }
-    int slot = -1;
-    uint32_t irq = irq_save();         /* 找空格與佔住它之間不能被別的 task 插隊 */
-    for (int i = 0; i < MAX_PROCS && slot < 0; i++) {
-        if (procs[i].pid == 0) slot = i;
-    }
-    if (slot >= 0) {
-        procs[slot].pid = SLOT_RESERVED;   /* 先佔住這一格 */
-        procs[slot].orphan = 0;
-    }
-    irq_restore(irq);
-    uint32_t pd = slot < 0 ? 0 : pd_create();
-    if (!pd) {
-        if (slot >= 0) procs[slot].pid = 0;
-        return PROC_NO_MEMORY;
-    }
-    int r = load(f, name, pd, args, img);
-    if (r != 0) {
-        pd_destroy(pd);                /* 載到一半失敗：已經配的頁一起還 */
-        procs[slot].pid = 0;
-        return r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
-    }
-    *pslot = slot;
-    *ppd = pd;
-    return 0;
-}
-
-int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
-    struct fat_file f;
+/* load_image：找檔案、建一份新的位址空間、載進去。spawn 與 exec 都要。
+ *  從頭到尾拿著 fat_lock：從找到檔案到讀完它，中間不能有人刪它或改它。
+ *  成功時 u 填好；失敗時什麼都沒留下（配到一半的頁都還了）。 */
+static int load_image(const char *name, const struct exec_args *args, struct fat_file *f, struct user_image *u) {
     struct elf_image img;
-    int slot;
-    uint32_t pd;
+    int r = PROC_NOT_FOUND;
     mutex_lock(&fat_lock);
-    int r = prepare(name, args, &f, &slot, &pd, &img);
+    if (fat_open(name, f) == 0) {
+        u->cr3 = pd_create();
+        r = u->cr3 ? load(f, name, u->cr3, args, &img) : ELF_NO_MEMORY;
+        if (r != 0) {
+            if (u->cr3) pd_destroy(u->cr3);
+            r = r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
+        }
+    }
     mutex_unlock(&fat_lock);
     if (r != 0) {
         return r;
     }
+    u->eip = img.entry;
+    u->esp = img.esp;
+    u->brk = img.brk;
     if (verbose) {
         vga_write("elf: ");
-        vga_write(f.name);
+        vga_write(f->name);
         vga_write(": entry ");
         print_hex32(img.entry);
         vga_write(", ");
         print_dec(img.segments);
         vga_write(img.segments == 1 ? " PT_LOAD segment\n" : " PT_LOAD segments\n");
     }
+    return 0;
+}
 
-    struct user_image u = { pd, img.entry, img.esp, img.brk };
-    struct task *t = task_spawn_in(f.name, user_entry, 1, &u);
+/* 行程表找一格空的，先佔住；滿了回 -1。找空格與佔住它之間不能被別的 task 插隊 */
+static int take_slot(void) {
+    int slot = -1;
+    uint32_t irq = irq_save();
+    for (int i = 0; i < MAX_PROCS && slot < 0; i++) {
+        if (procs[i].pid == 0) slot = i;
+    }
+    if (slot >= 0) {
+        procs[slot].pid = SLOT_RESERVED;
+        procs[slot].orphan = 0;
+    }
+    irq_restore(irq);
+    return slot;
+}
+
+/* 佔住的那一格填上剛建好的子行程 t；t = 0（建不起來）就把格子與位址空間還回去 */
+static int32_t fill_slot(int slot, const struct task *t, uint32_t cr3) {
     if (!t) {
+        pd_destroy(cr3);
         procs[slot].pid = 0;
-        pd_destroy(pd);
         return PROC_NO_MEMORY;
     }
-    procs[slot].cr3 = pd;
+    procs[slot].cr3 = cr3;
     procs[slot].parent = task_current()->pid;
     procs[slot].pid = t->pid;          /* 最後才填 pid：填了之後 wait 才找得到它 */
-    *pid = t->pid;
+    return 0;
+}
+
+int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
+    struct fat_file f;
+    struct user_image u;
+    int r = load_image(name, args, &f, &u);
+    if (r != 0) {
+        return r;                      /* 先看檔案：行程表滿的時候，沒有這個檔案還是回「沒有這個檔案」 */
+    }
+    int slot = take_slot();
+    if (slot < 0) {
+        pd_destroy(u.cr3);
+        return PROC_NO_MEMORY;
+    }
+    uint32_t irq = irq_save();         /* Step 26：子行程一上環就可能跑、馬上 exec。那時行程表要已經填好，不然 exec 找不到自己那一格 */
+    struct task *t = task_spawn_in(f.name, user_entry, 1, &u);
+    if (t) *pid = t->pid;
+    r = fill_slot(slot, t, u.cr3);
+    irq_restore(irq);
+    return r;
+}
+
+/* Step 26：位址空間抄一份映射（頁框共用），task 抄一份現場。子行程與父行程的差別只有 pid 與 fork 的回傳值 */
+int32_t process_fork(const struct regs *r) {
+    struct task *me = task_current();
+    int slot = me->cr3 ? take_slot() : -1;     /* kernel thread 沒有自己的位址空間：沒有東西可以複製 */
+    if (slot < 0) {
+        return -ENOMEM;
+    }
+    struct user_image u = { pd_fork(me->cr3), 0, 0, me->brk };
+    if (!u.cr3) {
+        procs[slot].pid = 0;
+        return -ENOMEM;
+    }
+    struct task *t = task_fork(r, &u);
+    return fill_slot(slot, t, u.cr3) == 0 ? (int32_t)t->pid : -ENOMEM;
+}
+
+/* Step 26：新的位址空間整個載好了，才換過去、拆掉舊的。順序反過來的話，檔案一有問題，舊的程式已經回不去了。
+ *  pid、父行程、fd 表都不動；行程表裡的 cr3 也要跟著換，不然 process_wait 會還掉錯的那一份 */
+int process_exec(const char *name, const struct exec_args *args, struct regs *r) {
+    struct fat_file f;
+    struct user_image u;
+    uint32_t old = task_current()->cr3, me = task_current()->pid;
+    if (!old) {
+        return PROC_NO_MEMORY;
+    }
+    int e = load_image(name, args, &f, &u);
+    if (e != 0) {
+        return e;
+    }
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (procs[i].pid == me) procs[i].cr3 = u.cr3;
+    }
+    task_exec(f.name, &u);
+    pd_destroy(old);
+    r->edi = r->esi = r->ebp = r->ebx = r->edx = r->ecx = r->eax = 0;   /* 新程式不該看到舊程式留在暫存器裡的東西 */
+    r->ds = r->es = r->fs = r->gs = 0x23;   /* 段暫存器也是：舊程式可能改過（和 enter_user 一樣的值）*/
+    r->eip = u.eip;
+    r->useresp = u.esp;
+    r->eflags = 0x202;                 /* IF = 1，其他（方向旗標、進位……）回到剛開始的樣子 */
     return 0;
 }
 

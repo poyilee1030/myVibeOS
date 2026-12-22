@@ -1,0 +1,601 @@
+<!--LEDE-->
+<p>Step 20 的 <code>spawn</code> 一次做完「開一個新行程、放進一個程式」。Unix 把它拆成兩件事：<strong class="k">fork</strong> 複製目前的行程，<strong class="k">exec</strong> 把行程裡的程式換掉。拆開的好處在兩步之間：子行程還是原本的程式，可以先改自己的 fd，再變成別人（Step 27 的 pipe 就靠這個空檔）。複製整個位址空間聽起來很貴，其實一頁都不用抄：<strong class="k">copy-on-write</strong> 讓兩邊先共用，誰要寫才抄那一頁。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>fork()</code> 在父行程回 40、在子行程回 0；子行程把 <code>value</code> 改成 2，父行程讀到的還是 1；fork 三頁的位址空間只用 2 個頁框，寫第一頁才多 1 個；<code>exec("COUNTER.ELF")</code> 之後 pid 不變；失敗的 exec 回 -2，程式還在跑。</dd>
+<dt>誰和誰互動</dt><dd><code>sys_fork</code> → <code>process_fork</code> → <code>pd_fork</code>（共用頁框）＋ <code>task_fork</code>（抄現場）→ <code>syscall_common_return</code>。寫入 → <code>page_fault</code> 或 <code>user_range_ok</code> → <code>cow_break</code>。<code>sys_exec</code> → <code>process_exec</code> → <code>load_image</code> → <code>task_exec</code> → <code>pd_destroy</code>（舊的）。</dd>
+<dt>這一章不講</dt><dd><code>vfork</code>、<code>clone</code> 與執行緒；exec 時自動關 fd（close-on-exec）；環境變數；把程式的 text 在不同行程之間共用（spawn 兩次還是各載一份）；換出到硬碟。</dd>
+<!--FILES-->
+tests/boot.expect | cow、fork 的期望；磁區號與 pid 往後移 | run
+user/fork.c | 新檔：FORK.ELF | run
+kernel/syscall_nr.h | <code>SYS_FORK</code> 16、<code>SYS_EXEC</code> 17 | twice
+kernel/isr_stubs.S | <code>syscall_common_return</code> 標籤 | twice
+kernel/task.c | <code>task_new</code>、<code>task_link</code>、<code>task_fork</code>、<code>task_exec</code> | twice
+kernel/process.c | <code>process_fork</code>、<code>process_exec</code>、<code>load_image</code> | exec
+kernel/paging.h | <code>PG_COW</code> | cow
+kernel/paging.c | <code>pd_fork</code>、<code>cow_break</code>；#PF 與 <code>user_range_ok</code> 認得 COW | cow
+kernel/pmm.c | 每個頁框「多出來的使用者數」 | cow
+kernel/file.c | <code>struct file</code> 的 <code>refs</code> | fd
+kernel/syscall.c | <code>sys_fork</code>、<code>sys_exec</code> | exec
+kernel/layout.h | 留給 kernel 的磁區 128 → 192 | run
+kernel/kernel.c | <code>cow_selftest</code>、<code>fork_selftest</code> | tlb
+user/ulib.h | <code>fork</code>、<code>execv</code> | twice
+Makefile | FORK.ELF | run
+<!--BODY-->
+<h2 id="run">一個變兩個</h2>
+<h3>先跑一次：建置與開機測試</h3>
+@@C run=step26/boot@@
+@@O run=step26/boot lines=97-123 marks=97,98,100,103,104,106,107,111,113,120,122@@
+<ol class="marks">
+<li>三頁的位址空間，fork 只用 2 個頁框：page directory 與 page table。資料頁一頁都沒抄（@@S:cow@@）。</li>
+<li>text 本來就唯讀，照舊；data 兩邊都變成唯讀加 COW。</li>
+<li>第一次寫才配 1 個頁框，同一頁再寫就不用了。</li>
+<li>子行程的 <code>fork()</code> 回 0（@@S:twice@@）。</li>
+<li>父行程的 <code>fork()</code> 回子行程的 pid；子行程改過的 <code>value</code>，這裡還是 1。</li>
+<li>位移是共用的：子行程讀了 10 個字，父行程從第 11 個接著讀（@@S:fd@@）。</li>
+<li>寫 text 還是錯的：沒有因為 fork 就變成寫得進去。</li>
+<li>exec 失敗，什麼都沒換，下一行照樣印出來（@@S:exec@@）。</li>
+<li>COUNTER.ELF 把自己的 pid 當結束碼：43，和 fork 給的一樣。exec 沒有換行程。</li>
+<li>行程表 8 格，自己佔一格：第 8 個 fork 回 -12，前 7 個不受影響。</li>
+<li>全部結束之後，頁框與 kernel heap 都回到原本的數字。</li>
+</ol>
+<p>kernel 在這一步長到 67 KB，超過原本留的 128 個磁區，所以 <code>layout.h</code> 的 <code>KERNEL_SECTORS</code> 改成 192。檔案系統跟著往後移（LBA 129 → 193），其他的數字都從這一行算出來。</p>
+
+<h2 id="twice">fork 怎麼會回來兩次</h2>
+<!--norun: 實跑結果是 26.1 的 fork: child 與 fork: parent 兩行-->
+<!--gen:f-twice-->
+<figure class="fig" id="f-twice">
+<svg viewBox="0 0 900 306" role="img" aria-label="fork 回來兩次。父行程 pid 39 呼叫 fork，進 kernel；kernel 建好 pid 40，兩條線從同一行接著跑：父行程的 fork 回傳 40，走 else 那邊、呼叫 wait；子行程的 fork 回傳 0，走 if 那邊、把 value 改成 2、結束碼 7。wait 收到 7，父行程的 value 還是 1">
+<defs><marker id="f-twice-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">父行程 pid 39</text>
+<rect x="10" y="180" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="198">子行程 pid 40</text>
+<rect class="s-box r-dev" x="30" y="48" width="130" height="52" rx="6"/>
+<text class="s-mono" x="95" y="71" text-anchor="middle">value = 1</text>
+<text class="s-mono" x="95" y="88" text-anchor="middle">fork();</text>
+<rect class="s-box r-c" x="190" y="48" width="130" height="52" rx="6"/>
+<text class="s-key" x="255" y="71" text-anchor="middle">sys_fork</text>
+<text class="s-sm" x="255" y="88" text-anchor="middle">建 pid 40</text>
+<rect class="s-box r-dev" x="350" y="48" width="150" height="52" rx="6"/>
+<text class="s-key" x="425" y="71" text-anchor="middle">fork() = 40</text>
+<text class="s-mono" x="425" y="88" text-anchor="middle">pid != 0</text>
+<rect class="s-box r-dev" x="530" y="48" width="170" height="52" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="615" y="71" text-anchor="middle">wait(40)</text>
+<text class="s-sm" x="615" y="88" text-anchor="middle">睡著</text>
+<rect class="s-box r-dev" x="720" y="48" width="160" height="52" rx="6"/>
+<text class="s-lbl" x="800" y="71" text-anchor="middle">結束碼 7</text>
+<text class="s-sm" x="800" y="88" text-anchor="middle">value 還是 1</text>
+<rect class="s-box r-asm" x="350" y="214" width="150" height="52" rx="6"/>
+<text class="s-key" x="425" y="237" text-anchor="middle">fork() = 0</text>
+<text class="s-mono" x="425" y="254" text-anchor="middle">pid == 0</text>
+<rect class="s-box r-asm" x="530" y="214" width="170" height="52" rx="6"/>
+<text class="s-mono" x="615" y="237" text-anchor="middle">value = 2</text>
+<text class="s-mono" x="615" y="254" text-anchor="middle">return 7;</text>
+<line x1="160" y1="74" x2="188" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<line x1="320" y1="74" x2="348" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<line x1="500" y1="74" x2="528" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<line x1="700" y1="74" x2="718" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<line x1="500" y1="240" x2="528" y2="240" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<path d="M255,100 L255,240 L348,240" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<text class="s-sm" x="268" y="156">一份 kernel 堆疊、一份 page directory</text>
+<path d="M615,214 L615,154 L800,154 L800,102" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twice-ar)"/>
+<text class="s-sm" x="626" y="148">exit(7) 叫醒父行程</text>
+</svg>
+<figcaption>@@FIG:f-twice@@ — 同一行程式碼，兩個行程各回來一次，差別只有回傳值。這一章的圖：綠色是父行程、藍綠是子行程、紫色是 kernel 與共用的東西、橘色是出錯的地方。</figcaption>
+</figure>
+<!--/gen:f-twice-->
+<p>子行程沒有「呼叫」過 fork。它是父行程的複本，而父行程這時候正在 system call 裡，現場（<code>struct regs</code>）好好地存在 kernel 堆疊上。把這份現場抄給子行程，它就會從同一個地方回到 ring 3。</p>
+<!--gen:f-frame-->
+<figure class="fig" id="f-frame">
+<svg viewBox="0 0 900 400" role="img" aria-label="子行程的 kernel 堆疊，由高位址往低位址：最上面是一份 struct regs，從父行程這次 system call 的現場抄來，只有 eax 改成 0；下面是返回位址 syscall_common_return，再下面是四個 0。task_switch pop 掉四個 0、ret 到 syscall_common_return，那裡 popa、iret，回到 ring 3 的 int 0x80 下一條">
+<defs><marker id="f-frame-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="24">父行程的 kernel 堆疊</text>
+<text class="s-head" x="350" y="24">子行程的 kernel 堆疊（新的 4 KB）</text>
+<rect class="s-box r-dev" x="30" y="40" width="230" height="40" rx="6"/>
+<text class="s-mono" x="145" y="64.5" text-anchor="middle">ss、useresp</text>
+<rect class="s-box r-asm" x="350" y="40" width="230" height="40" rx="6"/>
+<text class="s-mono" x="465" y="64.5" text-anchor="middle">ss、useresp</text>
+<rect class="s-box r-dev" x="30" y="84" width="230" height="40" rx="6"/>
+<text class="s-mono" x="145" y="108.5" text-anchor="middle">eflags、cs、eip</text>
+<rect class="s-box r-asm" x="350" y="84" width="230" height="40" rx="6"/>
+<text class="s-mono" x="465" y="108.5" text-anchor="middle">eflags、cs、eip</text>
+<rect class="s-box r-dev" x="30" y="128" width="230" height="40" rx="6"/>
+<text class="s-mono" x="145" y="152.5" text-anchor="middle">eax = 16（SYS_FORK）、ebx …</text>
+<rect class="s-box r-bios" x="350" y="128" width="230" height="40" rx="6"/>
+<text class="s-mono" x="465" y="152.5" text-anchor="middle">eax = 0、ebx …</text>
+<rect class="s-box r-dev" x="30" y="172" width="230" height="40" rx="6"/>
+<text class="s-mono" x="145" y="196.5" text-anchor="middle">ds、es、fs、gs</text>
+<rect class="s-box r-asm" x="350" y="172" width="230" height="40" rx="6"/>
+<text class="s-mono" x="465" y="196.5" text-anchor="middle">ds、es、fs、gs</text>
+<line x1="262" y1="128" x2="346" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<text class="s-sm" x="304" y="118" text-anchor="middle">整份抄</text>
+<text class="s-sm" x="30" y="236">struct regs：CPU 推的 5 格 + stub 推的</text>
+<rect class="s-box r-c" x="350" y="220" width="230" height="40" rx="6"/>
+<text class="s-mono" x="465" y="244.5" text-anchor="middle">syscall_common_return</text>
+<rect class="s-box r-c" x="350" y="264" width="230" height="40" rx="6"/>
+<text class="s-mono" x="465" y="288.5" text-anchor="middle">ebp ebx esi edi = 0</text>
+<text class="s-sm" x="350" y="326">↑ PCB 的 esp 指在這裡</text>
+<path d="M582,284 L640,284 L640,284 L650,284" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<rect class="s-box r-c" x="652" y="258" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="767" y="280" text-anchor="middle">① task_switch</text>
+<text class="s-sm" x="767" y="297" text-anchor="middle">pop 四個 0、ret</text>
+<rect class="s-box r-c" x="652" y="170" width="230" height="50" rx="6"/>
+<text class="s-mono" x="767" y="192" text-anchor="middle">② syscall_common_return</text>
+<text class="s-sm" x="767" y="209" text-anchor="middle">pop 段、popa、iret</text>
+<rect class="s-box r-asm" x="652" y="60" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="767" y="82" text-anchor="middle">③ 回到 ring 3</text>
+<text class="s-sm" x="767" y="99" text-anchor="middle">int 0x80 的下一條，eax = 0</text>
+<line x1="767" y1="258" x2="767" y2="222" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<line x1="767" y1="170" x2="767" y2="112" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-frame-ar)"/>
+<text class="s-sm" x="30" y="372">和 Step 13 的新 task 一樣是「假造」堆疊，只是這次 ret 到的不是 trampoline，而是 system call 回去的那一段。</text>
+</svg>
+<figcaption>@@FIG:f-frame@@ — 子行程沒有「呼叫 fork」：它一出生就站在 fork 正要回來的地方。</figcaption>
+</figure>
+<!--/gen:f-frame-->
+@@L path=kernel/task.c lines=140-159 hot=141,146,147,149,154,155 cap="task_fork：抄現場、改 eax、排好第一次換進來的路"@@
+@@L path=kernel/isr_stubs.S lines=153-161 hot=154,159,161 cap="子行程從這個標籤開始：和一般的 system call 回去同一條路"@@
+<p>巨集裡的 <code>\label\()_return</code> 對 system call 那一份展開成 <code>syscall_common_return</code>。這裡不用 <code>sti</code>：<code>iret</code> 會把 EFLAGS 一起還原，裡面的 IF 是 1。</p>
+<p>新的 task 一定要<strong>全部填好才上環</strong>。所以 <code>task_spawn_in</code> 拆成兩半：<code>task_new</code> 配好、填好，<code>task_link</code> 才給 pid、放進排程的環。</p>
+<div class="ask"><p class="q">fork 之後，父行程和子行程誰先跑？</p>
+<p><strong>不一定，由排程器決定，程式不能依賴任何一種順序。需要順序的時候要自己同步：父行程用 wait 等子行程結束，或用 pipe、signal 通知對方。</strong></p>
+<p>myVibeOS：子行程插在環的尾巴，父行程通常先把時間片用完。測試裡每一段都先 <code>wait</code> 再印，輸出才會固定。</p>
+<p>延伸：Linux 曾經讓子行程先跑，因為它多半馬上 exec；先跑父行程的話，父行程一寫就要白白複製幾頁。</p></div>
+
+<div class="tablewrap"><table>
+<tr><th>fork 之後</th><th>父子的關係</th></tr>
+<tr><td>暫存器、使用者的 eip 與 esp</td><td>各一份，值一樣，只有 eax 不同</td></tr>
+<tr><td>kernel 堆疊、PCB、pid</td><td>各一份，子行程的是新配的</td></tr>
+<tr><td>變數、堆疊、heap 的內容</td><td>看起來各一份；實際上先共用頁框，寫了才分開</td></tr>
+<tr><td>text</td><td>一直共用同一批頁框，因為沒有人寫得進去</td></tr>
+<tr><td>開著的檔案與讀到哪裡</td><td>共用同一個開檔物件</td></tr>
+<tr><td>睡著的狀態、wait queue</td><td>不複製：子行程一出生就是 READY</td></tr>
+</table></div>
+
+<h2 id="cow">copy-on-write：先共用，寫了才抄</h2>
+<h3>先跑一次：不記「有幾個人在用」</h3>
+<p>把 <code>pmm_share_frame</code> 裡加人數的那一行拿掉：</p>
+@@C run=step26/nocount@@
+@@O run=step26/nocount lines=2-5,9 marks=5,9@@
+<ol class="marks">
+<li>第一次寫的時候以為頁框只有自己在用，直接改回可寫：0 個新頁框，兩邊沒有分開。</li>
+<li>子行程改的 <code>value</code>，父行程看到了。</li>
+</ol>
+<!--gen:f-steps-->
+<figure class="fig" id="f-steps">
+<svg viewBox="0 0 900 520" role="img" aria-label="一個可寫的頁從 fork 到分開的四個時刻。一，fork 之前：父行程的 PTE 可寫，指到頁框 A。二，fork 之後：父子兩個 PTE 都是唯讀加 COW，指到同一個頁框 A，A 多一個使用者。三，子行程寫：配頁框 B、抄過去，子行程的 PTE 改成可寫、指到 B，A 的多餘使用者減一。四，父行程寫：發現 A 只剩自己在用，直接改回可寫，不用抄">
+<defs><marker id="f-steps-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="10" width="880" height="116" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="28">① fork 之前</text>
+<rect class="s-box r-dev" x="40" y="38" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="60.5" text-anchor="middle">父的 PTE：W</text>
+<rect class="s-box r-c" x="430" y="38" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="525" y="60.5" text-anchor="middle">頁框 A：舊的內容</text>
+<line x1="270" y1="56" x2="428" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<text class="s-key" x="660" y="60">extra[A] = 0</text>
+<rect x="10" y="136" width="880" height="116" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="154">② fork 之後：一頁都沒抄</text>
+<rect class="s-box r-dev" x="40" y="164" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="186.5" text-anchor="middle">父的 PTE：唯讀 + COW</text>
+<rect class="s-box r-asm" x="40" y="206" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="228.5" text-anchor="middle">子的 PTE：唯讀 + COW</text>
+<rect class="s-box r-c" x="430" y="164" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="525" y="186.5" text-anchor="middle">頁框 A：舊的內容</text>
+<line x1="270" y1="182" x2="428" y2="182" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<path d="M270,224 L350,224 L350,190 L428,190" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<text class="s-key" x="660" y="186">extra[A] = 1</text>
+<rect x="10" y="262" width="880" height="116" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="280">③ 子行程寫：#PF → 抄一頁</text>
+<rect class="s-box r-dev" x="40" y="290" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="312.5" text-anchor="middle">父的 PTE：唯讀 + COW</text>
+<rect class="s-box r-asm" x="40" y="332" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="354.5" text-anchor="middle">子的 PTE：W</text>
+<rect class="s-box r-c" x="430" y="290" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="525" y="312.5" text-anchor="middle">頁框 A：舊的內容</text>
+<line x1="270" y1="308" x2="428" y2="308" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<rect class="s-box r-asm" x="430" y="332" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="525" y="354.5" text-anchor="middle">頁框 B：子的那一份</text>
+<line x1="270" y1="350" x2="428" y2="350" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<text class="s-key" x="660" y="312">extra[A] = 0</text>
+<rect x="10" y="388" width="880" height="116" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="406">④ 父行程寫：#PF → 只剩自己，改回可寫</text>
+<rect class="s-box r-dev" x="40" y="416" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="438.5" text-anchor="middle">父的 PTE：W</text>
+<rect class="s-box r-asm" x="40" y="458" width="230" height="36" rx="6"/>
+<text class="s-lbl" x="155" y="480.5" text-anchor="middle">子的 PTE：W</text>
+<rect class="s-box r-c" x="430" y="416" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="525" y="438.5" text-anchor="middle">頁框 A：舊的內容</text>
+<line x1="270" y1="434" x2="428" y2="434" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<rect class="s-box r-asm" x="430" y="458" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="525" y="480.5" text-anchor="middle">頁框 B：子的那一份</text>
+<line x1="270" y1="476" x2="428" y2="476" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-steps-ar)"/>
+<text class="s-key" x="660" y="438">extra[A] = 0</text>
+</svg>
+<figcaption>@@FIG:f-steps@@ — extra 記的是「多出來的」使用者：0 就是只有一個人在用。最多抄一次，第二個寫的人不用抄。</figcaption>
+</figure>
+<!--/gen:f-steps-->
+<p>PMM 的 bitmap 只有「有沒有人用」。這裡多一張表，每個頁框 1 byte，記「除了第一個人，還有幾個」。大部分的頁框是 0，還頁的程式碼只多一個判斷。</p>
+@@L path=kernel/pmm.c lines=267-279 hot=275,276,279 cap="還頁：還有別人在用，就只是少一個人"@@
+<!--gen:f-pte-->
+<figure class="fig" id="f-pte">
+<svg viewBox="0 0 900 268" role="img" aria-label="一個 32 位元的 PTE：高 20 位是頁框號碼；bit 0 是 present，bit 1 是可寫，bit 2 是 user；bit 9、10、11 CPU 不看，留給作業系統用，這裡把 bit 9 當成 COW。下面三種頁：唯讀的 text 是 P 與 U；一般可寫的資料是 P、W、U；共用中的資料是 P、U 加 COW，W 是 0">
+<defs><marker id="f-pte-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="30" y="44" width="400" height="44" rx="6"/>
+<text class="s-lbl" x="230" y="70.5" text-anchor="middle">頁框號碼（20 bits）</text>
+<rect class="s-box" x="434" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="451" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="451" y="106" text-anchor="middle">11</text>
+<rect class="s-box" x="471" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="488" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="488" y="106" text-anchor="middle">10</text>
+<rect class="s-box r-bios" x="508" y="44" width="34" height="44" rx="6"/>
+<text class="s-sm" x="525" y="70.5" text-anchor="middle">COW</text>
+<text class="s-mono" x="525" y="106" text-anchor="middle">9</text>
+<rect class="s-box" x="545" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="562" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="562" y="106" text-anchor="middle">8</text>
+<rect class="s-box" x="582" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="599" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="599" y="106" text-anchor="middle">7</text>
+<rect class="s-box" x="619" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="636" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="636" y="106" text-anchor="middle">6</text>
+<rect class="s-box" x="656" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="673" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="673" y="106" text-anchor="middle">5</text>
+<rect class="s-box" x="693" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="710" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="710" y="106" text-anchor="middle">4</text>
+<rect class="s-box" x="730" y="44" width="34" height="44" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="747" y="70.5" text-anchor="middle"></text>
+<text class="s-mono" x="747" y="106" text-anchor="middle">3</text>
+<rect class="s-box r-dev" x="767" y="44" width="34" height="44" rx="6"/>
+<text class="s-sm" x="784" y="70.5" text-anchor="middle">U</text>
+<text class="s-mono" x="784" y="106" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="804" y="44" width="34" height="44" rx="6"/>
+<text class="s-sm" x="821" y="70.5" text-anchor="middle">W</text>
+<text class="s-mono" x="821" y="106" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="841" y="44" width="34" height="44" rx="6"/>
+<text class="s-sm" x="858" y="70.5" text-anchor="middle">P</text>
+<text class="s-mono" x="858" y="106" text-anchor="middle">0</text>
+<text class="s-sm" x="488" y="32" text-anchor="middle">CPU 不看</text>
+<text class="s-lbl" x="40" y="156">text（唯讀）</text>
+<rect class="s-box r-c" x="230" y="134" width="160" height="34" rx="6"/>
+<text class="s-key" x="310" y="155.5" text-anchor="middle">P U</text>
+<text class="s-lbl" x="420" y="156">寫它是錯的：殺掉</text>
+<text class="s-lbl" x="40" y="198">一般的 data</text>
+<rect class="s-box r-dev" x="230" y="176" width="160" height="34" rx="6"/>
+<text class="s-key" x="310" y="197.5" text-anchor="middle">P W U</text>
+<text class="s-lbl" x="420" y="198">直接寫</text>
+<text class="s-lbl" x="40" y="240">fork 之後的 data</text>
+<rect class="s-box r-bios" x="230" y="218" width="160" height="34" rx="6"/>
+<text class="s-key" x="310" y="239.5" text-anchor="middle">P U COW</text>
+<text class="s-lbl" x="420" y="240">寫它會 #PF，但不是錯：複製</text>
+</svg>
+<figcaption>@@FIG:f-pte@@ — 對 CPU 來說 text 和共用中的 data 都是「唯讀」；分得出來的是 kernel，靠 bit 9。</figcaption>
+</figure>
+<!--/gen:f-pte-->
+@@L path=kernel/paging.c lines=267-298 hot=268,283,284,288,291,294 cap="pd_fork：抄 page table，不抄頁"@@
+<p>順序有講究：<strong>先加人數，才把 PTE 放進新的表</strong>。中途失敗時 <code>pd_destroy</code> 會照著新的表還頁，表裡有的才會被減回去。父行程那邊已經標成 COW 的不用改回來，下次寫的時候發現只剩自己，自然變回可寫。</p>
+
+<p>抄 page table 還是要一頁一頁看，所以 fork 的時間跟「映射了幾頁」有關，跟「頁裡有什麼」無關。FORK.ELF 連同堆疊不到十頁；一個拿著 3.5 MB heap 的程式（Step 24）要看將近九百格，但同樣只配 2 個頁框。</p>
+
+<h2 id="break">真的要寫的時候</h2>
+<!--norun: 實跑結果是 26.1 的 the first write took 1 frame 那一行-->
+<!--gen:f-fault-->
+<figure class="fig" id="f-fault">
+<svg viewBox="0 0 900 330" role="img" aria-label="寫入唯讀頁的 page fault 怎麼判斷。先看 error code 是不是存在而且是寫入，再看 PTE 有沒有 COW。沒有 COW 就是真的錯，印 #PF、殺掉。有 COW 再看頁框還有沒有別人在用：沒有就直接改回可寫；有就配一頁、抄過去、舊的人數減一；配不到就是記憶體不夠。前兩種都回去重做那條指令">
+<defs><marker id="f-fault-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="130" width="150" height="54" rx="6"/>
+<text class="s-key" x="95" y="154" text-anchor="middle">#PF</text>
+<text class="s-sm" x="95" y="171" text-anchor="middle">存在 + 寫入</text>
+<rect class="s-box r-c" x="210" y="130" width="150" height="54" rx="6"/>
+<text class="s-lbl" x="285" y="161.5" text-anchor="middle">PTE 有 COW？</text>
+<rect class="s-box r-c" x="410" y="130" width="180" height="54" rx="6"/>
+<text class="s-lbl" x="500" y="154" text-anchor="middle">別人還在用嗎？</text>
+<text class="s-mono" x="500" y="171" text-anchor="middle">extra[頁框] &gt; 0</text>
+<rect class="s-box r-dev" x="640" y="40" width="240" height="54" rx="6"/>
+<text class="s-lbl" x="760" y="64" text-anchor="middle">改回可寫</text>
+<text class="s-sm" x="760" y="81" text-anchor="middle">0 個新頁框</text>
+<rect class="s-box r-asm" x="640" y="130" width="240" height="54" rx="6"/>
+<text class="s-lbl" x="760" y="154" text-anchor="middle">配一頁、抄過去</text>
+<text class="s-sm" x="760" y="171" text-anchor="middle">1 個新頁框，舊的人數 − 1</text>
+<rect class="s-box r-bios" x="640" y="226" width="240" height="54" rx="6"/>
+<text class="s-lbl" x="760" y="250" text-anchor="middle">沒有頁框：殺掉</text>
+<text class="s-mono" x="760" y="267" text-anchor="middle">copy-on-write, out of memory</text>
+<rect class="s-box r-bios" x="170" y="240" width="230" height="54" rx="6"/>
+<text class="s-lbl" x="285" y="264" text-anchor="middle">印出 #PF、殺掉</text>
+<text class="s-sm" x="285" y="281" text-anchor="middle">寫 text 就是走這裡</text>
+<line x1="170" y1="157" x2="208" y2="157" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fault-ar)"/>
+<line x1="360" y1="157" x2="408" y2="157" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fault-ar)"/>
+<text class="s-lbl" x="372" y="148">有</text>
+<line x1="285" y1="184" x2="285" y2="238" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fault-ar)"/>
+<text class="s-lbl" x="296" y="214">沒有</text>
+<path d="M500,130 L500,67 L638,67" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fault-ar)"/>
+<text class="s-lbl" x="510" y="60">沒有</text>
+<line x1="590" y1="157" x2="638" y2="157" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fault-ar)"/>
+<text class="s-lbl" x="602" y="148">有</text>
+<line x1="760" y1="184" x2="760" y2="224" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-fault-ar)"/>
+<text class="s-sm" x="640" y="312" text-anchor="middle">上面兩種：iret 回去，CPU 重做同一條寫入，這次成功</text>
+</svg>
+<figcaption>@@FIG:f-fault@@ — page fault 不一定是錯。這裡它是「有人要寫了」的通知。</figcaption>
+</figure>
+<!--/gen:f-fault-->
+<!--gen:f-buf-->
+<figure class="fig" id="f-buf">
+<svg viewBox="0 0 900 316" role="img" aria-label="怎麼複製一頁。舊頁框 A 和新頁框 B 都可能在 4 MB 以上，kernel 沒辦法用實體位址當指標。使用者的虛擬位址同一時間只指到其中一個。所以分兩次：映射還指著 A 時，經過虛擬位址抄進 kernel 的 cow_buf；把 PTE 改指 B，再從 cow_buf 抄回同一個虛擬位址">
+<defs><marker id="f-buf-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="360" y="30" width="180" height="50" rx="6"/>
+<text class="s-key" x="450" y="52" text-anchor="middle">0x40001000</text>
+<text class="s-sm" x="450" y="69" text-anchor="middle">使用者的虛擬位址</text>
+<rect class="s-box r-c" x="60" y="130" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="160" y="152" text-anchor="middle">頁框 A</text>
+<text class="s-sm" x="160" y="169" text-anchor="middle">舊的，大家共用</text>
+<rect class="s-box r-asm" x="640" y="130" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="740" y="152" text-anchor="middle">頁框 B</text>
+<text class="s-sm" x="740" y="169" text-anchor="middle">新的，還沒有內容</text>
+<path d="M360,55 L160,55 L160,128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-buf-ar)"/>
+<text class="s-sm" x="172" y="48">① 現在指著 A</text>
+<path d="M540,55 L740,55 L740,128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-buf-ar)"/>
+<text class="s-sm" x="620" y="48">③ 改指 B</text>
+<rect class="s-box r-dev" x="350" y="230" width="200" height="50" rx="6"/>
+<text class="s-key" x="450" y="252" text-anchor="middle">cow_buf</text>
+<text class="s-sm" x="450" y="269" text-anchor="middle">kernel 的一頁，永遠看得到</text>
+<path d="M160,180 L160,255 L348,255" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-buf-ar)"/>
+<text class="s-sm" x="180" y="246">② 抄出來</text>
+<path d="M552,255 L740,255 L740,182" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-buf-ar)"/>
+<text class="s-sm" x="640" y="246">④ 抄回去</text>
+</svg>
+<figcaption>@@FIG:f-buf@@ — 和 Step 24 搬參數同一個道理：同一時間只看得到一邊，就要有中繼站。</figcaption>
+</figure>
+<!--/gen:f-buf-->
+@@L path=kernel/paging.c lines=302-333 hot=310,312,315,319,320,321,322 cap="cow_break：只剩自己就不抄；要抄就經過 cow_buf"@@
+@@L path=kernel/paging.c lines=363-368 hot=363,365 cap="page_fault 最前面：先問是不是 COW，才開始印"@@
+<p>放在印 <code>#PF at</code> 之前，因為這不是錯誤，每複製一頁都印一行會把畫面洗掉。返回 1 表示修好了：CPU 用 <code>iret</code> 回去，重做同一條寫入指令。</p>
+<p>配不到頁框的時候怎麼辦？<code>fork</code> 當時沒有說記憶體不夠，等到真的要寫才發現，這時已經沒有辦法回傳錯誤：一條普通的 <code>mov</code> 沒有回傳值。所以只能結束那個程式，並且印出 <code>copy-on-write, out of memory</code>，和「程式寫錯位址」分開，免得看紀錄的人去找一個不存在的 bug。Linux 遇到同樣的事，出手的是 OOM killer。</p>
+<div class="ask"><p class="q">copy-on-write 是怎麼做到的？</p>
+<p><strong>fork 時只複製頁表，兩邊指到同一批實體頁，並且都改成唯讀，頁的使用者數加一。之後任何一邊寫入都會觸發 page fault，kernel 看到這一頁標成 COW，就配一頁新的、複製內容、讓寫的人改指到新頁並恢復可寫。如果使用者數只剩一個，直接恢復可寫就好。</strong></p>
+<p>myVibeOS：標記放在 PTE 的 bit 9，CPU 不看它；人數在 <code>pmm.c</code> 的 <code>extra</code>。</p>
+<p>延伸：fork 後馬上 exec 的程式，幾乎什麼都不用抄。同樣的技巧也用在 VM 快照、Redis 存檔、<code>mmap</code> 的 MAP_PRIVATE。</p></div>
+
+<h2 id="kernel">kernel 替它寫的時候</h2>
+<h3>先跑一次：<code>user_range_ok</code> 不認得 COW</h3>
+@@C run=step26/nokernel@@
+@@O run=step26/nokernel lines=8-11 marks=10,11@@
+<ol class="marks">
+<li>子行程的 <code>read</code> 回 -14：緩衝區那一頁「唯讀」，kernel 以為指標是壞的。</li>
+<li>子行程沒讀成，位移沒動，所以父行程從頭讀起。</li>
+</ol>
+<!--gen:f-paths-->
+<figure class="fig" id="f-paths">
+<svg viewBox="0 0 900 300" role="img" aria-label="寫入共用頁的兩條路。上面：ring 3 的程式自己寫，CPU 發出 #PF，page_fault 呼叫 cow_break。下面：程式呼叫 read，kernel 要替它寫，copy_to_user 先問 user_range_ok，它看到 PTE 是唯讀；如果沒有特別處理就回 -14。所以在這裡也呼叫 cow_break，變成可寫再繼續">
+<defs><marker id="f-paths-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">程式自己寫：value = 2;</text>
+<rect class="s-box r-asm" x="60" y="48" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="145" y="77.5" text-anchor="middle">ring 3：mov</text>
+<rect class="s-box r-c" x="290" y="48" width="170" height="50" rx="6"/>
+<text class="s-key" x="375" y="70" text-anchor="middle">#PF</text>
+<text class="s-sm" x="375" y="87" text-anchor="middle">硬體發現唯讀</text>
+<rect class="s-box r-c" x="520" y="48" width="340" height="50" rx="6"/>
+<text class="s-mono" x="690" y="70" text-anchor="middle">page_fault → cow_break</text>
+<text class="s-sm" x="690" y="87" text-anchor="middle">重做那條 mov</text>
+<line x1="230" y1="73" x2="288" y2="73" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-paths-ar)"/>
+<line x1="460" y1="73" x2="518" y2="73" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-paths-ar)"/>
+<rect x="10" y="142" width="880" height="140" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="160">kernel 替它寫：read(fd, page, 10);</text>
+<rect class="s-box r-c" x="60" y="176" width="170" height="50" rx="6"/>
+<text class="s-mono" x="145" y="205.5" text-anchor="middle">copy_to_user</text>
+<rect class="s-box r-c" x="290" y="176" width="170" height="50" rx="6"/>
+<text class="s-mono" x="375" y="198" text-anchor="middle">user_range_ok</text>
+<text class="s-sm" x="375" y="215" text-anchor="middle">軟體查表：唯讀？</text>
+<rect class="s-box r-asm" x="520" y="164" width="340" height="44" rx="6"/>
+<text class="s-lbl" x="690" y="190.5" text-anchor="middle">是 COW → cow_break，然後照寫</text>
+<rect class="s-box r-bios" x="520" y="220" width="340" height="44" rx="6"/>
+<text class="s-lbl" x="690" y="246.5" text-anchor="middle">忘了這一步 → 回 -14（EFAULT）</text>
+<line x1="230" y1="201" x2="288" y2="201" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-paths-ar)"/>
+<path d="M460,195 L490,195 L490,186 L518,186" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-paths-ar)"/>
+<path d="M460,207 L490,207 L490,242 L518,242" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-paths-ar)"/>
+</svg>
+<figcaption>@@FIG:f-paths@@ — 檢查使用者指標的程式碼不會觸發 #PF，它自己讀 PTE；所以它也要認得 COW。</figcaption>
+</figure>
+<!--/gen:f-paths-->
+@@L path=kernel/paging.c lines=130-136 hot=131,132,134 cap="user_range_ok：要寫，而且是 COW，現在就分開"@@
+<p>Step 18 開了 CR0.WP，kernel 寫唯讀的頁也會 #PF。如果沒開，kernel 會不聲不響地寫進共用的頁，子行程 <code>read</code> 進來的資料，父行程也看得到，而且沒有任何錯誤。</p>
+
+<h2 id="tlb">改完頁表，還有一份舊的</h2>
+<h3>先跑一次：fork 之後不清 TLB</h3>
+@@C run=step26/noflush@@
+@@O run=step26/noflush lines=3-4 marks=3,4@@
+<ol class="marks">
+<li>記憶體裡的 PTE 都改對了。</li>
+<li>父行程接著寫，子行程還是看到了：CPU 用的是 TLB 裡舊的翻譯。</li>
+</ol>
+<!--gen:f-tlb-->
+<figure class="fig" id="f-tlb">
+<svg viewBox="0 0 900 330" role="img" aria-label="fork 之後沒清 TLB 的後果。父行程剛寫過堆疊頁，TLB 裡有一筆可寫的翻譯。pd_fork 把記憶體裡的 PTE 改成唯讀加 COW，TLB 裡的還是可寫。父行程接著寫，CPU 查 TLB、直接寫進頁框 A，沒有 #PF；子行程讀到父行程改過的值。重寫一次 CR3，整個 TLB 清掉，CPU 才會去看新的 PTE">
+<defs><marker id="f-tlb-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="40" y="40" width="230" height="54" rx="6"/>
+<text class="s-lbl" x="155" y="64" text-anchor="middle">page table（記憶體裡）</text>
+<text class="s-sm" x="155" y="81" text-anchor="middle">唯讀 + COW → A</text>
+<rect class="s-box r-bios" x="40" y="180" width="230" height="54" rx="6"/>
+<text class="s-lbl" x="155" y="204" text-anchor="middle">TLB（CPU 裡的快取）</text>
+<text class="s-sm" x="155" y="221" text-anchor="middle">可寫 → A（舊的）</text>
+<text class="s-sm" x="40" y="26">pd_fork 改了這一份</text>
+<text class="s-sm" x="40" y="256">這一份沒有人告訴它</text>
+<rect class="s-box r-dev" x="340" y="180" width="190" height="54" rx="6"/>
+<text class="s-lbl" x="435" y="204" text-anchor="middle">父行程：mov 到堆疊</text>
+<text class="s-sm" x="435" y="221" text-anchor="middle">先查 TLB</text>
+<line x1="338" y1="207" x2="274" y2="207" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tlb-ar)"/>
+<rect class="s-box r-bios" x="600" y="180" width="270" height="54" rx="6"/>
+<text class="s-lbl" x="735" y="204" text-anchor="middle">直接寫進頁框 A</text>
+<text class="s-sm" x="735" y="221" text-anchor="middle">沒有 #PF；子行程看到了</text>
+<line x1="530" y1="207" x2="598" y2="207" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tlb-ar)"/>
+<rect class="s-box r-dev" x="340" y="40" width="190" height="54" rx="6"/>
+<text class="s-lbl" x="435" y="64" text-anchor="middle">TLB 清掉之後</text>
+<text class="s-sm" x="435" y="81" text-anchor="middle">要去查 page table</text>
+<line x1="338" y1="67" x2="274" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tlb-ar)"/>
+<rect class="s-box r-asm" x="600" y="40" width="270" height="54" rx="6"/>
+<text class="s-lbl" x="735" y="64" text-anchor="middle">#PF → 複製一份再寫</text>
+<text class="s-sm" x="735" y="81" text-anchor="middle">子行程看不到</text>
+<line x1="530" y1="67" x2="598" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tlb-ar)"/>
+<text class="s-sm" x="40" y="304">把 CR3 原樣再寫一次，就會清掉整個 TLB。子行程不用：換到它的時候本來就會換 CR3。</text>
+</svg>
+<figcaption>@@FIG:f-tlb@@ — 權限變嚴格的時候一定要清 TLB；變寬鬆可以不急，最壞只是多一次 #PF。</figcaption>
+</figure>
+<!--/gen:f-tlb-->
+@@L path=kernel/kernel.c lines=1542-1544 hot=1542,1543,1544 cap="測試：不換 CR3、不經過 copy_to_user，直接寫一筆"@@
+<p>這個測試是做實驗的時候補上的。原本 FORK.ELF 的每一段都先 <code>wait</code>，父行程寫之前已經換過一次 CR3，TLB 早就清了，拿掉那一行也全部通過。</p>
+
+<h2 id="fd">fd 是共用的</h2>
+<!--norun: 實跑結果是 26.1 的 child read 與 parent reads on 兩行-->
+<!--gen:f-fd-->
+<figure class="fig" id="f-fd">
+<svg viewBox="0 0 900 300" role="img" aria-label="父子的 fd 表各有一份，但 fd 3 指到同一個 struct file，它的 refs 是 2、位移 off 是共用的。子行程讀了 10 個字，off 變 10；父行程接著讀，從 10 開始。各自 close 一次，refs 減到 0 才真的釋放">
+<defs><marker id="f-fd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="30" y="40" width="200" height="90" rx="6"/>
+<text class="s-lbl" x="130" y="89.5" text-anchor="middle"></text>
+<text class="s-lbl" x="44" y="62">父行程的 fd 表</text>
+<text class="s-mono" x="44" y="90">files[3]</text>
+<rect class="s-box r-asm" x="30" y="170" width="200" height="90" rx="6"/>
+<text class="s-lbl" x="130" y="219.5" text-anchor="middle"></text>
+<text class="s-lbl" x="44" y="192">子行程的 fd 表</text>
+<text class="s-mono" x="44" y="220">files[3]</text>
+<rect class="s-box r-c" x="360" y="90" width="230" height="120" rx="6"/>
+<text class="s-lbl" x="475" y="154.5" text-anchor="middle"></text>
+<text class="s-lbl" x="376" y="114">struct file（只有一個）</text>
+<text class="s-key" x="376" y="142">refs = 2</text>
+<text class="s-key" x="376" y="166">off = 0 → 10 → 20</text>
+<text class="s-mono" x="376" y="192">f = NOTES.TXT</text>
+<path d="M232,86 L300,86 L300,136 L358,136" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<path d="M232,216 L300,216 L300,164 L358,164" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<rect class="s-box r-asm" x="660" y="60" width="220" height="50" rx="6"/>
+<text class="s-lbl" x="770" y="82" text-anchor="middle">子行程 read 10</text>
+<text class="s-mono" x="770" y="99" text-anchor="middle">"01 how a f"</text>
+<rect class="s-box r-dev" x="660" y="190" width="220" height="50" rx="6"/>
+<text class="s-lbl" x="770" y="212" text-anchor="middle">父行程 read 10</text>
+<text class="s-mono" x="770" y="229" text-anchor="middle">"ile is fou"</text>
+<line x1="658" y1="100" x2="592" y2="130" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="658" y1="210" x2="592" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+</svg>
+<figcaption>@@FIG:f-fd@@ — fork 抄的是「指標」，不是開檔物件。shell 的重導向（Step 27）就靠這件事。</figcaption>
+</figure>
+<!--/gen:f-fd-->
+@@L path=kernel/file.c lines=174-190 hot=179,180,183,186 cap="file_close：最後一個人才真的關"@@
+<p><code>refs</code> 忘了加的話，父子各關一次，第二次就是 <code>kfree</code> 一塊已經還掉的記憶體。行程結束時的 <code>file_close_all</code> 走的也是這裡，所以沒關 fd 就結束的子行程不會影響父行程。</p>
+<p>共用位移看起來像副作用，其實是刻意的：shell 把一整串指令的輸出接到同一個檔案時，每個子行程都從上一個寫完的地方接著寫，不會互相蓋掉。如果想要各讀各的，就在 fork 之後讓兩邊各自再 <code>open</code> 一次。</p>
+
+<h2 id="exec">exec：換內容，不換容器</h2>
+<!--norun: 實跑結果是 26.1 的 exec( 與 became 那幾行-->
+<!--gen:f-exec-->
+<figure class="fig" id="f-exec">
+<svg viewBox="0 0 900 352" role="img" aria-label="exec 換掉什麼、留下什麼。留下：pid、父行程、行程表的格子、fd 表、kernel 堆疊。換掉：page directory 與全部的使用者頁、程式碼、資料、堆疊、heap 的 break、名字、所有暫存器">
+<defs><marker id="f-exec-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="26">同一個 PCB：pid 43</text>
+<rect class="s-box r-dev" x="30" y="40" width="240" height="38" rx="6"/>
+<text class="s-lbl" x="150" y="63.5" text-anchor="middle">pid、父行程是誰</text>
+<rect class="s-box r-dev" x="30" y="86" width="240" height="38" rx="6"/>
+<text class="s-lbl" x="150" y="109.5" text-anchor="middle">行程表那一格</text>
+<rect class="s-box r-dev" x="30" y="132" width="240" height="38" rx="6"/>
+<text class="s-lbl" x="150" y="155.5" text-anchor="middle">fd 表（開著的檔案）</text>
+<rect class="s-box r-dev" x="30" y="178" width="240" height="38" rx="6"/>
+<text class="s-lbl" x="150" y="201.5" text-anchor="middle">kernel 堆疊</text>
+<text class="s-lbl" x="150" y="246" text-anchor="middle">留下來</text>
+<text class="s-head" x="330" y="26">exec 之前：FORK.ELF</text>
+<text class="s-head" x="640" y="26">exec 之後：COUNTER.ELF</text>
+<rect class="s-box r-bios" x="330" y="40" width="230" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="445" y="63.5" text-anchor="middle">CR3：page directory</text>
+<rect class="s-box r-asm" x="640" y="40" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="63.5" text-anchor="middle">新的一份</text>
+<line x1="560" y1="59" x2="638" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exec-ar)"/>
+<rect class="s-box r-bios" x="330" y="86" width="230" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="445" y="109.5" text-anchor="middle">text、data、.bss</text>
+<rect class="s-box r-asm" x="640" y="86" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="109.5" text-anchor="middle">從磁碟載入</text>
+<line x1="560" y1="105" x2="638" y2="105" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exec-ar)"/>
+<rect class="s-box r-bios" x="330" y="132" width="230" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="445" y="155.5" text-anchor="middle">堆疊：argc、argv</text>
+<rect class="s-box r-asm" x="640" y="132" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="155.5" text-anchor="middle">重新排</text>
+<line x1="560" y1="151" x2="638" y2="151" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exec-ar)"/>
+<rect class="s-box r-bios" x="330" y="178" width="230" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="445" y="201.5" text-anchor="middle">brk</text>
+<rect class="s-box r-asm" x="640" y="178" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="201.5" text-anchor="middle">回到程式結尾</text>
+<line x1="560" y1="197" x2="638" y2="197" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exec-ar)"/>
+<rect class="s-box r-bios" x="330" y="224" width="230" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="445" y="247.5" text-anchor="middle">eip、esp、其他暫存器</text>
+<rect class="s-box r-asm" x="640" y="224" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="247.5" text-anchor="middle">進入點、新堆疊、0</text>
+<line x1="560" y1="243" x2="638" y2="243" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exec-ar)"/>
+<text class="s-lbl" x="600" y="292" text-anchor="middle">換掉</text>
+<text class="s-sm" x="30" y="330">所以 COUNTER 的結束碼（自己的 pid）等於當初 fork 給父行程的那個數字。</text>
+</svg>
+<figcaption>@@FIG:f-exec@@ — 行程是一個容器：exec 換內容，不換容器。</figcaption>
+</figure>
+<!--/gen:f-exec-->
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 300" role="img" aria-label="exec 的順序。對的：在新的 page directory 裡載入，成功了才換 PCB、行程表與 CR3，最後拆掉舊的；載入失敗就拆掉新的、回傳錯誤，舊程式什麼都沒感覺到。錯的：先拆舊的再載入，檔案不存在時，已經沒有程式可以回去了">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="120" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">先載好，再換</text>
+<rect class="s-box r-asm" x="30" y="48" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="115" y="71" text-anchor="middle">載進新的 pd</text>
+<text class="s-sm" x="115" y="88" text-anchor="middle">舊的還在</text>
+<rect class="s-box r-c" x="260" y="48" width="230" height="52" rx="6"/>
+<text class="s-lbl" x="375" y="78.5" text-anchor="middle">換 PCB、行程表、CR3</text>
+<rect class="s-box r-c" x="550" y="48" width="150" height="52" rx="6"/>
+<text class="s-lbl" x="625" y="78.5" text-anchor="middle">拆掉舊的</text>
+<rect class="s-box r-asm" x="740" y="48" width="140" height="52" rx="6"/>
+<text class="s-lbl" x="810" y="78.5" text-anchor="middle">跑新程式</text>
+<line x1="200" y1="74" x2="258" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<line x1="490" y1="74" x2="548" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<line x1="700" y1="74" x2="738" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<path d="M115,100 L115,118 L258,118" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="266" y="122">載入失敗：拆掉新的，回 -2 或 -8，舊程式繼續</text>
+<rect x="10" y="160" width="880" height="120" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="178">先拆，再載</text>
+<rect class="s-box r-bios" x="30" y="194" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="115" y="224.5" text-anchor="middle">拆掉舊的</text>
+<rect class="s-box r-asm" x="260" y="194" width="230" height="52" rx="6"/>
+<text class="s-lbl" x="375" y="224.5" text-anchor="middle">載進新的 pd</text>
+<rect class="s-box r-bios" x="550" y="194" width="330" height="52" rx="6"/>
+<text class="s-lbl" x="715" y="217" text-anchor="middle">檔案不存在：回去哪裡？</text>
+<text class="s-sm" x="715" y="234" text-anchor="middle">舊的程式碼與堆疊都還掉了</text>
+<line x1="200" y1="220" x2="258" y2="220" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<line x1="490" y1="220" x2="548" y2="220" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+</svg>
+<figcaption>@@FIG:f-order@@ — 會失敗的事全部做完，才做不能反悔的事。</figcaption>
+</figure>
+<!--/gen:f-order-->
+@@L path=kernel/process.c lines=176-199 hot=183,185,188,190,191,193,194,195 cap="process_exec：全部載好才換，換完才拆"@@
+<p>行程表裡也有一份 <code>cr3</code>，要一起換：<code>process_wait</code> 是照那一份還頁的，忘了改就會還掉已經拆過的位址空間。最後改寫 <code>struct regs</code>，system call 照平常的路回去，只是回到了新程式的進入點。</p>
+<div class="ask"><p class="q">為什麼 Unix 要分成 fork 和 exec，而不是一個 spawn？</p>
+<p><strong>因為兩步中間，子行程還在跑原本的程式，可以用一般的 system call 調整自己：關掉或替換 fd、改工作目錄、降低權限，然後才 exec。exec 會保留這些設定，新程式不需要知道自己的輸出被接到別的地方。用一個 spawn 的話，每一種調整都要變成它的參數。</strong></p>
+<p>myVibeOS：<code>spawn</code> 留著（init 與 shell 還在用），Step 27 的 shell 會用 fork、改 fd、exec 做出 <code>|</code> 與 <code>&gt;</code>。</p>
+<p>延伸：fork 的代價是頁表，行程很大時光抄頁表就要好幾毫秒，所以 POSIX 後來加了 <code>posix_spawn</code>。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>fork 完沒清父行程的 TLB</h3><dl><dt>症狀</dt><dd>偶爾，子行程的變數自己變了</dd><dt>後果</dt><dd>父行程寫進共用的頁（@@S:tlb@@ 的實驗）</dd><dt>正解</dt><dd>權限變嚴格之後重寫 CR3，或逐頁 <code>invlpg</code></dd></dl></div>
+<div class="pit"><h3>沒記共用的人數</h3><dl><dt>症狀</dt><dd>子行程改變數，父行程跟著變</dd><dt>後果</dt><dd>兩邊沒分開；子行程結束還會把父行程的頁還掉（@@S:cow@@ 的實驗）</dd><dt>正解</dt><dd>PTE 每多一份，人數就加一</dd></dl></div>
+<div class="pit"><h3>把唯讀的 text 也標成 COW</h3><dl><dt>症狀</dt><dd>寫 text 不會被擋</dd><dt>後果</dt><dd>實驗：FORK.ELF 印出 <code>killed, code 0</code>，子行程活得好好的</dd><dt>正解</dt><dd>只標本來可寫的頁</dd></dl></div>
+<div class="pit"><h3>kernel 替使用者寫，沒先分開</h3><dl><dt>症狀</dt><dd>fork 之後第一次 <code>read</code> 回 -14</dd><dt>後果</dt><dd>好的指標被當成壞的（@@S:kernel@@ 的實驗）</dd><dt>正解</dt><dd>檢查可寫的地方也呼叫 <code>cow_break</code></dd></dl></div>
+<div class="pit"><h3>exec 先拆舊的位址空間</h3><dl><dt>症狀</dt><dd>打錯檔名，整個程式就不見了</dd><dt>後果</dt><dd>沒有地方可以回去回報錯誤（推論）</dd><dt>正解</dt><dd>新的載好才換，換好才拆</dd></dl></div>
+<div class="pit"><h3>子行程上環之後才填行程表</h3><dl><dt>症狀</dt><dd>很久才壞一次，還頁還到別人的</dd><dt>後果</dt><dd>子行程先跑、先 exec，找不到自己那一格（自審讀程式碼發現的，推論）</dd><dt>正解</dt><dd>從上環到填好行程表，關著中斷</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>fork 抄的是現場：同一份 <code>struct regs</code>，只有 eax 不同，所以同一行程式回來兩次（@@S:twice@@）。</li>
+<li>位址空間只抄頁表；共用的頁標成 COW、記人數，寫的時候才抄（@@S:cow@@、@@S:break@@）。</li>
+<li>寫入有兩條路，硬體的 #PF 與 kernel 自己的檢查，兩邊都要認得 COW（@@S:kernel@@）。</li>
+<li>頁表的權限變嚴格，就要清 TLB（@@S:tlb@@）。</li>
+<li>exec 換掉程式、留下行程；會失敗的先做完，再做不能反悔的（@@S:exec@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：最多 8 個行程；記憶體不夠時，寫 COW 頁的那個程式會被殺；exec 不會關 fd；shell 還沒用到 fork。下一章 <strong>pipe 與重導向</strong>：在 fork 和 exec 之間的空檔換掉 fd，<code>cat notes.txt | wc</code> 就接起來了。</p>
+
+<details class="quiz"><summary>自我測驗 1：連續寫兩次 <code>fork(); fork();</code>，最後有幾個行程？</summary><p>四個。第一次之後兩個，兩個都會執行第二次，各自再變成兩個。</p></details>
+<details class="quiz"><summary>自我測驗 2：父行程有 100 個可寫的頁，fork 之後子行程寫了 3 頁、結束，父行程接著寫全部 100 頁。總共抄了幾頁？</summary><p>3 頁。子行程寫的時候抄 3 頁；它結束之後，那 100 個頁框都只剩父行程在用，父行程寫的時候只要改回可寫，一頁都不用抄。但會有 100 次 page fault。</p></details>
+<details class="quiz"><summary>自我測驗 3：子行程第一次被換進來時，為什麼不需要 <code>sti</code>，Step 13 的 trampoline 卻要？</summary><p>子行程走的是 <code>iret</code>，它從堆疊還原整個 EFLAGS，那份 EFLAGS 是父行程在 ring 3 時的，IF = 1。trampoline 是用 <code>ret</code> 直接進到 C 函式，沒有人替它還原 IF。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼兩邊都要改成唯讀，只改子行程那一邊不行嗎？</summary><p>不行。父行程如果還可寫，它寫的時候不會 #PF，直接改到共用的頁框，子行程就看到了 fork 之後的變化。</p></details>

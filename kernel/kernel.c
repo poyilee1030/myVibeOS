@@ -683,8 +683,16 @@ static void print_code(int32_t c) {
     print_dec((uint32_t)c);
 }
 
+/* 還空著的記憶體（bytes）：空的頁框加上 kernel heap 裡空著的（Step 26）。測試途中 heap 可能長大：
+ * 那幾頁換了地方，沒有不見；但 heap 裡漏掉的東西照樣看得出來 */
+static uint32_t memory_left(void) {
+    uint32_t blocks, free_blocks, free_bytes, pages;
+    heap_walk(&blocks, &free_blocks, &free_bytes, &pages);
+    return pmm_free_count() * PAGE_SIZE + free_bytes;
+}
+
 static int elf_selftest(void) {
-    uint32_t before = pmm_free_count();
+    uint32_t before = memory_left();
     uint32_t pid[2];
     int32_t code[2];
     int ok = 1;
@@ -721,7 +729,7 @@ static int elf_selftest(void) {
         ok &= r == PROC_BAD_ELF;
     }
 
-    uint32_t after = pmm_free_count();
+    uint32_t after = memory_left();
     vga_write("[test] free frames after the two copies: ");
     if (after == before) {
         vga_write("all returned\n");
@@ -934,7 +942,7 @@ static int files_selftest(void) {
  *  SPAWN 與它的五個子行程（包括孤兒）的頁全部還了。
  * --------------------------------------------------------------------------- */
 static int spawn_selftest(void) {
-    uint32_t before = pmm_free_count();
+    uint32_t before = memory_left();
     uint32_t pid;
     int32_t code;
     if (process_run("SPAWN.ELF", 0, &pid, &code) != 0) {
@@ -954,7 +962,7 @@ static int spawn_selftest(void) {
     vga_write("; its orphan ");
     print_code(code);
     vga_write(reaped ? " was adopted and reaped by pid 0\n" : " is still in the process table (leaked)\n");
-    uint32_t after = pmm_free_count();
+    uint32_t after = memory_left();
     vga_write("[test] free frames after SPAWN.ELF and its children: ");
     if (after == before) {
         vga_write("all returned\n");
@@ -1179,7 +1187,7 @@ static int uheap_selftest(void) {
     pmm_free_frame(low);
     ok &= sbrk_rollback_ok();
 
-    uint32_t before = pmm_free_count();
+    uint32_t before = memory_left();
     for (int i = 0; i < 2; i++) {
         uint32_t pid;
         int32_t code;
@@ -1194,7 +1202,7 @@ static int uheap_selftest(void) {
         vga_putchar('\n');
         ok &= code == 0;
     }
-    uint32_t after = pmm_free_count();
+    uint32_t after = memory_left();
     vga_write("[test] free frames after both runs: ");
     if (after == before) {
         vga_write("all returned\n");
@@ -1489,6 +1497,111 @@ static int fat_race_ok(void) {
     return opens && fat_lock.waits > waits0 && code == (int32_t)pid;   /* 沒有人等過鎖的話，這個測試什麼都沒測到 */
 }
 
+/* -----------------------------------------------------------------------------
+ * Step 26：copy-on-write 與 fork
+ * --------------------------------------------------------------------------- */
+#define COW_TEXT  0x40000000u
+#define COW_DATA  0x40001000u
+#define COW_STACK 0x403FF000u
+#define PG_BITS   (PG_PRESENT | PG_USER | PG_WRITE | PG_COW)
+
+static uint32_t cow_word(uint32_t pd) {        /* 在 pd 裡看，data 頁的第一個 word 是多少 */
+    paging_switch(pd);
+    uint32_t v = 0;
+    copy_from_user(&v, COW_DATA, 4);
+    return v;
+}
+
+static int cow_selftest(void) {
+    uint32_t start = pmm_free_count(), one = 1, two = 2;
+    uint32_t pa = pd_create(), pb = 0;
+    uint32_t va[3] = { COW_TEXT, COW_DATA, COW_STACK };
+    int ok = pa != 0;
+    for (int i = 0; i < 3 && ok; i++) {
+        uint32_t f = pmm_alloc_user_frame();
+        ok = f && pd_map(pa, va[i], f, PG_USER | (i ? PG_WRITE : 0)) == 0;
+    }
+    uint32_t irq = irq_save();                 /* 借用別人的 CR3：這一段不能被換走 */
+    if (ok) {
+        paging_switch(pa);
+        ok = copy_to_user(COW_DATA, &one, 4) == 0 && copy_to_user(COW_STACK, &one, 4) == 0;   /* 寫過：TLB 裡有「可寫」的翻譯 */
+    }
+    uint32_t before = pmm_free_count();
+    if (ok) {
+        pb = pd_fork(pa);
+    }
+    uint32_t tables = before - pmm_free_count();
+    if (!pb) {
+        paging_switch(0);
+        irq_restore(irq);
+        if (pa) pd_destroy(pa);
+        vga_write("[test] cow: cannot set up the test\n");
+        return 0;
+    }
+    /* CR3 還是 pa，不換：直接寫（像 ring 3 那樣，不經過 copy_to_user）。TLB 沒清的話，這一筆會寫進共用的頁 */
+    *(volatile uint32_t *)COW_STACK = 2;
+    paging_switch(pb);
+    uint32_t seen = *(volatile uint32_t *)COW_STACK;
+    int bits = 1;
+    for (int k = 0; k < 2; k++) {
+        uint32_t pd = k ? pb : pa;
+        bits &= (pd_lookup(pd, COW_TEXT) & PG_BITS) == (PG_PRESENT | PG_USER);
+        bits &= (pd_lookup(pd, COW_DATA) & PG_BITS) == (PG_PRESENT | PG_USER | PG_COW);
+        paging_switch(pd);
+        bits &= !user_range_ok(COW_TEXT, 4, 1);
+    }
+    uint32_t f0 = pmm_free_count();
+    int w1 = copy_to_user(COW_DATA, &two, 4);  /* 現在是 pb */
+    uint32_t f1 = pmm_free_count();
+    int w2 = copy_to_user(COW_DATA + 4, &two, 4);
+    uint32_t f2 = pmm_free_count();
+    int apart = w1 == 0 && w2 == 0 && cow_word(pb) == 2 && cow_word(pa) == 1;
+    paging_switch(pa);
+    pd_destroy(pb);
+    uint32_t f3 = pmm_free_count();
+    int alone = copy_to_user(COW_DATA, &two, 4) == 0 && pmm_free_count() == f3 && cow_word(pa) == 2 &&
+                (pd_lookup(pa, COW_DATA) & PG_BITS) == (PG_PRESENT | PG_USER | PG_WRITE);
+    paging_switch(0);
+    irq_restore(irq);
+    pd_destroy(pa);
+    int back = pmm_free_count() == start;
+
+    vga_write("[test] cow: forking a space with 3 user pages took ");
+    print_dec(tables);
+    vga_write(" frames (page directory and page table)\n");
+    vga_write(bits ? "[test] cow: text P U - -, data P U - COW in both\n" : "[test] cow: the page flags are WRONG\n");
+    vga_write(seen == 1 ? "[test] cow: the parent writes right after fork: the child does not see it\n"
+                        : "[test] cow: the parent writes right after fork: the child SEES it (stale TLB)\n");
+    vga_write("[test] cow: the first write took ");
+    print_dec(f0 - f1);
+    vga_write(" frame, the second ");
+    print_dec(f1 - f2);
+    vga_write(apart ? ", the parent still reads the old value\n" : ", the two sides are NOT separate\n");
+    vga_write(alone ? "[test] cow: after the child is gone, the parent writes without copying\n"
+                    : "[test] cow: the last user of a page did NOT get it back writable\n");
+    vga_write(back ? "[test] cow: all the frames are back\n" : "[test] cow: frames are MISSING\n");
+    return tables == 2 && seen == 1 && bits && f0 - f1 == 1 && f1 == f2 && apart && alone && back;
+}
+
+static int fork_selftest(void) {
+    uint32_t pid, start = memory_left();
+    int32_t code;
+    process_set_verbose(0);
+    int r = process_run("FORK.ELF", 0, &pid, &code);
+    process_set_verbose(1);
+    if (r != 0) {
+        vga_write("[test] cannot run FORK.ELF\n");
+        return 0;
+    }
+    int same = memory_left() == start;
+    vga_write("[test] FORK.ELF (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    print_code(code);
+    vga_write(same ? "; frames and heap as before\n" : "; frames or heap are NOT as before\n");
+    return code == 0 && same;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -1535,6 +1648,7 @@ void kernel_main(void) {
     print_dec(TASK_SLICE);
     vga_write(" ticks\n");
     print_result("tasks", tasks_selftest());
+    pmm_share_init();                   /* Step 26：每個頁框「多出來的使用者數」，放在 heap */
 
     gdt_init();                         /* Step 14：新的 GDT（加上 ring 3 的段與 TSS）、ltr */
     vga_write("gdt: kernel code 0x08, data 0x10; user code 0x1b, data 0x23; TSS 0x28 loaded\n");
@@ -1547,7 +1661,7 @@ void kernel_main(void) {
     print_result("fat write", fatw_selftest());   /* Step 23：建檔、寫、兩份 FAT、刪檔 */
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep fork exec\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
@@ -1562,5 +1676,7 @@ void kernel_main(void) {
     print_result("sync", sync_selftest());         /* Step 25：mutex、semaphore、殺掉睡著的 task */
     int pmm_ok = pmm_race_ok();                    /* Step 25：兩個一直都在、只是沒抓到過的競爭 */
     print_result("races", fat_race_ok() && pmm_ok);
+    int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */
+    print_result("fork", fork_selftest() && cow_ok);   /* Step 26：FORK.ELF：fork、exec、共用的 fd */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

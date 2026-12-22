@@ -329,7 +329,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **決策（PR #25）**：節點就是 PCB（`waiting_on`、`wait_next`），睡覺不用配記憶體；一個 task 一次只能睡在一條 queue 上。等子行程睡在「子行程 PCB 裡的 `exited`」，不用另外記父行程。鍵盤用 `wake_all`（醒來再看一次），mutex 與 semaphore 用 `wake_one`。`sleep(ms)` 無條件進位再加 1 個 tick。放 mutex 的人不是拿著的人、或自己鎖兩次，都印出原因停下來。`process_spawn` 拆出 `prepare`：從找到檔案到讀完它拿著同一把 `fat_lock`，中間不能有人刪它。**兩個競爭都先重現再修**：FAT 用 `disk_set_probe` 在每讀完一個磁區讓出一次（只在 IF = 1 的地方）；PMM 用 CPU 的單步（TF、#DB），在 `pmm_alloc_frame` 的每一條指令之後插隊要一頁，`pmm.c` 不用加測試用的程式碼。自審：單步測試原本會提早停（`irq_save` 存下 TF、`popf` 又打開），改成真的走完；`mutex_unlock` 加上檢查。`task_kill` 殺掉拿著鎖、或剛被叫醒還沒跑的 task 會漏掉鎖或叫醒，它只給開機測試用，Step 28 的 signal 不能用它。
   - **驗收結果**：`sleep(500)` 是 blocked、換進來 2 次（空轉的版本 158 萬次）；不加 mutex 少於 200、加了 200；生產者放 4 個就睡著，10 個照順序；修正前 `the SAME frame twice, 22 times` 與 `loading COUNTER.ELF while another task opens files went WRONG`，修正後都過；`sleep 5` 照舊丟 1 個。payload 62500 bytes，離上限 65536 只剩 3 KB：下一步要先調大 `KERNEL_SECTORS`。
 
-- [ ] **PR #26 — fork、exec 與 copy-on-write**　`L`（做的時候若 PR 太大，切成「fork + COW」與「exec」兩個，各自都能開機驗證）
+- [x] **PR #26 — fork、exec 與 copy-on-write**　`L`（做的時候若 PR 太大，切成「fork + COW」與「exec」兩個，各自都能開機驗證）
   - **三大觀念**：①`fork` 回來兩次：子行程是父行程的複本，從同一條指令接著跑，只有 eax 不同（父拿到 pid、子拿到 0）　②`exec` 換掉位址空間、留下行程：pid、父子關係、fd 表不變，程式與堆疊全換　③copy-on-write：fork 只抄頁表、兩邊都改成唯讀並共用頁框，第一個寫的人 #PF，那時才複製那一頁（前提是 Step 18 的 CR0.WP：kernel 替使用者寫的時候也要遵守）
   - **設計**：
     - **fork**（16）：新的 PCB 與 kernel 堆疊，把父行程 system call 的 `struct regs` 整份抄到子行程堆疊的頂端、`eax` 改成 0；假堆疊的返回位址指到 `isr_stubs.S` 裡 `syscall_common` 還原暫存器的那一段（要多一個標籤），第一次被換進來就直接 `iret` 回 ring 3。行程表、`brk`、CR3 一起處理。
@@ -339,6 +339,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - **exec**（17）：`exec(name, argv)` 先把名字與參數抄進 kernel，在新的 page directory 載入成功之後才換 `task->cr3`、行程表的 `cr3` 與目前的 CR3，再還掉舊的那一份，改寫 `regs` 的 eip、esp 與通用暫存器。失敗就原封不動回傳錯誤，舊程式繼續跑。`spawn` 保留，init 與開機測試照用。
   - **常見錯誤**：fork 完沒清父行程的 TLB（父行程還用舊的可寫翻譯，寫進共用的頁，子行程看到了）；參考計數沒加就 `pd_destroy`（子行程一結束，父行程的頁被還掉、配給別人）；把真的唯讀的 text 也標成 COW（寫 text 不再被擋）；`exec` 先拆舊的位址空間才發現檔案不存在；`exec` 只改了 `task->cr3`、沒改行程表那一份（`process_wait` 還掉錯的）；fork 之後忘了 `struct file` 是共用的，兩邊各關一次變成 double free。
   - **驗收**：父子各印一行，pid 與回傳值對得上；fork 之後子行程改全域變數，父行程讀到的還是舊值；fork 當下使用者區只多用 page directory 與 page table 的頁框，之後寫一頁才多一頁（kernel 堆疊與 PCB 從 heap 來，另外算）；子行程 `read` 進還沒碰過的緩衝區成功；寫 text 照樣被殺；`exec("nosuch.elf")` 回 -2 而且程式還在跑；fork + exec CAT.ELF 印出檔案、wait 收到結束碼；全部結束後空頁框與 heap 回到原本的數字。
+  - **決策（PR #26）**：做成一個 PR。`KERNEL_SECTORS` 128 → 192（kernel 67 KB），檔案系統移到 LBA 193、測試磁區 LBA 449。`task_spawn_in` 拆成 `task_new`（配好、填好）與 `task_link`（上環）；`INT_COMMON` 巨集多了 `\label_return` 標籤，子行程從 `syscall_common_return` 開始。「多出來的使用者數」是一張每頁框 1 byte 的表（128 MB 的機器約 32 KB，放 kernel heap）。`cow_break` 經過 kernel 的一頁 `cow_buf` 複製；沒有頁框時印 `copy-on-write, out of memory`、結束那個程式。`load_image` 給 spawn 與 exec 共用，從找檔案到讀完拿著 `fat_lock`。exec 連段暫存器一起重設。自審修掉三個競爭或漏洞：`process_spawn` 從上環到填好行程表要關中斷（不然子行程先 exec 會找不到自己那一格）、`pd_create` 找 `live_pds` 空格要關中斷、exec 沒重設段暫存器。`fork` 用在 `spawn` 之外，shell 先不改。
+  - **驗收結果**：`fork() = 0`／`fork() = 40`，父行程的 value 還是 1；fork 三頁只用 2 個頁框，第一次寫多 1 個；子行程 read 進共用的頁成功；寫 text 被殺（-1）；exec 失敗回 -2、-8、-14；COUNTER 的結束碼等於 fork 給的 pid；同時 7 個子行程、第 8 個 -12；全部結束後頁框與 heap 回到原本。實驗：不清 TLB → 子行程看得到父行程 fork 之後寫的（原本的測試抓不到，補了一個）；不記人數 → value 變 2；`user_range_ok` 不認 COW → read 回 -14；text 也標 COW → 寫 text 沒被擋。
 
 - [ ] **PR #27 — pipe 與重導向：shell 的 `|` 和 `>`**　`M–L`（把 #24–#26 串起來）
   - **三大觀念**：①pipe 是 kernel 裡的一個環狀緩衝區，一頭寫、一頭讀：空了讀的人睡、滿了寫的人睡（Step 25 的生產者與消費者）　②fd 是間接的：程式只寫 fd 1，`dup2` 換掉 fd 1 指的東西，程式不用知道輸出去了哪裡　③檔尾由「寫端全部關掉」決定，所以每一個用不到的寫端都要關

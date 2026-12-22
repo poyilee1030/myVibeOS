@@ -21,12 +21,12 @@
 #ifndef LAYOUT_H
 #define LAYOUT_H
 
-#define KERNEL_SECTORS   128          /* 64 KB：0x7E00 – 0x17DFF */
+#define KERNEL_SECTORS   192          /* 96 KB：0x7E00 – 0x1FDFF（Step 26 之前是 128，快滿了）*/
 #define KERNEL_LOAD_SEG  0x07E0       /* real mode 的段：0x07E0 × 16 = 0x7E00 */
 
 #define FS_SECTORS       256          /* 128 KB 的 FAT12 */
-#define FS_LBA           (1 + KERNEL_SECTORS)          /* 129 */
-#define SCRATCH_LBA      (FS_LBA + FS_SECTORS)         /* 385：os.img 的最後一個磁區 */
+#define FS_LBA           (1 + KERNEL_SECTORS)          /* 193 */
+#define SCRATCH_LBA      (FS_LBA + FS_SECTORS)         /* 449：os.img 的最後一個磁區 */
 
 #define LOWMEM_LIMIT     0x80000      /* PMM 的 bitmap 不准超過這裡：之後是 kernel_main 的堆疊 */
 
