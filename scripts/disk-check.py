@@ -2,7 +2,7 @@
 """disk-check.py — QEMU 關掉之後，在主機上讀 os.img，確認 kernel 真的把資料寫進了硬碟（Step 22）。
 
 kernel 的 ata 自我測試把最後一個磁區（LBA = 映像的磁區數 - 1）寫成固定的內容：
-開頭是 "vibeOS ATA write test, LBA 385\\n"（31 bytes），之後第 i 個 byte 是 i & 0xFF。
+開頭是 "vibeOS ATA write test, LBA 449\\n"（31 bytes），之後第 i 個 byte 是 i & 0xFF。
 make 做出來的 os.img 那個磁區全是 0，所以這裡看到內容，就是 kernel 寫的。
 檢查通過之後把那個磁區清回 0：同一個映像再開機、再檢查，要 kernel 再寫一次才會通過，
 不會被上一次留下的內容騙過。

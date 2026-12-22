@@ -16,6 +16,8 @@
 #define PG_WRITE     0x002   /* bit 1 R/W：1 = 可寫 */
 #define PG_USER      0x004   /* bit 2 U/S：1 = ring 3 也能用（Step 14 起，PDE 與 PTE 都要開）*/
 
+#define PG_COW       0x200   /* bit 9：CPU 不看、留給作業系統用。1 = 本來可寫，和別人共用中，寫之前要先複製（Step 26）*/
+
 #define IDENTITY_LIMIT  0x400000u    /* 一對一映射到這裡為止（4 MB = 一張 page table）*/
 #define DEMAND_START    0xD0000000u  /* 需求分頁區：這個範圍裡第一次碰到的頁，#PF handler 當場配一頁 */
 #define DEMAND_END      0xE0000000u
@@ -40,6 +42,8 @@ uint32_t pd_create(void);                                   /* 新的 page direc
 int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 只准映射使用者區；0 / -1 */
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
 int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1 */
+uint32_t pd_fork(uint32_t pd);                              /* Step 26：複製使用者區的「映射」，頁框共用；沒頁框回 0 */
+int      cow_break(uint32_t virt);                          /* Step 26：目前 CR3 裡這一頁是 COW 就讓它可寫；0，不是 COW 或沒頁框 -1 */
 uint32_t pd_destroy(uint32_t pd);                           /* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁 */
 
 #endif /* PAGING_H */

@@ -35,6 +35,8 @@ static inline int spawnv(const char *name, char *const argv[]) { return syscall3
 /* sbrk：heap 往上長 n bytes，回傳「原本的」break（新的空間從那裡開始）；負數 = 失敗。sbrk(0) 只問現在在哪裡 */
 static inline int sbrk(int n)                             { return syscall3(SYS_SBRK, n, 0, 0); }
 static inline int sleep(int ms)                           { return syscall3(SYS_SLEEP, ms, 0, 0); }     /* Step 25：毫秒 */
+static inline int fork(void)                              { return syscall3(SYS_FORK, 0, 0, 0); }       /* Step 26 */
+static inline int execv(const char *name, char *const argv[]) { return syscall3(SYS_EXEC, (int)name, (int)argv, 0); }   /* 成功就不回來 */
 void *malloc(unsigned size);                              /* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */
 void free(void *p);
 

@@ -150,6 +150,8 @@ IRQ 15      /* 次 ATA（spurious IRQ 也走這條）*/
     call    \c_handler          /* → C 的世界（isr.c 或 irq.c）*/
     addl    $4, %esp            /* 丟掉參數 */
 
+    .global \label\()_return
+\label\()_return:              /* Step 26：fork 的子行程第一次被換進來就從 syscall_common_return 開始：esp 指著 struct regs */
     pop     %gs                 /* 以下嚴格逆序還原 */
     pop     %fs
     pop     %es

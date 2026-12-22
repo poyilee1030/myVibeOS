@@ -91,20 +91,20 @@ ring 3 fault in pid 6: Page Fault (#PF), killed
 [test] read of kernel page in ring 3 -> #PF, pid 6 killed
 [test] PASS: user mode
 # Step 22：檔案系統不再由 Stage 1 讀進記憶體。kernel 自己用 ATA PIO 讀硬碟：IDENTIFY 拿到型號與磁區數
-# （os.img = 1 + 128 + 256 個磁區，再加 1 個測試用的空磁區 = 386）
-ata: primary master "QEMU HARDDISK", 386 sectors (193 KB), LBA28, polling
-# 讀 LBA 129（檔案系統的第一個磁區，也就是 FAT 的 boot sector）：結尾是 55 aa，OEM 名稱是 mkfat 寫的 VIBEOS。
+# （os.img = 1 + 192 + 256 個磁區，再加 1 個測試用的空磁區 = 450；Step 26 起留給 kernel 的是 192 個）
+ata: primary master "QEMU HARDDISK", 450 sectors (225 KB), LBA28, polling
+# 讀 LBA 193（檔案系統的第一個磁區，也就是 FAT 的 boot sector）：結尾是 55 aa，OEM 名稱是 mkfat 寫的 VIBEOS。
 # 兩個都對才做下面的寫入測試：認不出是 vibeOS 的硬碟就不寫（不能毀掉別人的資料）
-[test] ata: read LBA 129: boot sector signature 55 aa, OEM name VIBEOS
-# 寫最後一個磁區（LBA 385，檔案系統之外）、cache flush、讀回來比對；QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img 檢查
-[test] ata: wrote LBA 385 and read it back: 512 bytes match
+[test] ata: read LBA 193: boot sector signature 55 aa, OEM name VIBEOS
+# 寫最後一個磁區（LBA 449，檔案系統之外）、cache flush、讀回來比對；QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img 檢查
+[test] ata: wrote LBA 449 and read it back: 512 bytes match
 [test] PASS: ata
-# block device：FAT 看到的是「從 LBA 129 起的 256 個磁區」，它的磁區 0 就是硬碟的 LBA 129
-disk: file system at LBA 129, 256 sectors (128 KB)
+# block device：FAT 看到的是「從 LBA 193 起的 256 個磁區」，它的磁區 0 就是硬碟的 LBA 193
+disk: file system at LBA 193, 256 sectors (128 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -123,7 +123,7 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep fork exec
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
@@ -290,9 +290,43 @@ heap: spawn("COUNTER.ELF") now = 25, exit code 25
 counter: value is at 0x40001000
 [test] fat: loaded COUNTER.ELF (pid 38) while pid 37 wanted to open a file: it waited for the lock, exit code 38
 [test] PASS: races
+# Step 26：copy-on-write。kernel 先在兩份 page directory 上看：fork 只配了 page directory 與 page table，資料頁一頁都沒抄
+[test] cow: forking a space with 3 user pages took 2 frames (page directory and page table)
+# 兩邊的 data 頁都變成唯讀、標成 COW；text 頁本來就唯讀，不標（寫它還是該被擋下來）
+[test] cow: text P U - -, data P U - COW in both
+[test] cow: the first write took 1 frame, the second 0, the parent still reads the old value
+# 只剩一個人在用的頁不用抄：直接改回可寫
+[test] cow: after the child is gone, the parent writes without copying
+[test] cow: all the frames are back
+# FORK.ELF（user/fork.c）：fork 回來兩次。父行程拿到子行程的 pid，子行程拿到 0；其他的一切都一樣
+fork: child: fork() = 0, value = 2
+fork: parent: fork() = 40, exit code 7, value is still 1
+# 父子的 fd 指到同一個開檔物件，位移是共用的：子行程讀完 10 個字，父行程從第 11 個字接著讀。
+# 子行程讀進去的那一頁是和父行程共用的：kernel 替它寫之前也要先分開（不然是 -14）
+fork: child read 10 bytes: "01 how a f"
+fork: parent reads on from there: "ile is fou"
+# text 沒有因為 fork 變成寫得進去：照樣 #PF、被殺
+#PF at 0x40000000 (protection, write, user): not handled
+ring 3 fault in pid 42: Page Fault (#PF), killed
+fork: the child that wrote to its text page was killed, code -1
+# exec：換掉程式、留下行程。失敗就什麼都沒換；成功的話 pid 不變：COUNTER 的結束碼是自己的 pid
+elf: NOTES.TXT: not an ELF file (bad magic)
+fork: exec("nosuch.elf") = -2, exec("notes.txt") = -8, exec(kernel address) = -14, still here
+counter: value is at 0x40001000
+fork: child 43 became COUNTER.ELF, exit code 43
+args: argc = 3: [args] [from] [exec]
+fork: child 44 became ARGS.ELF, exit code 3
+# fork + exec + wait：Unix 的 shell 執行一個指令就是這三步
+vibeOS RAM disk (FAT12)
+fork: fork + exec cat readme.txt, exit code 0
+# 行程表 8 格，自己佔一格：同時 7 個子行程，第 8 個 fork 回 -12，什麼都沒留下
+fork: 7 children at the same time, then fork() = -12
+fork: collected 7, the exit codes add up to 28
+[test] FORK.ELF (pid 39) exited with code 0; frames and heap as before
+[test] PASS: fork
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 39)
+init: started SHELL.ELF (pid 53)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -323,9 +357,10 @@ uptime:
 # 與 kernel 堆疊（4096 + 標頭 16）：16368 − 4224 = 12144 bytes、3 塊（兩塊用了、一塊空的）
 # Step 24：PCB 多了 brk 與使用者的 esp，96 → 112 bytes：12128
 # Step 25：PCB 多了 wait queue 的欄位與醒來的 tick，112 → 128 bytes：12112。
-# 開機測試裡同時有 3 個 kernel 堆疊（生產者、消費者……），heap 長到 5 頁：多 4096，16208
+# 開機測試裡同時有 3 個 kernel 堆疊（生產者、消費者……），heap 長到 5 頁：多 4096，16208。
+# Step 26：多了一張表（每個頁框 1 byte，32736 + 標頭 16，佔 1 塊），而且 FORK.ELF 同時有 8 個 kernel 堆疊：17 頁、4 塊
 vibeOS> mem
- free frames (126 MB); heap 5 pages, 3 blocks, 16208 bytes free
+ free frames (126 MB); heap 17 pages, 4 blocks, 32592 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -348,11 +383,11 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
-   39  running  SHELL.ELF
+   53  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 40
+my pid is 54
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -373,7 +408,8 @@ vibeOS> ls
   WC.ELF
   ARGS.ELF
   HEAP.ELF
-16 files, 
+  FORK.ELF
+17 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -415,11 +451,11 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-17 files, 
+18 files, 
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> exit
-init: SHELL.ELF (pid 39) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 48)
+init: SHELL.ELF (pid 53) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 62)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

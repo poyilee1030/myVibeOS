@@ -79,6 +79,7 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
     }
     f->f = ff;
     f->off = 0;
+    f->refs = 1;
     t->files[fd] = f;
     return fd;
 }
@@ -176,11 +177,23 @@ int file_close(struct task *t, int fd) {
         return -EBADF;                 /* 沒開、或關過了：不能 kfree 第二次 */
     }
     t->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
+    if (--f->refs) {
+        return 0;                      /* Step 26：另一個行程的 fd 還指著它 */
+    }
     if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
         open_count[f->f.entry]--;
     }
     kfree(f);
     return 0;
+}
+
+void file_share_all(struct task *to, const struct task *from) {
+    for (int fd = FD_FIRST; fd < (int)TASK_MAX_FILES; fd++) {
+        to->files[fd] = from->files[fd];
+        if (to->files[fd]) {
+            to->files[fd]->refs++;
+        }
+    }
 }
 
 void file_close_all(struct task *t) {

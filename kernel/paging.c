@@ -23,6 +23,7 @@
 
 #include "paging.h"
 #include "pmm.h"
+#include "io.h"
 #include "isr.h"
 #include "print.h"
 #include "vga.h"
@@ -126,8 +127,11 @@ int user_range_ok(uint32_t addr, uint32_t len, int write) {
         if ((pde & need) != need) {
             return 0;
         }
-        uint32_t pte = ((uint32_t *)FRAME(pde))[PT_INDEX(v)];
-        if ((pte & need) != need) {
+        uint32_t *pte = &((uint32_t *)FRAME(pde))[PT_INDEX(v)];
+        if (write && (*pte & PG_COW)) {
+            cow_break(v);                           /* Step 26：kernel 等一下要替它寫，現在就先分開；失敗的話 PTE 還是唯讀，下面回 0 */
+        }
+        if ((*pte & need) != need) {
             return 0;
         }
         if (v >= (last & 0xFFFFF000u)) {
@@ -253,6 +257,73 @@ int pd_unmap(uint32_t pd, uint32_t virt) {
     return 0;
 }
 
+/* -----------------------------------------------------------------------------
+ * Step 26：copy-on-write
+ *  pd_fork 只抄 page table，不抄頁：兩邊的 PTE 指到同一個頁框。本來可寫的，兩邊都改成唯讀並標上 PG_COW，
+ *  誰先寫誰就 #PF，到那時 cow_break 才複製那一頁。本來就唯讀的（text）直接共用，不標：寫它還是錯的。
+ * --------------------------------------------------------------------------- */
+uint32_t pd_fork(uint32_t from) {
+    uint32_t to = pd_create();
+    uint32_t *s = (uint32_t *)from, *d = (uint32_t *)to;
+    for (uint32_t i = USER_PDE_FIRST; to && i < USER_PDE_END; i++) {
+        if (!(s[i] & PG_PRESENT)) {
+            continue;
+        }
+        uint32_t *st = (uint32_t *)FRAME(s[i]);
+        uint32_t *dt = get_table_in(d, i << 22, 1);
+        if (dt) {
+            d[i] |= s[i] & PG_USER;
+        }
+        for (uint32_t j = 0; j < 1024; j++) {
+            if (!(st[j] & PG_PRESENT)) {
+                continue;
+            }
+            if (!dt || pmm_share_frame(FRAME(st[j])) != 0) {
+                pd_destroy(to);                    /* 已經抄的都還回去；來源那邊標了 COW 也沒關係：寫的時候發現只剩自己，直接改回可寫 */
+                to = 0;
+                break;
+            }
+            if (st[j] & PG_WRITE) {
+                st[j] = (st[j] & ~PG_WRITE) | PG_COW;
+            }
+            dt[j] = st[j];                         /* 人數加好了才放進新的表：pd_destroy 會照表還 */
+        }
+    }
+    if (read_cr3() == from) {                      /* 來源的 PTE 剛從可寫變唯讀：TLB 裡還有可寫的舊翻譯，整個清掉 */
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(from) : "memory");
+    }
+    return to;
+}
+
+static uint8_t cow_buf[PAGE_SIZE];                 /* 複製用的中繼站：新舊兩個頁框同一時間只有一個看得到 */
+
+int cow_break(uint32_t virt) {
+    virt &= 0xFFFFF000u;
+    if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
+        return -1;
+    }
+    int r = -1;
+    uint32_t flags = irq_save();                   /* cow_buf 只有一份 */
+    uint32_t pd = read_cr3(), pte = pd_lookup(pd, virt), old = FRAME(pte);
+    if ((pte & (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW)) {
+        uint32_t keep = ((pte & 0xFFF) & ~PG_COW) | PG_WRITE;
+        if (!pmm_frame_shared(old)) {
+            r = pd_map(pd, virt, old, keep);       /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
+        } else {
+            uint32_t frame = pmm_alloc_user_frame();
+            if (frame) {
+                uint8_t *p = (uint8_t *)virt;
+                for (uint32_t i = 0; i < PAGE_SIZE; i++) cow_buf[i] = p[i];
+                r = pd_map(pd, virt, frame, keep); /* 順便 invlpg：下一行寫的就是新的頁框 */
+                for (uint32_t i = 0; i < PAGE_SIZE; i++) p[i] = cow_buf[i];
+                pmm_free_frame(old);               /* 舊的少一個人用 */
+            }
+        }
+    }
+    irq_restore(flags);
+    return r;
+}
+
 uint32_t pd_destroy(uint32_t pd) {
     uint32_t *d = (uint32_t *)pd, freed = 0;
     for (uint32_t i = 0; i < MAX_PDS; i++) {
@@ -284,6 +355,11 @@ uint32_t pd_destroy(uint32_t pd) {
 static int page_fault(struct regs *r) {
     uint32_t addr;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
+
+    /* Step 26：寫到共用中的頁，是正常的事：複製那一頁、回去重做那條指令，什麼都不印 */
+    if ((r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) && cow_break(addr) == 0) {
+        return 1;
+    }
 
     vga_write("#PF at ");
     print_hex32(addr);

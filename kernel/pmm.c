@@ -27,6 +27,7 @@
 #include "layout.h"
 #include "print.h"
 #include "vga.h"
+#include "heap.h"
 
 #define LOW_RESERVED   0x100000u      /* 第一個 1 MB：整塊不給配置器 */
 #ifndef PMM_LOW_LIMIT                 /* 測試時可以用 -D 往下拉（tests/pmm-high.expect）*/
@@ -43,6 +44,7 @@ static const struct e820_entry *e820;  /* 0x508 的地圖（pmm_init 設）*/
 static uint32_t  e820_n;               /* 地圖有幾筆 */
 static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pmm_init 算）*/
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
+static uint8_t  *extra;               /* 每個頁框「多出來」的使用者數（Step 26）；0 = 還沒有這張表 */
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
 static uint32_t  free_low;            /* 其中有幾格在 4 MB 以下：page table 只能用這些（Step 24）*/
 static uint32_t  next_word;           /* 下一次從 bitmap 的第幾個 word 開始找（找空格的起點）*/
@@ -270,6 +272,10 @@ static int free_frame(uint32_t addr) {
     if (f >= total_frames || !frame_allocatable(f) || !frame_used(f)) {
         return -1;                        /* 超出範圍、本來就不能配（保留區、洞）、或本來就空著（重複釋放）*/
     }
+    if (extra && extra[f]) {
+        extra[f]--;                       /* Step 26：還有別人在用，只是少一個人 */
+        return 0;
+    }
     frame_clear(f);
     free_frames++;
     free_low += f < USER_ZONE / PAGE_SIZE;
@@ -287,6 +293,28 @@ int pmm_free_frame(uint32_t addr) {
     int r = free_frame(addr);
     irq_restore(flags);
     return r;
+}
+
+void pmm_share_init(void) {
+    uint8_t *t = kmalloc(total_frames);
+    for (uint32_t f = 0; t && f < total_frames; f++) {
+        t[f] = 0;
+    }
+    extra = t;                            /* 配不到就是 0：pmm_share_frame 失敗，fork 回 -ENOMEM，其他照常 */
+}
+
+int pmm_share_frame(uint32_t addr) {
+    uint32_t f = addr / PAGE_SIZE;
+    if (!extra || f >= total_frames || extra[f] == 0xFF) {
+        return -1;
+    }
+    extra[f]++;                           /* 一條指令改一個 byte：不會做到一半被換走 */
+    return 0;
+}
+
+int pmm_frame_shared(uint32_t addr) {
+    uint32_t f = addr / PAGE_SIZE;
+    return extra && f < total_frames && extra[f] != 0;
 }
 
 uint32_t pmm_free_count(void)   { return free_frames; }

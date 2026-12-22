@@ -27,6 +27,7 @@
 #include "file.h"
 #include "process.h"
 #include "pit.h"
+#include "isr.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -74,7 +75,8 @@ struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
     return task_spawn_in(name, fn, joinable, 0);
 }
 
-struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u) {
+/* task_new：配好、填好一個 PCB 與它的堆疊，還沒上環（Step 26 起分成兩半：fork 要在上環之前改堆疊）*/
+static struct task *task_new(const char *name, void (*fn)(void), int joinable, const struct user_image *u) {
     struct task *t = kmalloc(sizeof(struct task));
     uint8_t *stack = kmalloc(TASK_STACK_SIZE);
     if (!t || !stack) {
@@ -107,7 +109,11 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
     *--sp = 0;                          /* esi */
     *--sp = 0;                          /* edi ← esp 指這裡 */
     t->esp = (uint32_t)sp;
+    return t;
+}
 
+/* task_link：拿 pid、標成 READY、上環。從這裡起隨時可能被換進去 */
+static struct task *task_link(struct task *t) {
     uint32_t flags = irq_save();
     t->pid   = next_pid++;
     t->state = TASK_READY;
@@ -119,6 +125,43 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
     tail->next = t;
     irq_restore(flags);
     return t;
+}
+
+struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u) {
+    struct task *t = task_new(name, fn, joinable, u);
+    return t ? task_link(t) : 0;
+}
+
+/* task_fork：子行程的 kernel 堆疊頂端放一份 struct regs（和父行程這次 system call 的一模一樣，只有 eax 是 0），
+ *  下面是 task_switch 要 pop 的 4 個暫存器與返回位址。第一次被換進來時 ret 到 syscall_common_return：
+ *  還原暫存器、iret，回到 ring 3 的同一條指令——父行程那邊回來的也是這一條。 */
+void syscall_common_return(void);       /* isr_stubs.S */
+
+struct task *task_fork(const struct regs *r, const struct user_image *u) {
+    struct task *t = task_new(current->name, 0, 1, u);
+    if (!t) {
+        return 0;
+    }
+    struct regs *cr = (struct regs *)t->kstack_top - 1;
+    *cr = *r;
+    cr->eax = 0;
+    uint32_t *sp = (uint32_t *)cr;
+    *--sp = (uint32_t)syscall_common_return;
+    for (int i = 0; i < 4; i++) {
+        *--sp = 0;                      /* ebp、ebx、esi、edi：等一下 popa 會蓋掉 */
+    }
+    t->esp = (uint32_t)sp;
+    file_share_all(t, current);
+    return task_link(t);
+}
+
+void task_exec(const char *name, const struct user_image *u) {
+    uint32_t flags = irq_save();
+    copy_name(current->name, name);
+    current->cr3 = u->cr3;
+    current->brk = u->brk;
+    paging_switch(u->cr3);
+    irq_restore(flags);
 }
 
 /* reap：把 zombie 從環上拿掉、釋放（不包括目前的 task——它可能正是剛 exit 的那個，還站在自己的堆疊上）。
