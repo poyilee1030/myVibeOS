@@ -1524,7 +1524,7 @@ static int cow_selftest(void) {
     uint32_t irq = irq_save();                 /* 借用別人的 CR3：這一段不能被換走 */
     if (ok) {
         paging_switch(pa);
-        ok = copy_to_user(COW_DATA, &one, 4) == 0;
+        ok = copy_to_user(COW_DATA, &one, 4) == 0 && copy_to_user(COW_STACK, &one, 4) == 0;   /* 寫過：TLB 裡有「可寫」的翻譯 */
     }
     uint32_t before = pmm_free_count();
     if (ok) {
@@ -1538,6 +1538,10 @@ static int cow_selftest(void) {
         vga_write("[test] cow: cannot set up the test\n");
         return 0;
     }
+    /* CR3 還是 pa，不換：直接寫（像 ring 3 那樣，不經過 copy_to_user）。TLB 沒清的話，這一筆會寫進共用的頁 */
+    *(volatile uint32_t *)COW_STACK = 2;
+    paging_switch(pb);
+    uint32_t seen = *(volatile uint32_t *)COW_STACK;
     int bits = 1;
     for (int k = 0; k < 2; k++) {
         uint32_t pd = k ? pb : pa;
@@ -1566,6 +1570,8 @@ static int cow_selftest(void) {
     print_dec(tables);
     vga_write(" frames (page directory and page table)\n");
     vga_write(bits ? "[test] cow: text P U - -, data P U - COW in both\n" : "[test] cow: the page flags are WRONG\n");
+    vga_write(seen == 1 ? "[test] cow: the parent writes right after fork: the child does not see it\n"
+                        : "[test] cow: the parent writes right after fork: the child SEES it (stale TLB)\n");
     vga_write("[test] cow: the first write took ");
     print_dec(f0 - f1);
     vga_write(" frame, the second ");
@@ -1574,7 +1580,7 @@ static int cow_selftest(void) {
     vga_write(alone ? "[test] cow: after the child is gone, the parent writes without copying\n"
                     : "[test] cow: the last user of a page did NOT get it back writable\n");
     vga_write(back ? "[test] cow: all the frames are back\n" : "[test] cow: frames are MISSING\n");
-    return tables == 2 && bits && f0 - f1 == 1 && f1 == f2 && apart && alone && back;
+    return tables == 2 && seen == 1 && bits && f0 - f1 == 1 && f1 == f2 && apart && alone && back;
 }
 
 static int fork_selftest(void) {
