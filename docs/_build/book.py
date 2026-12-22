@@ -107,11 +107,13 @@ CHAPTERS = [
     dict(key="step24", file="step24.html", num="24", badge="STEP 24", phase=PHASE7,
          label="Step 24", short="argv 與使用者 heap",
          title="程式參數與使用者 heap：argv、sbrk 與 ring 3 的 malloc", rev="a864165", tools=TOOLS_SHIM),
+    dict(key="step25", file="step25.html", num="25", badge="STEP 25", phase=PHASE7,
+         label="Step 25", short="阻塞與喚醒",
+         title="阻塞與喚醒：wait queue、sleep、mutex 與 semaphore", rev="63cadfa", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 25", "Step 25", "阻塞與喚醒：wait queue、mutex 與 semaphore"),
     ("STEP 26", "Step 26", "fork、exec 與 copy-on-write"),
     ("STEP 27", "Step 27", "pipe 與重導向"),
     ("STEP 28", "Step 28", "signal 與 Ctrl+C"),
