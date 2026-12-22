@@ -38,40 +38,9 @@ static int32_t sys_exit(struct regs *r) {
     task_exit_with((int32_t)r->ebx);   /* 不返回：這個 task 變成 zombie，等 task_wait 收結束碼 */
 }
 
+/* Step 27：fd 0、1、2 也查表，和其他的 fd 一樣。它們指到主控台、檔案還是 pipe，system call 不用知道 */
 static int32_t sys_write(struct regs *r) {
-    uint32_t fd = r->ebx, buf = r->ecx, len = r->edx;
-    if (fd >= FD_FIRST) {
-        return file_write(task_current(), (int)fd, buf, len);   /* Step 23：檔案 */
-    }
-    if (fd != 1 && fd != 2) {
-        return -EBADF;                 /* 1（標準輸出）與 2（標準錯誤，Step 19）都是主控台：VGA 與序列埠 */
-    }
-    if (len > 4096) {
-        return -EINVAL;
-    }
-    /* Step 18：一段一段抄進 kernel 堆疊上的緩衝區再印，不直接讀使用者的記憶體。
-     * 每一段不跨頁，所以中途抄不到的那一段一定從壞的那一頁開始：回傳已經寫出去的數量（壞頁之前的 bytes 都印了），
-     * 一個都沒寫才回 -EFAULT（和 Linux 一樣）。 */
-    char chunk[128];
-    if (len == 0) {
-        return copy_from_user(chunk, buf, 0) ? -EFAULT : 0;   /* 長度 0 也要求指標本身合理（和 Step 15 一樣）*/
-    }
-    uint32_t done = 0;
-    while (done < len) {
-        uint32_t n = len - done < sizeof chunk ? len - done : sizeof chunk;
-        uint32_t room = PAGE_SIZE - ((buf + done) & 0xFFF);    /* 每段不跨頁：抄不到的那一段正好從壞的那一頁開始 */
-        if (n > room) {
-            n = room;
-        }
-        if (copy_from_user(chunk, buf + done, n) != 0) {
-            return done ? (int32_t)done : -EFAULT;
-        }
-        for (uint32_t i = 0; i < n; i++) {
-            vga_putchar(chunk[i]);
-        }
-        done += n;
-    }
-    return (int32_t)len;
+    return file_write(task_current(), (int)r->ebx, r->ecx, r->edx);
 }
 
 static int32_t sys_getpid(struct regs *r) {
@@ -95,37 +64,7 @@ static int32_t sys_open(struct regs *r) {
     return file_open(task_current(), name, r->ecx);   /* Step 23：第二個參數是 flags */
 }
 
-/* Step 20：fd 0 是鍵盤。沒有按鍵就等。Step 25 起睡在鍵盤的 wait queue 上，IRQ1 收到按鍵時叫醒（之前是每個中斷醒來看一次）。
- *  system call 進來時中斷是關的（interrupt gate），所以「檢查完沒有按鍵」和「睡下去」之間不會漏掉 IRQ1；
- *  睡著時換成別的 task，中斷跟著它開回來。只按 Shift 之類翻不出字元的，醒來看一下、再睡。
- *  有按鍵之後，把緩衝區裡現有的都拿走（最多 len 個、到 Enter 為止），不等湊滿 len：使用者要的是「有什麼就先給我」。 */
-static int32_t read_console(uint32_t ubuf, uint32_t len) {
-    uint32_t most = len < 64 ? len : 64;   /* 這一次最多交出去的字數 */
-    if (!user_range_ok(ubuf, most, 1)) {
-        return -EFAULT;                /* 先確定放得下，才從鍵盤緩衝區拿：拿了就放不回去 */
-    }
-    if (len == 0) {
-        return 0;
-    }
-    int c;
-    while ((c = keyboard_getchar()) < 0) {
-        keyboard_wait();
-    }
-    char buf[64];
-    uint32_t n = 0;
-    buf[n++] = (char)c;
-    /* Step 21：拿到 Enter 就停（終端機的「一行一行」模式）。後面的按鍵留在緩衝區給下一次 read，
-     * 可能是別的程式：shell 讀完「run echoline」那一行之後，接著打的字是 echoline 的 */
-    while (n < len && n < sizeof buf && buf[n - 1] != '\n' && (c = keyboard_getchar()) >= 0) {
-        buf[n++] = (char)c;
-    }
-    return copy_to_user(ubuf, buf, n) == 0 ? (int32_t)n : -EFAULT;
-}
-
 static int32_t sys_read(struct regs *r) {
-    if (r->ebx == 0) {
-        return read_console(r->ecx, r->edx);
-    }
     return file_read(task_current(), (int)r->ebx, r->ecx, r->edx);
 }
 
@@ -212,6 +151,20 @@ static int32_t sys_wait(struct regs *r) {
         copy_to_user(ucode, &code, sizeof code);   /* 上面檢查過、等的期間頁表沒人會動：不會失敗 */
     }
     return 0;
+}
+
+/* Step 27：fds 指到兩個 int：fds[0] 是讀端、fds[1] 是寫端。先確定放得下才建 */
+static int32_t sys_pipe(struct regs *r) {
+    int fds[2];
+    if (!user_range_ok(r->ebx, sizeof fds, 1)) {
+        return -EFAULT;
+    }
+    int e = file_pipe(task_current(), fds);
+    return e ? e : copy_to_user(r->ebx, fds, sizeof fds);
+}
+
+static int32_t sys_dup2(struct regs *r) {
+    return file_dup2(task_current(), (int)r->ebx, (int)r->ecx);
 }
 
 static int32_t sys_close(struct regs *r) {
@@ -357,6 +310,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_SLEEP]  = sys_sleep,
     [SYS_FORK]   = sys_fork,
     [SYS_EXEC]   = sys_exec,
+    [SYS_PIPE]   = sys_pipe,
+    [SYS_DUP2]   = sys_dup2,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

@@ -1583,18 +1583,23 @@ static int cow_selftest(void) {
     return tables == 2 && seen == 1 && bits && f0 - f1 == 1 && f1 == f2 && apart && alone && back;
 }
 
-static int fork_selftest(void) {
+/* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
+static int run_checked(const char *name) {
     uint32_t pid, start = memory_left();
     int32_t code;
     process_set_verbose(0);
-    int r = process_run("FORK.ELF", 0, &pid, &code);
+    int r = process_run(name, 0, &pid, &code);
     process_set_verbose(1);
     if (r != 0) {
-        vga_write("[test] cannot run FORK.ELF\n");
+        vga_write("[test] cannot run ");
+        vga_write(name);
+        vga_putchar('\n');
         return 0;
     }
     int same = memory_left() == start;
-    vga_write("[test] FORK.ELF (pid ");
+    vga_write("[test] ");
+    vga_write(name);
+    vga_write(" (pid ");
     print_dec(pid);
     vga_write(") exited with code ");
     print_code(code);
@@ -1661,7 +1666,7 @@ void kernel_main(void) {
     print_result("fat write", fatw_selftest());   /* Step 23：建檔、寫、兩份 FAT、刪檔 */
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep fork exec\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep fork exec pipe dup2\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
@@ -1677,6 +1682,7 @@ void kernel_main(void) {
     int pmm_ok = pmm_race_ok();                    /* Step 25：兩個一直都在、只是沒抓到過的競爭 */
     print_result("races", fat_race_ok() && pmm_ok);
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */
-    print_result("fork", fork_selftest() && cow_ok);   /* Step 26：FORK.ELF：fork、exec、共用的 fd */
+    print_result("fork", run_checked("FORK.ELF") && cow_ok);   /* Step 26：fork、exec、共用的 fd */
+    print_result("pipe", run_checked("PIPE.ELF"));   /* Step 27：檔尾、EPIPE、比緩衝區大的資料、dup2 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

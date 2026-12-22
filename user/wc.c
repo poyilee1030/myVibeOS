@@ -8,14 +8,14 @@
 
 static char buf[512];
 
-static int wc(const char *name) {
-    int fd = open(name);
-    if (fd < 0) {
-        puts("wc: ");
-        puts(name);
-        puts(fd == -ENOENT || fd == -ENAMETOOLONG ? ": no such file\n" : ": cannot open\n");
-        return 1;
-    }
+static int fail(const char *name, const char *why) {      /* 錯誤印到 fd 2（Step 27）*/
+    eputs("wc: ");
+    eputs(name);
+    eputs(why);
+    return 1;
+}
+
+static int count(int fd, const char *name) {              /* name = 0：標準輸入，只印三個數字 */
     int lines = 0, words = 0, bytes = 0, in_word = 0, n;
     while ((n = read(fd, buf, sizeof buf)) > 0) {
         bytes += n;
@@ -27,28 +27,35 @@ static int wc(const char *name) {
             in_word = !space;
         }
     }
-    close(fd);
     if (n < 0) {
-        puts("wc: ");
-        puts(name);
-        puts(": read error\n");
-        return 1;
+        return fail(name ? name : "standard input", ": read error\n");
     }
     putd(lines);
     puts(" ");
     putd(words);
     puts(" ");
     putd(bytes);
-    puts(" ");
-    puts(name);
+    if (name) {
+        puts(" ");
+        puts(name);
+    }
     puts("\n");
     return 0;
 }
 
+static int wc(const char *name) {
+    int fd = open(name);
+    if (fd < 0) {
+        return fail(name, fd == -ENOENT || fd == -ENAMETOOLONG ? ": no such file\n" : ": cannot open\n");
+    }
+    int bad = count(fd, name);
+    close(fd);
+    return bad;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        puts("usage: wc <file>...\n");
-        return 1;
+        return count(0, 0);
     }
     int bad = 0;
     for (int i = 1; i < argc; i++) {

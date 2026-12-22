@@ -37,6 +37,9 @@ static inline int sbrk(int n)                             { return syscall3(SYS_
 static inline int sleep(int ms)                           { return syscall3(SYS_SLEEP, ms, 0, 0); }     /* Step 25：毫秒 */
 static inline int fork(void)                              { return syscall3(SYS_FORK, 0, 0, 0); }       /* Step 26 */
 static inline int execv(const char *name, char *const argv[]) { return syscall3(SYS_EXEC, (int)name, (int)argv, 0); }   /* 成功就不回來 */
+static inline int pipe(int fds[2])                        { return syscall3(SYS_PIPE, (int)fds, 0, 0); }   /* Step 27 */
+static inline int dup2(int from, int to)                  { return syscall3(SYS_DUP2, from, to, 0); }
+static inline void exit(int code)                         { syscall3(SYS_EXIT, code, 0, 0); }
 void *malloc(unsigned size);                              /* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */
 void free(void *p);
 
@@ -48,6 +51,11 @@ static inline int strlen(const char *s) {
 
 static inline void puts(const char *s) {
     write(1, s, strlen(s));
+}
+
+/* eputs：印到標準錯誤（fd 2）。接上管線或重導向之後，錯誤訊息還是會出現在畫面上，不會混進資料裡（Step 27）*/
+static inline void eputs(const char *s) {
+    write(2, s, strlen(s));
 }
 
 /* putd：印一個有號整數（負數前面加 -）*/

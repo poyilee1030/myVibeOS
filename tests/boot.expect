@@ -104,7 +104,7 @@ disk: file system at LBA 193, 256 sectors (128 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -123,7 +123,7 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep fork exec
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep fork exec pipe dup2
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
@@ -326,9 +326,22 @@ fork: 7 children at the same time, then fork() = -12
 fork: collected 7, the exit codes add up to 28
 [test] FORK.ELF (pid 39) exited with code 0; frames and heap as before
 [test] PASS: fork
+# Step 27：pipe。同一個行程先試規則：有幾個讀幾個；寫端不能讀、讀端不能寫（-9）；寫端全關才是檔尾（0）；沒有人會讀了，寫就是 -32（EPIPE）
+pipe: pipe() = 0, fds 3 and 4; write 5 = 5, read 100 = 5
+pipe: read(write end) = -9, write(read end) = -9; write end closed: read = 3, then 0
+pipe: read end closed: write = -32
+# 緩衝區 512 bytes：1600 bytes 一次放不下，寫的人與讀的人都睡過、都被叫醒過
+pipe: a child wrote 1600 bytes, the parent read 1600 in order, then 0; exit code 0
+# 寫的人睡著等空位的時候，讀的人走了：要把他叫醒，不然永遠睡下去
+pipe: the reader left while we were blocked: write 1600 = 512, then -32
+# dup2：fd 5 變成 fd 2 的複本；兩個一樣就什麼都不做（不能把自己關掉）；來源沒開、目標超出範圍 -9
+pipe: this line went to fd 5, a copy of fd 2
+pipe: dup2(2, 5) = 5, dup2(5, 5) = 5, dup2(6, 1) = -9, dup2(1, 8) = -9; close(5) = 0, again = -9
+[test] PIPE.ELF (pid 53) exited with code 0; frames and heap as before
+[test] PASS: pipe
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 53)
+init: started SHELL.ELF (pid 56)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -344,7 +357,7 @@ vibeOS> help
   rm      - delete a file (rm hello.txt)
   exit    - leave the shell (init starts a new one)
 # Step 24：cat 不再是內建指令。表裡沒有的名字補上 .ELF、從磁碟執行，參數照樣傳過去
-  any other name runs NAME.ELF from the disk: cat notes.txt, wc notes.txt
+  any other name runs NAME.ELF from the disk: cat notes.txt | wc
 # 多個空白只是分隔：參數之間印一個空白
 vibeOS> echo hello   world
 hello world
@@ -385,11 +398,11 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
-   53  running  SHELL.ELF
+   56  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 54
+my pid is 59
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -411,7 +424,8 @@ vibeOS> ls
   ARGS.ELF
   HEAP.ELF
   FORK.ELF
-17 files, 
+  PIPE.ELF
+18 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -448,16 +462,42 @@ vibeOS> rm hello.txt
 rm: hello.txt: no such file
 # 名字要是 8.3、只能有英文字母、數字、_ 與 -
 vibeOS> echo x > bad*name.txt
-echo: cannot create bad*name.txt (-22)
+shell: cannot create bad*name.txt (-22)
 vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-18 files, 
+19 files, 
+# Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
+vibeOS> cat notes.txt | wc
+30 335 1600
+vibeOS> cat notes.txt|cat|wc
+30 335 1600
+# 重導向：cat 不知道自己的輸出進了檔案
+vibeOS> cat notes.txt > copy.txt
+vibeOS> wc copy.txt
+30 335 1600 copy.txt
+# 內建指令也接得上：help 印 13 行；ls 是 20 個檔案（多了 KEEP.TXT、COPY.TXT）加最後的合計
+vibeOS> help | wc
+13 
+vibeOS> ls | wc
+21 44 
+# 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
+vibeOS> cat nosuch.txt | wc
+cat: nosuch.txt: no such file
+0 0 0
+vibeOS> foo | wc > n
+foo: unknown command (try help)
+vibeOS> cat n
+0 0 0
+vibeOS> | wc
+syntax: command | command, command > file
+vibeOS> rm copy.txt
+vibeOS> rm n
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> exit
-init: SHELL.ELF (pid 53) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 62)
+init: SHELL.ELF (pid 56) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 87)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

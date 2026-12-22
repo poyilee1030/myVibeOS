@@ -55,6 +55,7 @@ void task_init(void) {
     task0.next  = &task0;               /* 環上只有自己 */
     task0.kstack_top = 0x90000;         /* stage2 設的開機堆疊頂 */
     current     = &task0;
+    file_init(&task0);
     slice       = TASK_SLICE;
 }
 
@@ -129,7 +130,11 @@ static struct task *task_link(struct task *t) {
 
 struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u) {
     struct task *t = task_new(name, fn, joinable, u);
-    return t ? task_link(t) : 0;
+    if (!t) {
+        return 0;
+    }
+    file_share(t, current, 3);          /* Step 27：標準輸入、輸出、錯誤跟建立它的人一樣；其他的 fd 不給 */
+    return task_link(t);
 }
 
 /* task_fork：子行程的 kernel 堆疊頂端放一份 struct regs（和父行程這次 system call 的一模一樣，只有 eax 是 0），
@@ -151,7 +156,7 @@ struct task *task_fork(const struct regs *r, const struct user_image *u) {
         *--sp = 0;                      /* ebp、ebx、esi、edi：等一下 popa 會蓋掉 */
     }
     t->esp = (uint32_t)sp;
-    file_share_all(t, current);
+    file_share(t, current, TASK_MAX_FILES);
     return task_link(t);
 }
 

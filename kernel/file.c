@@ -19,13 +19,15 @@
 #include "heap.h"
 #include "uaccess.h"
 #include "syscall_nr.h"
+#include "console.h"
+#include "pipe.h"
 
 #define READ_CHUNK 512                 /* kernel 端的緩衝區：一次最多讀這麼多，再 copy_to_user */
 
 /* 拿 fd 對應的開檔物件；fd 超出範圍或沒開 → 0（呼叫者回 -EBADF）。
  * fd 是使用者給的任何整數：先檢查範圍再當索引，負數也擋（轉成 uint32_t 就很大）。 */
 static struct file *lookup(struct task *t, int fd) {
-    if ((uint32_t)fd < FD_FIRST || (uint32_t)fd >= TASK_MAX_FILES) {
+    if ((uint32_t)fd >= TASK_MAX_FILES) {
         return 0;
     }
     return t->files[fd];
@@ -41,13 +43,28 @@ static int is_open(const char *name) {
     return fat_open(name, &ff) == 0 && ff.entry < MAX_ENTRIES && open_count[ff.entry];
 }
 
+/* 主控台：大家共用這一個，從不釋放（refs 從 1 起，那一個是 kernel 自己的）*/
+static struct file console = { .kind = FILE_CONSOLE, .refs = 1 };
+
+void file_init(struct task *t) {
+    for (int fd = 0; fd <= 2; fd++) {
+        t->files[fd] = &console;
+        console.refs++;
+    }
+}
+
+/* from 起最小的空號；沒有回 -1 */
+static int free_fd(const struct task *t, int from) {
+    for (int fd = from; fd < (int)TASK_MAX_FILES; fd++) {
+        if (!t->files[fd]) return fd;
+    }
+    return -1;
+}
+
 int file_open(struct task *t, const char *name, uint32_t flags) {
     struct fat_file ff;
-    int fd = FD_FIRST;
-    while (fd < (int)TASK_MAX_FILES && t->files[fd]) {
-        fd++;                          /* 最小的空號 */
-    }
-    if (fd == (int)TASK_MAX_FILES) {
+    int fd = free_fd(t, 0);
+    if (fd < 0) {
         return -EMFILE;                /* 先看有沒有空號、先配好記憶體：不要先建檔（或清空檔案）才失敗 */
     }
     struct file *f = kmalloc(sizeof *f);
@@ -78,8 +95,10 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
         return err;
     }
     f->f = ff;
+    f->kind = FILE_FAT;
     f->off = 0;
     f->refs = 1;
+    f->pipe = 0;
     t->files[fd] = f;
     return fd;
 }
@@ -153,6 +172,12 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     if (!f) {
         return -EBADF;
     }
+    if (f->kind == FILE_CONSOLE) {
+        return console_read(ubuf, len);
+    }
+    if (f->kind != FILE_FAT) {          /* 讀端不能寫、寫端不能讀 */
+        return f->kind == FILE_PIPE_READ ? pipe_read(f->pipe, ubuf, len) : -EBADF;
+    }
     mutex_lock(&fat_lock);
     int r = do_read(f, ubuf, len);
     mutex_unlock(&fat_lock);
@@ -163,6 +188,12 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     struct file *f = lookup(t, fd);
     if (!f) {
         return -EBADF;
+    }
+    if (f->kind == FILE_CONSOLE) {
+        return console_write(ubuf, len);
+    }
+    if (f->kind != FILE_FAT) {          /* 讀端不能寫、寫端不能讀 */
+        return f->kind == FILE_PIPE_WRITE ? pipe_write(f->pipe, ubuf, len) : -EBADF;
     }
     mutex_lock(&fat_lock);
     int r = do_write(f, ubuf, len);
@@ -180,15 +211,17 @@ int file_close(struct task *t, int fd) {
     if (--f->refs) {
         return 0;                      /* Step 26：另一個行程的 fd 還指著它 */
     }
-    if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
+    if (f->kind != FILE_FAT) {
+        pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);   /* 主控台的 refs 不會到 0 */
+    } else if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
         open_count[f->f.entry]--;
     }
     kfree(f);
     return 0;
 }
 
-void file_share_all(struct task *to, const struct task *from) {
-    for (int fd = FD_FIRST; fd < (int)TASK_MAX_FILES; fd++) {
+void file_share(struct task *to, const struct task *from, int n) {
+    for (int fd = 0; fd < n; fd++) {
         to->files[fd] = from->files[fd];
         if (to->files[fd]) {
             to->files[fd]->refs++;
@@ -196,18 +229,48 @@ void file_share_all(struct task *to, const struct task *from) {
     }
 }
 
+/* Step 27：一條 pipe 是兩個開檔物件，讀端與寫端各一個，佔兩個最小的空號 */
+int file_pipe(struct task *t, int fds[2]) {
+    fds[0] = free_fd(t, 0);
+    fds[1] = fds[0] < 0 ? -1 : free_fd(t, fds[0] + 1);
+    if (fds[1] < 0) {
+        return -EMFILE;
+    }
+    struct pipe *p = pipe_create();
+    struct file *f[2] = { kmalloc(sizeof(struct file)), kmalloc(sizeof(struct file)) };
+    if (!p || !f[0] || !f[1]) {
+        kfree(f[0]);
+        kfree(f[1]);
+        kfree(p);
+        return -ENOMEM;
+    }
+    for (int i = 0; i < 2; i++) {
+        f[i]->kind = i ? FILE_PIPE_WRITE : FILE_PIPE_READ;
+        f[i]->refs = 1;
+        f[i]->off = 0;
+        f[i]->pipe = p;
+        t->files[fds[i]] = f[i];
+    }
+    return 0;
+}
+
+int file_dup2(struct task *t, int from, int to) {
+    struct file *f = lookup(t, from);
+    if (!f || (uint32_t)to >= TASK_MAX_FILES) {
+        return -EBADF;
+    }
+    if (from != to) {                  /* 一樣的話什麼都不做：先關再抄會把自己關掉 */
+        file_close(t, to);             /* 沒開就回 -EBADF，不管它 */
+        t->files[to] = f;
+        f->refs++;
+    }
+    return to;
+}
+
 void file_close_all(struct task *t) {
-    for (int fd = FD_FIRST; fd < (int)TASK_MAX_FILES; fd++) {
+    for (int fd = 0; fd < (int)TASK_MAX_FILES; fd++) {
         if (t->files[fd]) {
             file_close(t, fd);
         }
     }
-}
-
-uint32_t file_count(const struct task *t) {
-    uint32_t n = 0;
-    for (uint32_t fd = FD_FIRST; fd < TASK_MAX_FILES; fd++) {
-        n += t->files[fd] != 0;
-    }
-    return n;
 }
