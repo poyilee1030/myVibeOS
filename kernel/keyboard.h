@@ -24,7 +24,7 @@ struct kbd_stats {
 
 void keyboard_init(void);          /* 清掉控制器裡殘留的 byte、掛上 IRQ1（要先 irq_install）*/
 int  keyboard_getchar(void);       /* 取下一個字元；緩衝區裡已經沒有能變成字元的 scancode 時回 -1 */
-void keyboard_wait(void);          /* 睡到 IRQ1 再收到 scancode（中斷要關著；Step 25）*/
+int  keyboard_wait(void);          /* 睡到 IRQ1 再收到 scancode（中斷要關著；Step 25）；被 signal 打斷 -EINTR */
 void keyboard_stats(struct kbd_stats *out);
 uint32_t keyboard_trace(uint8_t *out, uint32_t max);  /* 複製開機以來最早的 max 個 scancode，回傳個數 */
 

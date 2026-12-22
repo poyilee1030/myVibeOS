@@ -12,6 +12,8 @@
 #   指令檔（tests/*.keys，可省）：開機後依序送進 QEMU monitor 的指令，一行一個。
 #     最常用的是 `sendkey shift-h` 這種模擬按鍵；`sleep 秒數` 這一行由本腳本自己執行
 #     （讓 kernel 有時間開完機、處理完按鍵）。空行與 # 開頭的行略過。
+#     `waitfor 文字` 也由本腳本執行：等到序列埠輸出出現那段文字（從上一個 waitfor 找到的地方往後找）。
+#     比 sleep 準：機器快就不用白等，機器慢也不會太早打字。最後一行寫 `quit` 就提早結束 QEMU。
 #   -t 秒：整個 QEMU 最多跑多久（預設 10）。時間到 QEMU 會被結束，然後照樣比對輸出。
 #   -l 檔：序列埠輸出存到哪裡（預設 build/serial.log）。
 #   -r：不重新複製，接著開上一次的 build/disk.img（Step 23：測重開機之後寫進去的檔案還在）。
@@ -65,6 +67,20 @@ mkdir -p "$(dirname "$LOG")"
 
 # feed：產生送進 monitor 的指令流。先等 1 秒讓 QEMU 起來，之後照指令檔走；
 # 指令檔跑完（或沒有指令檔）就一直等，直到 timeout 把 QEMU 結束。
+# waitfor：序列埠紀錄從第 FROM 個 byte 起出現 $1 才返回；QEMU 結束了就不等了（$FIFO.done）
+FROM=0
+waitfor() {
+  local at
+  while [ ! -e "$FIFO.done" ]; do
+    at="$(tail -c +$((FROM + 1)) "$LOG" | LC_ALL=C grep -a -b -o -F -m1 -- "$1" | head -n 1 | cut -d: -f1)"
+    if [ -n "$at" ]; then
+      FROM=$((FROM + at + $(printf '%s' "$1" | wc -c)))
+      return
+    fi
+    sleep 0.1
+  done
+}
+
 feed() {
   sleep 1
   if [ -n "$KEYS" ]; then
@@ -72,6 +88,7 @@ feed() {
       case "$line" in
         ''|'#'*) continue ;;
         sleep\ *) sleep "${line#sleep }" ;;
+        waitfor\ *) waitfor "${line#waitfor }" ;;
         *) printf '%s\n' "$line"; sleep 0.1 ;;   # 每個按鍵之間停 0.1 秒，像人在打字
       esac
     done < "$KEYS"
@@ -94,7 +111,7 @@ cleanup() {
     pkill -P "$FPID" 2>/dev/null       # feed 裡正在跑的 sleep
     kill "$FPID" 2>/dev/null
   fi
-  rm -f "$FIFO"
+  rm -f "$FIFO" "$FIFO.done"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -106,6 +123,7 @@ setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE"
 QPID=$!
 wait "$QPID" 2>/dev/null
 QSTATUS=$?
+: > "$FIFO.done"                  # feed 可能還在 waitfor：告訴它不用等了
 # 收掉 feed：只結束它「正在跑的 sleep」，讓它自己走完（再寫管線會因 SIGPIPE 結束）
 for _ in $(seq 50); do
   kill -0 "$FPID" 2>/dev/null || break

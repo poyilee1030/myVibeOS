@@ -40,6 +40,19 @@ static inline int execv(const char *name, char *const argv[]) { return syscall3(
 static inline int pipe(int fds[2])                        { return syscall3(SYS_PIPE, (int)fds, 0, 0); }   /* Step 27 */
 static inline int dup2(int from, int to)                  { return syscall3(SYS_DUP2, from, to, 0); }
 static inline void exit(int code)                         { syscall3(SYS_EXIT, code, 0, 0); }
+static inline int kill(int pid, int sig)                  { return syscall3(SYS_KILL, pid, sig, 0); }      /* Step 28 */
+static inline int setpgid(int pid, int pgid)              { return syscall3(SYS_SETPGID, pid, pgid, 0); }
+static inline int tcsetpgrp(int pgid)                     { return syscall3(SYS_TCSETPGRP, pgid, 0, 0); }
+
+/* 處理函式做完 ret 到這裡：kernel 把它的位址放在使用者堆疊上當返回位址（Step 28）。
+ * 此刻 esp 指著 signal 的號碼，後面就是被打斷時的現場，sigreturn 從那裡拿回去。
+ * naked：不能有編譯器加的 push %ebp，esp 一動就找不到現場了 */
+static void __attribute__((naked, unused)) sig_return(void) {
+    __asm__ ("mov %0, %%eax; int $0x80" : : "i"(SYS_SIGRETURN));
+}
+
+/* signal：收到 sig 的時候怎麼辦。fn 是處理函式、(void *)SIG_DFL 或 (void *)SIG_IGN；三種都用整數傳進 kernel */
+#define signal(sig, fn) syscall3(SYS_SIGNAL, (sig), (int)(fn), (int)sig_return)
 void *malloc(unsigned size);                              /* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */
 void free(void *p);
 

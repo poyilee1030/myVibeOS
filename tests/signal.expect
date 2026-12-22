@@ -1,0 +1,42 @@
+# tests/signal.expect — Step 28：在 shell 裡按 Ctrl+C、用 kill。搭配 tests/signal.keys；SIGNAL.ELF 的檢查在 tests/boot.expect
+init: started SHELL.ELF (pid 69)
+# 死迴圈的程式：不讀鍵盤、不呼叫 kernel，照樣停得掉
+vibeOS> loop
+loop: running, press Ctrl+C
+vibeOS> run loop
+loop: running, press Ctrl+C
+loop exited with code 130
+# 睡在讀鍵盤的 cat；睡在鍵盤與 pipe 的一整條；在 shell 自己裡面睡的 sleep
+vibeOS> cat
+vibeOS> cat | wc
+vibeOS> sleep 30
+# 提示字元：換一行，打到一半的不執行，shell 還是 pid 69
+vibeOS> echo xx
+vibeOS> ps
+   69  running  SHELL.ELF
+# 孤兒：不在前景那一組，Ctrl+C 碰不到
+vibeOS> loop orphan
+loop: left pid 76 running
+vibeOS> 
+vibeOS> ps
+   69  running  SHELL.ELF
+   76  ready    LOOP.ELF
+# 標題、kernel、SHELL、LOOP 與管線自己的兩個：6 行
+vibeOS> ps | wc
+6 18 
+vibeOS> kill 76
+# 少了一個
+vibeOS> ps | wc
+5 15 
+vibeOS> kill 76
+kill: 76: no such process
+vibeOS> kill 0
+kill: 0: not a user process
+# shell | loop：裡面的 shell 印的字都進了 pipe；它結束之後，loop 還在前景那一組，Ctrl+C 照樣停得掉
+vibeOS> shell | loop
+loop: running, press Ctrl+C
+# cat | shell：裡面的 shell 不搶前景，Ctrl+C 送得到 cat
+vibeOS> cat | shell
+shell: type help for a list of commands.
+vibeOS> echo done
+done

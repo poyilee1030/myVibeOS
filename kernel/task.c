@@ -28,6 +28,8 @@
 #include "process.h"
 #include "pit.h"
 #include "isr.h"
+#include "signal.h"
+#include "syscall_nr.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -98,6 +100,13 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->brk       = u ? u->brk : 0;
     t->waiting_on = 0;
     t->exited.head = t->exited.tail = 0;
+    t->interruptible = 0;
+    t->pending = t->blocked = 0;
+    t->restorer = 0;
+    t->pgid = current->pgid;           /* 和建立它的人同一組 */
+    for (int i = 0; i < NSIG; i++) {
+        t->handler[i] = SIG_DFL;
+    }
     for (uint32_t i = 0; i < TASK_MAX_FILES; i++) {
         t->files[i] = 0;               /* kmalloc 的記憶體不是 0：fd 表一定要清 */
     }
@@ -117,6 +126,9 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
 static struct task *task_link(struct task *t) {
     uint32_t flags = irq_save();
     t->pid   = next_pid++;
+    if (t->pgid == 0) {
+        t->pgid = t->pid;               /* Step 28：pid 0 建立的自己當一組的第一個，例如 init 啟動的 shell */
+    }
     t->state = TASK_READY;
     struct task *tail = &task0;          /* 插在環的尾巴（pid 0 的前一個）*/
     while (tail->next != &task0) {
@@ -156,6 +168,11 @@ struct task *task_fork(const struct regs *r, const struct user_image *u) {
         *--sp = 0;                      /* ebp、ebx、esi、edi：等一下 popa 會蓋掉 */
     }
     t->esp = (uint32_t)sp;
+    t->blocked = current->blocked;     /* Step 28：怎麼處理 signal 也是父行程的一份；還沒處理的不複製 */
+    t->restorer = current->restorer;
+    for (int i = 0; i < NSIG; i++) {
+        t->handler[i] = current->handler[i];
+    }
     file_share(t, current, TASK_MAX_FILES);
     return task_link(t);
 }
@@ -165,6 +182,7 @@ void task_exec(const char *name, const struct user_image *u) {
     copy_name(current->name, name);
     current->cr3 = u->cr3;
     current->brk = u->brk;
+    signal_exec(current);              /* Step 28 */
     paging_switch(u->cr3);
     irq_restore(flags);
 }
@@ -244,13 +262,15 @@ static int due(const struct task *t) {
     return (int32_t)(pit_ticks() - t->wake_at) >= 0;
 }
 
-void task_sleep(uint32_t ticks) {
+int task_sleep(uint32_t ticks) {
     uint32_t flags = irq_save();
+    int e = 0;
     current->wake_at = pit_ticks() + ticks;
-    while (!due(current)) {
-        sleep_on(&sleepers);
+    while (!e && !due(current)) {
+        e = sleep_on_intr(&sleepers);
     }
     irq_restore(flags);
+    return e;
 }
 
 void task_exit_with(int32_t code) {
@@ -278,8 +298,11 @@ int task_wait(uint32_t pid, int32_t *code) {
             irq_restore(flags);
             return 0;
         }
-        sleep_on(&t->exited);            /* 還沒結束：睡在它的 PCB 上，task_exit 會叫醒。醒來從頭找起：t 可能已經被回收 */
+        int e = sleep_on_intr(&t->exited);   /* 還沒結束：睡在它的 PCB 上，task_exit 會叫醒。醒來從頭找起：t 可能已經被回收 */
         irq_restore(flags);
+        if (e) {
+            return e;                    /* Step 28：收到 signal。子行程還在，下一次 wait 照樣等得到 */
+        }
     }
 }
 
@@ -300,7 +323,7 @@ void task_exit(void) {
 
 /* task_kill 只給開機測試用（Step 25 起要注意）：立刻把別的 task 變成 zombie，不管它在 kernel 裡做到哪裡。
  *  睡著的會先從 wait queue 拿掉；但拿著 mutex 的、或剛被叫醒還沒跑到的，殺了之後鎖不會放、叫醒也不會轉給下一個。
- *  使用者程式要能互殺（Step 28 的 signal）就不能用這個：要等它回到 ring 3 的門口才結束它。 */
+ *  使用者程式互殺用 signal（signal.c，Step 28）：等它回到 ring 3 的門口，自己走出去。 */
 int task_kill(uint32_t pid) {
     if (pid == 0) {
         return -1;                       /* kernel 自己不能殺 */

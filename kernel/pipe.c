@@ -13,7 +13,9 @@
 
 #include "pipe.h"
 #include "heap.h"
+#include "signal.h"
 #include "syscall_nr.h"
+#include "task.h"
 #include "uaccess.h"
 #include "wait.h"
 
@@ -49,7 +51,9 @@ int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
         if (!p->open[1]) {
             return 0;                  /* 空的，而且不會再有了：檔尾 */
         }
-        sleep_on(&p->readers);
+        if (sleep_on_intr(&p->readers) != 0) {
+            return -EINTR;             /* Step 28 */
+        }
     }
     uint32_t done = 0;                 /* 有多少拿多少，不等湊滿 */
     while (done < len && p->head != p->tail) {
@@ -75,11 +79,14 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
     uint32_t done = 0;
     while (done < len) {
         if (!p->open[0]) {
+            signal_send(task_current(), SIGPIPE);   /* Step 28：預設就結束了；忽略它的才看得到 -EPIPE */
             return done ? (int)done : -EPIPE;   /* 沒有人會讀了 */
         }
         uint32_t room = PIPE_SIZE - (p->head - p->tail);
         if (room == 0) {
-            sleep_on(&p->writers);
+            if (sleep_on_intr(&p->writers) != 0) {
+                return done ? (int)done : -EINTR;   /* 已經放進去的算數 */
+            }
             continue;                  /* 醒來從頭看：可能是有空位，也可能是讀端關了 */
         }
         uint32_t n = run_of(p->head, room < len - done ? room : len - done);

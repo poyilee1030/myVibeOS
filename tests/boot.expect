@@ -104,7 +104,7 @@ disk: file system at LBA 193, 256 sectors (128 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -339,9 +339,26 @@ pipe: this line went to fd 5, a copy of fd 2
 pipe: dup2(2, 5) = 5, dup2(5, 5) = 5, dup2(6, 1) = -9, dup2(1, 8) = -9; close(5) = 0, again = -9
 [test] PIPE.ELF (pid 53) exited with code 0; frames and heap as before
 [test] PASS: pipe
+# Step 28：signal（user/signal.c）。在 ring 3 死迴圈的也收得到：靠時鐘中斷回來的路上處理，處理完從原本的地方接著跑
+signal: a loop in ring 3 was interrupted by signal 2, then went on where it was
+# 睡著的被叫醒：三種等待都回 -4（EINTR）。wait 被打斷不影響子行程，再等一次照樣收得到
+signal: interrupted: sleep = -4, read = -4, wait = -4; wait again = 0, exit code 7
+signal: the same signal inside its handler: 2 calls, 1 at a time
+signal: ignored: kill = 0, still 2 calls
+# 預設的下場是結束，結束碼 128 + 號碼；SIGKILL 擋不掉；exec 之後處理函式回到預設
+signal: exit codes: loop 130, asleep 143, ignores SIGTERM 137, writes to nobody 141, handler lost in exec 130
+signal: signal(9) = -22, kill(me, 5) = -22, kill(0) = -1, kill(9999) = -3
+signal: setpgid(0, 9999) = -1, setpgid(1, 0) = -3, tcsetpgrp(9999) = -3
+# sigreturn 拿回來的現場在使用者的堆疊上，可以造假：cs 與 eflags 不相信它
+signal: sigreturn with cs = 8, IF = 0, IOPL = 3: came back in ring 3, interrupts on, IOPL 0
+signal: pid 67 has no usable stack, killed
+signal: pid 68 has no usable stack, killed
+signal: forged frame 0, no frame -1, no stack for the handler -1
+[test] SIGNAL.ELF (pid 56) exited with code 0; frames and heap as before
+[test] PASS: signal
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 56)
+init: started SHELL.ELF (pid 69)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -351,6 +368,7 @@ vibeOS> help
   mem     - free frames and heap usage
   sleep   - wait N seconds, not reading keys
   ps      - list the tasks
+  kill    - end a process (kill 12)
   run     - run a user program (run hello)
   ls      - list the files on the RAM disk
   reboot  - reset the machine
@@ -375,7 +393,7 @@ uptime:
 # 開機測試裡同時有 3 個 kernel 堆疊（生產者、消費者……），heap 長到 5 頁：多 4096，16208。
 # Step 26：多了一張表（每個頁框 1 byte，32736 + 標頭 16，佔 1 塊），而且 FORK.ELF 同時有 8 個 kernel 堆疊：17 頁、4 塊
 vibeOS> mem
- free frames (126 MB); heap 17 pages, 4 blocks, 32592 bytes free
+ free frames (126 MB); heap 17 pages, 4 blocks, 32512 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -398,11 +416,11 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
-   56  running  SHELL.ELF
+   69  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 59
+my pid is 72
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -425,7 +443,9 @@ vibeOS> ls
   HEAP.ELF
   FORK.ELF
   PIPE.ELF
-18 files, 
+  SIGNAL.ELF
+  LOOP.ELF
+20 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -467,7 +487,7 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-19 files, 
+21 files, 
 # Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
 vibeOS> cat notes.txt | wc
 30 335 1600
@@ -479,9 +499,9 @@ vibeOS> wc copy.txt
 30 335 1600 copy.txt
 # 內建指令也接得上：help 印 13 行；ls 是 20 個檔案（多了 KEEP.TXT、COPY.TXT）加最後的合計
 vibeOS> help | wc
-13 
+14 
 vibeOS> ls | wc
-21 44 
+23 48 
 # 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
 vibeOS> cat nosuch.txt | wc
 cat: nosuch.txt: no such file
@@ -502,8 +522,8 @@ hi
 # 裡面那個 shell 印了提示字元才讀到檔尾、結束，所以外面 shell 的提示字元接在同一行
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> vibeOS> exit
-init: SHELL.ELF (pid 56) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 89)
+init: SHELL.ELF (pid 69) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 102)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

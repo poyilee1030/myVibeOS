@@ -15,6 +15,7 @@ static void check(int good) { ok &= good; }
 
 int main(void) {
     int p[2], code;
+    signal(SIGPIPE, SIG_IGN);               /* Step 28：不忽略的話，寫到沒人讀的 pipe 就被結束了，看不到 -32 */
     int r = pipe(p);
     int w = write(p[1], "hello", 5);
     int n = read(p[0], got, 100);           /* 有 5 個就回 5 個，不等湊滿 100 */

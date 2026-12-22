@@ -16,6 +16,7 @@
 
 #include "isr.h"
 #include "task.h"
+#include "signal.h"
 #include "idt.h"
 #include "vga.h"
 
@@ -98,6 +99,7 @@ void isr_handler(struct regs *r) {
      * iret 回到出事的那條指令重新執行。這就是檔頭說的「正經 OS 會修好原因再返回」。 */
     exc_handler_t h = exc_handlers[r->int_no & 31];
     if (h && h(r)) {
+        signal_deliver(r);             /* Step 28 */
         return;
     }
 

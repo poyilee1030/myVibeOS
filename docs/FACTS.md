@@ -354,3 +354,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - pid：PIPE 53（子行程 54、55）、SHELL 56、run hello 59、第二個 shell 89。開機測試 344 行，CI 給 145 秒。
 - 期望檔裡 `vibeOS> vibeOS> exit`：裡面的 shell 印了提示字元才讀到檔尾。
 - pipe 緩衝區 512 bytes；`notes.txt` 1600 bytes，一定會睡。
+
+## Step 28（2026-12-22，替身工具鏈）
+
+- payload 72.2 KB（替身），上限 98304。使用者程式連結加 `-n`：HELLO.ELF 5192 → 1224 bytes，SHELL.ELF 14208 bytes；`ls` 20 個檔案（有 KEEP.TXT 時 21 個）。
+- pid：SIGNAL 56（子行程 57–68）、SHELL 69、run hello 72、第二個 shell 102。開機測試 360 行；`tests/signal.*` 33 行，約 26 秒，跑完自己 `quit`。
+- heap：PCB 變大，32512 bytes 空著（17 頁、4 塊不變）。
+- 不叫醒的實驗要用 `sleep` 看：讀鍵盤的會被「放開 C」的 scancode 叫醒。
+- `putd` 把數字排在堆疊上再 write；在 ring 0 印不出來（esp 是 kernel 的），所以 SIGNAL.ELF 的假框架測試只印現成的字串。

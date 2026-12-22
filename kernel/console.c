@@ -56,7 +56,9 @@ int console_read(uint32_t ubuf, uint32_t len) {
     }
     int c;
     while ((c = keyboard_getchar()) < 0) {
-        keyboard_wait();
+        if (keyboard_wait() != 0) {
+            return -EINTR;             /* Step 28 */
+        }
     }
     char buf[64];
     uint32_t n = 0;
