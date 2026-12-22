@@ -58,7 +58,7 @@ struct task {
     uint32_t wake_at;             /* task_sleep：睡到這個 tick */
     struct wait_queue exited;     /* 等這個 task 結束的人睡在這裡 */
     int      interruptible;       /* 睡著時收到 signal 可以叫醒它（sleep_on_intr；Step 28）*/
-    uint32_t pgid;                /* 哪一個 process group；0 = 還沒有（pid 0 與它建的）*/
+    uint32_t pgid;                /* 哪一個 process group；= 這一組第一個的 pid；只有 pid 0 是 0 */
     uint32_t pending, blocked;    /* 收到還沒處理的、暫時不處理的 signal：第 n 個位元 = 第 n 號 */
     uint32_t handler[NSIG];       /* 每個 signal 怎麼辦：SIG_DFL、SIG_IGN 或使用者的函式 */
     uint32_t restorer;            /* 處理函式的返回位址（ulib.h 的 sig_return）*/

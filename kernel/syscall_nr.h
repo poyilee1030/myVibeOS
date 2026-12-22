@@ -35,7 +35,7 @@
 #define SYS_SIGNAL  21    /* signal(sig, fn, ret)    收到 sig 的時候：SIG_DFL、SIG_IGN 或呼叫 fn（Step 28）*/
 #define SYS_SIGRETURN 22  /* sigreturn()             fn 做完了，回到被打斷的地方；不是給程式直接呼叫的（Step 28）*/
 #define SYS_SETPGID 23    /* setpgid(pid, pgid)      換到另一個 process group；0 = 自己（Step 28）*/
-#define SYS_TCSETPGRP 24  /* tcsetpgrp(pgid)         Ctrl+C 從現在起送給這一組（Step 28）*/
+#define SYS_TCSETPGRP 24  /* tcsetpgrp(pgid)         Ctrl+C 從現在起送給這一組，回傳 0（Step 28）*/
 #define SYS_COUNT   25
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */

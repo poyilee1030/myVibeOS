@@ -158,6 +158,7 @@ void signal_deliver(struct regs *r) {
 
     struct sigframe f = { t->restorer, (uint32_t)sig, *r, t->blocked };
     uint32_t sp = ((r->useresp - sizeof f) & ~15u) - 4;   /* 進入函式時 esp + 4 是 16 的倍數（ABI）*/
+    f.regs.esp = f.regs.int_no = f.regs.err_code = 0;   /* pusha 存的 esp 是 kernel 堆疊的位址：不給使用者看，回來也用不到 */
     if (copy_to_user(sp, &f, sizeof f) != 0) {
         bad_stack();
     }

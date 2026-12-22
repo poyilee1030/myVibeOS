@@ -25,7 +25,10 @@
 #define ARGS_MAX  ARG_COUNT_MAX   /* 8：和 kernel 收的上限一樣（Step 24）*/
 
 static char line[LINE_MAX + 1];
-static int me;                            /* shell 的 pid = 它那一組的 pgid；0 = 這是 fork 出來的子行程，不管前景（Step 28）*/
+/* Step 28：這個 shell 管不管前景。me = 自己的 pid，也是自己那一組的 pgid；0 = 不管：
+ *  fork 出來的子行程，或排在別人的管線中間（cat | shell）——那時它和別人同一組，不能把前景搶走 */
+static int me;
+static volatile int interrupted;          /* 收到過 Ctrl+C（on_interrupt 設）*/
 
 static int str_eq(const char *a, const char *b) {
     while (*a && *a == *b) {
@@ -238,6 +241,7 @@ static void cmd_run(int argc, char **argv) {
     if (me && pid > 0) {
         setpgid(pid, pid);
         foreground(pid);
+        if (interrupted) kill(pid, SIGINT);   /* 換前景之前就按了：剛才送到 shell 這裡，轉給它 */
     }
     if (pid == -ENOENT || pid == -ENAMETOOLONG) {
         eputs(argv[1]);
@@ -462,7 +466,7 @@ static void run_stage(struct stage *g) {
 
 /* 每一段一個子行程，全部啟動之後才等。前一段的讀端留給下一段；shell 自己手上的每一端都要關，不然讀的人等不到檔尾 */
 static void run_pipeline(int n) {
-    int pids[STAGES_MAX], started = 0, in = -1, interrupted = 0;
+    int pids[STAGES_MAX], started = 0, in = -1, stopped = 0;
     for (int i = 0; i < n; i++) {
         int p[2] = { -1, -1 };
         int pid = i < n - 1 ? pipe(p) : 0;
@@ -471,8 +475,9 @@ static void run_pipeline(int n) {
         }
         int group = started ? pids[0] : pid;   /* 第一段的 pid 當整條的 pgid（Step 28）*/
         if (pid == 0) {
-            setpgid(0, group);             /* 父子兩邊都設：不知道誰先跑，Ctrl+C 可能在任何時候來 */
-            signal(SIGINT, SIG_DFL);       /* shell 的處理函式也被複製過來了；內建指令不會 exec，要自己改回去 */
+            signal(SIGINT, SIG_DFL);       /* shell 的處理函式也被複製過來了：改回預設，Ctrl+C 才停得掉 */
+            if (interrupted) exit(128 + SIGINT);   /* 改回去之前就收到了：不能當作沒看到 */
+            if (me) setpgid(0, group);     /* 父子兩邊都設：不知道誰先跑，Ctrl+C 可能在任何時候來 */
             me = 0;
             if (in >= 0) {
                 dup2(in, 0);
@@ -492,18 +497,21 @@ static void run_pipeline(int n) {
             err_num("shell", ": cannot start a command (", pid);
             break;
         }
-        setpgid(pid, group);
+        if (me) setpgid(pid, group);
         if (!started) foreground(group);
         pids[started++] = pid;
     }
     if (in >= 0) close(in);
+    for (int i = 0; me && interrupted && i < started; i++) {
+        kill(pids[i], SIGINT);             /* 換前景之前就按了：剛才送到 shell 這裡，轉給它們 */
+    }
     for (int i = 0; i < started; i++) {
         int code = 0;
         finish(stages[i].argv[0], pids[i], &code);
-        interrupted |= code == 128 + SIGINT;
+        stopped |= code == 128 + SIGINT;
     }
     foreground(me);
-    after_interrupt(interrupted ? 128 + SIGINT : 0);
+    after_interrupt(stopped ? 128 + SIGINT : 0);
 }
 
 static void run_line(char *s) {
@@ -528,6 +536,10 @@ static char keys[16];
 static int nkeys, next_key;
 
 static int getc(void) {
+    if (interrupted) {                     /* Ctrl+C 在 shell 醒著的時候來：read 不會回 -EINTR，要自己看 */
+        nkeys = next_key = 0;              /* 之前拿到還沒用的字也不要了 */
+        return -EINTR;
+    }
     if (next_key == nkeys) {
         int n = read(0, keys, sizeof keys);
         if (n <= 0) {
@@ -539,19 +551,21 @@ static int getc(void) {
     return keys[next_key++];
 }
 
-/* Ctrl+C 的時候 shell 自己也在前景（正在等人打字）：什麼都不做，但 read 會因此回 -EINTR */
+/* Ctrl+C 的時候 shell 自己在前景（正在等人打字）：記下來就好。睡著的 read 會因此回 -EINTR */
 static void on_interrupt(int sig) {
-    (void)sig;
+    interrupted = sig;
 }
 
 int main(void) {
-    me = getpid();
     signal(SIGINT, on_interrupt);
-    setpgid(0, 0);
-    tcsetpgrp(me);
+    me = getpid();
+    if (tcsetpgrp(me) < 0) {               /* 沒有這一組：自己不是帶頭的 */
+        me = 0;
+    }
     puts("shell: type help for a list of commands.\n");
     while (!want_exit) {
         int len = 0;
+        interrupted = 0;
         puts(PROMPT);
         for (;;) {
             int c = getc();

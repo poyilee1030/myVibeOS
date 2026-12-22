@@ -126,6 +126,9 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
 static struct task *task_link(struct task *t) {
     uint32_t flags = irq_save();
     t->pid   = next_pid++;
+    if (t->pgid == 0) {
+        t->pgid = t->pid;               /* Step 28：pid 0 建立的自己當一組的第一個，例如 init 啟動的 shell */
+    }
     t->state = TASK_READY;
     struct task *tail = &task0;          /* 插在環的尾巴（pid 0 的前一個）*/
     while (tail->next != &task0) {

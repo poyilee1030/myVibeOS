@@ -67,11 +67,11 @@ mkdir -p "$(dirname "$LOG")"
 
 # feed：產生送進 monitor 的指令流。先等 1 秒讓 QEMU 起來，之後照指令檔走；
 # 指令檔跑完（或沒有指令檔）就一直等，直到 timeout 把 QEMU 結束。
-# waitfor：序列埠紀錄從第 FROM 個 byte 起出現 $1 才返回；QEMU 的時間用完就不等了（SECONDS 從腳本開始算）
+# waitfor：序列埠紀錄從第 FROM 個 byte 起出現 $1 才返回；QEMU 結束了就不等了（$FIFO.done）
 FROM=0
 waitfor() {
   local at
-  while [ "$SECONDS" -le "$TIMEOUT" ]; do
+  while [ ! -e "$FIFO.done" ]; do
     at="$(tail -c +$((FROM + 1)) "$LOG" | LC_ALL=C grep -a -b -o -F -m1 -- "$1" | head -n 1 | cut -d: -f1)"
     if [ -n "$at" ]; then
       FROM=$((FROM + at + $(printf '%s' "$1" | wc -c)))
@@ -111,7 +111,7 @@ cleanup() {
     pkill -P "$FPID" 2>/dev/null       # feed 裡正在跑的 sleep
     kill "$FPID" 2>/dev/null
   fi
-  rm -f "$FIFO"
+  rm -f "$FIFO" "$FIFO.done"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -123,6 +123,7 @@ setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE"
 QPID=$!
 wait "$QPID" 2>/dev/null
 QSTATUS=$?
+: > "$FIFO.done"                  # feed 可能還在 waitfor：告訴它不用等了
 # 收掉 feed：只結束它「正在跑的 sleep」，讓它自己走完（再寫管線會因 SIGPIPE 結束）
 for _ in $(seq 50); do
   kill -0 "$FPID" 2>/dev/null || break
