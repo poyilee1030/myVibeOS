@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 24：argv 與使用者 heap</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step23.html">← 前章 Step 23：可寫入的 FAT12</a>
+  <span class="off">後章 → Step 25：阻塞與喚醒：wait queue、mutex 與 semaphore（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 24</span><span class="phase">階段七 · 行程之間怎麼合作（選修）</span></div>
+  <h1>程式參數與使用者 heap：argv、sbrk 與 ring 3 的 malloc</h1>
+  <div class="lede"><p>階段六結束時，shell 是 ring 3 的程式，但它啟動的程式都是啞巴：沒辦法跟 hello 說「你要處理哪個檔案」，所以 <code>cat</code> 只能寫死在 shell 裡；程式要用記憶體，也只有編譯時就決定大小的陣列。這一章補上這兩件事。<strong class="k">argv</strong>：kernel 在新程式的堆疊頂放好參數，crt0 交給 <code>main(argc, argv)</code>。<strong class="k">使用者 heap</strong>：<code>sbrk</code> 向 kernel 要整頁，<code>malloc</code> 在 ring 3 把頁切成小塊。有了參數，<code>cat</code> 與 <code>wc</code> 就變成磁碟上的普通程式，shell 不認得的名字一律去磁碟上找。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">24.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>argv、使用者 heap、wc、args 的期望；pid 往後移</td></tr>
+<tr><td class="num"><a href="#run">24.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>打 wc、args、notes.txt</td></tr>
+<tr><td class="num"><a href="#run">24.1</a></td><td><code>tests/reboot.expect</code>（修改）</td><td>檔案數與 pid</td></tr>
+<tr><td class="num"><a href="#run">24.1</a></td><td><code>.github/workflows/boot.yml</code>（修改）</td><td>timeout 加長</td></tr>
+<tr><td class="num"><a href="#dispatch">24.2</a></td><td><code>user/shell.c</code>（修改）</td><td>拿掉 cat；不認得的名字補 .ELF 去執行；<code>run</code> 可以帶參數</td></tr>
+<tr><td class="num"><a href="#dispatch">24.2</a></td><td><code class="new">user/cat.c</code></td><td>新檔：CAT.ELF</td></tr>
+<tr><td class="num"><a href="#dispatch">24.2</a></td><td><code class="new">user/wc.c</code></td><td>新檔：WC.ELF</td></tr>
+<tr><td class="num"><a href="#copy">24.3</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td><code>SYS_SBRK</code> 14、E2BIG、參數的上限</td></tr>
+<tr><td class="num"><a href="#copy">24.3</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>args_from_user</code>、<code>sys_spawn</code> 收 argv、<code>sys_sbrk</code></td></tr>
+<tr><td class="num"><a href="#copy">24.3</a></td><td><code>kernel/elf.h</code>（修改）</td><td><code>struct exec_args</code>、<code>struct elf_image</code></td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code>kernel/elf.c</code>（修改）</td><td><code>push_args</code>；程式段的上限留出空頁</td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code>kernel/task.h</code>（修改）</td><td>PCB 多了使用者的 esp 與 brk</td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code>kernel/task.c</code>（修改）</td><td>上環之前填好</td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code>kernel/process.h</code>（修改）</td><td><code>args_add</code>、<code>brk_grow</code></td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code>kernel/init.c</code>（修改）</td><td>開機測試之後不再印載入的那一行</td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code>user/crt0.S</code>（修改）</td><td>從堆疊拿 argc、argv</td></tr>
+<tr><td class="num"><a href="#stack">24.4</a></td><td><code class="new">user/args.c</code></td><td>新檔：印出參數；<code>-t</code> 測試 spawnv</td></tr>
+<tr><td class="num"><a href="#layers">24.5</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>spawnv</code>、<code>sbrk</code>、<code>malloc</code> 的宣告</td></tr>
+<tr><td class="num"><a href="#malloc">24.6</a></td><td><code class="new">user/malloc.c</code></td><td>新檔：ring 3 的 malloc、free</td></tr>
+<tr><td class="num"><a href="#malloc">24.6</a></td><td><code class="new">user/heap.c</code></td><td>新檔：使用者 heap 的測試</td></tr>
+<tr><td class="num"><a href="#malloc">24.6</a></td><td><code>Makefile</code>（修改）</td><td>四個新的 ELF；HEAP.ELF 多連 malloc.o</td></tr>
+<tr><td class="num"><a href="#sbrk">24.7</a></td><td><code>kernel/process.c</code>（修改）</td><td>沒給參數時補 argv[0]；<code>brk_grow</code></td></tr>
+<tr><td class="num"><a href="#sbrk">24.7</a></td><td><code>kernel/paging.h</code>（修改）</td><td><code>pd_unmap</code></td></tr>
+<tr><td class="num"><a href="#sbrk">24.7</a></td><td><code>kernel/paging.c</code>（修改）</td><td><code>pd_unmap</code>；檔頭的前提改寫</td></tr>
+<tr><td class="num"><a href="#sbrk">24.7</a></td><td><code>kernel/kernel.c</code>（修改）</td><td><code>argv_selftest</code>、<code>uheap_selftest</code></td></tr>
+<tr><td class="num"><a href="#zones">24.8</a></td><td><code>kernel/pmm.h</code>（修改）</td><td><code>pmm_alloc_user_frame</code>、<code>PMM_LOW_KEEP</code></td></tr>
+<tr><td class="num"><a href="#zones">24.8</a></td><td><code>kernel/pmm.c</code>（修改）</td><td>使用者的頁從 4 MB 以上配</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>shell 打 <code>wc notes.txt</code>，WC.ELF 印出 <code>30 335 1600 notes.txt</code>；<code>args one  two</code> 收到 3 個參數；第 9 個參數、第 257 個 byte 回 -7，指到 kernel 的指標回 -14；<code>malloc</code> 切開、重用、合併的位置和 Step 11 一樣；一個程式拿著 3.5 MB 的 heap 時，別的程式照樣啟動得起來。</dd>
+<dt>誰和誰互動</dt><dd>shell 的 <code>start</code> → <code>spawnv</code> → <code>sys_spawn</code> → <code>args_from_user</code>（呼叫者的 CR3）→ <code>process_spawn</code> → <code>elf_load</code> → <code>push_args</code>（新程式的 CR3）→ <code>user_entry</code> → <code>_start</code> → <code>main</code>。<code>malloc</code> → <code>sbrk</code> → <code>brk_grow</code> → <code>pmm_alloc_user_frame</code>、<code>pd_map</code>。</dd>
+<dt>這一章不講</dt><dd>環境變數（envp）；引號與跳脫字元（shell 只用空白切）；把 heap 縮回去；需求分頁的 heap；<code>mmap</code>；從鍵盤或管線讀的 <code>cat</code>（Step 27）；等待時的空轉（Step 25）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>f1537f9</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step24 f1537f9
+cd ../myvibeos-step24</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step24</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">24.1</span>程式收得到參數了</h2>
+<h3>先跑一次：建置、開機測試、在 shell 打 wc 與 args</h3>
+<div class="cmdblock" data-run="step24/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 90 -k tests/boot.keys tests/boot.expect
+tr -d '\r' &lt; build/serial.log &gt; build/s.log
+sed -n '/^args: argc = 4/,/^\[test\] PASS: argv/p' build/s.log
+sed -n '/^\[test\] user frame/,/^\[test\] HEAP.ELF (pid 22)/p' build/s.log
+sed -n '/^vibeOS&gt; wc notes/,/^notes.txt: cannot run/p' build/s.log</pre></div>
+<div class="outblock" data-run="step24/boot" data-lines="38,91-133"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">Built build/stage2.bin (55800 bytes payload, padded to 65536 = 128 sectors)  <span class="mk">①</span>
+<span class="gap">...</span>
+PASS: 272 行期望全部依序出現（tests/boot.expect）
+args: argc = 4: [args] [one] [two words] []  <span class="mk">②</span>
+args: spawnv with 4 arguments = 18, exit code 4
+elf: ARGS.ELF: entry 0x40000000, 2 PT_LOAD segments
+args: argc = 1: [ARGS.ELF]
+args: spawn without argv = 19, exit code 1  <span class="mk">③</span>
+elf: ARGS.ELF: entry 0x40000000, 2 PT_LOAD segments
+args: argc = 8: [args] [1] [2] [3] [4] [5] [6] [7]
+args: spawnv with 8 arguments = 20, exit code 8; with 9 = -7  <span class="mk">④</span>
+elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments
+counter: value is at 0x40001000
+args: 256 bytes of strings = 21, exit code 21; 257 bytes = -7  <span class="mk">⑤</span>
+args: argv in the kernel = -14, argv[1] in the kernel = -14  <span class="mk">⑥</span>
+[test] ARGS.ELF (pid 17) exited with code 0; kernel heap as before
+[test] PASS: argv
+[test] user frame -&gt; 0x00400000, kernel frame below 4 MB
+[test] user pages ran out with 32 frames below 4 MB kept for page tables  <span class="mk">⑦</span>
+[test] sbrk of 10 pages with 5 user frames left = -12, all 5 still free, break unchanged  <span class="mk">⑧</span>
+[test] all the frames taken for this test are back
+elf: HEAP.ELF: entry 0x40000000, 2 PT_LOAD segments
+heap: malloc 10, 100, 32 -&gt; +16 +48 +176  <span class="mk">⑨</span>
+heap: filled and checked 3 blocks
+heap: free the middle one, malloc 50 -&gt; +48 (reused)
+free: not a block in use, ignored
+free: not a block in use, ignored
+heap: free the start of the program, free a block twice: both ignored
+heap: free all, malloc 3000 -&gt; +16 (coalesced)  <span class="mk">⑩</span>
+heap: malloc 10000 -&gt; +3040, the break is now +16384  <span class="mk">⑪</span>
+heap: malloc 8 MB -&gt; 0
+heap: the program calls sbrk(5) itself, malloc still works  <span class="mk">⑫</span>
+heap: sbrk(-4096) = -22, sbrk(4 MB) = -12, break unchanged
+heap: sbrk(3.5 MB): every new byte is 0  <span class="mk">⑬</span>
+elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments
+counter: value is at 0x40001000
+heap: spawn("COUNTER.ELF") now = 23, exit code 23  <span class="mk">⑭</span>
+[test] HEAP.ELF (pid 22) exited with code 0
+vibeOS&gt; wc notes.txt
+30 335 1600 notes.txt  <span class="mk">⑮</span>
+vibeOS&gt; args one  two
+args: argc = 3: [args] [one] [two]  <span class="mk">⑯</span>
+vibeOS&gt; notes.txt
+elf: NOTES.TXT: not an ELF file (bad magic)
+notes.txt: cannot run (-8)  <span class="mk">⑰</span></pre></div><p class="outnote">節錄：只列出第 38,91–133 行，完整輸出共 133 行（存檔 docs/_build/runs/step24/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>payload 55800 bytes，比 Step 23 多 4692 bytes，上限是 65536。</li>
+<li><b>②</b>ARGS.ELF 印出它收到的參數：有空白的 <code>two words</code> 是一個參數，空字串也原樣送到（<a href="#stack">24.4</a>）。</li>
+<li><b>③</b>舊的 <code>spawn(name)</code> 沒給 argv，新程式的 argv[0] 就是檔名。</li>
+<li><b>④</b>最多 8 個參數；第 9 個不是 0 就回 -7（E2BIG）。</li>
+<li><b>⑤</b>字串連同每個結尾的 0 最多 256 bytes：剛好可以，多 1 個 byte 就 -7。</li>
+<li><b>⑥</b>陣列本身指到 kernel、陣列裡的某一個指標指到 kernel，都是 -14（<a href="#copy">24.3</a>）。</li>
+<li><b>⑦</b>使用者的頁拿光的時候，4 MB 以下還留著 32 個頁框給 page table（<a href="#zones">24.8</a>）。</li>
+<li><b>⑧</b>sbrk 配到一半沒有頁框：全部還回去，像沒發生過（<a href="#sbrk">24.7</a>）。</li>
+<li><b>⑨</b>malloc 給的位置，離 heap 的起點 16、48、176 bytes：和 Step 11 的 kmalloc 一模一樣（<a href="#malloc">24.6</a>）。</li>
+<li><b>⑩</b>全部還掉之後合併成一塊，3000 bytes 又從 +16 開始。</li>
+<li><b>⑪</b>現有的頁不夠放 10000 bytes，malloc 才呼叫 sbrk，break 到 +16384（4 頁）。</li>
+<li><b>⑫</b>程式自己也呼叫 sbrk，malloc 不會踩到那一段（<a href="#malloc">24.6</a>）。</li>
+<li><b>⑬</b>一次要 3.5 MB，每一個 byte 都是 0（<a href="#sbrk">24.7</a>）。</li>
+<li><b>⑭</b>拿著 3.5 MB 的時候還能啟動別的程式（<a href="#zones">24.8</a>）。</li>
+<li><b>⑮</b>shell 不認得 wc，到磁碟上找到 WC.ELF：30 行、335 個字、1600 bytes（<a href="#dispatch">24.2</a>）。</li>
+<li><b>⑯</b>shell 切好的三個參數；兩個空白只算一個分隔。</li>
+<li><b>⑰</b>檔案在、但不是程式：印的是不能執行，不是 unknown command。</li>
+</ol>
+<!--gen:f-journey-->
+<figure class="fig" id="f-journey">
+<svg viewBox="0 0 900 372" role="img" aria-label="打 wc notes.txt 之後的旅程，三條泳道：上面是 shell（ring 3），中間是 kernel，下面是 WC.ELF（ring 3）。shell 切參數、呼叫 spawnv；kernel 先把 argv 抄進自己的 heap，換到新程式的 CR3 把它排進堆疊；WC.ELF 的 crt0 從堆疊拿到 argc 與 argv、呼叫 main，main 開檔、讀、數、印；exit 之後 shell 的 wait 收到結束碼">
+<defs><marker id="f-journey-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="20" width="880" height="104" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="37">SHELL.ELF · ring 3</text>
+<rect x="10" y="138" width="880" height="104" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="155">kernel · ring 0</text>
+<rect x="10" y="256" width="880" height="104" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="273">WC.ELF · ring 3</text>
+<rect class="s-box r-dev" x="20" y="50" width="190" height="54" rx="6"/>
+<text class="s-lbl" x="115" y="74" text-anchor="middle">① 切成 argv</text>
+<text class="s-mono" x="115" y="91" text-anchor="middle">{ "wc", "notes.txt", 0 }</text>
+<rect class="s-box r-c" x="140" y="168" width="190" height="54" rx="6"/>
+<text class="s-lbl" x="235" y="192" text-anchor="middle">② sys_spawn</text>
+<text class="s-sm" x="235" y="209" text-anchor="middle">argv 抄進 kernel 的 heap</text>
+<rect class="s-box r-c" x="362" y="168" width="200" height="54" rx="6"/>
+<text class="s-lbl" x="462" y="192" text-anchor="middle">③ elf_load</text>
+<text class="s-sm" x="462" y="209" text-anchor="middle">換 CR3、排進新的堆疊</text>
+<rect class="s-box r-dev" x="362" y="286" width="160" height="54" rx="6"/>
+<text class="s-lbl" x="442" y="310" text-anchor="middle">④ crt0</text>
+<text class="s-sm" x="442" y="327" text-anchor="middle">esp → argc、argv</text>
+<rect class="s-box r-dev" x="552" y="286" width="200" height="54" rx="6"/>
+<text class="s-lbl" x="652" y="310" text-anchor="middle">⑤ main(2, argv)</text>
+<text class="s-sm" x="652" y="327" text-anchor="middle">open、read、數、write</text>
+<rect class="s-box r-c" x="700" y="168" width="180" height="54" rx="6"/>
+<text class="s-lbl" x="790" y="192" text-anchor="middle">⑥ exit、收掉它</text>
+<text class="s-sm" x="790" y="209" text-anchor="middle">頁全部還掉（含 heap）</text>
+<rect class="s-box r-dev" x="700" y="50" width="180" height="54" rx="6"/>
+<text class="s-lbl" x="790" y="74" text-anchor="middle">⑦ wait 返回</text>
+<text class="s-sm" x="790" y="91" text-anchor="middle">印下一個提示字元</text>
+<rect class="s-box r-dev" x="230" y="62" width="440" height="30" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="450" y="81" text-anchor="middle">shell 在 wait 裡等</text>
+<line x1="180" y1="104" x2="210" y2="166" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-journey-ar)"/>
+<line x1="330" y1="195" x2="360" y2="195" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-journey-ar)"/>
+<line x1="442" y1="222" x2="442" y2="284" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-journey-ar)"/>
+<line x1="522" y1="313" x2="550" y2="313" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-journey-ar)"/>
+<line x1="740" y1="286" x2="776" y2="224" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-journey-ar)"/>
+<line x1="790" y1="168" x2="790" y2="106" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-journey-ar)"/>
+</svg>
+<figcaption>圖 24.1 — 參數要過兩道牆：shell → kernel → 新程式。② 在舊的位址空間裡讀，③ 在新的位址空間裡寫。這一章的圖：綠色是 ring 3 的程式、紫色是 kernel、藍綠是參數與資料、橘色是出錯或碰不得的地方。</figcaption>
+</figure>
+<!--/gen:f-journey-->
+
+<h2 id="dispatch"><span class="no">24.2</span>不認得的名字，去磁碟上找</h2>
+<!--norun: 實跑結果是 24.1 最後三段：wc notes.txt、args one  two、notes.txt-->
+<!--gen:f-dispatch-->
+<figure class="fig" id="f-dispatch">
+<svg viewBox="0 0 900 330" role="img" aria-label="shell 拿到一行之後：先查內建指令表，有就直接呼叫函式；沒有就把名字補上 .ELF、呼叫 spawnv。回傳 pid 就 wait 它；-2 或 -36 表示磁碟上沒有這個檔，印 unknown command；其他負數印 cannot run">
+<defs><marker id="f-dispatch-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="105" y="52" text-anchor="middle">argv[0]</text>
+<text class="s-mono" x="105" y="69" text-anchor="middle">wc、foo、echo …</text>
+<rect class="s-box r-dev" x="240" y="30" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="340" y="59.5" text-anchor="middle">在指令表裡嗎？</text>
+<rect class="s-box r-dev" x="500" y="30" width="380" height="50" rx="6"/>
+<text class="s-lbl" x="690" y="59.5" text-anchor="middle">呼叫 shell 自己的函式（沒有新行程）</text>
+<text class="s-mono" x="480" y="98">help echo clear uptime mem sleep ps run ls reboot rm exit</text>
+<line x1="190" y1="55" x2="238" y2="55" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+<line x1="440" y1="55" x2="498" y2="55" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+<text class="s-sm" x="456" y="48">在</text>
+<rect class="s-box r-dev" x="240" y="130" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="340" y="152" text-anchor="middle">補上 .ELF</text>
+<text class="s-mono" x="340" y="169" text-anchor="middle">wc → WC.ELF</text>
+<line x1="340" y1="80" x2="340" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+<text class="s-sm" x="350" y="110">不在</text>
+<rect class="s-box r-c" x="500" y="130" width="200" height="50" rx="6"/>
+<text class="s-key" x="600" y="159.5" text-anchor="middle">spawnv(name, argv)</text>
+<line x1="440" y1="155" x2="498" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+<rect class="s-box r-dev" x="30" y="246" width="260" height="54" rx="6"/>
+<text class="s-key" x="160" y="270" text-anchor="middle">pid（&gt; 0）</text>
+<text class="s-mono" x="160" y="287" text-anchor="middle">wait 到它結束</text>
+<path d="M600,180 L600,214 L160,214 L160,244" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+<rect class="s-box r-bios" x="320" y="246" width="260" height="54" rx="6"/>
+<text class="s-key" x="450" y="270" text-anchor="middle">-2、-36</text>
+<text class="s-mono" x="450" y="287" text-anchor="middle">foo: unknown command</text>
+<path d="M600,180 L600,214 L450,214 L450,244" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+<rect class="s-box r-bios" x="610" y="246" width="260" height="54" rx="6"/>
+<text class="s-key" x="740" y="270" text-anchor="middle">-8、-12</text>
+<text class="s-mono" x="740" y="287" text-anchor="middle">notes.txt: cannot run (-8)</text>
+<path d="M600,180 L600,214 L740,214 L740,244" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dispatch-ar)"/>
+</svg>
+<figcaption>圖 24.2 — cat 與 wc 不是 shell 的一部分：shell 只負責找到檔案、把 argv 交出去。加新指令只要在磁碟上多放一個檔。</figcaption>
+</figure>
+<!--/gen:f-dispatch-->
+<figure class="listing" data-src="user/shell.c" data-rev="f1537f9" data-lines="351-369"><figcaption>user/shell.c@f1537f9:351–369 — run_line 的後半：先查表，再去磁碟上找</figcaption><pre><span class="ln hot" data-n="351">    argv[argc] = <span class="t-num">0</span>;</span><span class="ln" data-n="352">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; NCOMMANDS; i++) {</span><span class="ln" data-n="353">        <span class="t-kw">if</span> (str_eq(argv[<span class="t-num">0</span>], commands[i].name)) {</span><span class="ln" data-n="354">            commands[i].run(argc, argv);</span><span class="ln" data-n="355">            <span class="t-kw">return</span>;</span><span class="ln" data-n="356">        }</span><span class="ln" data-n="357">    }</span><span class="ln" data-n="358">    <span class="t-cmt">/* Step 24：不是內建指令，就是磁碟上的程式 */</span></span><span class="ln" data-n="359">    <span class="t-kw">int</span> code;</span><span class="ln hot" data-n="360">    <span class="t-kw">int</span> pid = start(argv);</span><span class="ln hot" data-n="361">    <span class="t-kw">if</span> (pid == -ENOENT || pid == -ENAMETOOLONG) {</span><span class="ln" data-n="362">        puts(argv[<span class="t-num">0</span>]);</span><span class="ln" data-n="363">        puts(<span class="t-str">": unknown command (try help)\n"</span>);</span><span class="ln" data-n="364">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (pid &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="365">        cannot_run(argv[<span class="t-num">0</span>], pid);</span><span class="ln" data-n="366">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="367">        finish(argv[<span class="t-num">0</span>], pid, &amp;code);</span><span class="ln" data-n="368">    }</span><span class="ln" data-n="369">}</span></pre></figure>
+<p>Step 12 起，shell 的指令都是它自己的函式。現在 <code>argv[0]</code> 不在表裡時，<code>start</code> 把它補成 <code>WC.ELF</code> 這樣的檔名、連同整個 argv 交給 kernel。<strong>名字太長</strong>也要當成「沒有這個指令」：打 30 個 a，補上 .ELF 之後超過 8.3 的長度，kernel 會回 -36 而不是 -2，兩個都要印 unknown command。</p>
+<figure class="listing" data-src="user/wc.c" data-rev="f1537f9" data-lines="11-29"><figcaption>user/wc.c@f1537f9:11–29 — wc.c：檔名從 argv 來，其餘都是 Step 19 的 system call</figcaption><pre><span class="ln" data-n="11"><span class="t-kw">static</span> <span class="t-kw">int</span> wc(<span class="t-kw">const</span> <span class="t-kw">char</span> *name) {</span><span class="ln hot" data-n="12">    <span class="t-kw">int</span> fd = open(name);</span><span class="ln" data-n="13">    <span class="t-kw">if</span> (fd &lt; <span class="t-num">0</span>) {</span><span class="ln" data-n="14">        puts(<span class="t-str">"wc: "</span>);</span><span class="ln" data-n="15">        puts(name);</span><span class="ln" data-n="16">        puts(fd == -ENOENT || fd == -ENAMETOOLONG ? <span class="t-str">": no such file\n"</span> : <span class="t-str">": cannot open\n"</span>);</span><span class="ln" data-n="17">        <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="18">    }</span><span class="ln" data-n="19">    <span class="t-kw">int</span> lines = <span class="t-num">0</span>, words = <span class="t-num">0</span>, bytes = <span class="t-num">0</span>, in_word = <span class="t-num">0</span>, n;</span><span class="ln hot" data-n="20">    <span class="t-kw">while</span> ((n = read(fd, buf, <span class="t-kw">sizeof</span> buf)) &gt; <span class="t-num">0</span>) {</span><span class="ln" data-n="21">        bytes += n;</span><span class="ln" data-n="22">        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln" data-n="23">            <span class="t-kw">char</span> c = buf[i];</span><span class="ln hot" data-n="24">            <span class="t-kw">int</span> space = c == <span class="t-str">' '</span> || (c &gt;= <span class="t-str">'\t'</span> &amp;&amp; c &lt;= <span class="t-str">'\r'</span>);</span><span class="ln" data-n="25">            lines += c == <span class="t-str">'\n'</span>;</span><span class="ln hot" data-n="26">            words += !space &amp;&amp; !in_word;             <span class="t-cmt">/* 從空白走進一個字的那一刻才算一個 */</span></span><span class="ln hot" data-n="27">            in_word = !space;</span><span class="ln" data-n="28">        }</span><span class="ln" data-n="29">    }</span></pre></figure>
+<p>WC.ELF 一次讀 512 bytes，一個字可能剛好被切在兩次 <code>read</code> 之間，所以「現在是不是在字裡面」（<code>in_word</code>）要跨過緩衝區記住，不能每次讀完就歸零。</p>
+<div class="tablewrap"><table>
+<tr><th>哪些還留在 shell 裡</th><th>為什麼</th></tr>
+<tr><td><code>exit</code></td><td>要結束的是 shell 自己，別的行程做不到</td></tr>
+<tr><td><code>echo … &gt; 檔名</code></td><td>重導向還沒有（Step 27），現在由 echo 自己開檔</td></tr>
+<tr><td><code>ls</code>、<code>ps</code>、<code>mem</code>、<code>rm</code> …</td><td>可以搬，這一章只搬 cat 當示範</td></tr>
+</table></div>
+
+<h2 id="copy"><span class="no">24.3</span>參數要搬過兩個位址空間</h2>
+<!--norun: 實跑結果是 24.1 的 -7 與 -14 那幾行-->
+<!--gen:f-twocr3-->
+<figure class="fig" id="f-twocr3">
+<svg viewBox="0 0 900 400" role="img" aria-label="同一個虛擬位址在兩份 page directory 裡是不同的頁框。左邊是 shell 的位址空間，argv 與字串在它的頁裡；右邊是新程式的位址空間，一開始堆疊是空的；中間是兩邊都看得到的 kernel heap。第一步在 shell 的 CR3 底下把字串抄進 kernel heap，第二步換成新程式的 CR3，從 kernel heap 抄進新堆疊。直接從左邊抄到右邊做不到">
+<defs><marker id="f-twocr3-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">CR3 = shell 的 page directory</text>
+<text class="s-head" x="620" y="24">CR3 = 新程式的 page directory</text>
+<rect class="s-box r-dev" x="20" y="36" width="260" height="190" rx="6"/>
+<text class="s-sm" x="34" y="58">使用者區 0x40000000 起</text>
+<rect class="s-box r-asm" x="36" y="72" width="228" height="40" rx="6"/>
+<text class="s-mono" x="150" y="96.5" text-anchor="middle">argv[] = { ptr, ptr, 0 }</text>
+<rect class="s-box r-asm" x="36" y="122" width="228" height="40" rx="6"/>
+<text class="s-mono" x="150" y="146.5" text-anchor="middle">line[] "args\0one\0"</text>
+<text class="s-mono" x="34" y="188">0x403ff000 → shell 自己的堆疊頁</text>
+<text class="s-sm" x="34" y="210">（頁框 A）</text>
+<rect class="s-box r-dev" x="620" y="36" width="260" height="190" rx="6"/>
+<text class="s-sm" x="634" y="58">使用者區 0x40000000 起</text>
+<rect class="s-box r-asm" x="636" y="72" width="228" height="40" rx="6"/>
+<text class="s-mono" x="750" y="96.5" text-anchor="middle">argc、argv[]、0</text>
+<rect class="s-box r-asm" x="636" y="122" width="228" height="40" rx="6"/>
+<text class="s-mono" x="750" y="146.5" text-anchor="middle">"args\0one\0"</text>
+<text class="s-mono" x="634" y="188">0x403ff000 → 新程式的堆疊頁</text>
+<text class="s-sm" x="634" y="210">（頁框 B）</text>
+<path d="M282,92 L618,92" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-twocr3-ar)"/>
+<text class="s-sm" x="450" y="84" text-anchor="middle">✗ 直接抄：同一時間只看得到一邊</text>
+<rect class="s-box r-c" x="20" y="262" width="860" height="116" rx="6"/>
+<text class="s-sm" x="290" y="284">kernel 的 heap（0xE0000000 起）：每一份 page directory 都指到同一批頁</text>
+<rect class="s-box r-asm" x="290" y="298" width="320" height="62" rx="6"/>
+<text class="s-key" x="450" y="326" text-anchor="middle">struct exec_args</text>
+<text class="s-mono" x="450" y="343" text-anchor="middle">argc = 2 · off = 0, 5 · text = "args\0one\0"</text>
+<path d="M250,164 L250,330 L286,330" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twocr3-ar)"/>
+<text class="s-key" x="262" y="250">① args_from_user</text>
+<path d="M612,330 L850,330 L850,166" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-twocr3-ar)"/>
+<text class="s-key" x="840" y="250" text-anchor="end">② push_args</text>
+</svg>
+<figcaption>圖 24.3 — kernel heap 是中繼站：它在兩份 page directory 裡都看得到，所以抄兩次，中間換一次 CR3。</figcaption>
+</figure>
+<!--/gen:f-twocr3-->
+<p>呼叫者的 argv 在「呼叫者的」<code>0x4…</code> 位址，新程式的堆疊在「新程式的」<code>0x4…</code> 位址。同一個數字，查的是不同的 page directory（Step 17），而 CPU 同一時間只看得到 CR3 指著的那一份。如果先換了 CR3 才去讀 argv，讀到的是新程式的頁：不會出錯，只會拿到別的東西。</p>
+<figure class="listing" data-src="kernel/elf.h" data-rev="f1537f9" data-lines="47-55"><figcaption>kernel/elf.h@f1537f9:47–55 — elf.h：中繼站的長相</figcaption><pre><span class="ln" data-n="47"><span class="t-cmt">/* 要交給新程式的參數（Step 24）。字串一個接一個放在 text 裡，off[i] 是第 i 個從哪裡開始。</span></span><span class="ln" data-n="48"><span class="t-cmt"> * 放在 kernel 的 heap：呼叫者的 argv 在「它的」位址空間，換到新程式的 CR3 之後就讀不到了，</span></span><span class="ln" data-n="49"><span class="t-cmt"> * kernel 的 heap 則是每一份 page directory 都看得到。 */</span></span><span class="ln hot" data-n="50"><span class="t-kw">struct</span> exec_args {</span><span class="ln" data-n="51">    <span class="t-kw">uint32_t</span> argc;</span><span class="ln hot" data-n="52">    <span class="t-kw">uint32_t</span> len;                   <span class="t-cmt">/* text 用了幾 bytes（含每一個結尾的 0）*/</span></span><span class="ln hot" data-n="53">    <span class="t-kw">uint32_t</span> off[ARG_COUNT_MAX];</span><span class="ln hot" data-n="54">    <span class="t-kw">char</span> text[ARG_BYTES_MAX];</span><span class="ln" data-n="55">};</span></pre></figure>
+<figure class="listing" data-src="kernel/syscall.c" data-rev="f1537f9" data-lines="132-156"><figcaption>kernel/syscall.c@f1537f9:132–156 — args_from_user：一次讀一個指標，每一個都檢查</figcaption><pre><span class="ln" data-n="132"><span class="t-cmt">/* args_from_user（Step 24）：呼叫者的 argv → kernel 的一份。趁目前的 CR3 還是呼叫者的時候全部抄完。</span></span><span class="ln" data-n="133"><span class="t-cmt"> *  要檢查的有兩層：指標陣列本身（一次讀一個，讀到 0 為止），以及陣列裡的每一個指標指到的字串。</span></span><span class="ln" data-n="134"><span class="t-cmt"> *  任何一個不能讀 -EFAULT；第 9 個不是 0、或字串加起來超過 256 bytes -E2BIG。 */</span></span><span class="ln" data-n="135"><span class="t-kw">static</span> <span class="t-kw">int</span> args_from_user(<span class="t-kw">struct</span> exec_args *a, <span class="t-kw">uint32_t</span> uargv) {</span><span class="ln" data-n="136">    a-&gt;argc = a-&gt;len = <span class="t-num">0</span>;</span><span class="ln" data-n="137">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; ; i++) {</span><span class="ln" data-n="138">        <span class="t-kw">uint32_t</span> p;</span><span class="ln hot" data-n="139">        <span class="t-kw">if</span> (copy_from_user(&amp;p, uargv + <span class="t-num">4</span> * i, <span class="t-num">4</span>) != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="140">            <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="141">        }</span><span class="ln hot" data-n="142">        <span class="t-kw">if</span> (p == <span class="t-num">0</span>) {</span><span class="ln" data-n="143">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="144">        }</span><span class="ln hot" data-n="145">        <span class="t-kw">if</span> (i == ARG_COUNT_MAX) {</span><span class="ln hot" data-n="146">            <span class="t-kw">return</span> -E2BIG;</span><span class="ln" data-n="147">        }</span><span class="ln hot" data-n="148">        <span class="t-kw">int</span> n = copy_str_from_user(a-&gt;text + a-&gt;len, p, ARG_BYTES_MAX - a-&gt;len);</span><span class="ln" data-n="149">        <span class="t-kw">if</span> (n &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="150">            <span class="t-kw">return</span> n == -EFAULT ? -EFAULT : -E2BIG;   <span class="t-cmt">/* 剩下的空間裡找不到結尾的 0：太長了 */</span></span><span class="ln" data-n="151">        }</span><span class="ln hot" data-n="152">        a-&gt;off[i] = a-&gt;len;</span><span class="ln hot" data-n="153">        a-&gt;len += (<span class="t-kw">uint32_t</span>)n + <span class="t-num">1</span>;</span><span class="ln" data-n="154">        a-&gt;argc = i + <span class="t-num">1</span>;</span><span class="ln" data-n="155">    }</span><span class="ln" data-n="156">}</span></pre></figure>
+<div class="tablewrap"><table>
+<tr><th>使用者給的東西</th><th>怎麼擋</th><th>回傳</th></tr>
+<tr><td>argv 陣列在 kernel、或沒映射</td><td>每讀一格都經過 <code>copy_from_user</code></td><td>-14</td></tr>
+<tr><td>陣列沒問題，<code>argv[1]</code> 指到 kernel</td><td>字串經過 <code>copy_str_from_user</code>，一個 byte 一個 byte 查</td><td>-14</td></tr>
+<tr><td>陣列忘了用 0 結尾</td><td>最多看 9 格</td><td>-7（或 -14）</td></tr>
+<tr><td>一個字串長到沒完</td><td>只給它 256 bytes 裡剩下的空間</td><td>-7</td></tr>
+</table></div>
+<p><code>struct exec_args</code> 放在 kernel heap，不放在 kernel 堆疊：它接近 300 bytes，而每個 task 的 kernel 堆疊只有 4 KB，後面還要走 <code>elf_load</code>、FAT、ATA 好幾層。</p>
+<div class="ask"><p class="q">execve 為什麼要限制參數的總長度？</p>
+<p><strong>參數要由 kernel 從舊的位址空間搬到新的，搬的途中占的是 kernel 能給的記憶體，最後放在新程式的堆疊上。不設上限，一個程式就能用很長的參數吃光記憶體，或把新程式的堆疊塞滿。所以超過就回 E2BIG，在啟動之前失敗。</strong></p>
+<p>myVibeOS：8 個、256 bytes，因為堆疊只有一頁。</p>
+<p>延伸：Linux 的總上限跟著堆疊上限走（<code>ulimit -s</code> 的四分之一），單一字串上限 128 KB。<code>rm *</code> 出現 Argument list too long 就是撞到它：萬用字元是 shell 展開的，展開後才交給 execve。</p></div>
+
+<h2 id="stack"><span class="no">24.4</span>main 開始之前，堆疊上已經有東西</h2>
+<h3>先跑一次：讓 args 把自己的堆疊印出來</h3>
+<p>在 ARGS.ELF 結尾加幾行，從 argc 那一格往上，每 4 bytes 印一次「位址: 內容」：</p>
+<div class="cmdblock" data-run="step24/stack"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/args.c'
+s = open(p).read()
+old = "    return argv[argc] == 0 ? argc : -1;"
+assert old in s
+s = s.replace(old, """    static const char hex[] = "0123456789abcdef";      /* 實驗：從 argc 那一格往上，把堆疊一格一格印出來 */
+    for (unsigned *w = (unsigned *)argv - 1; w &lt; (unsigned *)argv + argc + 1; w++) {
+        for (int k = 0; k &lt; 2; k++) {
+            unsigned v = k ? *w : (unsigned)w;
+            for (int i = 28; i &gt;= 0; i -= 4) write(1, &amp;hex[(v &gt;&gt; i) &amp; 15], 1);
+            puts(k ? "\\n" : ": ");
+        }
+    }
+""" + old)
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'sleep 8\nsendkey a\nsendkey r\nsendkey g\nsendkey s\nsendkey spc\nsendkey o\nsendkey n\nsendkey e\nsendkey ret\n' &gt; build/x.keys
+echo 'args: argc = 2: [args] [one]' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -k build/x.keys -l build/x.log build/x.expect
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; args one/,$p' | head -n 6
+git checkout user/args.c</pre></div>
+<div class="outblock" data-run="step24/stack" data-lines="2-7"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">vibeOS&gt; args one
+args: argc = 2: [args] [one]
+403fffe0: 00000002  <span class="mk">①</span>
+403fffe4: 403ffff7  <span class="mk">②</span>
+403fffe8: 403ffffc  <span class="mk">③</span>
+403fffec: 00000000  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 2–7 行，完整輸出共 8 行（存檔 docs/_build/runs/step24/stack.txt）。</p>
+<ol class="marks">
+<li><b>①</b>argc = 2，位址 0x403fffe0 是 16 的倍數。</li>
+<li><b>②</b>argv[0] 的值是 0x403ffff7：字串也在這個程式自己的堆疊頁裡。</li>
+<li><b>③</b>argv[1] 是 0x403ffffc，剛好在 <code>args</code> 加結尾的 0（5 bytes）之後。</li>
+<li><b>④</b>最後一格是 0：argv 到此為止。</li>
+</ol>
+<!--gen:f-stack-->
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 392" role="img" aria-label="args one 這個程式剛開始跑時的堆疊頂端，位址都是實際印出來的：esp = 0x403fffe0 指著 argc = 2；0x403fffe4 是 argv[0]，值 0x403ffff7，指到字串 args；0x403fffe8 是 argv[1]，值 0x403ffffc，指到字串 one；0x403fffec 是 0，表示 argv 到此為止；0x403ffff0 到 f6 是對齊的空隙；字串一直排到堆疊頁的頂 0x40400000">
+<defs><marker id="f-stack-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="24">高位址</text>
+<text class="s-sm" x="20" y="380">低位址：之後的 push、函式呼叫往這邊長</text>
+<text class="s-mono" x="20" y="66">0x403ffff0</text>
+<rect class="s-box" x="110" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="131" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="131" y="96" text-anchor="middle">f0</text>
+<rect class="s-box" x="156" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="177" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="177" y="96" text-anchor="middle">f1</text>
+<rect class="s-box" x="202" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="223" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="223" y="96" text-anchor="middle">f2</text>
+<rect class="s-box" x="248" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="269" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="269" y="96" text-anchor="middle">f3</text>
+<rect class="s-box" x="294" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="315" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="315" y="96" text-anchor="middle">f4</text>
+<rect class="s-box" x="340" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="361" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="361" y="96" text-anchor="middle">f5</text>
+<rect class="s-box" x="386" y="44" width="42" height="36" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="407" y="66.5" text-anchor="middle">·</text>
+<text class="s-mono" x="407" y="96" text-anchor="middle">f6</text>
+<rect class="s-box r-asm" x="432" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="453" y="66.5" text-anchor="middle">a</text>
+<text class="s-mono" x="453" y="96" text-anchor="middle">f7</text>
+<rect class="s-box r-asm" x="478" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="499" y="66.5" text-anchor="middle">r</text>
+<text class="s-mono" x="499" y="96" text-anchor="middle">f8</text>
+<rect class="s-box r-asm" x="524" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="545" y="66.5" text-anchor="middle">g</text>
+<text class="s-mono" x="545" y="96" text-anchor="middle">f9</text>
+<rect class="s-box r-asm" x="570" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="591" y="66.5" text-anchor="middle">s</text>
+<text class="s-mono" x="591" y="96" text-anchor="middle">fa</text>
+<rect class="s-box r-asm" x="616" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="637" y="66.5" text-anchor="middle">\0</text>
+<text class="s-mono" x="637" y="96" text-anchor="middle">fb</text>
+<rect class="s-box r-dev" x="662" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="683" y="66.5" text-anchor="middle">o</text>
+<text class="s-mono" x="683" y="96" text-anchor="middle">fc</text>
+<rect class="s-box r-dev" x="708" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="729" y="66.5" text-anchor="middle">n</text>
+<text class="s-mono" x="729" y="96" text-anchor="middle">fd</text>
+<rect class="s-box r-dev" x="754" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="775" y="66.5" text-anchor="middle">e</text>
+<text class="s-mono" x="775" y="96" text-anchor="middle">fe</text>
+<rect class="s-box r-dev" x="800" y="44" width="42" height="36" rx="6"/>
+<text class="s-key" x="821" y="66.5" text-anchor="middle">\0</text>
+<text class="s-mono" x="821" y="96" text-anchor="middle">ff</text>
+<text class="s-sm" x="271" y="34" text-anchor="middle">對齊用的空隙（7 bytes）</text>
+<text class="s-sm" x="884" y="122" text-anchor="end">堆疊頁的頂：0x40400000</text>
+<text class="s-mono" x="20" y="166">0x403fffec</text>
+<rect class="s-box r-asm" x="110" y="140" width="300" height="44" rx="6"/>
+<text class="s-key" x="260" y="166.5" text-anchor="middle">argv[2] = 0（陣列的結尾）</text>
+<text class="s-mono" x="20" y="218">0x403fffe8</text>
+<rect class="s-box r-asm" x="110" y="192" width="300" height="44" rx="6"/>
+<text class="s-key" x="260" y="218.5" text-anchor="middle">argv[1] = 0x403ffffc</text>
+<text class="s-mono" x="20" y="270">0x403fffe4</text>
+<rect class="s-box r-asm" x="110" y="244" width="300" height="44" rx="6"/>
+<text class="s-key" x="260" y="270.5" text-anchor="middle">argv[0] = 0x403ffff7</text>
+<text class="s-mono" x="20" y="322">0x403fffe0</text>
+<rect class="s-box r-c" x="110" y="296" width="300" height="44" rx="6"/>
+<text class="s-key" x="260" y="322.5" text-anchor="middle">argc = 2</text>
+<path d="M412,212 C700,212 685,150 685,104" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<path d="M412,264 C520,264 455,160 455,104" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-sm" x="600" y="212">argv[1] → "one"</text>
+<text class="s-sm" x="470" y="250">argv[0] → "args"</text>
+<path d="M520,318 L416,318" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-lbl" x="530" y="322">進入 _start 時的 esp（16 的倍數）</text>
+</svg>
+<figcaption>圖 24.4 — main 的兩個參數在第一條指令之前就在記憶體裡了：argc 是一個數字，argv 是「esp + 4」這個位址。</figcaption>
+</figure>
+<!--/gen:f-stack-->
+<figure class="listing" data-src="kernel/elf.c" data-rev="f1537f9" data-lines="86-100"><figcaption>kernel/elf.c@f1537f9:86–100 — push_args：字串、argv、argc，由高往低</figcaption><pre><span class="ln" data-n="86"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> push_args(<span class="t-kw">const</span> <span class="t-kw">struct</span> exec_args *a) {</span><span class="ln hot" data-n="87">    <span class="t-kw">uint32_t</span> text = USER_STACK_TOP - a-&gt;len;</span><span class="ln" data-n="88">    <span class="t-kw">char</span> *dst = (<span class="t-kw">char</span> *)text;</span><span class="ln" data-n="89">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; a-&gt;len; i++) {</span><span class="ln hot" data-n="90">        dst[i] = a-&gt;text[i];</span><span class="ln" data-n="91">    }</span><span class="ln hot" data-n="92">    <span class="t-kw">uint32_t</span> esp = (text - <span class="t-num">4</span> * (a-&gt;argc + <span class="t-num">2</span>)) &amp; ~<span class="t-num">15u</span>;</span><span class="ln" data-n="93">    <span class="t-kw">uint32_t</span> *w = (<span class="t-kw">uint32_t</span> *)esp;</span><span class="ln hot" data-n="94">    w[<span class="t-num">0</span>] = a-&gt;argc;</span><span class="ln" data-n="95">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; a-&gt;argc; i++) {</span><span class="ln hot" data-n="96">        w[<span class="t-num">1</span> + i] = text + a-&gt;off[i];</span><span class="ln" data-n="97">    }</span><span class="ln hot" data-n="98">    w[<span class="t-num">1</span> + a-&gt;argc] = <span class="t-num">0</span>;</span><span class="ln" data-n="99">    <span class="t-kw">return</span> esp;</span><span class="ln" data-n="100">}</span></pre></figure>
+<p>這個函式在 <code>elf_load</code> 的第二趟裡呼叫，CR3 已經是新程式的，所以直接寫虛擬位址就好。它回傳的 esp 和 heap 的起點一起記進 PCB，而且要在 task 上排程的環<strong>之前</strong>填好：上了環隨時可能被換進去，<code>user_entry</code> 馬上就要用。</p>
+<h3>實驗：argv 填 kernel 緩衝區的位址</h3>
+<p>最容易寫錯的是第 96 行。字串在 kernel 緩衝區裡也有一份，如果填的是那一份的位址：</p>
+<div class="cmdblock" data-run="step24/kptr"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|w\[1 + i\] = text + a-&gt;off\[i\];|w[1 + i] = (uint32_t)\&amp;a-&gt;text[a-&gt;off[i]];   /* 實驗：填 kernel 緩衝區的位址 */|' kernel/elf.c
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: argv' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | grep -a -A 3 -m 1 '^elf: ARGS.ELF'
+git checkout kernel/elf.c</pre></div>
+<div class="outblock" data-run="step24/kptr" data-lines="2-5"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">elf: ARGS.ELF: entry 0x40000000, 2 PT_LOAD segments
+#PF at 0xe0000041 (protection, read, user): not handled  <span class="mk">①</span>
+ring 3 fault in pid 17: Page Fault (#PF), killed (eip 0x40000154, err 0x00000005)
+[test] ARGS.ELF (pid 17) exited with code -1; kernel heap as before  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 2–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step24/kptr.txt）。</p>
+<ol class="marks">
+<li><b>①</b>ARGS.ELF 一看 argv[1] 就 #PF：0xe0000041 在 kernel heap，ring 3 不准讀（protection、read、user）。</li>
+<li><b>②</b>程式一行都還沒印就被結束。kernel 沒事：錯的是交出去的指標。</li>
+</ol>
+<h3>crt0：把排好的堆疊變成 C 的函式呼叫</h3>
+<!--gen:f-crt0-->
+<figure class="fig" id="f-crt0">
+<svg viewBox="0 0 900 372" role="img" aria-label="crt0 怎麼把 kernel 排好的堆疊變成 C 的函式參數，三個時間點：進入 _start 時 esp 指在 0x403fffe0 的 argc；空 8 bytes、推 argv 與 argc 之後 esp 是 0x403fffd0，仍然是 16 的倍數；call main 再推返回位址，main 照 cdecl 從 esp + 4 拿 argc、esp + 8 拿 argv">
+<defs><marker id="f-crt0-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-mono" x="20" y="66">0x403fffe4</text>
+<text class="s-mono" x="20" y="106">0x403fffe0</text>
+<text class="s-mono" x="20" y="146">0x403fffdc</text>
+<text class="s-mono" x="20" y="186">0x403fffd8</text>
+<text class="s-mono" x="20" y="226">0x403fffd4</text>
+<text class="s-mono" x="20" y="266">0x403fffd0</text>
+<text class="s-mono" x="20" y="306">0x403fffcc</text>
+<text class="s-head" x="120" y="28">① 進入 _start</text>
+<rect class="s-box r-asm" x="120" y="44" width="178" height="34" rx="6"/>
+<text class="s-mono" x="209" y="65.5" text-anchor="middle">argv[0]</text>
+<rect class="s-box r-c" x="120" y="84" width="178" height="34" rx="6"/>
+<text class="s-mono" x="209" y="105.5" text-anchor="middle">argc = 2</text>
+<line x1="334" y1="101" x2="302" y2="101" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-crt0-ar)"/>
+<text class="s-key" x="338" y="105">esp</text>
+<rect class="s-box" x="120" y="124" width="178" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="120" y="164" width="178" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="120" y="204" width="178" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="120" y="244" width="178" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<rect class="s-box" x="120" y="284" width="178" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-head" x="382" y="28">② pushl %edx、pushl %eax</text>
+<rect class="s-box r-asm" x="382" y="44" width="178" height="34" rx="6"/>
+<text class="s-mono" x="471" y="65.5" text-anchor="middle">argv[0]</text>
+<rect class="s-box r-c" x="382" y="84" width="178" height="34" rx="6"/>
+<text class="s-mono" x="471" y="105.5" text-anchor="middle">argc = 2</text>
+<rect class="s-box" x="382" y="124" width="178" height="34" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="471" y="145.5" text-anchor="middle">（空）</text>
+<rect class="s-box" x="382" y="164" width="178" height="34" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="471" y="185.5" text-anchor="middle">（空）</text>
+<rect class="s-box r-asm" x="382" y="204" width="178" height="34" rx="6"/>
+<text class="s-mono" x="471" y="225.5" text-anchor="middle">argv = 0x403fffe4</text>
+<rect class="s-box r-c" x="382" y="244" width="178" height="34" rx="6"/>
+<text class="s-mono" x="471" y="265.5" text-anchor="middle">argc = 2</text>
+<line x1="596" y1="261" x2="564" y2="261" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-crt0-ar)"/>
+<text class="s-key" x="600" y="265">esp</text>
+<rect class="s-box" x="382" y="284" width="178" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-head" x="644" y="28">③ call main 之後</text>
+<rect class="s-box r-asm" x="644" y="44" width="178" height="34" rx="6"/>
+<text class="s-mono" x="733" y="65.5" text-anchor="middle">argv[0]</text>
+<rect class="s-box r-c" x="644" y="84" width="178" height="34" rx="6"/>
+<text class="s-mono" x="733" y="105.5" text-anchor="middle">argc = 2</text>
+<rect class="s-box" x="644" y="124" width="178" height="34" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="733" y="145.5" text-anchor="middle">（空）</text>
+<rect class="s-box" x="644" y="164" width="178" height="34" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="733" y="185.5" text-anchor="middle">（空）</text>
+<rect class="s-box r-asm" x="644" y="204" width="178" height="34" rx="6"/>
+<text class="s-mono" x="733" y="225.5" text-anchor="middle">argv = 0x403fffe4</text>
+<rect class="s-box r-c" x="644" y="244" width="178" height="34" rx="6"/>
+<text class="s-mono" x="733" y="265.5" text-anchor="middle">argc = 2</text>
+<rect class="s-box r-cpu" x="644" y="284" width="178" height="34" rx="6"/>
+<text class="s-mono" x="733" y="305.5" text-anchor="middle">返回位址</text>
+<line x1="858" y1="301" x2="826" y2="301" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-crt0-ar)"/>
+<text class="s-key" x="862" y="305">esp</text>
+<text class="s-lbl" x="382" y="348">main 看到的（cdecl）：4(%esp) = argc、8(%esp) = argv</text>
+</svg>
+<figcaption>圖 24.5 — _start 不是被 call 的，堆疊上沒有返回位址；crt0 補上 C 期待的樣子，再 call main。</figcaption>
+</figure>
+<!--/gen:f-crt0-->
+<figure class="listing" data-src="user/crt0.S" data-rev="f1537f9" data-lines="8-20"><figcaption>user/crt0.S@f1537f9:8–20 — crt0.S：main 的兩個參數從這裡來</figcaption><pre><span class="ln" data-n="8"><span class="t-kw">.global</span> _start</span><span class="ln" data-n="9">_start:</span><span class="ln" data-n="10">    xorl    <span class="t-reg">%ebp</span>, <span class="t-reg">%ebp</span>          <span class="t-cmt">/* 最外層的堆疊框：沒有上一層 */</span></span><span class="ln hot" data-n="11">    movl    (<span class="t-reg">%esp</span>), <span class="t-reg">%eax</span>        <span class="t-cmt">/* argc */</span></span><span class="ln hot" data-n="12">    leal    <span class="t-num">4</span>(<span class="t-reg">%esp</span>), <span class="t-reg">%edx</span>       <span class="t-cmt">/* argv = &amp;argv[0]：陣列就在 argc 的上面 */</span></span><span class="ln hot" data-n="13">    subl    <span class="t-num">$8</span>, <span class="t-reg">%esp</span></span><span class="ln hot" data-n="14">    pushl   <span class="t-reg">%edx</span>                <span class="t-cmt">/* 第二個參數 argv */</span></span><span class="ln hot" data-n="15">    pushl   <span class="t-reg">%eax</span>                <span class="t-cmt">/* 第一個參數 argc */</span></span><span class="ln hot" data-n="16">    call    main</span><span class="ln" data-n="17">    movl    <span class="t-reg">%eax</span>, <span class="t-reg">%ebx</span>          <span class="t-cmt">/* exit 的參數：main 的回傳值 */</span></span><span class="ln" data-n="18">    movl    <span class="t-num">$0</span>, <span class="t-reg">%eax</span>            <span class="t-cmt">/* SYS_EXIT */</span></span><span class="ln" data-n="19">    int     <span class="t-num">$0x80</span></span><span class="ln" data-n="20"><span class="t-num">1</span>:  jmp     <span class="t-num">1</span>b                  <span class="t-cmt">/* 不會走到這裡 */</span></span></pre></figure>
+<p>舊的程式寫的是 <code>int main(void)</code>，不用改：cdecl 的參數由呼叫者推、呼叫者清，多推了兩個，main 不看就是了。</p>
+<div class="ask"><p class="q">main 的 argc 和 argv 是誰給的？main 是第一個執行的函式嗎？</p>
+<p><strong>不是。kernel 載入程式時把 argc、argv 陣列與字串放在使用者堆疊的頂端，然後跳到 ELF 的進入點 _start。_start 是 C 執行環境的啟動碼（crt0），它從 esp 讀出 argc、算出 argv 的位址，照 C 的呼叫慣例推好，再呼叫 main；main 返回之後，它拿返回值呼叫 exit。</strong></p>
+<p>myVibeOS：<code>push_args</code> 排、<code>crt0.S</code> 拿，中間沒有別人。</p>
+<p>延伸：Linux i386 的排法相同，argv 之後還有環境變數 envp 與 auxiliary vector。參數和區域變數在同一塊堆疊上，所以把 <code>argv[0]</code> 的內容改掉，<code>ps</code> 看到的名字也會跟著變。</p></div>
+
+<h2 id="layers"><span class="no">24.5</span>使用者 heap 的兩層</h2>
+<!--norun: 實跑結果是 24.1 的 heap: 那幾行-->
+<!--gen:f-layers-->
+<figure class="fig" id="f-layers">
+<svg viewBox="0 0 900 330" role="img" aria-label="使用者 heap 的兩層：程式呼叫 malloc 與 free，大部分在 ring 3 的 malloc.c 裡就解決，把已經有的頁切成小塊；不夠的時候才呼叫 sbrk 進 kernel，一次要整頁；kernel 只管頁：配頁框、清 0、映射，不知道有哪些小塊">
+<defs><marker id="f-layers-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="20" width="620" height="178" rx="6"/>
+<text class="s-head" x="34" y="42">ring 3：同一個程式裡</text>
+<rect class="s-box r-dev" x="40" y="56" width="170" height="48" rx="6"/>
+<text class="s-lbl" x="125" y="77" text-anchor="middle">你的程式</text>
+<text class="s-mono" x="125" y="94" text-anchor="middle">malloc(10)、free(p)</text>
+<rect class="s-box r-asm" x="290" y="56" width="330" height="48" rx="6"/>
+<text class="s-lbl" x="455" y="77" text-anchor="middle">user/malloc.c</text>
+<text class="s-sm" x="455" y="94" text-anchor="middle">找空塊、切、合併：不進 kernel</text>
+<line x1="210" y1="80" x2="288" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<rect class="s-box r-asm" x="40" y="132" width="60" height="40" rx="6"/>
+<text class="s-sm" x="70" y="156.5" text-anchor="middle">10</text>
+<rect class="s-box r-asm" x="104" y="132" width="110" height="40" rx="6"/>
+<text class="s-sm" x="159" y="156.5" text-anchor="middle">100</text>
+<rect class="s-box r-asm" x="218" y="132" width="74" height="40" rx="6"/>
+<text class="s-sm" x="255" y="156.5" text-anchor="middle">32</text>
+<rect class="s-box" x="296" y="132" width="320" height="40" rx="6" fill-opacity="0.35"/>
+<text class="s-sm" x="456" y="156.5" text-anchor="middle">空著的一塊</text>
+<text class="s-sm" x="40" y="190">已經要到的頁，切成大小不同的塊</text>
+<rect class="s-box r-c" x="20" y="240" width="620" height="72" rx="6"/>
+<text class="s-head" x="34" y="262">ring 0：kernel</text>
+<rect class="s-box r-c" x="290" y="252" width="330" height="48" rx="6"/>
+<text class="s-lbl" x="455" y="273" text-anchor="middle">sys_sbrk → brk_grow</text>
+<text class="s-sm" x="455" y="290" text-anchor="middle">配頁框、清 0、映射，一頁 4096 bytes</text>
+<line x1="455" y1="200" x2="455" y2="250" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layers-ar)"/>
+<text class="s-key" x="465" y="226">不夠才 int 0x80：sbrk(4096 × n)</text>
+<text class="s-lbl" x="664" y="60">零售：</text>
+<text class="s-sm" x="664" y="82">幾 bytes 到幾 KB，</text>
+<text class="s-sm" x="664" y="102">在程式自己裡面就解決</text>
+<text class="s-lbl" x="664" y="268">批發：</text>
+<text class="s-sm" x="664" y="290">整頁整頁，要換到 ring 0</text>
+</svg>
+<figcaption>圖 24.6 — 分工和 Step 9 的 PMM、Step 11 的 kmalloc 一樣，只是這次兩層之間隔著 system call。</figcaption>
+</figure>
+<!--/gen:f-layers-->
+<!--gen:f-space-->
+<figure class="fig" id="f-space">
+<svg viewBox="0 0 900 300" role="img" aria-label="HEAP.ELF 的 4 MB 使用者區：0x40000000 是 text 一頁（唯讀），0x40001000 是 .bss 一頁，0x40002000 起是 heap，malloc 之後 break 在 0x40006000；中間一大段沒有映射；0x403fe000 那一頁永遠不映射；0x403ff000 是堆疊頁，到 0x40400000 為止。sbrk 把 break 往右推，最遠到 0x403fe000">
+<defs><marker id="f-space-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="70" width="90" height="62" rx="6"/>
+<text class="s-lbl" x="65" y="98" text-anchor="middle">text</text>
+<text class="s-sm" x="65" y="115" text-anchor="middle">r-x</text>
+<rect class="s-box r-dev" x="110" y="70" width="90" height="62" rx="6"/>
+<text class="s-lbl" x="155" y="98" text-anchor="middle">.bss</text>
+<text class="s-sm" x="155" y="115" text-anchor="middle">rw-</text>
+<rect class="s-box r-asm" x="200" y="70" width="190" height="62" rx="6"/>
+<text class="s-lbl" x="295" y="98" text-anchor="middle">heap（4 頁）</text>
+<text class="s-sm" x="295" y="115" text-anchor="middle">rw-，要來時全是 0</text>
+<rect class="s-box" x="390" y="70" width="280" height="62" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="530" y="98" text-anchor="middle">沒有映射</text>
+<text class="s-sm" x="530" y="115" text-anchor="middle">一碰就 #PF</text>
+<rect class="s-box r-bios" x="670" y="70" width="90" height="62" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="715" y="98" text-anchor="middle">空一頁</text>
+<text class="s-sm" x="715" y="115" text-anchor="middle">不准用</text>
+<rect class="s-box r-dev" x="760" y="70" width="120" height="62" rx="6"/>
+<text class="s-lbl" x="820" y="98" text-anchor="middle">堆疊</text>
+<text class="s-sm" x="820" y="115" text-anchor="middle">rw-</text>
+<line class="axis" x1="20" y1="132" x2="20" y2="144"/>
+<text class="s-mono" x="20" y="158">0x40000000</text>
+<line class="axis" x1="110" y1="132" x2="110" y2="144"/>
+<text class="s-mono" x="110" y="158">…1000</text>
+<line class="axis" x1="200" y1="132" x2="200" y2="144"/>
+<text class="s-mono" x="200" y="158">0x40002000</text>
+<line class="axis" x1="390" y1="132" x2="390" y2="144"/>
+<text class="s-mono" x="390" y="158">0x40006000</text>
+<line class="axis" x1="670" y1="132" x2="670" y2="144"/>
+<text class="s-mono" x="670" y="158">0x403fe000</text>
+<line class="axis" x1="760" y1="132" x2="760" y2="144"/>
+<text class="s-mono" x="760" y="158">…f000</text>
+<text class="s-mono" x="880" y="176" text-anchor="end">0x40400000</text>
+<text class="s-sm" x="200" y="34">起點 = 程式段結尾之後的第一頁</text>
+<line x1="230" y1="42" x2="204" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-space-ar)"/>
+<text class="s-key" x="396" y="34">break</text>
+<line x1="390" y1="40" x2="390" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-space-ar)"/>
+<line x1="394" y1="54" x2="500" y2="54" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-space-ar)"/>
+<text class="s-sm" x="508" y="58">sbrk(n)：往右推 n bytes</text>
+<line x1="760" y1="54" x2="700" y2="54" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-space-ar)"/>
+<text class="s-sm" x="706" y="34">堆疊往左長</text>
+<text class="s-head" x="20" y="210">sbrk 的三種結果</text>
+<rect class="s-box r-c" x="20" y="224" width="270" height="50" rx="6"/>
+<text class="s-mono" x="155" y="246" text-anchor="middle">第一次 sbrk(4096) = 0x40002000</text>
+<text class="s-sm" x="155" y="263" text-anchor="middle">回傳原本的 break：新空間從那裡開始</text>
+<rect class="s-box r-c" x="310" y="224" width="270" height="50" rx="6"/>
+<text class="s-mono" x="445" y="246" text-anchor="middle">sbrk(0) = 0x40006000</text>
+<text class="s-sm" x="445" y="263" text-anchor="middle">只問現在在哪裡</text>
+<rect class="s-box r-bios" x="600" y="224" width="280" height="50" rx="6"/>
+<text class="s-mono" x="740" y="246" text-anchor="middle">sbrk(4 MB) = -12</text>
+<text class="s-sm" x="740" y="263" text-anchor="middle">會超過 0x403fe000：什麼都不做</text>
+</svg>
+<figcaption>圖 24.7 — heap 從左往右、堆疊從右往左，中間那一頁故意空著：堆疊長過頭會撞到 #PF，不會悄悄蓋掉 heap。</figcaption>
+</figure>
+<!--/gen:f-space-->
+<p>每個行程的使用者區只有一張 page table、4 MB。程式段在最低處，堆疊在最高處，中間全部空著。<strong class="k">program break</strong> 是 heap 的結尾，一個記在 PCB 裡的位址；<code>sbrk(n)</code> 把它往右推 n bytes，途中碰到的新頁由 kernel 配好。</p>
+<figure class="listing" data-src="user/ulib.h" data-rev="f1537f9" data-lines="33-38"><figcaption>user/ulib.h@f1537f9:33–38 — ulib.h：spawnv 與 sbrk 是 system call，malloc 不是</figcaption><pre><span class="ln" data-n="33"><span class="t-cmt">/* Step 24：argv 以 0 結尾；argv[0] 照慣例是程式的名字。上面的 spawn(name) 不給 argv，新程式只有 argv[0] = 檔名 */</span></span><span class="ln hot" data-n="34"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> spawnv(<span class="t-kw">const</span> <span class="t-kw">char</span> *name, <span class="t-kw">char</span> *<span class="t-kw">const</span> argv[]) { <span class="t-kw">return</span> syscall3(SYS_SPAWN, (<span class="t-kw">int</span>)name, (<span class="t-kw">int</span>)argv, <span class="t-num">0</span>); }</span><span class="ln" data-n="35"><span class="t-cmt">/* sbrk：heap 往上長 n bytes，回傳「原本的」break（新的空間從那裡開始）；負數 = 失敗。sbrk(0) 只問現在在哪裡 */</span></span><span class="ln hot" data-n="36"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> sbrk(<span class="t-kw">int</span> n)                             { <span class="t-kw">return</span> syscall3(SYS_SBRK, n, <span class="t-num">0</span>, <span class="t-num">0</span>); }</span><span class="ln hot" data-n="37"><span class="t-kw">void</span> *malloc(<span class="t-kw">unsigned</span> size);                              <span class="t-cmt">/* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */</span></span><span class="ln" data-n="38"><span class="t-kw">void</span> free(<span class="t-kw">void</span> *p);</span></pre></figure>
+<div class="ask"><p class="q">malloc 是 system call 嗎？它和 sbrk、mmap 是什麼關係？</p>
+<p><strong>不是，malloc 是使用者程式裡的函式庫。kernel 只管整頁：sbrk 把 heap 的結尾往上推，mmap 在位址空間裡另外開一段。malloc 向它們批發一大塊，自己切成小塊零售，所以大部分的 malloc 不進 kernel。free 通常也只是把小塊還給 malloc，行程的記憶體用量不會馬上下降。</strong></p>
+<p>myVibeOS：HEAP.ELF 要 10、100、32、50、3000 bytes，五次 malloc 只有第一次進 kernel 要頁。</p>
+<p>延伸：glibc 對大的要求（預設 128 KB 以上）改用 mmap，free 時直接還給 kernel；小的要求才用 brk 的 heap。</p></div>
+
+<h2 id="malloc"><span class="no">24.6</span>malloc：把頁切成小塊</h2>
+<!--norun: 實跑結果是 24.1 的 heap: malloc、free 那幾行，每一列的位移都對得上-->
+<!--gen:f-blocks-->
+<figure class="fig" id="f-blocks">
+<svg viewBox="0 0 900 420" role="img" aria-label="HEAP.ELF 的第一頁在五個時刻的樣子，一塊等於 16 bytes 標頭加資料，位移都是實測：malloc 10、100、32 拿到 +16、+48、+176；還掉中間那塊、再要 50，拿回 +48，後面切出 32 bytes 的空塊；還掉 32 的那塊，前後三塊空的併成一塊；全部還掉變回一塊 4080；再要 3000，從 +16 開始">
+<defs><marker id="f-blocks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="26">malloc(10)、malloc(100)、malloc(32) → +16、+48、+176</text>
+<rect x="20" y="34" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="68" y="34" width="46" height="34" rx="6"/>
+<text class="s-sm" x="91" y="55.5" text-anchor="middle">10</text>
+<rect x="116" y="34" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="164" y="34" width="334" height="34" rx="6"/>
+<text class="s-sm" x="331" y="55.5" text-anchor="middle">100（湊成 112）</text>
+<rect x="500" y="34" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="548" y="34" width="94" height="34" rx="6"/>
+<text class="s-sm" x="595" y="55.5" text-anchor="middle">32</text>
+<rect x="644" y="34" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box" x="692" y="34" width="186" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="785" y="55.5" text-anchor="middle">3872</text>
+<text class="s-mono" x="788" y="26">4 塊</text>
+<text class="s-lbl" x="20" y="106">free(+48)、malloc(50) → 又是 +48：第一個夠大的空塊，切開</text>
+<rect x="20" y="114" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="68" y="114" width="46" height="34" rx="6"/>
+<text class="s-sm" x="91" y="135.5" text-anchor="middle">10</text>
+<rect x="116" y="114" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="164" y="114" width="190" height="34" rx="6"/>
+<text class="s-sm" x="259" y="135.5" text-anchor="middle">50（64）</text>
+<rect x="356" y="114" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box" x="404" y="114" width="94" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="451" y="135.5" text-anchor="middle">32</text>
+<rect x="500" y="114" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="548" y="114" width="94" height="34" rx="6"/>
+<text class="s-sm" x="595" y="135.5" text-anchor="middle">32</text>
+<rect x="644" y="114" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box" x="692" y="114" width="186" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="785" y="135.5" text-anchor="middle">3872</text>
+<text class="s-mono" x="788" y="106">5 塊</text>
+<text class="s-lbl" x="20" y="186">free(+176)：前面空 32、後面空 3872，三塊併成一塊</text>
+<rect x="20" y="194" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="68" y="194" width="46" height="34" rx="6"/>
+<text class="s-sm" x="91" y="215.5" text-anchor="middle">10</text>
+<rect x="116" y="194" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="164" y="194" width="190" height="34" rx="6"/>
+<text class="s-sm" x="259" y="215.5" text-anchor="middle">50（64）</text>
+<rect x="356" y="194" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box" x="404" y="194" width="474" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="641" y="215.5" text-anchor="middle">3968</text>
+<text class="s-mono" x="788" y="186">3 塊</text>
+<text class="s-lbl" x="20" y="266">全部 free：又是一整塊</text>
+<rect x="20" y="274" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box" x="68" y="274" width="810" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="473" y="295.5" text-anchor="middle">4080</text>
+<text class="s-mono" x="788" y="266">1 塊</text>
+<text class="s-lbl" x="20" y="346">malloc(3000) → +16：併回來了才放得下</text>
+<rect x="20" y="354" width="46" height="34" rx="3" fill="var(--amber)" fill-opacity="0.55"/>
+<rect class="s-box r-asm" x="68" y="354" width="810" height="34" rx="6"/>
+<text class="s-sm" x="473" y="375.5" text-anchor="middle">3000（湊成 3008），右邊還剩 1056</text>
+<text class="s-mono" x="788" y="346">2 塊</text>
+<rect x="20" y="400" width="14" height="10" rx="2" fill="var(--amber)" fill-opacity="0.55"/>
+<text class="s-sm" x="40" y="409">16 bytes 標頭：magic、size、prev、next（右邊超出一頁寬度的部分沒有照比例畫）</text>
+</svg>
+<figcaption>圖 24.8 — 切開讓小的要求不浪費，合併讓大的要求還放得下。少了合併，最後一列的 3000 bytes 就要再跟 kernel 要頁。</figcaption>
+</figure>
+<!--/gen:f-blocks-->
+<figure class="listing" data-src="user/malloc.c" data-rev="f1537f9" data-lines="75-90"><figcaption>user/malloc.c@f1537f9:75–90 — malloc：找第一個夠大的，沒有就 grow，太大就切</figcaption><pre><span class="ln" data-n="75"><span class="t-kw">void</span> *malloc(<span class="t-kw">unsigned</span> size) {</span><span class="ln" data-n="76">    <span class="t-kw">if</span> (size == <span class="t-num">0</span> || size &gt; MAX_SIZE) {</span><span class="ln" data-n="77">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="78">    }</span><span class="ln hot" data-n="79">    <span class="t-kw">unsigned</span> need = (size + <span class="t-num">15</span>) &amp; ~<span class="t-num">15u</span>;</span><span class="ln" data-n="80">    <span class="t-kw">struct</span> block *b = first;</span><span class="ln hot" data-n="81">    <span class="t-kw">while</span> (b &amp;&amp; !(b-&gt;magic == FREE &amp;&amp; b-&gt;size &gt;= need)) {            <span class="t-cmt">/* first-fit */</span></span><span class="ln" data-n="82">        b = b-&gt;next;</span><span class="ln" data-n="83">    }</span><span class="ln hot" data-n="84">    <span class="t-kw">if</span> (!b &amp;&amp; !(b = grow(need))) {</span><span class="ln" data-n="85">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="86">    }</span><span class="ln hot" data-n="87">    split(b, need);</span><span class="ln hot" data-n="88">    b-&gt;magic = USED;</span><span class="ln hot" data-n="89">    <span class="t-kw">return</span> b + <span class="t-num">1</span>;</span><span class="ln" data-n="90">}</span></pre></figure>
+<p>演算法和 Step 11 的 kmalloc 相同，不同的是它<strong>在 ring 3</strong>。標頭寫壞了，壞的只有這個程式；行程結束時 kernel 把整個使用者區的頁收回去，根本不用知道裡面有哪些小塊、有沒有忘了 free。</p>
+<h3>break 不是 malloc 一個人的</h3>
+<!--gen:f-gap-->
+<figure class="fig" id="f-gap">
+<svg viewBox="0 0 900 300" role="img" aria-label="程式自己呼叫 sbrk(5) 之後，malloc 要來的下一段空間和上一塊不相連，中間夾著 5 bytes 程式自己的資料與 11 bytes 對齊。上面：如果假設下一塊緊接在後面，標頭會寫在那 5 bytes 上，把程式的資料蓋掉。下面：標頭記 next，直接跳過去；合併之前檢查兩塊是否真的相鄰">
+<defs><marker id="f-gap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">假設「下一塊 = 這一塊的結尾」</text>
+<rect class="s-box r-asm" x="20" y="38" width="300" height="46" rx="6"/>
+<text class="s-lbl" x="170" y="65.5" text-anchor="middle">malloc 的最後一塊</text>
+<rect class="s-box r-bios" x="322" y="38" width="110" height="46" rx="6"/>
+<text class="s-lbl" x="377" y="58" text-anchor="middle">標頭蓋上來</text>
+<text class="s-mono" x="377" y="75" text-anchor="middle">g g g g g 不見了</text>
+<rect class="s-box r-asm" x="520" y="38" width="360" height="46" rx="6"/>
+<text class="s-lbl" x="700" y="65.5" text-anchor="middle">新要來的頁</text>
+<text class="s-head" x="20" y="142">標頭記 next</text>
+<rect class="s-box r-asm" x="20" y="154" width="300" height="46" rx="6"/>
+<text class="s-lbl" x="170" y="174" text-anchor="middle">malloc 的最後一塊</text>
+<text class="s-mono" x="170" y="191" text-anchor="middle">next ──</text>
+<rect class="s-box r-dev" x="322" y="154" width="110" height="46" rx="6"/>
+<text class="s-mono" x="377" y="174" text-anchor="middle">g g g g g</text>
+<text class="s-sm" x="377" y="191" text-anchor="middle">程式的 5 bytes</text>
+<rect class="s-box" x="434" y="154" width="84" height="46" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="476" y="174" text-anchor="middle">11 bytes</text>
+<text class="s-sm" x="476" y="191" text-anchor="middle">對齊</text>
+<rect class="s-box r-asm" x="520" y="154" width="360" height="46" rx="6"/>
+<text class="s-lbl" x="700" y="174" text-anchor="middle">新要來的頁</text>
+<text class="s-mono" x="700" y="191" text-anchor="middle">── prev</text>
+<path d="M170,202 C170,244 700,244 700,204" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-gap-ar)"/>
+<text class="s-sm" x="376" y="254">next 直接跳過去</text>
+<text class="s-sm" x="20" y="284">free 要合併時先問：上一塊的結尾 == 下一塊的開頭？不相等就不併。</text>
+</svg>
+<figcaption>圖 24.9 — break 不是 malloc 一個人的。中間那一段不屬於它，連標頭都不能寫。</figcaption>
+</figure>
+<!--/gen:f-gap-->
+<figure class="listing" data-src="user/malloc.c" data-rev="f1537f9" data-lines="92-122"><figcaption>user/malloc.c@f1537f9:92–122 — 合併前先確認相鄰；free 先確認 p 是自己給的</figcaption><pre><span class="ln" data-n="92"><span class="t-cmt">/* b 和它後面那塊都空著、而且真的相鄰：併成一塊 */</span></span><span class="ln" data-n="93"><span class="t-kw">static</span> <span class="t-kw">void</span> merge_next(<span class="t-kw">struct</span> block *b) {</span><span class="ln" data-n="94">    <span class="t-kw">struct</span> block *n = b-&gt;next;</span><span class="ln hot" data-n="95">    <span class="t-kw">if</span> (!n || b-&gt;magic != FREE || n-&gt;magic != FREE || end_of(b) != (<span class="t-kw">unsigned</span>)n) {</span><span class="ln" data-n="96">        <span class="t-kw">return</span>;</span><span class="ln" data-n="97">    }</span><span class="ln hot" data-n="98">    b-&gt;size += HDR + n-&gt;size;</span><span class="ln" data-n="99">    b-&gt;next = n-&gt;next;</span><span class="ln" data-n="100">    <span class="t-kw">if</span> (b-&gt;next) b-&gt;next-&gt;prev = b;</span><span class="ln" data-n="101">    <span class="t-kw">else</span>         last = b;</span><span class="ln" data-n="102">}</span><span class="ln" data-n="103"></span><span class="ln" data-n="104"><span class="t-kw">void</span> free(<span class="t-kw">void</span> *p) {</span><span class="ln" data-n="105">    <span class="t-kw">if</span> (!p) {</span><span class="ln" data-n="106">        <span class="t-kw">return</span>;</span><span class="ln" data-n="107">    }</span><span class="ln hot" data-n="108">    <span class="t-cmt">/* 先走一遍確認 p 真的是某一塊的資料區，才去看它前面的標頭：不是 malloc 給的位址，前面可能連讀都不能讀 */</span></span><span class="ln" data-n="109">    <span class="t-kw">struct</span> block *b = first;</span><span class="ln hot" data-n="110">    <span class="t-kw">while</span> (b &amp;&amp; (<span class="t-kw">void</span> *)(b + <span class="t-num">1</span>) != p) {</span><span class="ln" data-n="111">        b = b-&gt;next;</span><span class="ln" data-n="112">    }</span><span class="ln hot" data-n="113">    <span class="t-kw">if</span> (!b || b-&gt;magic != USED) {</span><span class="ln" data-n="114">        puts(<span class="t-str">"free: not a block in use, ignored\n"</span>);                 <span class="t-cmt">/* 還兩次，或不是 malloc 給的 */</span></span><span class="ln" data-n="115">        <span class="t-kw">return</span>;</span><span class="ln" data-n="116">    }</span><span class="ln hot" data-n="117">    b-&gt;magic = FREE;</span><span class="ln hot" data-n="118">    merge_next(b);</span><span class="ln" data-n="119">    <span class="t-kw">if</span> (b-&gt;prev) {</span><span class="ln hot" data-n="120">        merge_next(b-&gt;prev);</span><span class="ln" data-n="121">    }</span><span class="ln" data-n="122">}</span></pre></figure>
+<p>kmalloc 的 heap 是連續的，「下一塊」用位址就算得出來。使用者的 break 卻誰都可以推，兩次要來的空間中間可能夾著程式自己的資料。這一章的第一版用一個「假的、永遠用掉的區塊」蓋住中間那一段，結果標頭正好寫在程式的 5 個 byte 上，測試印出 WRONG 才發現：不是自己的空間，連標頭都不能寫。</p>
+<p><code>free</code> 也不能直接看 p 前面的 16 bytes：p 是程式的第一個 byte 時，前面已經不是使用者區，一讀就 #PF。先沿著串列找，找得到才是 malloc 給出去的。</p>
+
+<h2 id="sbrk"><span class="no">24.7</span>sbrk：給出去的頁要乾淨，失敗要不留痕跡</h2>
+<h3>先跑一次：不清 0</h3>
+<p>拿掉 <code>brk_grow</code> 清 0 的那一行，HEAP.ELF 跑兩次：第一次把 3.5 MB 寫滿 0xA5 之後結束。</p>
+<div class="cmdblock" data-run="step24/nozero"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|        for (uint32_t i = 0; i &lt; PAGE_SIZE / 4; i++) w\[i\] = 0;|        (void)w;   /* 實驗：新的頁不清 0 */|' kernel/process.c
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: user heap' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | grep -a -E '^heap: sbrk\(3|^\[test\] HEAP.ELF \(pid'
+git checkout kernel/process.c</pre></div>
+<div class="outblock" data-run="step24/nozero" data-lines="2-5"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">heap: sbrk(3.5 MB): every new byte is 0  <span class="mk">①</span>
+[test] HEAP.ELF (pid 22) exited with code 0
+heap: sbrk(3.5 MB)WRONG  <span class="mk">②</span>
+[test] HEAP.ELF (pid 24) exited with code 1</pre></div><p class="outnote">節錄：只列出第 2–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step24/nozero.txt）。</p>
+<ol class="marks">
+<li><b>①</b>第一次看起來沒問題：拿到的頁框剛好還沒有人寫過，QEMU 的記憶體一開始是 0。</li>
+<li><b>②</b>第二次拿到同一批頁框，看到上一個程式留下的 0xA5。那可以是任何東西，例如別人剛讀進來的檔案。</li>
+</ol>
+<figure class="listing" data-src="kernel/process.c" data-rev="f1537f9" data-lines="175-202"><figcaption>kernel/process.c@f1537f9:175–202 — brk_grow：檢查上限、一頁一頁配、失敗全部還回去</figcaption><pre><span class="ln" data-n="175"><span class="t-cmt">/* Step 24：使用者 heap。break 以下、程式段之後的每一頁都已經映射；[break, USER_HEAP_LIMIT) 沒有映射。</span></span><span class="ln" data-n="176"><span class="t-cmt"> *  上限在堆疊頁之前再空一頁：堆疊往下寫超過一頁時碰到的是沒映射的頁（#PF），不是 heap 的資料。</span></span><span class="ln" data-n="177"><span class="t-cmt"> *  loader 也用同一個上限檢查程式段，所以 *brk 一開始就不會超過它。</span></span><span class="ln" data-n="178"><span class="t-cmt"> *  頁當場配好，不等第一次碰到才配：system call 的 user_range_ok 只認已經存在的頁，</span></span><span class="ln" data-n="179"><span class="t-cmt"> *  還沒配的頁交給 read 會拿到 -14。 */</span></span><span class="ln" data-n="180">int32_t brk_grow(<span class="t-kw">uint32_t</span> pd, <span class="t-kw">uint32_t</span> *brk, <span class="t-kw">uint32_t</span> n) {</span><span class="ln" data-n="181">    <span class="t-kw">uint32_t</span> old = *brk;</span><span class="ln hot" data-n="182">    <span class="t-kw">if</span> (n &gt; USER_HEAP_LIMIT - old) {</span><span class="ln hot" data-n="183">        <span class="t-kw">return</span> -ENOMEM;</span><span class="ln" data-n="184">    }</span><span class="ln hot" data-n="185">    <span class="t-kw">uint32_t</span> first = (old + PAGE_SIZE - <span class="t-num">1</span>) &amp; ~(PAGE_SIZE - <span class="t-num">1</span>);        <span class="t-cmt">/* 第一個還沒映射的頁 */</span></span><span class="ln" data-n="186">    <span class="t-kw">uint32_t</span> end = (old + n + PAGE_SIZE - <span class="t-num">1</span>) &amp; ~(PAGE_SIZE - <span class="t-num">1</span>);</span><span class="ln" data-n="187">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> v = first; v &lt; end; v += PAGE_SIZE) {</span><span class="ln hot" data-n="188">        <span class="t-kw">uint32_t</span> frame = pmm_alloc_user_frame();</span><span class="ln hot" data-n="189">        <span class="t-kw">if</span> (!frame || pd_map(pd, v, frame, PG_USER | PG_WRITE) != <span class="t-num">0</span>) {</span><span class="ln" data-n="190">            <span class="t-kw">if</span> (frame) pmm_free_frame(frame);</span><span class="ln hot" data-n="191">            <span class="t-kw">while</span> (v &gt; first) {        <span class="t-cmt">/* 要就全部、不然就都不要：已經配的還回去 */</span></span><span class="ln" data-n="192">                v -= PAGE_SIZE;</span><span class="ln hot" data-n="193">                pd_unmap(pd, v);</span><span class="ln" data-n="194">            }</span><span class="ln hot" data-n="195">            <span class="t-kw">return</span> -ENOMEM;</span><span class="ln" data-n="196">        }</span><span class="ln hot" data-n="197">        <span class="t-kw">uint32_t</span> *w = (<span class="t-kw">uint32_t</span> *)v;   <span class="t-cmt">/* 經過使用者的虛擬位址清 0：頁框在 4 MB 以上，不能拿實體位址當指標 */</span></span><span class="ln hot" data-n="198">        <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_SIZE / <span class="t-num">4</span>; i++) w[i] = <span class="t-num">0</span>;</span><span class="ln" data-n="199">    }</span><span class="ln hot" data-n="200">    *brk = old + n;</span><span class="ln" data-n="201">    <span class="t-kw">return</span> (int32_t)old;</span><span class="ln" data-n="202">}</span></pre></figure>
+<!--gen:f-rollback-->
+<figure class="fig" id="f-rollback">
+<svg viewBox="0 0 900 262" role="img" aria-label="只剩 5 個使用者的頁框時 sbrk 10 頁：前 5 頁配好、清 0、映射；第 6 頁拿不到頁框；把前 5 頁的映射拿掉、頁框還回去，break 維持原本的位置，回傳 -12">
+<defs><marker id="f-rollback-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="78" height="44" rx="6"/>
+<text class="s-sm" x="59" y="66.5" text-anchor="middle">第 1 頁</text>
+<rect class="s-box r-asm" x="106" y="40" width="78" height="44" rx="6"/>
+<text class="s-sm" x="145" y="66.5" text-anchor="middle">第 2 頁</text>
+<rect class="s-box r-asm" x="192" y="40" width="78" height="44" rx="6"/>
+<text class="s-sm" x="231" y="66.5" text-anchor="middle">第 3 頁</text>
+<rect class="s-box r-asm" x="278" y="40" width="78" height="44" rx="6"/>
+<text class="s-sm" x="317" y="66.5" text-anchor="middle">第 4 頁</text>
+<rect class="s-box r-asm" x="364" y="40" width="78" height="44" rx="6"/>
+<text class="s-sm" x="403" y="66.5" text-anchor="middle">第 5 頁</text>
+<rect class="s-box r-bios" x="450" y="40" width="78" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-sm" x="489" y="66.5" text-anchor="middle">第 6 頁</text>
+<rect class="s-box" x="536" y="40" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="575" y="66.5" text-anchor="middle">第 7 頁</text>
+<rect class="s-box" x="622" y="40" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="661" y="66.5" text-anchor="middle">第 8 頁</text>
+<rect class="s-box" x="708" y="40" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="747" y="66.5" text-anchor="middle">第 9 頁</text>
+<rect class="s-box" x="794" y="40" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="833" y="66.5" text-anchor="middle">第 10 頁</text>
+<text class="s-head" x="20" y="26">① 一頁一頁配：配頁框 → 映射 → 清 0</text>
+<line x1="20" y1="102" x2="440" y2="102" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rollback-ar)"/>
+<text class="s-key" x="456" y="106">✗ 第 6 頁：沒有頁框</text>
+<text class="s-head" x="20" y="150">② 倒著還：拿掉 PTE、invlpg、還頁框</text>
+<rect class="s-box" x="20" y="164" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="59" y="190.5" text-anchor="middle">還回去</text>
+<rect class="s-box" x="106" y="164" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="145" y="190.5" text-anchor="middle">還回去</text>
+<rect class="s-box" x="192" y="164" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="231" y="190.5" text-anchor="middle">還回去</text>
+<rect class="s-box" x="278" y="164" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="317" y="190.5" text-anchor="middle">還回去</text>
+<rect class="s-box" x="364" y="164" width="78" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-sm" x="403" y="190.5" text-anchor="middle">還回去</text>
+<line x1="440" y1="222" x2="24" y2="222" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rollback-ar)"/>
+<rect class="s-box r-c" x="520" y="164" width="354" height="44" rx="6"/>
+<text class="s-sm" x="697" y="190.5" text-anchor="middle">回傳 -12，break 沒動，5 個頁框都還在</text>
+<text class="s-sm" x="20" y="250">只還頁框、不拿掉 PTE 也不行：那 5 頁還看得到，頁框卻可能已經配給別人。</text>
+</svg>
+<figcaption>圖 24.10 — 失敗的 system call 要像沒發生過：呼叫者看到 -12 之後，它的位址空間和呼叫之前一模一樣。</figcaption>
+</figure>
+<!--/gen:f-rollback-->
+<p>清 0 用的是<strong>使用者的虛擬位址</strong>。以前 kernel 清一頁都拿實體位址當指標（Step 10），現在這些頁框在 4 MB 以上，不在一對一映射裡，那樣寫會 #PF。system call 執行時 CR3 就是呼叫者的，剛映射好的虛擬位址可以直接寫。</p>
+<div class="ask"><p class="q">為什麼 kernel 給程式的新記憶體一定是 0？malloc 給的卻不保證？</p>
+<p><strong>安全。頁框會在行程之間轉手，不清掉就把上一個行程的資料（密碼、金鑰）交給下一個。malloc 在同一個行程裡重用 free 過的小塊，資料本來就是自己的，沒有洩漏的問題，清了只是浪費時間，所以標準不保證；要 0 就用 calloc。</strong></p>
+<p>myVibeOS：<code>brk_grow</code> 與 <code>elf_load</code> 對每一頁新的都清 0；上面的實驗拿掉它，第二個程式就讀到前一個的 0xA5。</p>
+<p>延伸：calloc 對剛向 kernel 要來的大塊可以跳過清 0，因為它知道那已經是 0 了。</p></div>
+
+<h2 id="zones"><span class="no">24.8</span>頁框分兩區：低處留給 page table</h2>
+<h3>先跑一次：使用者的頁也從最低的頁框配</h3>
+<div class="cmdblock" data-run="step24/lowzone"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/pmm.c'
+s = open(p).read()
+old = "    uint32_t frame = alloc_from(&amp;next_user);\n"
+assert old in s
+s = s.replace(old, "    return pmm_alloc_frame();   /* 實驗：使用者的頁也從最低的頁框配 */\n    uint32_t frame = 0;\n")
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: user heap' &gt; build/x.expect
+scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | grep -a -E '^\[test\] user frame|^heap: s(brk\(3|pawn)|HEAP.ELF \(pid' | head -n 4
+git checkout kernel/pmm.c</pre></div>
+<div class="outblock" data-run="step24/lowzone" data-lines="2-5"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">[test] user frame -&gt; 0x0010b000, kernel frame below 4 MB
+heap: sbrk(3.5 MB): every new byte is 0  <span class="mk">①</span>
+heap: spawn("COUNTER.ELF") now = -12, exit code -100  <span class="mk">②</span>
+[test] HEAP.ELF (pid 22) exited with code 1</pre></div><p class="outnote">節錄：只列出第 2–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step24/lowzone.txt）。</p>
+<ol class="marks">
+<li><b>①</b>3.5 MB 要得到：機器有 128 MB。</li>
+<li><b>②</b>空的頁框還有三萬多個，啟動一個小程式卻說沒有記憶體（-12）。</li>
+</ol>
+<!--gen:f-zones-->
+<figure class="fig" id="f-zones">
+<svg viewBox="0 0 900 400" role="img" aria-label="實體記憶體分兩區：0 到 1 MB 不配；1 到 4 MB 有 768 個頁框，在一對一映射裡，page directory 與 page table 只能用這些；4 MB 以上約 31700 個。上面：使用者的頁也從最低處配起，一個程式要 3.5 MB（896 頁）就把 768 個用光，之後 spawn 回 -12。下面：使用者的頁從 4 MB 配起，低處留給 page table，spawn 成功">
+<defs><marker id="f-zones-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="110" y="24">1–4 MB：768 個，kernel 用實體位址摸得到</text>
+<text class="s-sm" x="440" y="24">4–128 MB：三萬多個，只能經過虛擬位址</text>
+<text class="s-head" x="20" y="56">都從最低處配</text>
+<rect class="s-box" x="20" y="66" width="90" height="54" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="65" y="90" text-anchor="middle">0–1 MB</text>
+<text class="s-sm" x="65" y="107" text-anchor="middle">不配</text>
+<rect class="s-box r-c" x="110" y="66" width="330" height="54" rx="6"/>
+<rect class="s-box r-dev" x="440" y="66" width="440" height="54" rx="6" fill-opacity="0.35"/>
+<rect class="s-box r-bios" x="114" y="74" width="322" height="38" rx="6"/>
+<text class="s-sm" x="275" y="97.5" text-anchor="middle">HEAP.ELF 的 heap：七百多頁，占滿</text>
+<rect class="s-box r-bios" x="444" y="74" width="60" height="38" rx="6"/>
+<text class="s-sm" x="474" y="97.5" text-anchor="middle">其餘</text>
+<text class="s-key" x="110" y="146">spawn 要一個 page directory、一張 page table → 低處一個都不剩 → -12</text>
+<text class="s-head" x="20" y="196">Step 24：分開配</text>
+<rect class="s-box" x="20" y="206" width="90" height="54" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="65" y="230" text-anchor="middle">0–1 MB</text>
+<text class="s-sm" x="65" y="247" text-anchor="middle">不配</text>
+<rect class="s-box r-c" x="110" y="206" width="330" height="54" rx="6"/>
+<rect class="s-box r-dev" x="440" y="206" width="440" height="54" rx="6" fill-opacity="0.35"/>
+<rect class="s-box r-c" x="114" y="214" width="90" height="38" rx="6"/>
+<text class="s-sm" x="159" y="237.5" text-anchor="middle">pd、pt …</text>
+<rect class="s-box r-asm" x="444" y="214" width="160" height="38" rx="6"/>
+<text class="s-sm" x="524" y="237.5" text-anchor="middle">heap：896 頁</text>
+<rect class="s-box r-dev" x="610" y="214" width="120" height="38" rx="6"/>
+<text class="s-sm" x="670" y="237.5" text-anchor="middle">其他程式</text>
+<text class="s-key" x="110" y="286">spawn("COUNTER.ELF") = 23</text>
+<text class="s-lbl" x="20" y="326">哪些頁框一定要在 4 MB 以下？</text>
+<rect class="s-box r-c" x="20" y="340" width="420" height="44" rx="6"/>
+<text class="s-lbl" x="230" y="359" text-anchor="middle">page directory、page table</text>
+<text class="s-sm" x="230" y="376" text-anchor="middle">kernel 拿實體位址當指標改它們（Step 10）</text>
+<rect class="s-box r-dev" x="460" y="340" width="420" height="44" rx="6"/>
+<text class="s-lbl" x="670" y="359" text-anchor="middle">程式的 text、data、heap、堆疊</text>
+<text class="s-sm" x="670" y="376" text-anchor="middle">kernel 經過虛擬位址寫：哪裡都可以</text>
+</svg>
+<figcaption>圖 24.11 — 低處的頁框少而且無可取代，所以留給非它不可的人。連 4 MB 以上都用完時，低處仍留 32 個不給使用者。</figcaption>
+</figure>
+<!--/gen:f-zones-->
+<figure class="listing" data-src="kernel/pmm.c" data-rev="f1537f9" data-lines="244-255"><figcaption>kernel/pmm.c@f1537f9:244–255 — pmm_alloc_user_frame：先高、後低，低處留一點</figcaption><pre><span class="ln" data-n="244"><span class="t-cmt">/* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），</span></span><span class="ln" data-n="245"><span class="t-cmt"> * 而第一個 1 MB 不配出去，所以能放它們的只有 768 格。使用者的頁不挑位置（kernel 都經過虛擬位址寫），</span></span><span class="ln" data-n="246"><span class="t-cmt"> * 若也從最低的配起，一個程式 sbrk 3 MB 就把那 768 格用光，之後誰都不能 spawn。</span></span><span class="ln" data-n="247"><span class="t-cmt"> * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿，而且低處至少留 PMM_LOW_KEEP 個：</span></span><span class="ln" data-n="248"><span class="t-cmt"> * 記憶體少的機器上，失敗的該是要不到 heap 的那個程式，不是之後的每一次 spawn。 */</span></span><span class="ln" data-n="249"><span class="t-kw">uint32_t</span> pmm_alloc_user_frame(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="250">    <span class="t-kw">uint32_t</span> frame = alloc_from(&amp;next_user);</span><span class="ln hot" data-n="251">    <span class="t-kw">if</span> (!frame &amp;&amp; free_low &gt; PMM_LOW_KEEP) {</span><span class="ln hot" data-n="252">        frame = pmm_alloc_frame();</span><span class="ln" data-n="253">    }</span><span class="ln" data-n="254">    <span class="t-kw">return</span> frame;</span><span class="ln" data-n="255">}</span></pre></figure>
+<p>「沒有記憶體」有兩種：真的沒有，和「符合條件的」沒有。page directory 與 page table 要在前 4 MB，因為 kernel 直接拿實體位址當指標改它們。這不是新的限制，Step 10 就寫在 <code>paging.c</code> 的檔頭；以前每個程式只用幾頁，碰不到，一有 heap 就現形。</p>
+<p>Linux 也這樣分：早期的裝置只能對前 16 MB 做 DMA，所以頁框分成 ZONE_DMA、ZONE_NORMAL、ZONE_HIGHMEM，不挑的人先用高處，而且低處保留一部分不給不挑的人。</p>
+
+<h2 id="pitfalls"><span class="no">24.9</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>換了 CR3 才讀呼叫者的 argv</h3><dl><dt>症狀</dt><dd>參數是空的或亂碼，沒有任何錯誤</dd><dt>後果</dt><dd>同一個位址，讀到新程式的頁（推論）</dd><dt>正解</dt><dd>先全部抄進 kernel heap，再換 CR3</dd></dl></div>
+<div class="pit"><h3>argv[i] 填 kernel 緩衝區的位址</h3><dl><dt>症狀</dt><dd>程式一碰 argv 就 #PF</dd><dt>後果</dt><dd>ring 3 讀不到 0xE…（<a href="#stack">24.4</a> 的實驗）</dd><dt>正解</dt><dd>填字串在新堆疊上的位址</dd></dl></div>
+<div class="pit"><h3>只檢查 argv 陣列，沒檢查每一個指標</h3><dl><dt>症狀</dt><dd>程式印得出 kernel 的記憶體</dd><dt>後果</dt><dd>kernel 替使用者讀了它不准讀的東西（推論）</dd><dt>正解</dt><dd>陣列的每一格、每個字串都走 copy_from_user</dd></dl></div>
+<div class="pit"><h3>sbrk 給的頁沒清 0</h3><dl><dt>症狀</dt><dd>第一次跑正常，第二次有別人的資料</dd><dt>後果</dt><dd>行程之間洩漏資料（<a href="#sbrk">24.7</a> 的實驗）</dd><dt>正解</dt><dd>映射之後、交出去之前整頁清 0</dd></dl></div>
+<div class="pit"><h3>配到一半失敗就直接返回</h3><dl><dt>症狀</dt><dd>回了 -12，空頁框卻變少</dd><dt>後果</dt><dd>break 以上多了程式不知道的頁</dd><dt>正解</dt><dd>已經配的拿掉映射、還頁框，再回 -12</dd></dl></div>
+<div class="pit"><h3>使用者的頁和 page table 搶低處</h3><dl><dt>症狀</dt><dd>記憶體還很多，spawn 卻回 -12</dd><dt>後果</dt><dd>一個程式讓全部的人都啟動不了（<a href="#zones">24.8</a> 的實驗）</dd><dt>正解</dt><dd>不挑位置的先用高處，低處留一些</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">24.10</span>小結與下一步</h2>
+<ul>
+<li>main 的參數在第一條指令之前就在堆疊上：argc、argv[]、0、字串；crt0 把它們變成函式參數（<a href="#stack">24.4</a>）。</li>
+<li>兩個位址空間之間搬東西要經過 kernel 的記憶體，抄兩次、中間換 CR3；使用者給的每一層指標都要檢查（<a href="#copy">24.3</a>）。</li>
+<li>heap 分兩層：sbrk 批發整頁、malloc 在 ring 3 零售（<a href="#layers">24.5</a>、<a href="#malloc">24.6</a>）。</li>
+<li>kernel 給出去的頁要清 0；失敗的 system call 不留下痕跡（<a href="#sbrk">24.7</a>）。</li>
+<li>只有低處能放的東西，低處要替它留著（<a href="#zones">24.8</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：參數最多 8 個、256 bytes，沒有引號與環境變數；heap 只長不縮，上限不到 4 MB；頁在 sbrk 當下全部配好，要了不用也占著；shell 等程式結束時一直 yield，CPU 沒有真的休息。最後一項就是下一章：<strong>阻塞與喚醒</strong>，讓等待的行程睡著，事情發生了才叫醒它。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>args one</code> 換成 <code>args hello</code>，argv[0]、argv[1] 與進入時的 esp 各是多少？</summary><p>字串 <code>args\0hello\0</code> 共 11 bytes，從 0x40400000 − 11 = 0x403ffff5 開始：argv[0] = 0x403ffff5，argv[1] = 0x403ffffa。下面要放 argc、兩個指標、一個 0，共 16 bytes：0x403ffff5 − 16 = 0x403fffe5，往下對齊到 16 是 0x403fffe0，esp 和 <code>args one</code> 時一樣。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>malloc(10)</code> 的下一個 <code>malloc(1)</code> 會拿到離第一個指標多遠的位置？</summary><p>10 湊成 16，加上下一塊的 16 bytes 標頭：遠 32 bytes。所以第一個在 +16，第二個在 +48。要 1 個 byte 實際占 32 bytes，小塊的額外成本很高。</p></details>
+<details class="quiz"><summary>自我測驗 3：heap 的頁為什麼不等程式第一次碰到才配（需求分頁）？</summary><p>可以，Linux 就是這樣。但這裡的 system call 先用 <code>user_range_ok</code> 檢查使用者的緩衝區，它只認已經映射的頁：程式 malloc 一塊、還沒碰過就交給 <code>read</code>，kernel 會回 -14。要做需求分頁，檢查的規則要一起改。</p></details>
+<details class="quiz"><summary>自我測驗 4：機器還有三萬個空頁框，spawn 卻回 -12，可能是什麼用完了？</summary><p>4 MB 以下的頁框。每個行程要一個 page directory 與至少一張 page table，kernel 用實體位址改它們，所以一定要在一對一映射的前 4 MB 裡。行程表 8 格滿了也會回 -12。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step23.html">← 前章 Step 23：可寫入的 FAT12</a>
+  <span class="off">後章 → Step 25：阻塞與喚醒：wait queue、mutex 與 semaphore（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>f1537f9</code>（<code>git show f1537f9:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step24/</code>，實跑日期 2026-12-22，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step24.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
