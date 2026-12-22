@@ -516,7 +516,7 @@ out:
 static int syscall_selftest(void) {
     uint32_t pid;
     int32_t code;
-    if (process_run("HELLO.ELF", &pid, &code) != 0) {     /* Step 17：從檔案系統載入 */
+    if (process_run("HELLO.ELF", 0, &pid, &code) != 0) {     /* Step 17：從檔案系統載入 */
         vga_write("[test] cannot run hello\n");
         return 0;
     }
@@ -687,7 +687,7 @@ static int elf_selftest(void) {
     int32_t code[2];
     int ok = 1;
     int started = 0;
-    while (started < 2 && process_spawn("COUNTER.ELF", &pid[started]) == 0) {
+    while (started < 2 && process_spawn("COUNTER.ELF", 0, &pid[started]) == 0) {
         started++;
     }
     for (int i = 0; i < started; i++) {   /* 兩份都建好了才開始等：等第一份的時候，兩份輪流跑 */
@@ -712,7 +712,7 @@ static int elf_selftest(void) {
     for (int i = 0; i < 2; i++) {
         uint32_t p;
         int32_t c;
-        int r = process_run(bad[i], &p, &c);
+        int r = process_run(bad[i], 0, &p, &c);
         vga_write("[test] ");
         vga_write(bad[i]);
         vga_write(r == PROC_BAD_ELF ? " rejected\n" : " was NOT rejected\n");
@@ -782,9 +782,10 @@ static void print_pte_bits(uint32_t pte) {
 /* ⓪ loader 讀完之後有沒有把 text 收回：回 1 = text 唯讀、data 與堆疊可寫 */
 static int loader_protects_text(void) {
     struct fat_file f;
-    uint32_t entry, nseg;
+    struct elf_image img;
+    static const struct exec_args none;              /* 沒有參數（Step 24）：只載入、不執行 */
     uint32_t lpd = pd_create();
-    if (!lpd || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, lpd, &entry, &nseg) != 0) {
+    if (!lpd || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, lpd, &none, &img) != 0) {
         vga_write("[test] cannot load COUNTER.ELF\n");
         if (lpd) pd_destroy(lpd);
         return 0;
@@ -910,7 +911,7 @@ static int files_selftest(void) {
     heap_walk(&b0, &fb0, &free0, &pg0);
     uint32_t pid;
     int32_t code;
-    if (process_run("FILES.ELF", &pid, &code) != 0) {
+    if (process_run("FILES.ELF", 0, &pid, &code) != 0) {
         vga_write("[test] cannot run FILES.ELF\n");
         return 0;
     }
@@ -934,7 +935,7 @@ static int spawn_selftest(void) {
     uint32_t before = pmm_free_count();
     uint32_t pid;
     int32_t code;
-    if (process_run("SPAWN.ELF", &pid, &code) != 0) {
+    if (process_run("SPAWN.ELF", 0, &pid, &code) != 0) {
         vga_write("[test] cannot run SPAWN.ELF\n");
         return 0;
     }
@@ -1048,7 +1049,7 @@ static int wfile_selftest(void) {
     uint32_t free0 = fat_free_clusters();
     uint32_t pid;
     int32_t code;
-    if (process_run("WFILE.ELF", &pid, &code) != 0) {
+    if (process_run("WFILE.ELF", 0, &pid, &code) != 0) {
         vga_write("[test] cannot run WFILE.ELF\n");
         return 0;
     }
@@ -1059,6 +1060,138 @@ static int wfile_selftest(void) {
     print_code(code);
     vga_write(free1 == free0 ? "; free clusters as before\n" : "; free clusters changed (leaked)\n");
     return code == 0 && free1 == free0;
+}
+
+/* ---------------------------------------------------------------------------
+ * argv_selftest：Step 24 的參數。kernel 用 args_add 做一份 {"ARGS.ELF", "-t"} 交給 ARGS.ELF（user/args.c），
+ *  它再用 spawnv 啟動別人、試各種錯誤（輸出是它印的）。kernel 這邊看結束碼與 heap：
+ *  每一條失敗的路都要把 exec_args 還掉。
+ * --------------------------------------------------------------------------- */
+static int argv_selftest(void) {
+    uint32_t b0, fb0, free0, pg0, b1, fb1, free1, pg1;
+    heap_walk(&b0, &fb0, &free0, &pg0);
+    struct exec_args *a = kmalloc(sizeof *a);
+    if (!a) {
+        vga_write("[test] no memory for the arguments\n");
+        return 0;
+    }
+    a->argc = a->len = 0;
+    args_add(a, "ARGS.ELF");
+    args_add(a, "-t");
+    uint32_t pid;
+    int32_t code;
+    int r = process_run("ARGS.ELF", a, &pid, &code);
+    kfree(a);
+    if (r != 0) {
+        vga_write("[test] cannot run ARGS.ELF\n");
+        return 0;
+    }
+    heap_walk(&b1, &fb1, &free1, &pg1);
+    int same = b1 == b0 && free1 == free0;
+    vga_write("[test] ARGS.ELF (pid ");
+    print_dec(pid);
+    vga_write(") exited with code ");
+    print_code(code);
+    vga_write(same ? "; kernel heap as before\n" : "; kernel heap is NOT as before (arguments leaked?)\n");
+    return code == 0 && same;
+}
+
+/* ---------------------------------------------------------------------------
+ * uheap_selftest：Step 24 的使用者 heap。
+ *  ① 頁框分兩區：使用者的頁從 4 MB 以上配，page table 用的從 4 MB 以下配。
+ *  ② sbrk 配到一半沒有頁框：把空頁框用到剩 5 個，要 10 頁 → -ENOMEM，還是 5 個空的、break 沒動、
+ *     那 5 頁都沒有映射。用掉的頁框記在一張 bitmap 裡（從 heap 拿），測完一個一個還。
+ *     全程關中斷、站在一份暫時的位址空間裡（brk_grow 經過使用者的虛擬位址清 0）。
+ *  ③ HEAP.ELF（user/heap.c）跑兩次：第二次拿到第一次寫滿 0xA5 的頁框，要是全 0；跑完頁框全部收回。
+ * --------------------------------------------------------------------------- */
+#define SHORT_FRAMES 5
+
+static int sbrk_rollback_ok(void) {
+    uint32_t total = pmm_total_frames();
+    uint32_t bytes = (total + 31) / 32 * 4;
+    uint32_t *taken = kmalloc(bytes);
+    uint32_t pd = pd_create();
+    uint32_t brk0 = USER_SPACE_START, brk = brk0;
+    uint32_t start = pmm_free_count();
+    int32_t r = 0;
+    uint32_t left = 0, mapped = 0;
+    /* 先長一頁再縮回去：把這一區的 page table 配好，下面量到的就只有資料頁 */
+    int ready = taken && pd;
+    uint32_t irq = irq_save();
+    if (ready) {
+        paging_switch(pd);
+        ready = brk_grow(pd, &brk, PAGE_SIZE) == (int32_t)brk0 && pd_unmap(pd, brk0) == 0;
+        brk = brk0;
+        start = pmm_free_count();
+    }
+    if (ready) {
+        for (uint32_t i = 0; i < bytes / 4; i++) taken[i] = 0;
+        while (pmm_free_count() > SHORT_FRAMES) {
+            uint32_t f = pmm_alloc_user_frame() / PAGE_SIZE;   /* 4 MB 以上用完之後會往下拿 */
+            taken[f / 32] |= 1u << (f % 32);
+        }
+        r = brk_grow(pd, &brk, 10 * PAGE_SIZE);
+        left = pmm_free_count();
+        for (uint32_t i = 0; i < 10; i++) {
+            mapped += (pd_lookup(pd, brk0 + i * PAGE_SIZE) & PG_PRESENT) != 0;
+        }
+        for (uint32_t f = 0; f < total; f++) {
+            if (taken[f / 32] & (1u << (f % 32))) pmm_free_frame(f * PAGE_SIZE);
+        }
+    }
+    paging_switch(task_current()->cr3);
+    irq_restore(irq);
+    uint32_t back = pmm_free_count();
+    if (pd) pd_destroy(pd);
+    kfree(taken);
+    if (!ready) {
+        vga_write("[test] cannot set up the sbrk test\n");
+        return 0;
+    }
+    vga_write("[test] sbrk of 10 pages with 5 free frames = ");
+    print_code(r);
+    vga_write(", still ");
+    print_dec(left);
+    vga_write(brk == brk0 && mapped == 0 ? " free, break unchanged\n" : " free, break or mappings CHANGED\n");
+    vga_write(back == start ? "[test] all the frames taken for this test are back\n" : "[test] some frames taken for this test are MISSING\n");
+    return r == -ENOMEM && left == SHORT_FRAMES && brk == brk0 && mapped == 0 && back == start;
+}
+
+static int uheap_selftest(void) {
+    uint32_t user = pmm_alloc_user_frame(), low = pmm_alloc_frame();
+    vga_write("[test] user frame -> ");
+    print_hex32(user);
+    vga_write(low && low < IDENTITY_LIMIT ? ", kernel frame below 4 MB\n" : ", kernel frame NOT below 4 MB\n");
+    int ok = user >= IDENTITY_LIMIT && low && low < IDENTITY_LIMIT;
+    pmm_free_frame(user);
+    pmm_free_frame(low);
+    ok &= sbrk_rollback_ok();
+
+    uint32_t before = pmm_free_count();
+    for (int i = 0; i < 2; i++) {
+        uint32_t pid;
+        int32_t code;
+        if (process_run("HEAP.ELF", 0, &pid, &code) != 0) {
+            vga_write("[test] cannot run HEAP.ELF\n");
+            return 0;
+        }
+        vga_write("[test] HEAP.ELF (pid ");
+        print_dec(pid);
+        vga_write(") exited with code ");
+        print_code(code);
+        vga_putchar('\n');
+        ok &= code == 0;
+    }
+    uint32_t after = pmm_free_count();
+    vga_write("[test] free frames after both runs: ");
+    if (after == before) {
+        vga_write("all returned\n");
+    } else {
+        print_dec(before - after);
+        vga_write(" missing\n");
+        ok = 0;
+    }
+    return ok;
 }
 
 void kernel_main(void) {
@@ -1119,7 +1252,7 @@ void kernel_main(void) {
     print_result("fat write", fatw_selftest());   /* Step 23：建檔、寫、兩份 FAT、刪檔 */
 
     syscall_init();                     /* Step 15：IDT 的 0x80 號門，DPL 3 */
-    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink\n");
+    vga_write("syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk\n");
     print_result("syscall", syscall_selftest());   /* Step 17 起 hello 從檔案系統來，所以排在 FAT 之後 */
 
     print_result("elf", elf_selftest());           /* Step 17：ELF、各自的位址空間 */
@@ -1128,5 +1261,7 @@ void kernel_main(void) {
     print_result("spawn", spawn_selftest());       /* Step 20：spawn、wait、孤兒交給 pid 0 */
     print_result("abi", abi_selftest());           /* Step 21：readdir、sysinfo、ps 不信任指標與個數 */
     print_result("wfile", wfile_selftest());       /* Step 23：ring 3 寫檔、兩個 fd、開著不准刪 */
+    print_result("argv", argv_selftest());         /* Step 24：argc、argv 排進新程式的堆疊 */
+    print_result("user heap", uheap_selftest());   /* Step 24：sbrk、malloc、頁框分兩區 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

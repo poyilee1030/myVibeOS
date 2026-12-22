@@ -18,19 +18,21 @@
 #define SYS_OPEN    4     /* open(name, flags)       回傳 fd（Step 19；flags 是 Step 23 加的）*/
 #define SYS_READ    5     /* read(fd, buf, len)      回傳讀了幾個 byte，檔尾 0（Step 19）*/
 #define SYS_CLOSE   6     /* close(fd)               回傳 0（Step 19）*/
-#define SYS_SPAWN   7     /* spawn(name)             回傳子行程的 pid（Step 20）*/
+#define SYS_SPAWN   7     /* spawn(name, argv)       回傳子行程的 pid（Step 20；argv 是 Step 24 加的，0 = 只有檔名）*/
 #define SYS_WAIT    8     /* wait(pid, &code)        等子行程結束、收結束碼，回傳 0（Step 20）*/
 #define SYS_READDIR 9     /* readdir(i, &d)          根目錄的第 i 個檔案：有 1、沒有了 0（Step 21）*/
 #define SYS_SYSINFO 10    /* sysinfo(&info)          tick、空頁框、heap、丟掉的 scancode，回傳 0（Step 21）*/
 #define SYS_PS      11    /* ps(list, max)           task 的快照，回傳抄了幾個（Step 21）*/
 #define SYS_REBOOT  12    /* reboot()                重新開機，不返回（Step 21）*/
 #define SYS_UNLINK  13    /* unlink(name)            刪檔，回傳 0（Step 23）*/
-#define SYS_COUNT   14
+#define SYS_SBRK    14    /* sbrk(n)                 heap 往上長 n bytes，回傳原本的 break（Step 24）*/
+#define SYS_COUNT   15
 
 #define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
 
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
 #define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
+#define E2BIG       7     /* 參數太多或太長（Step 24）*/
 #define ENOEXEC     8     /* 不是能執行的檔案（Step 20）*/
 #define EBADF       9     /* 沒有這個 fd */
 #define ECHILD      10    /* 不是自己的子行程（Step 20）*/
@@ -44,6 +46,8 @@
 #define ENOSYS      38    /* 沒有這個 system call */
 
 #define NAME_MAX    12    /* 8.3 檔名最多 12 個字（"ABCDEFGH.TXT"），不含結尾的 0（Step 19）*/
+#define ARG_COUNT_MAX 8   /* 一個程式最多幾個參數，含 argv[0]（Step 24）*/
+#define ARG_BYTES_MAX 256 /* 所有參數字串加起來，含每一個結尾的 0（Step 24）*/
 
 /* Step 21：kernel 交給使用者的資料。只有固定大小的數字與字元陣列，沒有指標、沒有 kernel 的型別：
  * 這是 kernel 與使用者程式之間的合約（ABI），kernel 內部的 struct 怎麼改都不影響它。

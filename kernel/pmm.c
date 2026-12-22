@@ -32,6 +32,7 @@
 #define PMM_LOW_LIMIT  LOWMEM_LIMIT  /* 放在 kernel 後面的 bitmap 不准超過這裡：之後是堆疊（Step 16–21 這裡是 RAM disk）*/
 #endif
 #define FOUR_GB        0x100000000ull /* 32-bit 位址只到 4 GB；以上的 RAM 這一步不管 */
+#define USER_ZONE      0x400000u      /* Step 24：使用者的頁從這裡（4 MB）配起，以下留給 page table */
 #define HIGH_LIMIT     0x400000u      /* 改放 1 MB 以上時，bitmap 要在這之前結束：Step 10 只一對一映射前 4 MB，
                                        * 開分頁之後 PMM 仍用實體位址當指標讀 bitmap */
 
@@ -43,6 +44,7 @@ static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pm
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
 static uint32_t  next_word;           /* 下一次從 bitmap 的第幾個 word 開始找（找空格的起點）*/
+static uint32_t  next_user;           /* 同上，pmm_alloc_user_frame 用的起點：不會小於 4 MB 那一個 word（Step 24）*/
 static uint32_t  bm_first, bm_frames;  /* bitmap 放在 1 MB 以上時，它佔的頁框 [bm_first, bm_first + bm_frames)；放在低處時 0 */
 
 /* 第 f 格：在哪個 word、哪個 bit */
@@ -186,6 +188,7 @@ void pmm_init(void) {
         }
     }
     next_word = 0;
+    next_user = USER_ZONE / PAGE_SIZE / 32;
 
     vga_write("pmm: bitmap ");
     print_dec(bytes);
@@ -207,9 +210,10 @@ void pmm_init(void) {
     vga_putchar('\n');
 }
 
-uint32_t pmm_alloc_frame(void) {
+/* 從 bitmap 的第 *next 個 word 往後找第一個空格；找到就把 *next 移到那裡 */
+static uint32_t alloc_from(uint32_t *next) {
     uint32_t words = (total_frames + 31) / 32;
-    for (uint32_t w = next_word; w < words; w++) {
+    for (uint32_t w = *next; w < words; w++) {
         if (bitmap[w] == 0xFFFFFFFFu) {
             continue;                     /* 32 格全滿：一次跳過一整個 word */
         }
@@ -221,12 +225,26 @@ uint32_t pmm_alloc_frame(void) {
             if (!frame_used(f)) {
                 frame_set(f);
                 free_frames--;
-                next_word = w;            /* 下次從這個 word 接著找：前面的都滿了 */
+                *next = w;                /* 下次從這個 word 接著找：前面的都滿了 */
                 return f * PAGE_SIZE;
             }
         }
     }
+    *next = words;                        /* 到底都滿了：還頁時起點才會往回移 */
     return 0;                             /* 0 不會是合法的答案：第 0 格在保留的 1 MB 裡 */
+}
+
+uint32_t pmm_alloc_frame(void) {
+    return alloc_from(&next_word);
+}
+
+/* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），
+ * 而第一個 1 MB 不配出去，所以能放它們的只有 768 格。使用者的頁不挑位置（kernel 都經過虛擬位址寫），
+ * 若也從最低的配起，一個程式 sbrk 3 MB 就把那 768 格用光，之後誰都不能 spawn。
+ * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿。 */
+uint32_t pmm_alloc_user_frame(void) {
+    uint32_t frame = alloc_from(&next_user);
+    return frame ? frame : pmm_alloc_frame();
 }
 
 int pmm_free_frame(uint32_t addr) {
@@ -241,6 +259,9 @@ int pmm_free_frame(uint32_t addr) {
     free_frames++;
     if (f / 32 < next_word) {
         next_word = f / 32;               /* 還回來的格子在起點前面：起點往回移，才找得到它 */
+    }
+    if (f >= USER_ZONE / PAGE_SIZE && f / 32 < next_user) {
+        next_user = f / 32;
     }
     return 0;
 }

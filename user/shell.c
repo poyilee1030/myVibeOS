@@ -5,10 +5,10 @@
  *    鍵盤        read(0, …)       有幾個字就拿幾個（Step 20），回顯與 Backspace 由 shell 自己做
  *    畫面        write(1, …)      clear 寫一個 '\f'（換頁），kernel 的 vga_putchar 把它當成清畫面
  *    ls          readdir          根目錄的第 i 個檔案
- *    cat         open/read/close  Step 19
  *    echo > 檔名  creat/write/close Step 23
  *    rm          unlink           Step 23
- *    run         spawn + wait     Step 20
+ *    run         spawnv + wait    Step 20（Step 24 起可以帶參數）
+ *    其他名字    spawnv + wait    Step 24：不在指令表裡就補上 .ELF、從磁碟執行（cat、wc 都是這樣來的）
  *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode
  *    ps          ps               task 的快照
  *    reboot      reboot
@@ -20,7 +20,7 @@
 
 #define PROMPT    "vibeOS> "
 #define LINE_MAX  64     /* 一行最多 64 個字元（和 Step 12 一樣）*/
-#define ARGS_MAX  8
+#define ARGS_MAX  ARG_COUNT_MAX   /* 8：和 kernel 收的上限一樣（Step 24）*/
 
 static char line[LINE_MAX + 1];
 
@@ -188,53 +188,67 @@ static void cmd_ps(int argc, char **argv) {
     }
 }
 
-/* run NAME：spawn、wait、印出結束碼。名字沒有「.」就補上 .ELF */
-static void cmd_run(int argc, char **argv) {
-    if (argc != 2) {
-        puts("usage: run <file>   (run hello = run HELLO.ELF)\n");
-        return;
-    }
-    char name[16];
+/* start（Step 24）：從磁碟啟動 argv[0]，argv 原樣交給它。名字沒有「.」就補上 .ELF；回傳 pid 或負的錯誤碼。
+ *  argv 指到 line[] 裡：shell 在等的期間不會動它，而且 kernel 在 spawn 返回之前就抄走了 */
+static int start(char **argv) {
+    char name[NAME_MAX + 1];
     int k = 0, dot = 0;
-    for (; argv[1][k] && k < 11; k++) {
-        name[k] = argv[1][k];
-        dot |= argv[1][k] == '.';
-    }
-    if (argv[1][k]) {
-        puts(argv[1]);
-        puts(": name too long\n");
-        return;
+    for (; argv[0][k]; k++) {
+        if (k == NAME_MAX) {
+            return -ENAMETOOLONG;
+        }
+        name[k] = argv[0][k];
+        dot |= argv[0][k] == '.';
     }
     if (!dot) {
+        if (k + 4 > NAME_MAX) {
+            return -ENAMETOOLONG;          /* 補上 .ELF 之後太長：磁碟上不會有這個檔 */
+        }
         name[k++] = '.'; name[k++] = 'E'; name[k++] = 'L'; name[k++] = 'F';
     }
     name[k] = 0;
-    int pid = spawn(name);
-    if (pid == -ENOENT || pid == -ENAMETOOLONG) {        /* 補上 .ELF 之後太長：磁碟上也不會有這個檔 */
-        puts(argv[1]);
-        puts(": no such file\n");
-        return;
-    }
-    if (pid < 0) {
-        puts("run: cannot start ");
-        puts(argv[1]);
-        putc('\n');
-        return;
-    }
-    int code = 0;
-    int w = wait(pid, &code);
+    return spawnv(name, argv);
+}
+
+/* finish：等 start 啟動的程式結束、收結束碼。回 0 = 收到了 */
+static int finish(const char *name, int pid, int *code) {
+    int w = wait(pid, code);
     if (w < 0) {
-        puts("run: cannot wait for ");
-        puts(argv[1]);
+        puts("shell: cannot wait for ");
+        puts(name);
         puts(" (");
         putd(w);
         puts(")\n");
+    }
+    return w;
+}
+
+static void cannot_run(const char *name, int err) {
+    puts(name);
+    puts(": cannot run (");
+    putd(err);
+    puts(")\n");
+}
+
+/* run NAME [ARGS]：啟動、等它結束、印出結束碼。直接打 NAME 也會執行（run_line），只是不印結束碼 */
+static void cmd_run(int argc, char **argv) {
+    if (argc < 2) {
+        puts("usage: run <file> [arguments]   (run hello = run HELLO.ELF)\n");
         return;
     }
-    puts(argv[1]);
-    puts(" exited with code ");
-    putd(code);
-    putc('\n');
+    int code = 0;
+    int pid = start(argv + 1);
+    if (pid == -ENOENT || pid == -ENAMETOOLONG) {
+        puts(argv[1]);
+        puts(": no such file\n");
+    } else if (pid < 0) {
+        cannot_run(argv[1], pid);
+    } else if (finish(argv[1], pid, &code) == 0) {
+        puts(argv[1]);
+        puts(" exited with code ");
+        putd(code);
+        putc('\n');
+    }
 }
 
 /* ls：名稱靠左、大小靠右，合起來 18 欄（和 Step 16 一樣）*/
@@ -254,31 +268,6 @@ static void cmd_ls(int argc, char **argv) {
     puts(n == 1 ? " file, " : " files, ");
     putd((int)total);
     puts(" bytes\n");
-}
-
-static void cmd_cat(int argc, char **argv) {
-    if (argc != 2) {
-        puts("usage: cat <file>\n");
-        return;
-    }
-    int fd = open(argv[1]);
-    if (fd < 0) {
-        puts("cat: ");
-        puts(argv[1]);
-        puts(fd == -ENOENT || fd == -ENAMETOOLONG ? ": no such file\n" : ": cannot open\n");
-        return;
-    }
-    static char buf[512];
-    int n;
-    while ((n = read(fd, buf, sizeof buf)) > 0) {
-        write(1, buf, n);
-    }
-    if (n < 0) {
-        puts("cat: ");
-        puts(argv[1]);
-        puts(": broken FAT chain\n");
-    }
-    close(fd);
 }
 
 static void cmd_reboot(int argc, char **argv) {
@@ -309,7 +298,6 @@ static const struct command commands[] = {
     { "ps",     "list the tasks",                  cmd_ps },
     { "run",    "run a user program (run hello)",  cmd_run },
     { "ls",     "list the files on the RAM disk",  cmd_ls },
-    { "cat",    "print a file (cat notes.txt)",    cmd_cat },
     { "reboot", "reset the machine",               cmd_reboot },
     { "rm",     "delete a file (rm hello.txt)",    cmd_rm },
     { "exit",   "leave the shell (init starts a new one)", cmd_exit },
@@ -326,6 +314,7 @@ static void cmd_help(int argc, char **argv) {
         puts(commands[i].help);
         putc('\n');
     }
+    puts("  any other name runs NAME.ELF from the disk: cat notes.txt, wc notes.txt\n");
 }
 
 /* ---------------------------------------------------------------- 解析與分派（Step 12 原樣）*/
@@ -350,7 +339,7 @@ static int parse(char *s, char **argv) {
 }
 
 static void run_line(char *s) {
-    char *argv[ARGS_MAX];
+    char *argv[ARGS_MAX + 1];              /* 多一格放結尾的 0：spawnv 靠它知道 argv 到哪裡為止 */
     int argc = parse(s, argv);
     if (argc == 0) {
         return;
@@ -359,14 +348,24 @@ static void run_line(char *s) {
         puts("too many arguments (at most 8)\n");
         return;
     }
+    argv[argc] = 0;
     for (int i = 0; i < NCOMMANDS; i++) {
         if (str_eq(argv[0], commands[i].name)) {
             commands[i].run(argc, argv);
             return;
         }
     }
-    puts(argv[0]);
-    puts(": unknown command (try help)\n");
+    /* Step 24：不是內建指令，就是磁碟上的程式 */
+    int code;
+    int pid = start(argv);
+    if (pid == -ENOENT || pid == -ENAMETOOLONG) {
+        puts(argv[0]);
+        puts(": unknown command (try help)\n");
+    } else if (pid < 0) {
+        cannot_run(argv[0], pid);
+    } else {
+        finish(argv[0], pid, &code);
+    }
 }
 
 /* ---------------------------------------------------------------- 主迴圈 */

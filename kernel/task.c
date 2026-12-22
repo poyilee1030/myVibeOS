@@ -69,10 +69,10 @@ struct task *task_create(const char *name, void (*fn)(void)) {
 }
 
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
-    return task_spawn_in(name, fn, joinable, 0, 0);
+    return task_spawn_in(name, fn, joinable, 0);
 }
 
-struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, uint32_t cr3, uint32_t arg) {
+struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u) {
     struct task *t = kmalloc(sizeof(struct task));
     uint8_t *stack = kmalloc(TASK_STACK_SIZE);
     if (!t || !stack) {
@@ -87,8 +87,10 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, uin
     t->runs  = 0;
     t->exit_code = 0;
     t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
-    t->cr3       = cr3;
-    t->arg       = arg;
+    t->cr3       = u ? u->cr3 : 0;
+    t->user_eip  = u ? u->eip : 0;
+    t->user_esp  = u ? u->esp : 0;
+    t->brk       = u ? u->brk : 0;
     for (uint32_t i = 0; i < TASK_MAX_FILES; i++) {
         t->files[i] = 0;               /* kmalloc 的記憶體不是 0：fd 表一定要清 */
     }

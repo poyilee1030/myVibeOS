@@ -235,6 +235,23 @@ uint32_t pd_lookup(uint32_t pd, uint32_t virt) {
     return table ? table[PT_INDEX(virt)] : 0;
 }
 
+int pd_unmap(uint32_t pd, uint32_t virt) {
+    if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
+        return -1;
+    }
+    uint32_t *table = get_table_in((uint32_t *)pd, virt, 0);
+    if (!table || !(table[PT_INDEX(virt)] & PG_PRESENT)) {
+        return -1;
+    }
+    uint32_t frame = FRAME(table[PT_INDEX(virt)]);
+    table[PT_INDEX(virt)] = 0;
+    if (read_cr3() == pd) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    }
+    pmm_free_frame(frame);                     /* 先拿掉翻譯、再還頁框：順序反了，別人可能拿到還看得到的頁 */
+    return 0;
+}
+
 uint32_t pd_destroy(uint32_t pd) {
     uint32_t *d = (uint32_t *)pd, freed = 0;
     for (uint32_t i = 0; i < MAX_PDS; i++) {

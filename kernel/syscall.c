@@ -129,6 +129,32 @@ static int32_t sys_read(struct regs *r) {
     return file_read(task_current(), (int)r->ebx, r->ecx, r->edx);
 }
 
+/* args_from_user（Step 24）：呼叫者的 argv → kernel 的一份。趁目前的 CR3 還是呼叫者的時候全部抄完。
+ *  要檢查的有兩層：指標陣列本身（一次讀一個，讀到 0 為止），以及陣列裡的每一個指標指到的字串。
+ *  任何一個不能讀 -EFAULT；第 9 個不是 0、或字串加起來超過 256 bytes -E2BIG。 */
+static int args_from_user(struct exec_args *a, uint32_t uargv) {
+    a->argc = a->len = 0;
+    for (uint32_t i = 0; ; i++) {
+        uint32_t p;
+        if (copy_from_user(&p, uargv + 4 * i, 4) != 0) {
+            return -EFAULT;
+        }
+        if (p == 0) {
+            return 0;
+        }
+        if (i == ARG_COUNT_MAX) {
+            return -E2BIG;
+        }
+        int n = copy_str_from_user(a->text + a->len, p, ARG_BYTES_MAX - a->len);
+        if (n < 0) {
+            return n == -EFAULT ? -EFAULT : -E2BIG;   /* 剩下的空間裡找不到結尾的 0：太長了 */
+        }
+        a->off[i] = a->len;
+        a->len += (uint32_t)n + 1;
+        a->argc = i + 1;
+    }
+}
+
 /* Step 20：行程。spawn 回傳子行程的 pid；它和呼叫者同時存在、輪流跑，呼叫者用 wait 收它的結束碼 */
 static int32_t sys_spawn(struct regs *r) {
     char name[NAME_MAX + 1];
@@ -136,8 +162,21 @@ static int32_t sys_spawn(struct regs *r) {
     if (n < 0) {
         return n;
     }
+    struct exec_args *args = 0;
+    if (r->ecx) {                      /* Step 24：argv。放在 heap，不放在 4 KB 的 kernel 堆疊上 */
+        args = kmalloc(sizeof *args);
+        if (!args) {
+            return -ENOMEM;
+        }
+        n = args_from_user(args, r->ecx);
+        if (n < 0) {
+            kfree(args);
+            return n;
+        }
+    }
     uint32_t pid;
-    int e = process_spawn(name, &pid);
+    int e = process_spawn(name, args, &pid);
+    kfree(args);                       /* 已經排進新程式的堆疊了（kfree(0) 什麼都不做）*/
     if (e == PROC_NOT_FOUND) return -ENOENT;
     if (e == PROC_BAD_ELF)   return -ENOEXEC;
     if (e != 0)              return -ENOMEM;
@@ -245,6 +284,18 @@ static int32_t sys_unlink(struct regs *r) {
     return file_unlink(name);
 }
 
+/* Step 24：使用者 heap。只准往上長：往下縮要還頁，而 malloc 不會用到 */
+static int32_t sys_sbrk(struct regs *r) {
+    struct task *t = task_current();
+    if ((int32_t)r->ebx < 0) {
+        return -EINVAL;
+    }
+    if (t->cr3 == 0) {
+        return -EINVAL;                /* 沒有自己的位址空間（kernel 的測試直接呼叫）：沒有 heap 可以長 */
+    }
+    return brk_grow(t->cr3, &t->brk, r->ebx);
+}
+
 /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。
  * 任何使用者程式都能呼叫：這是玩具系統；Linux 要求呼叫者有 CAP_SYS_BOOT 的權限。 */
 static int32_t sys_reboot(struct regs *r) {
@@ -276,6 +327,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_PS]     = sys_ps,
     [SYS_REBOOT] = sys_reboot,
     [SYS_UNLINK] = sys_unlink,
+    [SYS_SBRK]   = sys_sbrk,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

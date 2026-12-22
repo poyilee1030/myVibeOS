@@ -40,9 +40,10 @@ static void idle(uint32_t ticks) {
 }
 
 void init_run(void) {
+    process_set_verbose(0);                  /* Step 24：開機測試結束，之後載入程式不再印「elf: …」 */
     for (;;) {
         uint32_t pid;
-        int r = process_spawn(INIT_SHELL, &pid);
+        int r = process_spawn(INIT_SHELL, 0, &pid);
         if (r == PROC_NOT_FOUND || r == PROC_BAD_ELF) {
             /* 磁碟上沒有能執行的 shell：再試也一樣。停在這裡（不能 return：pid 0 不能結束）*/
             vga_write("init: cannot start " INIT_SHELL "; nothing will read the keyboard\n");

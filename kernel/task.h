@@ -21,6 +21,12 @@
 
 struct file;
 
+/* 一個使用者程式開始跑之前就要在 PCB 裡的東西（Step 24）；kernel thread 沒有這一份 */
+struct user_image {
+    uint32_t cr3;                 /* page directory 的實體位址 */
+    uint32_t eip, esp, brk;
+};
+
 enum task_state {
     TASK_RUNNING,   /* 正在 CPU 上跑（同一時間只有一個）*/
     TASK_READY,     /* 可以跑，排隊等輪到它 */
@@ -40,7 +46,9 @@ struct task {
     int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
     uint32_t cr3;                 /* 這個 task 的 page directory（實體位址）；0 = kernel 那一份（Step 17）*/
-    uint32_t arg;                 /* 給 entry 的參數（Step 17：使用者程式的進入點）*/
+    uint32_t user_eip;            /* 使用者程式的進入點（Step 17）*/
+    uint32_t user_esp;            /* 進入時的使用者 esp：argc、argv 已經排在那裡（Step 24）*/
+    uint32_t brk;                 /* 使用者 heap 的結尾（program break），sbrk 往上推（Step 24）*/
     struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 不用（主控台）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
@@ -50,8 +58,9 @@ struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 REA
 /* task_spawn：同上，joinable = 1 時在 task 上環「之前」就標好（不然它可能在你標之前就跑完、被回收）。
  * joinable 的 task 一定要有人 task_wait：結束碼沒被收走之前，它的 PCB 與堆疊不會被回收。 */
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
-/* task_spawn_in：同上，再指定位址空間與參數（Step 17）。cr3 = 0 是 kernel 那一份。 */
-struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, uint32_t cr3, uint32_t arg);
+/* task_spawn_in：同上，再指定使用者程式的位址空間與起點（Step 17）。u = 0：kernel thread，用 kernel 那一份。
+ * 也是上環「之前」就填好：上環之後隨時可能被換進去，那時 user_eip、user_esp 都要已經在了。 */
+struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u);
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
 void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/
