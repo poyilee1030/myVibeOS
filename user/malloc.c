@@ -97,7 +97,6 @@ static void merge_next(struct block *b) {
     }
     b->size += HDR + n->size;
     b->next = n->next;
-    n->magic = 0;                                                    /* 舊標頭作廢：再 free 它會被認出來 */
     if (b->next) b->next->prev = b;
     else         last = b;
 }
@@ -106,8 +105,12 @@ void free(void *p) {
     if (!p) {
         return;
     }
-    struct block *b = (struct block *)p - 1;
-    if (b->magic != USED) {
+    /* 先走一遍確認 p 真的是某一塊的資料區，才去看它前面的標頭：不是 malloc 給的位址，前面可能連讀都不能讀 */
+    struct block *b = first;
+    while (b && (void *)(b + 1) != p) {
+        b = b->next;
+    }
+    if (!b || b->magic != USED) {
         puts("free: not a block in use, ignored\n");                 /* 還兩次，或不是 malloc 給的 */
         return;
     }

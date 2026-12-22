@@ -43,6 +43,7 @@ static uint32_t  e820_n;               /* 地圖有幾筆 */
 static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pmm_init 算）*/
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
+static uint32_t  free_low;            /* 其中有幾格在 4 MB 以下：page table 只能用這些（Step 24）*/
 static uint32_t  next_word;           /* 下一次從 bitmap 的第幾個 word 開始找（找空格的起點）*/
 static uint32_t  next_user;           /* 同上，pmm_alloc_user_frame 用的起點：不會小於 4 MB 那一個 word（Step 24）*/
 static uint32_t  bm_first, bm_frames;  /* bitmap 放在 1 MB 以上時，它佔的頁框 [bm_first, bm_first + bm_frames)；放在低處時 0 */
@@ -185,6 +186,7 @@ void pmm_init(void) {
         if (frame_allocatable(f)) {
             frame_clear(f);
             free_frames++;
+            free_low += f < USER_ZONE / PAGE_SIZE;
         }
     }
     next_word = 0;
@@ -225,6 +227,7 @@ static uint32_t alloc_from(uint32_t *next) {
             if (!frame_used(f)) {
                 frame_set(f);
                 free_frames--;
+                free_low -= f < USER_ZONE / PAGE_SIZE;
                 *next = w;                /* 下次從這個 word 接著找：前面的都滿了 */
                 return f * PAGE_SIZE;
             }
@@ -241,10 +244,14 @@ uint32_t pmm_alloc_frame(void) {
 /* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），
  * 而第一個 1 MB 不配出去，所以能放它們的只有 768 格。使用者的頁不挑位置（kernel 都經過虛擬位址寫），
  * 若也從最低的配起，一個程式 sbrk 3 MB 就把那 768 格用光，之後誰都不能 spawn。
- * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿。 */
+ * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿，而且低處至少留 PMM_LOW_KEEP 個：
+ * 記憶體少的機器上，失敗的該是要不到 heap 的那個程式，不是之後的每一次 spawn。 */
 uint32_t pmm_alloc_user_frame(void) {
     uint32_t frame = alloc_from(&next_user);
-    return frame ? frame : pmm_alloc_frame();
+    if (!frame && free_low > PMM_LOW_KEEP) {
+        frame = pmm_alloc_frame();
+    }
+    return frame;
 }
 
 int pmm_free_frame(uint32_t addr) {
@@ -257,6 +264,7 @@ int pmm_free_frame(uint32_t addr) {
     }
     frame_clear(f);
     free_frames++;
+    free_low += f < USER_ZONE / PAGE_SIZE;
     if (f / 32 < next_word) {
         next_word = f / 32;               /* 還回來的格子在起點前面：起點往回移，才找得到它 */
     }

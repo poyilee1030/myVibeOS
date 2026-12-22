@@ -172,15 +172,14 @@ int process_exists(uint32_t pid) {
     return 0;
 }
 
-/* Step 24：使用者 heap。break 以下、程式段之後的每一頁都已經映射；[break, 上限) 沒有映射。
+/* Step 24：使用者 heap。break 以下、程式段之後的每一頁都已經映射；[break, USER_HEAP_LIMIT) 沒有映射。
  *  上限在堆疊頁之前再空一頁：堆疊往下寫超過一頁時碰到的是沒映射的頁（#PF），不是 heap 的資料。
+ *  loader 也用同一個上限檢查程式段，所以 *brk 一開始就不會超過它。
  *  頁當場配好，不等第一次碰到才配：system call 的 user_range_ok 只認已經存在的頁，
  *  還沒配的頁交給 read 會拿到 -14。 */
-#define BRK_LIMIT (USER_STACK_PAGE - PAGE_SIZE)
-
 int32_t brk_grow(uint32_t pd, uint32_t *brk, uint32_t n) {
     uint32_t old = *brk;
-    if (old > BRK_LIMIT || n > BRK_LIMIT - old) {
+    if (n > USER_HEAP_LIMIT - old) {
         return -ENOMEM;
     }
     uint32_t first = (old + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);        /* 第一個還沒映射的頁 */

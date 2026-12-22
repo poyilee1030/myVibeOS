@@ -125,7 +125,7 @@ int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args
         if (p->type != PT_LOAD || p->memsz == 0) continue;
         if (p->filesz > p->memsz) return fail(f, "segment with filesz > memsz", 0, 0, "");
         uint32_t end = p->vaddr + p->memsz;
-        if (p->vaddr < USER_SPACE_START || end < p->vaddr || end > USER_STACK_PAGE) {
+        if (p->vaddr < USER_SPACE_START || end < p->vaddr || end > USER_HEAP_LIMIT) {
             return fail(f, "segment at ", 1, p->vaddr, " is outside user space");
         }
         if (p->offset + p->filesz < p->offset || p->offset + p->filesz > f->size) {

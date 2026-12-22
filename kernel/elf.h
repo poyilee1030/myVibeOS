@@ -41,7 +41,8 @@ struct elf_phdr {                   /* Elf32_Phdr */
 #define PF_W     2
 
 #define USER_STACK_TOP  0x40400000u /* 使用者堆疊頁的頂；Step 24 起 argv 放在這下面，進入時的 esp 在 argv 之下 */
-#define USER_STACK_PAGE 0x403FF000u /* 使用者堆疊那一頁：段不能碰到它（以上）*/
+#define USER_STACK_PAGE 0x403FF000u /* 使用者堆疊那一頁 */
+#define USER_HEAP_LIMIT 0x403FE000u /* 段與 heap 都不能超過這裡（Step 24）：堆疊前空一頁不映射，堆疊用超過一頁就 #PF */
 
 /* 要交給新程式的參數（Step 24）。字串一個接一個放在 text 裡，off[i] 是第 i 個從哪裡開始。
  * 放在 kernel 的 heap：呼叫者的 argv 在「它的」位址空間，換到新程式的 CR3 之後就讀不到了，

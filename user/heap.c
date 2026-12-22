@@ -31,7 +31,10 @@ int main(void) {
     free(b);
     char *d = malloc(50);
     puts("heap: free the middle one, malloc 50 -> "); at(d); check(d == b, " (reused)\n");
-    free(c); free(a); free(d);
+    free((void *)0x40000000);                  /* 程式的第一個 byte：往前 16 bytes 已經不是使用者區 */
+    free(c); free(c);
+    puts("heap: free the start of the program, free a block twice: both ignored\n");
+    free(a); free(d);
     char *e = malloc(3000);
     puts("heap: free all, malloc 3000 -> "); at(e); check(e == a, " (coalesced)\n");
     char *f = malloc(10000);

@@ -243,13 +243,19 @@ args: argv in the kernel = -14, argv[1] in the kernel = -14
 [test] PASS: argv
 # Step 24：使用者的頁從 4 MB 以上配起，1–4 MB 留給 page table（它們一定要在一對一映射裡）
 [test] user frame -> 0x00400000, kernel frame below 4 MB
-# 只剩 5 個空頁框時要 10 頁：失敗，而且已經配的要還回去，break 不動
-[test] sbrk of 10 pages with 5 free frames = -12, still 5 free, break unchanged
+# 4 MB 以上用完之後使用者的頁才往低處拿，而且要留 32 個給 page table：不然 heap 吃光之後誰都不能 spawn
+[test] user pages ran out with 32 frames below 4 MB kept for page tables
+# 只剩 5 個能給使用者的頁框時要 10 頁：失敗，而且已經配的要還回去，break 不動
+[test] sbrk of 10 pages with 5 user frames left = -12, all 5 still free, break unchanged
 [test] all the frames taken for this test are back
 # HEAP.ELF（user/heap.c）：user/malloc.c 在 ring 3 把 sbrk 要來的頁切成小塊；位置是離第一個 break 幾 bytes（和 Step 11 的 kmalloc 同一套）
 heap: malloc 10, 100, 32 -> +16 +48 +176
 heap: filled and checked 3 blocks
 heap: free the middle one, malloc 50 -> +48 (reused)
+# 不是 malloc 給的位址、還兩次：都認得出來，不理它
+free: not a block in use, ignored
+free: not a block in use, ignored
+heap: free the start of the program, free a block twice: both ignored
 heap: free all, malloc 3000 -> +16 (coalesced)
 heap: malloc 10000 -> +3040, the break is now +16384
 heap: malloc 8 MB -> 0

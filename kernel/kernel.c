@@ -1099,12 +1099,12 @@ static int argv_selftest(void) {
 /* ---------------------------------------------------------------------------
  * uheap_selftest：Step 24 的使用者 heap。
  *  ① 頁框分兩區：使用者的頁從 4 MB 以上配，page table 用的從 4 MB 以下配。
- *  ② sbrk 配到一半沒有頁框：把空頁框用到剩 5 個，要 10 頁 → -ENOMEM，還是 5 個空的、break 沒動、
- *     那 5 頁都沒有映射。用掉的頁框記在一張 bitmap 裡（從 heap 拿），測完一個一個還。
+ *  ② 使用者的頁框拿到一個都拿不到為止：4 MB 以下要還留著 PMM_LOW_KEEP 個給 page table。
+ *     接著還 5 個、要 10 頁 → sbrk 配到一半失敗：-ENOMEM，5 個都還空著、break 沒動、沒有多的映射。用掉的頁框記在一張 bitmap 裡（從 heap 拿），測完一個一個還。
  *     全程關中斷、站在一份暫時的位址空間裡（brk_grow 經過使用者的虛擬位址清 0）。
  *  ③ HEAP.ELF（user/heap.c）跑兩次：第二次拿到第一次寫滿 0xA5 的頁框，要是全 0；跑完頁框全部收回。
  * --------------------------------------------------------------------------- */
-#define SHORT_FRAMES 5
+#define SHORT_FRAMES 5u
 
 static int sbrk_rollback_ok(void) {
     uint32_t total = pmm_total_frames();
@@ -1114,7 +1114,7 @@ static int sbrk_rollback_ok(void) {
     uint32_t brk0 = USER_SPACE_START, brk = brk0;
     uint32_t start = pmm_free_count();
     int32_t r = 0;
-    uint32_t left = 0, mapped = 0;
+    uint32_t kept = 0, left = 0, mapped = 0;
     /* 先長一頁再縮回去：把這一區的 page table 配好，下面量到的就只有資料頁 */
     int ready = taken && pd;
     uint32_t irq = irq_save();
@@ -1126,16 +1126,22 @@ static int sbrk_rollback_ok(void) {
     }
     if (ready) {
         for (uint32_t i = 0; i < bytes / 4; i++) taken[i] = 0;
-        while (pmm_free_count() > SHORT_FRAMES) {
-            uint32_t f = pmm_alloc_user_frame() / PAGE_SIZE;   /* 4 MB 以上用完之後會往下拿 */
-            taken[f / 32] |= 1u << (f % 32);
+        uint32_t f, last[SHORT_FRAMES] = { 0 };
+        for (uint32_t n = 0; (f = pmm_alloc_user_frame() / PAGE_SIZE) != 0; n++) {
+            taken[f / 32] |= 1u << (f % 32);           /* 4 MB 以上用完之後會往下拿 */
+            last[n % SHORT_FRAMES] = f;
+        }
+        kept = pmm_free_count();
+        for (uint32_t i = 0; i < SHORT_FRAMES; i++) {  /* 最後拿到的 5 個還回去：現在剛好剩 5 個能給使用者 */
+            taken[last[i] / 32] &= ~(1u << (last[i] % 32));
+            pmm_free_frame(last[i] * PAGE_SIZE);
         }
         r = brk_grow(pd, &brk, 10 * PAGE_SIZE);
-        left = pmm_free_count();
+        left = pmm_free_count() - kept;
         for (uint32_t i = 0; i < 10; i++) {
             mapped += (pd_lookup(pd, brk0 + i * PAGE_SIZE) & PG_PRESENT) != 0;
         }
-        for (uint32_t f = 0; f < total; f++) {
+        for (f = 0; f < total; f++) {
             if (taken[f / 32] & (1u << (f % 32))) pmm_free_frame(f * PAGE_SIZE);
         }
     }
@@ -1148,13 +1154,17 @@ static int sbrk_rollback_ok(void) {
         vga_write("[test] cannot set up the sbrk test\n");
         return 0;
     }
-    vga_write("[test] sbrk of 10 pages with 5 free frames = ");
+    vga_write("[test] user pages ran out with ");
+    print_dec(kept);
+    vga_write(" frames below 4 MB kept for page tables\n");
+    vga_write("[test] sbrk of 10 pages with 5 user frames left = ");
     print_code(r);
-    vga_write(", still ");
+    vga_write(", ");
+    vga_write(left == SHORT_FRAMES ? "all " : "only ");
     print_dec(left);
-    vga_write(brk == brk0 && mapped == 0 ? " free, break unchanged\n" : " free, break or mappings CHANGED\n");
+    vga_write(brk == brk0 && mapped == 0 ? " still free, break unchanged\n" : " still free, break or mappings CHANGED\n");
     vga_write(back == start ? "[test] all the frames taken for this test are back\n" : "[test] some frames taken for this test are MISSING\n");
-    return r == -ENOMEM && left == SHORT_FRAMES && brk == brk0 && mapped == 0 && back == start;
+    return kept == PMM_LOW_KEEP && r == -ENOMEM && left == SHORT_FRAMES && brk == brk0 && mapped == 0 && back == start;
 }
 
 static int uheap_selftest(void) {
