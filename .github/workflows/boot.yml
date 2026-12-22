@@ -96,6 +96,10 @@ jobs:
       - name: Boot the same disk image again and read the file written before
         run: scripts/qemu-check.sh -r -t 40 -k tests/reboot.keys -l build/serial-reboot.log tests/reboot.expect
 
+      # 一秒只准寫 2 次的硬碟：kernel 等得夠久才不會把「慢」當成「壞」（見 tests/slow-disk.expect 的說明）。
+      - name: Boot with a very slow disk
+        run: scripts/qemu-check.sh -t 25 -d throttling.iops-write=2 -l build/serial-slow-disk.log tests/slow-disk.expect
+
       # ROADMAP 待辦二：bitmap 放不下堆疊以下時改放 1 MB 以上。正常的映像走不到那條路，
       # 把「堆疊底」往下拉到 0x8000 重新建一次（見 tests/pmm-high.expect 的說明）。
       - name: Boot a kernel whose PMM bitmap must go above 1 MB

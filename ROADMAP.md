@@ -186,7 +186,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 - [x] **鍵盤緩衝區滿時丟掉修飾鍵的放開碼**（PR #8 自審記下）：IRQ1 在 64 格滿了時丟掉新的 byte，若丟的是 Shift 的 break（0xAA），之後的字母一直是大寫，直到再按一次 Shift；丟的是 0xE0 之後那個 byte，`extended` 會吃掉下一個鍵。主迴圈每個中斷都會清空緩衝區，QEMU 裡測不到；Step 12 的 shell 若有長時間不讀鍵盤的指令，要在偵測到 dropped 增加時重設修飾鍵狀態。
   - **修正**：IRQ1 丟 byte 時記下當時的 head（`gap_at`）；主迴圈的 `keyboard_getchar` 讀到那個位置時（關中斷讀這兩個變數），把左右 Shift、Caps Lock 按著與否、`extended` 歸零（Caps Lock 的開關不動）。之後連續丟好幾次時只記最後一個斷點。shell 加 `sleep N`（N 秒只等計時器、不讀鍵盤，醒來印出丟了幾個 scancode），當驗收工具；CI 的按鍵測試 timeout 25 → 40 秒。**驗收**：`sleep 5` 期間打 30 個 a 再按 Shift+a：Enter 的放開碼 + 60 + 2a 1e 9e 剛好 64，Shift 的放開碼被丟、印 `1 scancode dropped`；下一行打 `echo ok` 印 `ok`（修正前變成 `ECHO OK`、unknown command）。
 
-- [ ] **硬碟慢的時候寫檔會失敗**（PR #24 的 CI 偶發失敗時記下，Step 22 起就有）：`ata.c` 輪詢硬碟的上限是固定次數（`SPIN_LIMIT` 100 萬次，約 1 秒）。主機的硬碟一忙，寫入或 CACHE FLUSH 超過這個時間就被當成失敗：CI 有一次 `[test] ata: wrote LBA 385 failed`，shell 的 `echo … > 檔名` 也回 -5。重現：QEMU 的 `-drive` 加 `throttling.iops-write=2`，`[test] FAIL: fat write`。上限要放寬到真的壞掉才會碰到（ATA 規格允許 flush 超過 30 秒），並用這個變慢的硬碟當會紅的測試。
+- [x] **硬碟慢的時候寫檔會失敗**（PR #24 的 CI 偶發失敗時記下，Step 22 起就有）：`ata.c` 輪詢硬碟的上限是固定次數（`SPIN_LIMIT` 100 萬次，約 1 秒）。主機的硬碟一忙，寫入或 CACHE FLUSH 超過這個時間就被當成失敗：CI 有一次 `[test] ata: wrote LBA 385 failed`，shell 的 `echo … > 檔名` 也回 -5。重現：QEMU 的 `-drive` 加 `throttling.iops-write=2`，`[test] FAIL: fat write`。上限要放寬到真的壞掉才會碰到（ATA 規格允許 flush 超過 30 秒），並用這個變慢的硬碟當會紅的測試。
+  - **修正**：`SPIN_LIMIT` 100 萬 → 3000 萬次（約 30 秒）。`scripts/qemu-check.sh` 加 `-d`（給 `-drive` 的選項），CI 多一步用一秒只准寫 2 次的硬碟開機、比對 `tests/slow-disk.expect`。**驗收**：修正前 `[test] ata: wrote LBA 385 failed` 或 `[test] FAIL: fat write`，修正後 ata、fat write 都 PASS。沒做的：system call 裡等硬碟時中斷是關的，等的這段時間計時器照樣停著（要用 IRQ14 才能睡著等）。
 
 ## 階段五（選修：多工、user mode、檔案系統、ELF）
 
