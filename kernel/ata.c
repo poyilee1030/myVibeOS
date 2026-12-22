@@ -45,7 +45,8 @@
 #define CMD_FLUSH    0xE7       /* CACHE FLUSH */
 #define CMD_IDENTIFY 0xEC
 
-#define SPIN_LIMIT   1000000u   /* 輪詢的上限（約 1 秒）：壞掉的硬碟不能讓 kernel 永遠卡住。
+#define SPIN_LIMIT   30000000u  /* 輪詢的上限（約 30 秒）：壞掉的硬碟不能讓 kernel 永遠卡住，但「慢」不是「壞」——
+                                  * ATA 規格允許 CACHE FLUSH 超過 30 秒；原本是約 1 秒，主機的硬碟一忙就把寫檔當成失敗。
                                   * 注意 system call 裡的磁碟存取是關著中斷做的：等的這段時間計時器也停 */
 
 static uint32_t total_sectors;

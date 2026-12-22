@@ -3,7 +3,7 @@
 # qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -15,6 +15,7 @@
 #   -t 秒：整個 QEMU 最多跑多久（預設 10）。時間到 QEMU 會被結束，然後照樣比對輸出。
 #   -l 檔：序列埠輸出存到哪裡（預設 build/serial.log）。
 #   -r：不重新複製，接著開上一次的 build/disk.img（Step 23：測重開機之後寫進去的檔案還在）。
+#   -d 選項：加在 QEMU 的 -drive 後面，例如 throttling.iops-write=2（一秒只准寫 2 次，模擬很慢的硬碟）。
 #
 # 為什麼這樣接：
 #   -display none            不開視窗（CI 沒有螢幕）
@@ -31,13 +32,15 @@ TIMEOUT=10
 KEYS=""
 LOG="build/serial.log"
 REUSE=0
-while getopts "t:k:l:r" opt; do
+DRIVE=""
+while getopts "t:k:l:rd:" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
     l) LOG="$OPTARG" ;;
     r) REUSE=1 ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] <期望檔>" >&2; exit 2 ;;
+    d) DRIVE=",$OPTARG" ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] <期望檔>" >&2; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -98,7 +101,7 @@ trap 'exit 130' INT TERM
 
 feed > "$FIFO" 2>/dev/null &     # 2>/dev/null：收掉它的 sleep 時，bash 會印 "Terminated"
 FPID=$!
-setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG" \
+setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE" \
     -display none -serial file:"$LOG" -monitor stdio < "$FIFO" > "${LOG%.log}.monitor.log" 2>&1 &
 QPID=$!
 wait "$QPID" 2>/dev/null
