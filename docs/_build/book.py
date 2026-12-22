@@ -115,7 +115,7 @@ CHAPTERS = [
          title="fork、exec 與 copy-on-write：一個行程變成兩個", rev="5f93990", tools=TOOLS_SHIM),
     dict(key="step27", file="step27.html", num="27", badge="STEP 27", phase=PHASE7,
          label="Step 27", short="pipe 與重導向",
-         title="pipe 與重導向：shell 的 | 和 >", rev="a00a671", tools=TOOLS_SHIM),
+         title="pipe 與重導向：shell 的 | 和 >", rev="83afb12", tools=TOOLS_SHIM),
     dict(key="step28", file="step28.html", num="28", badge="STEP 28", phase=PHASE7,
          label="Step 28", short="signal 與 Ctrl+C",
          title="signal 與 Ctrl+C：停掉一個不理你的程式", rev="cfb39a5", tools=TOOLS_SHIM),
