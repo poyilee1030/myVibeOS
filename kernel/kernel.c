@@ -1386,11 +1386,11 @@ static int sync_selftest(void) {
 static volatile uint32_t db_left, db_frame;
 
 static int db_probe(struct regs *r) {
-    if (--db_left == 0) {
-        if (r->eflags & EFL_IF) {
-            db_frame = pmm_alloc_frame();
-        }
-        r->eflags &= ~EFL_TF;                  /* 這一輪只插隊一次：之後不再單步 */
+    if (db_left && --db_left == 0 && (r->eflags & EFL_IF)) {
+        db_frame = pmm_alloc_frame();
+    }
+    if (db_left == 0) {
+        r->eflags &= ~EFL_TF;                  /* 這一輪已經插隊過了：不再單步。irq_save 可能存下了 TF = 1，popf 又打開它，會再來一次 */
     }
     return 1;
 }

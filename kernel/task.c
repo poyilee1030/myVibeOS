@@ -250,6 +250,9 @@ void task_exit(void) {
     }
 }
 
+/* task_kill 只給開機測試用（Step 25 起要注意）：立刻把別的 task 變成 zombie，不管它在 kernel 裡做到哪裡。
+ *  睡著的會先從 wait queue 拿掉；但拿著 mutex 的、或剛被叫醒還沒跑到的，殺了之後鎖不會放、叫醒也不會轉給下一個。
+ *  使用者程式要能互殺（Step 28 的 signal）就不能用這個：要等它回到 ring 3 的門口才結束它。 */
 int task_kill(uint32_t pid) {
     if (pid == 0) {
         return -1;                       /* kernel 自己不能殺 */

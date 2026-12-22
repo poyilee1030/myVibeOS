@@ -74,11 +74,17 @@ void wake_all(struct wait_queue *q) {
     }
 }
 
+/* 用錯了鎖：印出來再停。默默放過的話，要很久以後才在別的地方看到壞掉的資料或卡住的機器 */
+static void mutex_panic(const char *why) {
+    vga_write("mutex: PANIC: ");
+    vga_write(why);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
 void mutex_lock(struct mutex *m) {
     uint32_t flags = irq_save();
-    if (m->owner == task_current()) {  /* 自己等自己放：永遠等不到。印出來再停，不要靜悄悄地卡住 */
-        vga_write("mutex: PANIC: locked twice by the same task\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    if (m->owner == task_current()) {  /* 自己等自己放：永遠等不到 */
+        mutex_panic("locked twice by the same task\n");
     }
     while (m->owner) {
         m->waits++;
@@ -90,6 +96,9 @@ void mutex_lock(struct mutex *m) {
 
 void mutex_unlock(struct mutex *m) {
     uint32_t flags = irq_save();
+    if (m->owner != task_current()) {
+        mutex_panic("unlocked by a task that does not hold it\n");
+    }
     m->owner = 0;
     wake_one(&m->q);                   /* 醒來的人自己再搶一次：中間可能被別人先拿走，所以上面是 while */
     irq_restore(flags);
