@@ -106,7 +106,7 @@ CHAPTERS = [
          title="可寫入的 FAT12：建檔、寫入、刪檔，重開機之後還在", rev="9bda72a", tools=TOOLS_SHIM),
     dict(key="step24", file="step24.html", num="24", badge="STEP 24", phase=PHASE7,
          label="Step 24", short="argv 與使用者 heap",
-         title="程式參數與使用者 heap：argv、sbrk 與 ring 3 的 malloc", rev="f1537f9", tools=TOOLS_SHIM),
+         title="程式參數與使用者 heap：argv、sbrk 與 ring 3 的 malloc", rev="a864165", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
