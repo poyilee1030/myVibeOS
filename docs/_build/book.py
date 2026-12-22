@@ -112,7 +112,7 @@ CHAPTERS = [
          title="阻塞與喚醒：wait queue、sleep、mutex 與 semaphore", rev="0bceea9", tools=TOOLS_SHIM),
     dict(key="step26", file="step26.html", num="26", badge="STEP 26", phase=PHASE7,
          label="Step 26", short="fork、exec 與 COW",
-         title="fork、exec 與 copy-on-write：一個行程變成兩個", rev="cde13db", tools=TOOLS_SHIM),
+         title="fork、exec 與 copy-on-write：一個行程變成兩個", rev="5f93990", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
