@@ -107,6 +107,11 @@ CHAPTERS = [
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
+    ("STEP 24", "Step 24", "程式參數（argv）與使用者 heap"),
+    ("STEP 25", "Step 25", "阻塞與喚醒：wait queue、mutex 與 semaphore"),
+    ("STEP 26", "Step 26", "fork、exec 與 copy-on-write"),
+    ("STEP 27", "Step 27", "pipe 與重導向"),
+    ("STEP 28", "Step 28", "signal 與 Ctrl+C"),
 ]
 
 BY_KEY = {c["key"]: c for c in CHAPTERS}
