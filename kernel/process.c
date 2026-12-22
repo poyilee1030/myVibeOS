@@ -205,8 +205,9 @@ int process_wait(uint32_t pid, int32_t *code) {
             slot = i;                  /* Step 20：只能等自己的子行程；空格與還沒填好的格子不算 */
         }
     }
-    if (slot < 0 || task_wait(pid, code) != 0) {
-        return -1;
+    int e = slot < 0 ? -1 : task_wait(pid, code);
+    if (e != 0) {
+        return e;                      /* 不是我的子行程 -1，或等到一半收到 signal -EINTR（格子還留著）*/
     }
     task_yield();                      /* 結束碼收走了：讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
     pd_destroy(procs[slot].cr3);       /* 它已經不會再跑，CR3 不會再指向這一份：還掉使用者區的頁與頁表 */
@@ -238,6 +239,13 @@ void process_reap_orphans(void) {
             process_wait(pid, &code);
         }
     }
+}
+
+int process_is_child(uint32_t pid) {
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (pid && procs[i].pid == pid) return procs[i].parent == task_current()->pid;
+    }
+    return 0;
 }
 
 int process_exists(uint32_t pid) {

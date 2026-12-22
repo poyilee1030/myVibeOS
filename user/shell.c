@@ -11,6 +11,8 @@
  *    a | b、> 檔名  fork、pipe、dup2、exec   Step 27：每一段一個子行程，在 exec 之前換好 fd 0、1
  *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode
  *    ps          ps               task 的快照
+ *    kill        kill             送 SIGTERM（Step 28）
+ *    Ctrl+C      setpgid、tcsetpgrp   Step 28：每一行指令自己一組、跑的時候當前景；shell 自己接 SIGINT，換一行重來
  *    reboot      reboot
  *  exit 讓 main 回傳，crt0 呼叫 exit；init（pid 0）收到之後再啟動一個新的 shell。
  *
@@ -23,6 +25,7 @@
 #define ARGS_MAX  ARG_COUNT_MAX   /* 8：和 kernel 收的上限一樣（Step 24）*/
 
 static char line[LINE_MAX + 1];
+static int me;                            /* shell 的 pid = 它那一組的 pgid；0 = 這是 fork 出來的子行程，不管前景（Step 28）*/
 
 static int str_eq(const char *a, const char *b) {
     while (*a && *a == *b) {
@@ -132,7 +135,10 @@ static void cmd_sleep(int argc, char **argv) {
     }
     struct sysinfo before, now;
     sysinfo(&before);
-    sleep((int)sec * 1000);            /* Step 25：真的睡著；之前是一直 yield、一直看時間 */
+    if (sleep((int)sec * 1000) < 0) {  /* Step 25：真的睡著；之前是一直 yield、一直看時間 */
+        putc('\n');                    /* Step 28：Ctrl+C，不睡了 */
+        return;
+    }
     sysinfo(&now);
     unsigned lost = now.kbd_dropped - before.kbd_dropped;
     puts("sleep: ");
@@ -181,7 +187,10 @@ static int file_name(const char *cmd, char *name) {
 
 /* finish：等 start 啟動的程式結束、收結束碼。回 0 = 收到了 */
 static int finish(const char *name, int pid, int *code) {
-    int w = wait(pid, code);
+    int w;
+    do {
+        w = wait(pid, code);
+    } while (w == -EINTR);             /* Step 28：shell 自己收到 signal；子行程還在，接著等 */
     if (w < 0) {
         puts("shell: cannot wait for ");
         puts(name);
@@ -204,6 +213,16 @@ static void cannot_run(const char *name, int err) {
     err_num(name, ": cannot run (", err);
 }
 
+/* Step 28：Ctrl+C 從現在起送給 pgid 那一組。跑完一定要換回 shell 自己，不然之後的 Ctrl+C 送給已經不在的人 */
+static void foreground(int pgid) {
+    if (me) tcsetpgrp(pgid);
+}
+
+/* 被 Ctrl+C 結束的：游標停在那一行中間，換行再印提示字元 */
+static void after_interrupt(int code) {
+    if (code == 128 + SIGINT) putc('\n');
+}
+
 /* run NAME [ARGS]：啟動、等它結束、印出結束碼。直接打 NAME 也會執行（run_line），只是不印結束碼 */
 static void cmd_run(int argc, char **argv) {
     if (argc < 2) {
@@ -216,12 +235,18 @@ static void cmd_run(int argc, char **argv) {
     if (pid == 0) {
         pid = spawnv(name, argv + 1);
     }
+    if (me && pid > 0) {
+        setpgid(pid, pid);
+        foreground(pid);
+    }
     if (pid == -ENOENT || pid == -ENAMETOOLONG) {
         eputs(argv[1]);
         eputs(": no such file\n");
     } else if (pid < 0) {
         cannot_run(argv[1], pid);
     } else if (finish(argv[1], pid, &code) == 0) {
+        foreground(me);
+        after_interrupt(code);
         puts(argv[1]);
         puts(" exited with code ");
         putd(code);
@@ -246,6 +271,25 @@ static void cmd_ls(int argc, char **argv) {
     puts(n == 1 ? " file, " : " files, ");
     putd((int)total);
     puts(" bytes\n");
+}
+
+/* kill PID（Step 28）：請它結束。程式可以接或忽略 SIGTERM，那是它的事 */
+static void cmd_kill(int argc, char **argv) {
+    int pid = 0;
+    const char *p = argc == 2 ? argv[1] : "";
+    while (*p >= '0' && *p <= '9' && pid < 1000000) {
+        pid = pid * 10 + (*p++ - '0');
+    }
+    if (argc != 2 || *p || p == argv[1]) {
+        eputs("usage: kill <pid>   (ps lists them)\n");
+        return;
+    }
+    int r = kill(pid, SIGTERM);
+    if (r < 0) {
+        eputs("kill: ");
+        eputs(argv[1]);
+        eputs(r == -ESRCH ? ": no such process\n" : ": not a user process\n");
+    }
 }
 
 static void cmd_reboot(int argc, char **argv) {
@@ -274,6 +318,7 @@ static const struct command commands[] = {
     { "mem",    "free frames and heap usage",      cmd_mem },
     { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
     { "ps",     "list the tasks",                  cmd_ps },
+    { "kill",   "end a process (kill 12)",         cmd_kill },
     { "run",    "run a user program (run hello)",  cmd_run },
     { "ls",     "list the files on the RAM disk",  cmd_ls },
     { "reboot", "reset the machine",               cmd_reboot },
@@ -417,14 +462,18 @@ static void run_stage(struct stage *g) {
 
 /* 每一段一個子行程，全部啟動之後才等。前一段的讀端留給下一段；shell 自己手上的每一端都要關，不然讀的人等不到檔尾 */
 static void run_pipeline(int n) {
-    int pids[STAGES_MAX], started = 0, in = -1;
+    int pids[STAGES_MAX], started = 0, in = -1, interrupted = 0;
     for (int i = 0; i < n; i++) {
         int p[2] = { -1, -1 };
         int pid = i < n - 1 ? pipe(p) : 0;
         if (pid == 0) {
             pid = fork();
         }
+        int group = started ? pids[0] : pid;   /* 第一段的 pid 當整條的 pgid（Step 28）*/
         if (pid == 0) {
+            setpgid(0, group);             /* 父子兩邊都設：不知道誰先跑，Ctrl+C 可能在任何時候來 */
+            signal(SIGINT, SIG_DFL);       /* shell 的處理函式也被複製過來了；內建指令不會 exec，要自己改回去 */
+            me = 0;
             if (in >= 0) {
                 dup2(in, 0);
                 close(in);
@@ -443,13 +492,18 @@ static void run_pipeline(int n) {
             err_num("shell", ": cannot start a command (", pid);
             break;
         }
+        setpgid(pid, group);
+        if (!started) foreground(group);
         pids[started++] = pid;
     }
     if (in >= 0) close(in);
     for (int i = 0; i < started; i++) {
-        int code;
-        wait(pids[i], &code);
+        int code = 0;
+        finish(stages[i].argv[0], pids[i], &code);
+        interrupted |= code == 128 + SIGINT;
     }
+    foreground(me);
+    after_interrupt(interrupted ? 128 + SIGINT : 0);
 }
 
 static void run_line(char *s) {
@@ -485,7 +539,16 @@ static int getc(void) {
     return keys[next_key++];
 }
 
+/* Ctrl+C 的時候 shell 自己也在前景（正在等人打字）：什麼都不做，但 read 會因此回 -EINTR */
+static void on_interrupt(int sig) {
+    (void)sig;
+}
+
 int main(void) {
+    me = getpid();
+    signal(SIGINT, on_interrupt);
+    setpgid(0, 0);
+    tcsetpgrp(me);
     puts("shell: type help for a list of commands.\n");
     while (!want_exit) {
         int len = 0;
@@ -494,6 +557,11 @@ int main(void) {
             int c = getc();
             if (c == END_OF_INPUT) {
                 return 0;
+            }
+            if (c == -EINTR) {                   /* Step 28：Ctrl+C，打到一半的這一行不要了 */
+                putc('\n');
+                len = 0;
+                break;
             }
             if (c < 0) {
                 puts("shell: cannot read the keyboard (");

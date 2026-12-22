@@ -15,6 +15,7 @@
 #include "idt.h"
 #include "pic.h"
 #include "task.h"
+#include "signal.h"
 
 /* isr_stubs.S 匯出的表：16 個 IRQ stub 的位址（做法同 isr_stub_table）*/
 extern uint32_t irq_stub_table[16];
@@ -93,4 +94,5 @@ void irq_handler(struct regs *r) {
     if (sched_need_resched()) {
         schedule();
     }
+    signal_deliver(r);                 /* Step 28：又輪到這個 task 了，回 ring 3 之前看一下有沒有人送 signal 給它 */
 }

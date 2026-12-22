@@ -21,6 +21,8 @@
 #include "task.h"
 #include "io.h"
 #include "vga.h"
+#include "signal.h"
+#include "syscall_nr.h"
 
 void sleep_on(struct wait_queue *q) {
     struct task *t = task_current();
@@ -38,6 +40,18 @@ void sleep_on(struct wait_queue *q) {
     q->tail  = t;
     t->state = TASK_BLOCKED;
     schedule();                        /* 被叫醒、又輪到它的時候，從這裡接著跑 */
+}
+
+/* Step 28：睡下去之前先看一次：signal 可能剛好在這之前到，那時還沒睡著，沒有人會來叫醒它。
+ *  看完到睡著之間中斷是關著的（呼叫者的責任，和 sleep_on 一樣），沒有空隙 */
+int sleep_on_intr(struct wait_queue *q) {
+    struct task *t = task_current();
+    if (!signal_pending(t)) {
+        t->interruptible = 1;
+        sleep_on(q);
+        t->interruptible = 0;
+    }
+    return signal_pending(t) ? -EINTR : 0;
 }
 
 void wait_remove(struct task *t) {

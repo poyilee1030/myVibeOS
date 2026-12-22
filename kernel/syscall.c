@@ -29,6 +29,7 @@
 #include "heap.h"
 #include "pit.h"
 #include "io.h"
+#include "signal.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -144,8 +145,9 @@ static int32_t sys_wait(struct regs *r) {
     if (ucode && !user_range_ok(ucode, sizeof code, 1)) {
         return -EFAULT;
     }
-    if (process_wait(pid, &code) != 0) {
-        return -ECHILD;
+    int e = process_wait(pid, &code);
+    if (e != 0) {
+        return e == -EINTR ? -EINTR : -ECHILD;
     }
     if (ucode) {
         copy_to_user(ucode, &code, sizeof code);   /* 上面檢查過、等的期間頁表沒人會動：不會失敗 */
@@ -271,9 +273,15 @@ static int32_t sys_sleep(struct regs *r) {
     if ((int32_t)ms < 0) {
         return -EINVAL;
     }
-    task_sleep(ms / per_tick + (ms % per_tick != 0) + 1);
-    return 0;
+    return task_sleep(ms / per_tick + (ms % per_tick != 0) + 1);
 }
+
+/* Step 28：signal 與 process group，實作在 signal.c */
+static int32_t sys_kill(struct regs *r)      { return signal_kill(r->ebx, (int)r->ecx); }
+static int32_t sys_signal(struct regs *r)    { return signal_set((int)r->ebx, r->ecx, r->edx); }
+static int32_t sys_sigreturn(struct regs *r) { return signal_return(r); }
+static int32_t sys_setpgid(struct regs *r)   { return signal_setpgid(r->ebx, r->ecx); }
+static int32_t sys_tcsetpgrp(struct regs *r) { return signal_tcsetpgrp(r->ebx); }
 
 /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。
  * 任何使用者程式都能呼叫：這是玩具系統；Linux 要求呼叫者有 CAP_SYS_BOOT 的權限。 */
@@ -312,6 +320,11 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_EXEC]   = sys_exec,
     [SYS_PIPE]   = sys_pipe,
     [SYS_DUP2]   = sys_dup2,
+    [SYS_KILL]   = sys_kill,
+    [SYS_SIGNAL] = sys_signal,
+    [SYS_SIGRETURN] = sys_sigreturn,
+    [SYS_SETPGID] = sys_setpgid,
+    [SYS_TCSETPGRP] = sys_tcsetpgrp,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */
@@ -319,6 +332,7 @@ void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一�
 void syscall_handler(struct regs *r) {
     uint32_t n = r->eax;
     r->eax = (n < SYS_COUNT && table[n]) ? (uint32_t)table[n](r) : (uint32_t)-ENOSYS;
+    signal_deliver(r);                 /* Step 28：回傳值已經放好了。有處理函式的話，它跑完才輪到使用者看到這個值 */
 }
 
 void syscall_init(void) {

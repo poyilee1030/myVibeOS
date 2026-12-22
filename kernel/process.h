@@ -21,12 +21,13 @@
 /* args（Step 24）：交給 main 的 argc、argv；0 或一個都沒有 = 只有 argv[0] = name */
 int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid);   /* 0 或上面的負數 */
 int args_add(struct exec_args *a, const char *s);               /* 在 a 後面加一個參數；放不下回 -1 */
-int process_wait(uint32_t pid, int32_t *code);                  /* 0；不是呼叫者的子行程（或沒有這個行程）-1 */
+int process_wait(uint32_t pid, int32_t *code);                  /* 0；不是呼叫者的子行程（或沒有這個行程）-1；收到 signal -EINTR */
 struct regs;
 int32_t process_fork(const struct regs *r);                     /* Step 26：回子行程的 pid，或 -errno */
 int process_exec(const char *name, const struct exec_args *args, struct regs *r);   /* Step 26：0（r 已經改成新程式的起點）或 PROC_…；失敗時什麼都沒改 */
 void process_exited(uint32_t pid);                              /* pid 結束了：它的子行程變成孤兒、交給 pid 0（task.c 呼叫）*/
 void process_reap_orphans(void);                                /* pid 0 呼叫：已經結束的孤兒，wait 它、還它的頁 */
+int  process_is_child(uint32_t pid);                            /* 是不是目前這個行程的子行程（Step 28）*/
 int  process_exists(uint32_t pid);                              /* 行程表裡還有這個 pid（還沒被回收）*/
 int process_run(const char *name, const struct exec_args *args, uint32_t *pid, int32_t *code); /* spawn + wait */
 void process_set_verbose(int on);                               /* 載入成功時印不印「elf: …」：只有開機測試印（Step 24）*/

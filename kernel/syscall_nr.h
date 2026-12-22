@@ -31,11 +31,27 @@
 #define SYS_EXEC    17    /* exec(name, argv)        換成另一個程式，pid 不變；成功就不回來（Step 26）*/
 #define SYS_PIPE    18    /* pipe(fds)               建一條管線：fds[0] 讀、fds[1] 寫，回傳 0（Step 27）*/
 #define SYS_DUP2    19    /* dup2(old, new)          讓 new 指到 old 指的東西，回傳 new（Step 27）*/
-#define SYS_COUNT   20
+#define SYS_KILL    20    /* kill(pid, sig)          送一個 signal 給行程，回傳 0（Step 28）*/
+#define SYS_SIGNAL  21    /* signal(sig, fn, ret)    收到 sig 的時候：SIG_DFL、SIG_IGN 或呼叫 fn（Step 28）*/
+#define SYS_SIGRETURN 22  /* sigreturn()             fn 做完了，回到被打斷的地方；不是給程式直接呼叫的（Step 28）*/
+#define SYS_SETPGID 23    /* setpgid(pid, pgid)      換到另一個 process group；0 = 自己（Step 28）*/
+#define SYS_TCSETPGRP 24  /* tcsetpgrp(pgid)         Ctrl+C 從現在起送給這一組（Step 28）*/
+#define SYS_COUNT   25
+
+/* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
+#define SIGINT      2     /* Ctrl+C */
+#define SIGKILL     9     /* 一定結束：不能忽略、不能接 */
+#define SIGPIPE     13    /* 寫到沒有人讀的 pipe */
+#define SIGTERM     15    /* 請它結束（shell 的 kill）*/
+#define SIG_DFL     0     /* 預設：結束，結束碼 128 + 號碼 */
+#define SIG_IGN     1     /* 忽略 */
 
 #define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
 
+#define EPERM       1     /* 不准：pid 0 與 kernel thread 不收 signal（Step 28）*/
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
+#define ESRCH       3     /* 沒有這個行程或這一組（Step 28）*/
+#define EINTR       4     /* 睡到一半收到 signal，事情沒做完（Step 28）*/
 #define EIO         5     /* 讀磁碟或檔案系統出錯（Step 19）*/
 #define E2BIG       7     /* 參數太多或太長（Step 24）*/
 #define ENOEXEC     8     /* 不是能執行的檔案（Step 20）*/

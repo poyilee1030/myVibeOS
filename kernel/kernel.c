@@ -1583,7 +1583,7 @@ static int cow_selftest(void) {
     return tables == 2 && seen == 1 && bits && f0 - f1 == 1 && f1 == f2 && apart && alone && back;
 }
 
-/* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
+/* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF、SIGNAL.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
 static int run_checked(const char *name) {
     uint32_t pid, start = memory_left();
     int32_t code;
@@ -1684,5 +1684,6 @@ void kernel_main(void) {
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */
     print_result("fork", run_checked("FORK.ELF") && cow_ok);   /* Step 26：fork、exec、共用的 fd */
     print_result("pipe", run_checked("PIPE.ELF"));   /* Step 27：檔尾、EPIPE、比緩衝區大的資料、dup2 */
+    print_result("signal", run_checked("SIGNAL.ELF"));   /* Step 28：處理函式、叫醒睡著的、sigreturn 不相信使用者 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

@@ -25,6 +25,8 @@
 #include "irq.h"
 #include "io.h"
 #include "wait.h"
+#include "signal.h"
+#include "syscall_nr.h"
 
 #define KBD_DATA        0x60   /* 資料 port：讀 scancode */
 #define KBD_STATUS      0x64   /* 狀態 port（讀）*/
@@ -37,6 +39,8 @@
 #define SC_LSHIFT       0x2A
 #define SC_RSHIFT       0x36
 #define SC_CAPSLOCK     0x3A
+#define SC_CTRL         0x1D   /* 左 Ctrl；右 Ctrl 是 0xE0 0x1D */
+#define SC_C            0x2E
 
 #define KBD_TRACE_MAX   16     /* 記下開機以來最早的幾個 scancode（驗收與教學用）*/
 
@@ -84,6 +88,19 @@ static const char keymap_shift[128] = {
 /* 0x30 */ 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0,
 };
 
+/* is_ctrl_c（Step 28）：這個 scancode 是不是「按著 Ctrl 的時候按下 C」。只給 IRQ1 用，自己記 Ctrl 與 0xE0。
+ *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。 */
+static int is_ctrl_c(uint8_t sc) {
+    static int held, after_e0;          /* held：bit 0 = 左 Ctrl、bit 1 = 右 Ctrl 按著 */
+    int right = after_e0;
+    after_e0 = sc == SC_EXTENDED;
+    if ((sc & ~SC_BREAK) == SC_CTRL) {
+        int bit = right ? 2 : 1;
+        held = sc & SC_BREAK ? held & ~bit : held | bit;
+    }
+    return held && !right && sc == SC_C;
+}
+
 /* -----------------------------------------------------------------------------
  * keyboard_irq1：IRQ1 的 handler（中斷裡，IF = 0）。只搬資料，不翻譯。
  *   EOI 由 irq.c 的 irq_handler 在這個函式回來之後統一送。
@@ -98,6 +115,10 @@ static void keyboard_irq1(struct regs *r) {
     if (status & KBD_ST_AUX) {
         return;                         /* 滑鼠的 byte，不是我們的 */
     }
+    if (is_ctrl_c(sc)) {                /* 在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了 */
+        signal_foreground(SIGINT);
+        return;                         /* 這個 C 不是字元，不進緩衝區 */
+    }
     if (head - tail >= KBD_BUF_SIZE) {
         dropped++;                      /* 滿了：丟掉新的，不覆蓋還沒讀的舊資料 */
         gap_at   = head;                /* 記下斷在哪：主迴圈讀到這個位置時，丟掉的 byte 本來在這裡 */
@@ -109,8 +130,8 @@ static void keyboard_irq1(struct regs *r) {
     wake_all(&readers);                 /* Step 25：叫醒在等按鍵的人 */
 }
 
-void keyboard_wait(void) {
-    sleep_on(&readers);
+int keyboard_wait(void) {
+    return sleep_on_intr(&readers);
 }
 
 void keyboard_init(void) {

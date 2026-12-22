@@ -20,6 +20,8 @@
 #define TASK_MAX_NAME   12
 #define TASK_MAX_FILES  8       /* 每個行程的 fd 表：0–7，0、1、2 是主控台（Step 19）*/
 
+#define NSIG            16      /* signal 的號碼小於它（Step 28）*/
+
 struct file;
 
 /* 一個使用者程式開始跑之前就要在 PCB 裡的東西（Step 24）；kernel thread 沒有這一份 */
@@ -55,6 +57,11 @@ struct task {
     struct task *wait_next;       /* 同一條 wait queue 上的下一個 */
     uint32_t wake_at;             /* task_sleep：睡到這個 tick */
     struct wait_queue exited;     /* 等這個 task 結束的人睡在這裡 */
+    int      interruptible;       /* 睡著時收到 signal 可以叫醒它（sleep_on_intr；Step 28）*/
+    uint32_t pgid;                /* 哪一個 process group；0 = 還沒有（pid 0 與它建的）*/
+    uint32_t pending, blocked;    /* 收到還沒處理的、暫時不處理的 signal：第 n 個位元 = 第 n 號 */
+    uint32_t handler[NSIG];       /* 每個 signal 怎麼辦：SIG_DFL、SIG_IGN 或使用者的函式 */
+    uint32_t restorer;            /* 處理函式的返回位址（ulib.h 的 sig_return）*/
     struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 一開始是主控台（Step 27）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
@@ -75,9 +82,9 @@ void task_exec(const char *name, const struct user_image *u);   /* exec：目前
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
 void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/
-int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid */
+int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid，-EINTR = 收到 signal */
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
-void task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）*/
+int  task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）；0，或被 signal 打斷 -EINTR */
 void task_idle(void);                                  /* 只給 pid 0（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
 void task_ready(struct task *t);                       /* BLOCKED → READY，並要求盡快重排（wait.c 用，中斷要關著）*/
 struct task *task_current(void);
