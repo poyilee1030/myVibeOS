@@ -347,3 +347,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - pid：FORK 39（子行程 40–52）、SHELL 53、run hello 54、第二個 shell 62。開機測試 308 行。
 - heap：多一張 32736 bytes 的表，17 頁、4 塊、32592 bytes 空著。
 - 不清 TLB 的實驗要「不換 CR3、直接寫」才看得到；FORK.ELF 自己測不出來。
+
+## Step 27（2026-12-22，替身工具鏈）
+
+- payload 約 69.5 KB（替身），上限 98304。SHELL.ELF 16132 bytes、PIPE.ELF 8780 bytes；`ls` 18 個檔案（有 KEEP.TXT 時 19 個）。
+- pid：PIPE 53（子行程 54、55）、SHELL 56、run hello 59、第二個 shell 89。開機測試 344 行，CI 給 145 秒。
+- 期望檔裡 `vibeOS> vibeOS> exit`：裡面的 shell 印了提示字元才讀到檔尾。
+- pipe 緩衝區 512 bytes；`notes.txt` 1600 bytes，一定會睡。

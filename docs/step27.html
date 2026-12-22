@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 27：pipe 與重導向</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step26.html">← 前章 Step 26：fork、exec 與 COW</a>
+  <span class="off">後章 → Step 28：signal 與 Ctrl+C（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 27</span><span class="phase">階段七 · 行程之間怎麼合作（選修）</span></div>
+  <h1>pipe 與重導向：shell 的 | 和 &gt;</h1>
+  <div class="lede"><p>Step 25 的 wait queue、Step 26 的 fork 與 exec，這一步接在一起用。<strong class="k">pipe</strong> 是 kernel 裡 512 bytes 的一個環，一頭寫、一頭讀。<strong class="k">dup2</strong> 換掉一個 fd 號碼指到的東西。有了這兩個，<code>cat notes.txt | wc</code> 就接得起來，而且 <code>cat</code> 與 <code>wc</code> 都不知道自己接在別人前後：一個照樣寫 fd 1，一個照樣讀 fd 0。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">27.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>pipe 的期望、shell 的管線</td></tr>
+<tr><td class="num"><a href="#run">27.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>管線與重導向的按鍵</td></tr>
+<tr><td class="num"><a href="#run">27.1</a></td><td><code class="new">user/pipe.c</code></td><td>新檔：PIPE.ELF</td></tr>
+<tr><td class="num"><a href="#run">27.1</a></td><td><code>Makefile</code>（修改）</td><td>PIPE.ELF</td></tr>
+<tr><td class="num"><a href="#table">27.2</a></td><td><code class="new">kernel/console.h</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#table">27.2</a></td><td><code class="new">kernel/console.c</code></td><td>主控台的讀寫，從 syscall.c 搬來</td></tr>
+<tr><td class="num"><a href="#table">27.2</a></td><td><code>kernel/file.h</code>（修改）</td><td><code>struct file</code> 多了種類</td></tr>
+<tr><td class="num"><a href="#table">27.2</a></td><td><code>kernel/file.c</code>（修改）</td><td>查表再分派；<code>file_pipe</code>、<code>file_dup2</code></td></tr>
+<tr><td class="num"><a href="#table">27.2</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>sys_pipe</code>、<code>sys_dup2</code>；讀寫不再認得 0、1、2</td></tr>
+<tr><td class="num"><a href="#table">27.2</a></td><td><code>kernel/task.c</code>（修改）</td><td>新行程的 fd 0 到 2 從哪裡來</td></tr>
+<tr><td class="num"><a href="#ring">27.3</a></td><td><code class="new">kernel/pipe.h</code></td><td>新檔：四個函式</td></tr>
+<tr><td class="num"><a href="#ring">27.3</a></td><td><code class="new">kernel/pipe.c</code></td><td>新檔：環、睡與醒、檔尾</td></tr>
+<tr><td class="num"><a href="#dup2">27.5</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td><code>SYS_PIPE</code> 18、<code>SYS_DUP2</code> 19、<code>EPIPE</code> 32</td></tr>
+<tr><td class="num"><a href="#shell">27.6</a></td><td><code>user/shell.c</code>（修改）</td><td><code>split</code>、<code>run_pipeline</code>、<code>run_stage</code></td></tr>
+<tr><td class="num"><a href="#stderr">27.7</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>pipe</code>、<code>dup2</code>、<code>exit</code>、<code>eputs</code></td></tr>
+<tr><td class="num"><a href="#stderr">27.7</a></td><td><code>user/cat.c</code>（修改）</td><td>沒有檔名就讀 fd 0</td></tr>
+<tr><td class="num"><a href="#stderr">27.7</a></td><td><code>user/wc.c</code>（修改）</td><td>同上</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd><code>cat notes.txt | wc</code> 印 <code>30 335 1600</code>，和 <code>wc notes.txt</code> 數的一樣；1600 bytes 經過 512 bytes 的緩衝區，兩邊都睡過；<code>cat notes.txt &gt; copy.txt</code> 存成檔案；讀的人先走，寫的人拿到 -32。</dd>
+<dt>誰和誰互動</dt><dd>shell：<code>split</code> → <code>pipe</code> → <code>fork</code> → 子行程 <code>dup2</code>、<code>close</code> → <code>execv</code>。kernel：<code>file_read</code>、<code>file_write</code> 查表 → 照種類分派到 <code>console</code>、<code>pipe</code> 或 FAT。</dd>
+<dt>這一章不講</dt><dd><code>&lt;</code>、<code>&gt;&gt;</code>、<code>2&gt;</code> 與背景執行 <code>&amp;</code>；引號與跳脫字元；有名字的 pipe（FIFO）；SIGPIPE 與 Ctrl+C（Step 28）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>a00a671</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step27 a00a671
+cd ../myvibeos-step27</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step27</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">27.1</span>接起來</h2>
+<h3>先跑一次：建置與開機測試</h3>
+<div class="cmdblock" data-run="step27/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 125 -k tests/boot.keys tests/boot.expect
+tr -d '\r' &lt; build/serial.log &gt; build/s.log
+sed -n '/^pipe: pipe()/,/^\[test\] PASS: pipe/p' build/s.log
+sed -n '/^vibeOS&gt; cat notes.txt | wc/,/^vibeOS&gt; exit/p' build/s.log | grep -v -E '\.ELF'</pre></div>
+<div class="outblock" data-run="step27/boot" data-lines="102-110,111-124"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">pipe: pipe() = 0, fds 3 and 4; write 5 = 5, read 100 = 5  <span class="mk">①</span>
+pipe: read(write end) = -9, write(read end) = -9; write end closed: read = 3, then 0  <span class="mk">②</span>
+pipe: read end closed: write = -32  <span class="mk">③</span>
+pipe: a child wrote 1600 bytes, the parent read 1600 in order, then 0; exit code 0  <span class="mk">④</span>
+pipe: the reader left while we were blocked: write 1600 = 512, then -32  <span class="mk">⑤</span>
+pipe: this line went to fd 5, a copy of fd 2
+pipe: dup2(2, 5) = 5, dup2(5, 5) = 5, dup2(6, 1) = -9, dup2(1, 8) = -9; close(5) = 0, again = -9
+[test] PIPE.ELF (pid 53) exited with code 0; frames and heap as before
+[test] PASS: pipe
+<span class="gap">...</span>
+vibeOS&gt; cat notes.txt | wc  <span class="mk">⑥</span>
+30 335 1600
+vibeOS&gt; cat notes.txt|cat|wc
+30 335 1600
+vibeOS&gt; cat notes.txt &gt; copy.txt
+vibeOS&gt; wc copy.txt
+30 335 1600 copy.txt  <span class="mk">⑦</span>
+vibeOS&gt; help | wc
+13 93 516
+vibeOS&gt; ls | wc  <span class="mk">⑧</span>
+21 44 443
+vibeOS&gt; cat nosuch.txt | wc
+cat: nosuch.txt: no such file  <span class="mk">⑨</span>
+0 0 0</pre></div><p class="outnote">節錄：只列出第 102–110,111–124 行，完整輸出共 141 行（存檔 docs/_build/runs/step27/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一條 pipe 是兩個 fd：3 讀、4 寫。要 100 個、裡面只有 5 個，就先給 5 個。</li>
+<li><b>②</b>寫端關了：先讀完剩下的 3 個，再讀到 0，也就是檔尾（<a href="#eof">27.4</a>）。</li>
+<li><b>③</b>沒有人會讀了，寫的人拿到 -32（<code>EPIPE</code>）。</li>
+<li><b>④</b>1600 bytes 比緩衝區大，兩個行程輪流睡、輪流叫醒對方（<a href="#ring">27.3</a>）。</li>
+<li><b>⑤</b>寫的人睡著等空位，讀的人卻走了：要把寫的人叫醒，他已經放進去 512 個，所以回 512。</li>
+<li><b>⑥</b>shell 的第一條管線，數字和 Step 24 的 <code>wc notes.txt</code> 一樣（<a href="#shell">27.6</a>）。</li>
+<li><b>⑦</b><code>&gt;</code> 存下來的檔案也是 1600 bytes。</li>
+<li><b>⑧</b>內建指令也接得上，雖然磁碟上沒有 LS.ELF。</li>
+<li><b>⑨</b>錯誤訊息直接到螢幕，沒有被 <code>wc</code> 數進去（<a href="#stderr">27.7</a>）。</li>
+</ol>
+<!--gen:f-line-->
+<figure class="fig" id="f-line">
+<svg viewBox="0 0 900 262" role="img" aria-label="cat notes.txt | wc 接起來的樣子。鍵盤到 cat 的 fd 0；cat 從檔案讀，寫到 fd 1，fd 1 指到 pipe 的寫端；kernel 裡的 pipe 有 512 bytes；wc 的 fd 0 是 pipe 的讀端，fd 1 是螢幕。兩個程式的 fd 2 都還是螢幕">
+<defs><marker id="f-line-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="60" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="95" y="87" text-anchor="middle">NOTES.TXT</text>
+<text class="s-sm" x="95" y="104" text-anchor="middle">1600 bytes</text>
+<rect class="s-box r-dev" x="230" y="40" width="170" height="100" rx="6"/>
+<text class="s-key" x="315" y="87" text-anchor="middle">CAT.ELF</text>
+<text class="s-mono" x="315" y="104" text-anchor="middle">write(1, …)</text>
+<rect class="s-box r-c" x="460" y="60" width="130" height="60" rx="6"/>
+<text class="s-key" x="525" y="87" text-anchor="middle">pipe</text>
+<text class="s-sm" x="525" y="104" text-anchor="middle">512 bytes</text>
+<rect class="s-box r-asm" x="650" y="40" width="120" height="100" rx="6"/>
+<text class="s-key" x="710" y="87" text-anchor="middle">WC.ELF</text>
+<text class="s-mono" x="710" y="104" text-anchor="middle">read(0, …)</text>
+<rect class="s-box r-c" x="810" y="60" width="70" height="60" rx="6"/>
+<text class="s-lbl" x="845" y="94.5" text-anchor="middle">螢幕</text>
+<line x1="170" y1="90" x2="228" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-line-ar)"/>
+<line x1="400" y1="90" x2="458" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-line-ar)"/>
+<line x1="590" y1="90" x2="648" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-line-ar)"/>
+<line x1="770" y1="90" x2="808" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-line-ar)"/>
+<text class="s-key" x="406" y="80">fd 1</text>
+<text class="s-key" x="600" y="80">fd 0</text>
+<text class="s-key" x="772" y="80">fd 1</text>
+<path d="M315,140 L315,200 L845,200 L845,122" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-line-ar)"/>
+<path d="M710,140 L710,186 L835,186 L835,122" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-line-ar)"/>
+<text class="s-sm" x="330" y="194">fd 2：錯誤訊息，還是到螢幕</text>
+<text class="s-sm" x="20" y="240">cat 寫的還是 fd 1，wc 讀的還是 fd 0；換掉的是那兩個號碼指到的東西。</text>
+</svg>
+<figcaption>圖 27.1 — 兩個程式都不知道有 pipe。這一章的圖：綠色是寫的那邊、藍綠是讀的那邊、紫色是 kernel、橘色是出錯或忘了做的地方。</figcaption>
+</figure>
+<!--/gen:f-line-->
+
+<h2 id="table"><span class="no">27.2</span>fd 0、1、2 變成真的 fd</h2>
+<!--norun: 改的是 kernel 裡的查表，結果就是 27.1 的每一行-->
+<!--gen:f-table-->
+<figure class="fig" id="f-table">
+<svg viewBox="0 0 900 350" role="img" aria-label="fd 表是間接的。左邊是 cat 的 fd 表，0、1、2、3 四格；中間是開檔物件，有主控台、pipe 寫端、FAT 檔案三種；右邊是實際的東西。write(1) 先查 fd 1 指到哪個開檔物件，再照種類分派到 console_write、pipe_write 或寫 FAT">
+<defs><marker id="f-table-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="26">cat 的 fd 表</text>
+<text class="s-head" x="300" y="26">struct file（kind）</text>
+<text class="s-head" x="640" y="26">分派到</text>
+<rect class="s-box r-dev" x="30" y="40" width="130" height="46" rx="6"/>
+<text class="s-mono" x="95" y="67.5" text-anchor="middle">files[0]</text>
+<rect class="s-box r-dev" x="30" y="102" width="130" height="46" rx="6"/>
+<text class="s-mono" x="95" y="129.5" text-anchor="middle">files[1]</text>
+<rect class="s-box r-dev" x="30" y="164" width="130" height="46" rx="6"/>
+<text class="s-mono" x="95" y="191.5" text-anchor="middle">files[2]</text>
+<rect class="s-box r-dev" x="30" y="226" width="130" height="46" rx="6"/>
+<text class="s-mono" x="95" y="253.5" text-anchor="middle">files[3]</text>
+<rect class="s-box r-c" x="300" y="40" width="230" height="56" rx="6"/>
+<text class="s-key" x="415" y="65" text-anchor="middle">FILE_CONSOLE</text>
+<text class="s-sm" x="415" y="82" text-anchor="middle">大家共用一個</text>
+<rect class="s-box r-c" x="640" y="40" width="240" height="56" rx="6"/>
+<text class="s-mono" x="760" y="65" text-anchor="middle">console_read / console_write</text>
+<text class="s-sm" x="760" y="82" text-anchor="middle">鍵盤、螢幕</text>
+<line x1="530" y1="68" x2="638" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<rect class="s-box r-c" x="300" y="133" width="230" height="56" rx="6"/>
+<text class="s-key" x="415" y="158" text-anchor="middle">FILE_PIPE_WRITE</text>
+<text class="s-sm" x="415" y="175" text-anchor="middle">只能寫</text>
+<rect class="s-box r-c" x="640" y="133" width="240" height="56" rx="6"/>
+<text class="s-mono" x="760" y="158" text-anchor="middle">pipe_write</text>
+<text class="s-sm" x="760" y="175" text-anchor="middle">kernel 裡的環</text>
+<line x1="530" y1="161" x2="638" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<rect class="s-box r-c" x="300" y="226" width="230" height="56" rx="6"/>
+<text class="s-key" x="415" y="251" text-anchor="middle">FILE_FAT</text>
+<text class="s-sm" x="415" y="268" text-anchor="middle">f、off</text>
+<rect class="s-box r-c" x="640" y="226" width="240" height="56" rx="6"/>
+<text class="s-mono" x="760" y="251" text-anchor="middle">do_read / do_write</text>
+<text class="s-sm" x="760" y="268" text-anchor="middle">拿著 fat_lock</text>
+<line x1="530" y1="254" x2="638" y2="254" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<path d="M160,63 L298,63" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<path d="M160,125 L230,125 L230,161 L298,161" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<path d="M160,187 L250,187 L250,82 L298,82" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<path d="M160,249 L298,249" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-table-ar)"/>
+<text class="s-sm" x="30" y="328">Step 26 之前 0、1、2 寫死在 sys_read、sys_write 裡，根本不查表，所以換不掉。</text>
+</svg>
+<figcaption>圖 27.2 — 多查一次表，就多一個可以換的地方。</figcaption>
+</figure>
+<!--/gen:f-table-->
+<p>要能「換掉 fd 1 指到的東西」，fd 1 得先是表裡的一格。Step 26 之前它不是：<code>sys_write</code> 看到 1 就直接印螢幕。這一步把主控台也做成一個開檔物件，<code>struct file</code> 多一個種類，讀寫都先查表、再照種類分派。</p>
+<figure class="listing" data-src="kernel/file.c" data-rev="a00a671" data-lines="187-202"><figcaption>kernel/file.c@a00a671:187–202 — file_write：先查表，再照種類走三條路</figcaption><pre><span class="ln" data-n="187"><span class="t-kw">int</span> file_write(<span class="t-kw">struct</span> task *t, <span class="t-kw">int</span> fd, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln hot" data-n="188">    <span class="t-kw">struct</span> file *f = lookup(t, fd);</span><span class="ln" data-n="189">    <span class="t-kw">if</span> (!f) {</span><span class="ln" data-n="190">        <span class="t-kw">return</span> -EBADF;</span><span class="ln" data-n="191">    }</span><span class="ln hot" data-n="192">    <span class="t-kw">if</span> (f-&gt;kind == FILE_CONSOLE) {</span><span class="ln" data-n="193">        <span class="t-kw">return</span> console_write(ubuf, len);</span><span class="ln" data-n="194">    }</span><span class="ln" data-n="195">    <span class="t-kw">if</span> (f-&gt;kind != FILE_FAT) {          <span class="t-cmt">/* 讀端不能寫、寫端不能讀 */</span></span><span class="ln hot" data-n="196">        <span class="t-kw">return</span> f-&gt;kind == FILE_PIPE_WRITE ? pipe_write(f-&gt;pipe, ubuf, len) : -EBADF;</span><span class="ln" data-n="197">    }</span><span class="ln" data-n="198">    mutex_lock(&amp;fat_lock);</span><span class="ln hot" data-n="199">    <span class="t-kw">int</span> r = do_write(f, ubuf, len);</span><span class="ln" data-n="200">    mutex_unlock(&amp;fat_lock);</span><span class="ln" data-n="201">    <span class="t-kw">return</span> r;</span><span class="ln" data-n="202">}</span></pre></figure>
+<p>主控台只有一個，大家共用，永遠不釋放，所以它是靜態的，不從 heap 拿。FAT 那條路要拿 <code>fat_lock</code>，另外兩條不用：睡在鍵盤或 pipe 上的時候手裡不能拿著鎖，不然全機器的檔案都讀不了。</p>
+<div class="tablewrap"><table>
+<tr><th>新行程怎麼來</th><th>fd 0、1、2</th><th>fd 3 以上</th></tr>
+<tr><td>第一個行程</td><td>主控台（<code>file_init</code>）</td><td>空的</td></tr>
+<tr><td><code>spawn</code></td><td>繼承呼叫者的</td><td>空的</td></tr>
+<tr><td><code>fork</code></td><td>全部繼承</td><td>全部繼承</td></tr>
+<tr><td><code>exec</code></td><td>不動</td><td>不動</td></tr>
+</table></div>
+<p>最後一列是整件事的關鍵：exec 換掉程式，但 fd 表留著。先把表改好再 exec，新程式一出生，輸出就已經接到別的地方了。</p>
+
+<h2 id="ring"><span class="no">27.3</span>環：滿了寫的人睡，空了讀的人睡</h2>
+<!--norun: 實跑結果是 27.1 的 a child wrote 1600 bytes 那一行-->
+<!--gen:f-ring-->
+<figure class="fig" id="f-ring">
+<svg viewBox="0 0 900 300" role="img" aria-label="pipe 的環狀緩衝區，512 格。head 是總共寫進來的 byte 數，tail 是總共讀走的，兩個都一直往上加；位置是它們除以 512 的餘數。例子：head 是 700、tail 是 400，裝著 300 個；從第 400 格到第 511 格是 112 個，繞回來第 0 到 187 格是 188 個">
+<defs><marker id="f-ring-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="40" y="70" width="301" height="50" rx="3"/>
+<rect class="s-box" x="341" y="70" width="339" height="50" rx="3" fill-opacity="0.35"/>
+<rect class="s-box r-asm" x="680" y="70" width="179" height="50" rx="3"/>
+<text class="s-lbl" x="190" y="100" text-anchor="middle">後半：188 bytes</text>
+<text class="s-sm" x="510" y="100" text-anchor="middle">空的：212 bytes</text>
+<text class="s-lbl" x="770" y="100" text-anchor="middle">前半：112 bytes</text>
+<text class="s-mono" x="40" y="140">0</text>
+<text class="s-mono" x="859" y="140" text-anchor="end">511</text>
+<line x1="341" y1="40" x2="341" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="341" y="32" text-anchor="middle">head = 700（第 188 格）</text>
+<line x1="680" y1="40" x2="680" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="680" y="32" text-anchor="middle">tail = 400（第 400 格）</text>
+<rect class="s-box r-c" x="40" y="172" width="390" height="46" rx="6"/>
+<text class="s-lbl" x="235" y="199.5" text-anchor="middle">head − tail = 300：裝著幾個</text>
+<rect class="s-box r-c" x="470" y="172" width="390" height="46" rx="6"/>
+<text class="s-lbl" x="665" y="199.5" text-anchor="middle">PIPE_SIZE − 300 = 212：還能放幾個</text>
+<rect class="s-box r-asm" x="40" y="232" width="390" height="46" rx="6"/>
+<text class="s-lbl" x="235" y="259.5" text-anchor="middle">差是 0 → 空的，讀的人睡</text>
+<rect class="s-box r-dev" x="470" y="232" width="390" height="46" rx="6"/>
+<text class="s-lbl" x="665" y="259.5" text-anchor="middle">差是 512 → 滿的，寫的人睡</text>
+</svg>
+<figcaption>圖 27.3 — 兩個一直往上加的計數器，不會搞混「空的」和「滿的」。資料跨過尾巴時分兩段抄。</figcaption>
+</figure>
+<!--/gen:f-ring-->
+<!--gen:f-flow-->
+<figure class="fig" id="f-flow">
+<svg viewBox="0 0 900 330" role="img" aria-label="1600 bytes 經過 512 bytes 的緩衝區。寫的人放滿 512、睡著；讀的人讀走 100、叫醒寫的人；寫的人補 100、又滿了、再睡。這樣來回，最後寫的人寫完、關掉寫端；讀的人讀完剩下的，再讀得到 0">
+<defs><marker id="f-flow-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="96" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">寫的人：write(p[1], big, 1600)</text>
+<rect x="10" y="122" width="880" height="60" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="140">環裡有幾個</text>
+<rect x="10" y="194" width="880" height="96" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="212">讀的人：read(p[0], got, 100)</text>
+<rect class="s-box r-dev" x="40" y="44" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="100" y="70.5" text-anchor="middle">放 512</text>
+<rect class="s-box r-bios" x="168" y="44" width="110" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="223" y="70.5" text-anchor="middle">滿了，睡</text>
+<rect class="s-box r-dev" x="286" y="44" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="331" y="70.5" text-anchor="middle">補 100</text>
+<rect class="s-box r-bios" x="384" y="44" width="90" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="429" y="70.5" text-anchor="middle">滿了，睡</text>
+<rect class="s-box" x="482" y="44" width="60" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="512" y="70.5" text-anchor="middle">……</text>
+<rect class="s-box r-dev" x="550" y="44" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="605" y="70.5" text-anchor="middle">放最後一批</text>
+<rect class="s-box r-dev" x="668" y="44" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="718" y="70.5" text-anchor="middle">close</text>
+<rect class="s-box r-c" x="40" y="144" width="240" height="30" rx="6"/>
+<text class="s-mono" x="160" y="163.5" text-anchor="middle">512</text>
+<rect class="s-box r-c" x="286" y="144" width="60" height="30" rx="6"/>
+<text class="s-mono" x="316" y="163.5" text-anchor="middle">412</text>
+<rect class="s-box r-c" x="352" y="144" width="124" height="30" rx="6"/>
+<text class="s-mono" x="414" y="163.5" text-anchor="middle">512</text>
+<rect class="s-box r-c" x="482" y="144" width="60" height="30" rx="6"/>
+<text class="s-mono" x="512" y="163.5" text-anchor="middle">…</text>
+<rect class="s-box r-c" x="550" y="144" width="218" height="30" rx="6"/>
+<text class="s-mono" x="659" y="163.5" text-anchor="middle">剩下的</text>
+<rect class="s-box r-c" x="776" y="144" width="104" height="30" rx="6"/>
+<text class="s-mono" x="828" y="163.5" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="200" y="226" width="80" height="44" rx="6"/>
+<text class="s-lbl" x="240" y="252.5" text-anchor="middle">拿 100</text>
+<rect class="s-box r-asm" x="398" y="226" width="78" height="44" rx="6"/>
+<text class="s-lbl" x="437" y="252.5" text-anchor="middle">拿 100</text>
+<rect class="s-box" x="482" y="226" width="60" height="44" rx="6"/>
+<text class="s-lbl" x="512" y="252.5" text-anchor="middle">……</text>
+<rect class="s-box r-asm" x="600" y="226" width="168" height="44" rx="6"/>
+<text class="s-lbl" x="684" y="252.5" text-anchor="middle">拿到剩下的</text>
+<rect class="s-box r-asm" x="776" y="226" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="828" y="252.5" text-anchor="middle">read = 0</text>
+<line x1="260" y1="224" x2="296" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-flow-ar)"/>
+<text class="s-sm" x="20" y="316">每一次叫醒之後都從頭檢查：醒來可能是有空位，也可能是對方關掉了。</text>
+</svg>
+<figcaption>圖 27.4 — 資料可以比緩衝區大很多；快的那一邊自動等慢的那一邊。</figcaption>
+</figure>
+<!--/gen:f-flow-->
+<p>這就是 Step 25 的生產者與消費者，換成兩個行程。差別在一次搬的不是一個，而是「能搬多少就搬多少」。</p>
+<figure class="listing" data-src="kernel/pipe.c" data-rev="a00a671" data-lines="70-94"><figcaption>kernel/pipe.c@a00a671:70–94 — pipe_write：全部寫完才回來；每次醒來都從頭檢查</figcaption><pre><span class="ln" data-n="70"><span class="t-kw">int</span> pipe_write(<span class="t-kw">struct</span> pipe *p, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="71">    <span class="t-kw">uint8_t</span> chunk;</span><span class="ln" data-n="72">    <span class="t-kw">if</span> (copy_from_user(&amp;chunk, ubuf, <span class="t-num">0</span>) != <span class="t-num">0</span>) {</span><span class="ln" data-n="73">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="74">    }</span><span class="ln" data-n="75">    <span class="t-kw">uint32_t</span> done = <span class="t-num">0</span>;</span><span class="ln" data-n="76">    <span class="t-kw">while</span> (done &lt; len) {</span><span class="ln hot" data-n="77">        <span class="t-kw">if</span> (!p-&gt;open[<span class="t-num">0</span>]) {</span><span class="ln" data-n="78">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EPIPE;   <span class="t-cmt">/* 沒有人會讀了 */</span></span><span class="ln" data-n="79">        }</span><span class="ln" data-n="80">        <span class="t-kw">uint32_t</span> room = PIPE_SIZE - (p-&gt;head - p-&gt;tail);</span><span class="ln" data-n="81">        <span class="t-kw">if</span> (room == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="82">            sleep_on(&amp;p-&gt;writers);</span><span class="ln hot" data-n="83">            <span class="t-kw">continue</span>;                  <span class="t-cmt">/* 醒來從頭看：可能是有空位，也可能是讀端關了 */</span></span><span class="ln" data-n="84">        }</span><span class="ln" data-n="85">        <span class="t-kw">uint32_t</span> n = run_of(p-&gt;head, room &lt; len - done ? room : len - done);</span><span class="ln hot" data-n="86">        <span class="t-kw">if</span> (copy_from_user(p-&gt;buf + (p-&gt;head &amp; (PIPE_SIZE - <span class="t-num">1</span>)), ubuf + done, n) != <span class="t-num">0</span>) {</span><span class="ln" data-n="87">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EFAULT;</span><span class="ln" data-n="88">        }</span><span class="ln hot" data-n="89">        p-&gt;head += n;</span><span class="ln" data-n="90">        done += n;</span><span class="ln hot" data-n="91">        wake_all(&amp;p-&gt;readers);         <span class="t-cmt">/* 有東西了 */</span></span><span class="ln" data-n="92">    }</span><span class="ln" data-n="93">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)done;</span><span class="ln" data-n="94">}</span></pre></figure>
+<p>「檢查滿不滿」和「睡下去」中間不能插進別人，不然對方叫醒的時候這邊還沒睡，那一聲就白叫了。這裡不用另外關中斷：system call 從 interrupt gate 進來，中斷本來就是關的，而 kernel 只有一顆 CPU。</p>
+<p>為什麼緩衝區這麼小也沒關係？因為它不是用來存資料的，是用來讓兩邊錯開。寫得快的人自然會被擋下來，等讀的人跟上，這叫 back-pressure。檔案再大，記憶體都只用 512 bytes。</p>
+<p>讀寫的規則並不對稱，讀的人「有多少拿多少」，寫的人「全部放完才走」：</p>
+<!--gen:f-ends-->
+<figure class="fig" id="f-ends">
+<svg viewBox="0 0 900 226" role="img" aria-label="讀與寫的規則。讀：空的而寫端還開著就睡；空的而寫端全關回 0，就是檔尾；有 5 個要 100 個，回 5。寫：滿了而讀端還開著就睡；讀端全關回負 32；寫了一部分讀端才關，回寫了幾個，下一次才回負 32">
+<defs><marker id="f-ends-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="26">read</text>
+<text class="s-head" x="470" y="26">write</text>
+<rect class="s-box" x="30" y="40" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="135" y="67.5" text-anchor="middle">空的，寫端還開著</text>
+<rect class="s-box r-asm" x="270" y="40" width="170" height="46" rx="6"/>
+<text class="s-key" x="355" y="67.5" text-anchor="middle">睡</text>
+<line x1="240" y1="63" x2="268" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ends-ar)"/>
+<rect class="s-box" x="30" y="98" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="135" y="125.5" text-anchor="middle">空的，寫端全關了</text>
+<rect class="s-box r-asm" x="270" y="98" width="170" height="46" rx="6"/>
+<text class="s-key" x="355" y="125.5" text-anchor="middle">0（檔尾）</text>
+<line x1="240" y1="121" x2="268" y2="121" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ends-ar)"/>
+<rect class="s-box" x="30" y="156" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="135" y="183.5" text-anchor="middle">有 5 個，要 100 個</text>
+<rect class="s-box r-asm" x="270" y="156" width="170" height="46" rx="6"/>
+<text class="s-key" x="355" y="183.5" text-anchor="middle">5</text>
+<line x1="240" y1="179" x2="268" y2="179" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ends-ar)"/>
+<rect class="s-box" x="470" y="40" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="67.5" text-anchor="middle">滿了，讀端還開著</text>
+<rect class="s-box r-dev" x="710" y="40" width="170" height="46" rx="6"/>
+<text class="s-key" x="795" y="67.5" text-anchor="middle">睡</text>
+<line x1="680" y1="63" x2="708" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ends-ar)"/>
+<rect class="s-box" x="470" y="98" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="125.5" text-anchor="middle">讀端全關了</text>
+<rect class="s-box r-bios" x="710" y="98" width="170" height="46" rx="6"/>
+<text class="s-key" x="795" y="125.5" text-anchor="middle">-32（EPIPE）</text>
+<line x1="680" y1="121" x2="708" y2="121" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ends-ar)"/>
+<rect class="s-box" x="470" y="156" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="183.5" text-anchor="middle">寫了 512，讀端才關</text>
+<rect class="s-box r-bios" x="710" y="156" width="170" height="46" rx="6"/>
+<text class="s-key" x="795" y="183.5" text-anchor="middle">512，下一次 -32</text>
+<line x1="680" y1="179" x2="708" y2="179" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ends-ar)"/>
+</svg>
+<figcaption>圖 27.5 — 讀的人看寫端、寫的人看讀端：各看各的對面還在不在。</figcaption>
+</figure>
+<!--/gen:f-ends-->
+<div class="ask"><p class="q">pipe 的 read 和 write 什麼時候會阻塞？</p>
+<p><strong>讀：緩衝區是空的，而且還有人拿著寫端，就阻塞；有資料就立刻回傳現有的，不等湊滿；空的而且寫端全關，回 0。寫：緩衝區滿了就阻塞，直到全部寫完；讀端全關就失敗，拿到 EPIPE，在 Linux 上預設還會先收到 SIGPIPE。</strong></p>
+<p>myVibeOS：512 bytes 的環、兩條 wait queue，規則相同；signal 在 Step 28 才有，現在只回 -32。</p>
+<p>延伸：Linux 的 pipe 預設 64 KB；寫的長度不超過 <code>PIPE_BUF</code>（4096）時保證不會和別人的交錯。</p></div>
+
+<h2 id="eof"><span class="no">27.4</span>檔尾：寫端全部關掉才算</h2>
+<h3>先跑一次：shell 忘了關自己那一份寫端</h3>
+<p>把 <code>run_pipeline</code> 裡父行程的 <code>close(p[1])</code> 拿掉，再打一次 <code>cat notes.txt | wc</code>：</p>
+<div class="cmdblock" data-run="step27/leak"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/shell.c'
+s = open(p).read()
+old = '        if (p[1] &gt;= 0) close(p[1]);\n'
+assert old in s
+open(p, 'w').write(s.replace(old, '        /* 實驗：shell 忘了關自己那一份寫端 */\n'))
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'sleep 9\nsendkey c\nsendkey a\nsendkey t\nsendkey spc\nsendkey n\nsendkey o\nsendkey t\nsendkey e\nsendkey s\nsendkey dot\nsendkey t\nsendkey x\nsendkey t\nsendkey spc\nsendkey shift-backslash\nsendkey spc\nsendkey w\nsendkey c\nsendkey ret\n' &gt; build/x.keys
+echo '30 335 1600' &gt; build/x.expect
+scripts/qemu-check.sh -t 18 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; cat/,$p' | head -n 3
+git checkout user/shell.c</pre></div>
+<div class="outblock" data-run="step27/leak" data-lines="2"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">vibeOS&gt; cat notes.txt | wc  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 2 行，完整輸出共 3 行（存檔 docs/_build/runs/step27/leak.txt）。</p>
+<ol class="marks">
+<li><b>①</b>沒有下文了。<code>cat</code> 早就結束，<code>wc</code> 還在等，shell 又在等 <code>wc</code>。</li>
+</ol>
+<!--gen:f-leak-->
+<figure class="fig" id="f-leak">
+<svg viewBox="0 0 900 330" role="img" aria-label="誰手上還有寫端。fork 之後，pipe 的寫端有兩個人拿著：shell 與 cat。上半：shell 關掉自己那一份，cat 結束之後 refs 到 0，wc 讀到檔尾。下半：shell 忘了關，cat 結束了 refs 還是 1，wc 一直睡，shell 又在等 wc，兩個都卡住">
+<defs><marker id="f-leak-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="10" width="880" height="146" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="28">每個用不到的寫端都關了</text>
+<rect class="s-box r-dev" x="30" y="44" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="105" y="63" text-anchor="middle">cat：fd 1</text>
+<text class="s-sm" x="105" y="80" text-anchor="middle">結束時自動關</text>
+<rect class="s-box r-c" x="30" y="100" width="150" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="105" y="119" text-anchor="middle">shell：p[1]</text>
+<text class="s-sm" x="105" y="136" text-anchor="middle">關了</text>
+<rect class="s-box r-c" x="270" y="70" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="355" y="92" text-anchor="middle">寫端 refs</text>
+<text class="s-mono" x="355" y="109" text-anchor="middle">2 → 1 → 0</text>
+<line x1="180" y1="66" x2="268" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<line x1="180" y1="122" x2="268" y2="104" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-leak-ar)"/>
+<rect class="s-box r-asm" x="500" y="70" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="585" y="92" text-anchor="middle">wc 的 read</text>
+<text class="s-sm" x="585" y="109" text-anchor="middle">回 0：檔尾</text>
+<line x1="440" y1="95" x2="498" y2="95" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<rect class="s-box r-asm" x="720" y="70" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="800" y="99.5" text-anchor="middle">印 30 335 1600</text>
+<line x1="670" y1="95" x2="718" y2="95" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<rect x="10" y="170" width="880" height="146" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="188">shell 忘了關自己那一份</text>
+<rect class="s-box r-dev" x="30" y="204" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="105" y="223" text-anchor="middle">cat：fd 1</text>
+<text class="s-sm" x="105" y="240" text-anchor="middle">結束時自動關</text>
+<rect class="s-box r-bios" x="30" y="260" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="105" y="279" text-anchor="middle">shell：p[1]</text>
+<text class="s-sm" x="105" y="296" text-anchor="middle">還開著</text>
+<rect class="s-box r-c" x="270" y="230" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="355" y="252" text-anchor="middle">寫端 refs</text>
+<text class="s-mono" x="355" y="269" text-anchor="middle">2 → 1</text>
+<line x1="180" y1="226" x2="268" y2="248" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<line x1="180" y1="282" x2="268" y2="264" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<rect class="s-box r-bios" x="500" y="230" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="585" y="252" text-anchor="middle">wc 的 read</text>
+<text class="s-sm" x="585" y="269" text-anchor="middle">睡著，等一個不會來的 byte</text>
+<line x1="440" y1="255" x2="498" y2="255" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+<rect class="s-box r-bios" x="720" y="230" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="800" y="259.5" text-anchor="middle">shell 也在等 wc</text>
+<line x1="670" y1="255" x2="718" y2="255" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leak-ar)"/>
+</svg>
+<figcaption>圖 27.6 — 檔尾不是一個字元，是「再也沒有人能寫」這件事。少關一個，檔尾就不會來。</figcaption>
+</figure>
+<!--/gen:f-leak-->
+<p>讀的人看到空的緩衝區，分不出「現在剛好沒有」和「再也不會有」。唯一的線索是還有沒有人拿著寫端。shell 手上留著一份，kernel 就得相信它之後可能會寫，所以 <code>wc</code> 只能等下去。這不是 kernel 的 bug，每一個多出來的寫端都是一句「我還沒說完」。</p>
+<figure class="listing" data-src="kernel/pipe.c" data-rev="a00a671" data-lines="44-56"><figcaption>kernel/pipe.c@a00a671:44–56 — pipe_read 的開頭：空的時候，看寫端決定要等還是回 0</figcaption><pre><span class="ln" data-n="44"><span class="t-kw">int</span> pipe_read(<span class="t-kw">struct</span> pipe *p, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="45">    <span class="t-kw">if</span> (copy_to_user(ubuf, <span class="t-str">""</span>, <span class="t-num">0</span>) != <span class="t-num">0</span>) {</span><span class="ln" data-n="46">        <span class="t-kw">return</span> -EFAULT;                <span class="t-cmt">/* 指標先看過：不要睡了很久才發現它是壞的 */</span></span><span class="ln" data-n="47">    }</span><span class="ln hot" data-n="48">    <span class="t-kw">while</span> (len &amp;&amp; p-&gt;head == p-&gt;tail) {</span><span class="ln hot" data-n="49">        <span class="t-kw">if</span> (!p-&gt;open[<span class="t-num">1</span>]) {</span><span class="ln hot" data-n="50">            <span class="t-kw">return</span> <span class="t-num">0</span>;                  <span class="t-cmt">/* 空的，而且不會再有了：檔尾 */</span></span><span class="ln" data-n="51">        }</span><span class="ln hot" data-n="52">        sleep_on(&amp;p-&gt;readers);</span><span class="ln" data-n="53">    }</span><span class="ln" data-n="54">    <span class="t-kw">uint32_t</span> done = <span class="t-num">0</span>;                 <span class="t-cmt">/* 有多少拿多少，不等湊滿 */</span></span><span class="ln" data-n="55">    <span class="t-kw">while</span> (done &lt; len &amp;&amp; p-&gt;head != p-&gt;tail) {</span><span class="ln" data-n="56">        <span class="t-kw">uint32_t</span> left = p-&gt;head - p-&gt;tail;</span></pre></figure>
+<p>什麼時候才算「寫端關了」？不是有人 <code>close</code>，而是最後一個人 <code>close</code>。Step 26 的 <code>refs</code> 正好在算這個：fork 會加、dup2 會加，close 與行程結束會減，到 0 才呼叫 <code>pipe_close</code>。</p>
+<h3>關掉一端，要叫醒另一端</h3>
+<p>把 <code>pipe_close</code> 裡的兩個 <code>wake_all</code> 拿掉：</p>
+<div class="cmdblock" data-run="step27/nowake"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/pipe.c'
+s = open(p).read()
+old = '    wake_all(&amp;p-&gt;readers);\n    wake_all(&amp;p-&gt;writers);\n    if'
+assert old in s
+open(p, 'w').write(s.replace(old, '    /* 實驗：關掉一端，沒有叫醒另一端 */\n    if'))
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: pipe' &gt; build/x.expect
+scripts/qemu-check.sh -t 16 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^pipe: pipe()/,$p' | head -n 6
+git checkout kernel/pipe.c</pre></div>
+<div class="outblock" data-run="step27/nowake" data-lines="1-5"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">FAIL: 期望第 1 行沒有出現（或順序不對）：'[test] PASS: pipe'
+pipe: pipe() = 0, fds 3 and 4; write 5 = 5, read 100 = 5
+pipe: read(write end) = -9, write(read end) = -9; write end closed: read = 3, then 0
+pipe: read end closed: write = -32
+pipe: a child wrote 1600 bytes, the parent read 1600 in order, then 0; exit code 0  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 1–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step27/nowake.txt）。</p>
+<ol class="marks">
+<li><b>①</b>這是最後一行。下一個測試裡，寫的人睡著等空位，讀的人關掉就走，沒有人再叫醒他。</li>
+</ol>
+<figure class="listing" data-src="kernel/pipe.c" data-rev="a00a671" data-lines="96-103"><figcaption>kernel/pipe.c@a00a671:96–103 — pipe_close：先改狀態，再叫醒；兩端都沒人了才釋放</figcaption><pre><span class="ln" data-n="96"><span class="t-kw">void</span> pipe_close(<span class="t-kw">struct</span> pipe *p, <span class="t-kw">int</span> write_end) {</span><span class="ln hot" data-n="97">    p-&gt;open[write_end] = <span class="t-num">0</span>;</span><span class="ln hot" data-n="98">    wake_all(&amp;p-&gt;readers);</span><span class="ln hot" data-n="99">    wake_all(&amp;p-&gt;writers);</span><span class="ln" data-n="100">    <span class="t-kw">if</span> (!p-&gt;open[<span class="t-num">0</span>] &amp;&amp; !p-&gt;open[<span class="t-num">1</span>]) {</span><span class="ln hot" data-n="101">        kfree(p);                      <span class="t-cmt">/* 兩端都沒有人了，也就不可能有人睡在上面 */</span></span><span class="ln" data-n="102">    }</span><span class="ln" data-n="103">}</span></pre></figure>
+<div class="ask"><p class="q">程式從 pipe 讀資料，寫的人明明已經結束了，為什麼 read 還是不回來？</p>
+<p><strong>因為還有別的行程開著寫端，通常是 fork 之後忘了關的那一份，可能在父行程，也可能就在讀的人自己手上。只有所有寫端都關掉，read 才會回 0。解法是 fork 之後，每個行程馬上關掉自己不用的那幾端。</strong></p>
+<p>myVibeOS：shell 每 fork 一段就關掉自己手上的寫端；子行程 dup2 之後把原本的兩個 fd 都關掉。</p>
+<p>延伸：在 Linux 上可以用 <code>lsof</code> 或 <code>/proc/PID/fd</code> 找出誰還拿著它；<code>pipe2</code> 加 <code>O_CLOEXEC</code> 可以讓 exec 時自動關。</p></div>
+
+<h2 id="dup2"><span class="no">27.5</span>dup2：在 fork 與 exec 之間換掉 fd 1</h2>
+<!--norun: 實跑結果是 27.1 的 dup2(2, 5) 那一行-->
+<!--gen:f-dup2-->
+<figure class="fig" id="f-dup2">
+<svg viewBox="0 0 900 330" role="img" aria-label="子行程在 fork 與 exec 之間做的三步。一開始 fd 1 指到主控台，p[0] 是 3、p[1] 是 4。dup2(4, 1) 之後 fd 1 也指到 pipe 寫端。關掉 3 和 4 之後，只剩 fd 1 指著寫端。exec 之後程式換了，fd 表還在">
+<defs><marker id="f-dup2-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="70" y="28">① fork 剛回來</text>
+<text class="s-key" x="24" y="69">fd 0</text>
+<rect class="s-box r-c" x="70" y="44" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="68.5" text-anchor="middle">主控台</text>
+<text class="s-key" x="24" y="117">fd 1</text>
+<rect class="s-box r-c" x="70" y="92" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="116.5" text-anchor="middle">主控台</text>
+<text class="s-key" x="24" y="165">fd 2</text>
+<rect class="s-box r-c" x="70" y="140" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="164.5" text-anchor="middle">主控台</text>
+<text class="s-key" x="24" y="213">fd 3</text>
+<rect class="s-box r-asm" x="70" y="188" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="212.5" text-anchor="middle">讀端</text>
+<text class="s-key" x="24" y="261">fd 4</text>
+<rect class="s-box r-dev" x="70" y="236" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="260.5" text-anchor="middle">寫端</text>
+<text class="s-head" x="278" y="28">② dup2(4, 1)</text>
+<rect class="s-box r-c" x="278" y="44" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="68.5" text-anchor="middle">主控台</text>
+<rect class="s-box r-dev" x="278" y="92" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="116.5" text-anchor="middle">寫端</text>
+<rect class="s-box r-c" x="278" y="140" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="164.5" text-anchor="middle">主控台</text>
+<rect class="s-box r-asm" x="278" y="188" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="212.5" text-anchor="middle">讀端</text>
+<rect class="s-box r-dev" x="278" y="236" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="260.5" text-anchor="middle">寫端</text>
+<text class="s-head" x="486" y="28">③ close(3)、close(4)</text>
+<rect class="s-box r-c" x="486" y="44" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="576" y="68.5" text-anchor="middle">主控台</text>
+<rect class="s-box r-dev" x="486" y="92" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="576" y="116.5" text-anchor="middle">寫端</text>
+<rect class="s-box r-c" x="486" y="140" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="576" y="164.5" text-anchor="middle">主控台</text>
+<rect class="s-box" x="486" y="188" width="180" height="40" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="576" y="212.5" text-anchor="middle">（關了）</text>
+<rect class="s-box" x="486" y="236" width="180" height="40" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="576" y="260.5" text-anchor="middle">（關了）</text>
+<text class="s-head" x="694" y="28">④ exec CAT.ELF</text>
+<rect class="s-box r-c" x="694" y="44" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="784" y="68.5" text-anchor="middle">主控台</text>
+<rect class="s-box r-dev" x="694" y="92" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="784" y="116.5" text-anchor="middle">寫端</text>
+<rect class="s-box r-c" x="694" y="140" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="784" y="164.5" text-anchor="middle">主控台</text>
+<rect class="s-box" x="694" y="188" width="180" height="40" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="784" y="212.5" text-anchor="middle">（關了）</text>
+<rect class="s-box" x="694" y="236" width="180" height="40" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="784" y="260.5" text-anchor="middle">（關了）</text>
+<text class="s-sm" x="24" y="310">①–③ 跑的還是 shell 的程式碼；④ 之後才是 cat，它一看 fd 1 就是寫端。</text>
+</svg>
+<figcaption>圖 27.7 — fork 和 exec 分開，就是為了中間這幾步。</figcaption>
+</figure>
+<!--/gen:f-dup2-->
+<figure class="listing" data-src="kernel/file.c" data-rev="a00a671" data-lines="257-268"><figcaption>kernel/file.c@a00a671:257–268 — file_dup2：抄的是指標，不是內容</figcaption><pre><span class="ln" data-n="257"><span class="t-kw">int</span> file_dup2(<span class="t-kw">struct</span> task *t, <span class="t-kw">int</span> from, <span class="t-kw">int</span> to) {</span><span class="ln hot" data-n="258">    <span class="t-kw">struct</span> file *f = lookup(t, from);</span><span class="ln" data-n="259">    <span class="t-kw">if</span> (!f || (<span class="t-kw">uint32_t</span>)to &gt;= TASK_MAX_FILES) {</span><span class="ln" data-n="260">        <span class="t-kw">return</span> -EBADF;</span><span class="ln" data-n="261">    }</span><span class="ln hot" data-n="262">    <span class="t-kw">if</span> (from != to) {                  <span class="t-cmt">/* 一樣的話什麼都不做：先關再抄會把自己關掉 */</span></span><span class="ln hot" data-n="263">        file_close(t, to);             <span class="t-cmt">/* 沒開就回 -EBADF，不管它 */</span></span><span class="ln hot" data-n="264">        t-&gt;files[to] = f;</span><span class="ln hot" data-n="265">        f-&gt;refs++;</span><span class="ln" data-n="266">    }</span><span class="ln" data-n="267">    <span class="t-kw">return</span> to;</span><span class="ln" data-n="268">}</span></pre></figure>
+<p><code>dup2(fd, fd)</code> 要特別看：先關 <code>to</code> 再抄 <code>from</code>，兩個一樣就會把自己關掉，指到一塊已經釋放的記憶體。所以一樣的話什麼都不做，照樣回傳那個號碼。</p>
+<p>換好之後，原本的 fd 4 要關。留著的話，<code>cat</code> 手上就有兩個寫端；這裡 <code>cat</code> 結束時會一起關，看不出差別，但如果換成 <code>wc</code> 那一側留著寫端，它就會等自己寫東西給自己，永遠等不到。</p>
+
+<h2 id="shell"><span class="no">27.6</span>shell 把它們接起來</h2>
+<h3>先跑一次：啟動一段就等一段</h3>
+<p>如果照「執行一個指令，等它結束」的習慣，先等 <code>cat</code> 再啟動 <code>wc</code>：</p>
+<div class="cmdblock" data-run="step27/waitfirst"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/shell.c'
+s = open(p).read()
+old = '        pids[started++] = pid;\n'
+assert old in s
+open(p, 'w').write(s.replace(old, '        pids[started++] = pid;\n        int code;\n        wait(pid, &amp;code);                  /* 實驗：啟動一個就等一個 */\n'))
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'sleep 9\nsendkey c\nsendkey a\nsendkey t\nsendkey spc\nsendkey n\nsendkey o\nsendkey t\nsendkey e\nsendkey s\nsendkey dot\nsendkey t\nsendkey x\nsendkey t\nsendkey spc\nsendkey shift-backslash\nsendkey spc\nsendkey w\nsendkey c\nsendkey ret\n' &gt; build/x.keys
+echo '30 335 1600' &gt; build/x.expect
+scripts/qemu-check.sh -t 18 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; cat/,$p' | head -n 3
+git checkout user/shell.c</pre></div>
+<div class="outblock" data-run="step27/waitfirst" data-lines="2"><div class="tag">實際輸出（2026-12-22）</div><pre class="out">vibeOS&gt; cat notes.txt | wc  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 2 行，完整輸出共 3 行（存檔 docs/_build/runs/step27/waitfirst.txt）。</p>
+<ol class="marks">
+<li><b>①</b>又停住了，原因不同：<code>cat</code> 寫滿 512 bytes 就睡著，等一個還沒出生的 <code>wc</code>。</li>
+</ol>
+<p>這種寫法遇到小檔案會通過，資料超過緩衝區才卡死。測試用的 <code>notes.txt</code> 有 1600 bytes，就是為了讓它露出來。</p>
+<!--gen:f-shell-->
+<figure class="fig" id="f-shell">
+<svg viewBox="0 0 900 372" role="img" aria-label="shell 執行三段管線 cat notes.txt | cat | wc 的步驟。每一段：建 pipe、fork、父行程關掉用完的端；把讀端留給下一段當輸入。全部啟動之後，才依序 wait 每一個子行程">
+<defs><marker id="f-shell-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="180" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">shell（迴圈，每一段做一次）</text>
+<rect class="s-box r-c" x="30" y="46" width="206" height="44" rx="6"/>
+<text class="s-lbl" x="133" y="72.5" text-anchor="middle">pipe A、fork</text>
+<rect class="s-box r-c" x="30" y="98" width="206" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="133" y="124.5" text-anchor="middle">關 A 的寫端</text>
+<line x1="236" y1="68" x2="254" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<rect class="s-box r-c" x="256" y="46" width="206" height="44" rx="6"/>
+<text class="s-lbl" x="359" y="72.5" text-anchor="middle">pipe B、fork</text>
+<rect class="s-box r-c" x="256" y="98" width="206" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="359" y="124.5" text-anchor="middle">關 A 的讀端、B 的寫端</text>
+<line x1="462" y1="68" x2="480" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<rect class="s-box r-c" x="482" y="46" width="206" height="44" rx="6"/>
+<text class="s-lbl" x="585" y="72.5" text-anchor="middle">fork</text>
+<rect class="s-box r-c" x="482" y="98" width="206" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="585" y="124.5" text-anchor="middle">關 B 的讀端</text>
+<rect class="s-box r-c" x="708" y="46" width="172" height="96" rx="6"/>
+<text class="s-lbl" x="794" y="91" text-anchor="middle">wait × 3</text>
+<text class="s-sm" x="794" y="108" text-anchor="middle">全部啟動之後才等</text>
+<line x1="688" y1="68" x2="706" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<text class="s-sm" x="30" y="176">手上每一端，用完馬上關</text>
+<rect class="s-box r-dev" x="30" y="236" width="206" height="56" rx="6"/>
+<text class="s-key" x="133" y="261" text-anchor="middle">cat notes.txt</text>
+<text class="s-sm" x="133" y="278" text-anchor="middle">0 = 主控台，1 = A 寫</text>
+<line x1="133" y1="196" x2="133" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<line x1="236" y1="264" x2="254" y2="264" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<rect class="s-box r-dev" x="256" y="236" width="206" height="56" rx="6"/>
+<text class="s-key" x="359" y="261" text-anchor="middle">cat</text>
+<text class="s-sm" x="359" y="278" text-anchor="middle">0 = A 讀，1 = B 寫</text>
+<line x1="359" y1="196" x2="359" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<line x1="462" y1="264" x2="480" y2="264" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<rect class="s-box r-asm" x="482" y="236" width="206" height="56" rx="6"/>
+<text class="s-key" x="585" y="261" text-anchor="middle">wc</text>
+<text class="s-sm" x="585" y="278" text-anchor="middle">0 = B 讀，1 = 主控台</text>
+<line x1="585" y1="196" x2="585" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<rect class="s-box r-bios" x="30" y="316" width="432" height="40" rx="6"/>
+<text class="s-lbl" x="246" y="340.5" text-anchor="middle">✗ 啟動一個就等一個：第一個 cat 寫滿 512 就睡，沒有人來讀</text>
+</svg>
+<figcaption>圖 27.8 — 管線裡的程式是同時在跑的，不是一個做完換下一個。</figcaption>
+</figure>
+<!--/gen:f-shell-->
+<figure class="listing" data-src="user/shell.c" data-rev="a00a671" data-lines="419-460"><figcaption>user/shell.c@a00a671:419–460 — run_pipeline：全部啟動，手上的端用完就關，最後才等</figcaption><pre><span class="ln" data-n="419"><span class="t-kw">static</span> <span class="t-kw">void</span> run_pipeline(<span class="t-kw">int</span> n) {</span><span class="ln" data-n="420">    <span class="t-kw">int</span> pids[STAGES_MAX], started = <span class="t-num">0</span>, in = -<span class="t-num">1</span>;</span><span class="ln" data-n="421">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln" data-n="422">        <span class="t-kw">int</span> p[<span class="t-num">2</span>] = { -<span class="t-num">1</span>, -<span class="t-num">1</span> };</span><span class="ln hot" data-n="423">        <span class="t-kw">int</span> pid = i &lt; n - <span class="t-num">1</span> ? pipe(p) : <span class="t-num">0</span>;</span><span class="ln" data-n="424">        <span class="t-kw">if</span> (pid == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="425">            pid = fork();</span><span class="ln" data-n="426">        }</span><span class="ln" data-n="427">        <span class="t-kw">if</span> (pid == <span class="t-num">0</span>) {</span><span class="ln" data-n="428">            <span class="t-kw">if</span> (in &gt;= <span class="t-num">0</span>) {</span><span class="ln hot" data-n="429">                dup2(in, <span class="t-num">0</span>);</span><span class="ln" data-n="430">                close(in);</span><span class="ln" data-n="431">            }</span><span class="ln" data-n="432">            <span class="t-kw">if</span> (p[<span class="t-num">1</span>] &gt;= <span class="t-num">0</span>) {</span><span class="ln hot" data-n="433">                dup2(p[<span class="t-num">1</span>], <span class="t-num">1</span>);</span><span class="ln" data-n="434">                close(p[<span class="t-num">0</span>]);</span><span class="ln" data-n="435">                close(p[<span class="t-num">1</span>]);</span><span class="ln" data-n="436">            }</span><span class="ln hot" data-n="437">            run_stage(&amp;stages[i]);</span><span class="ln" data-n="438">        }</span><span class="ln" data-n="439">        <span class="t-kw">if</span> (in &gt;= <span class="t-num">0</span>) close(in);</span><span class="ln hot" data-n="440">        <span class="t-kw">if</span> (p[<span class="t-num">1</span>] &gt;= <span class="t-num">0</span>) close(p[<span class="t-num">1</span>]);</span><span class="ln hot" data-n="441">        in = p[<span class="t-num">0</span>];</span><span class="ln" data-n="442">        <span class="t-kw">if</span> (pid &lt; <span class="t-num">0</span>) {                     <span class="t-cmt">/* 記憶體或行程表不夠：已經啟動的會讀到檔尾、自己結束 */</span></span><span class="ln" data-n="443">            err_num(<span class="t-str">"shell"</span>, <span class="t-str">": cannot start a command ("</span>, pid);</span><span class="ln" data-n="444">            <span class="t-kw">break</span>;</span><span class="ln" data-n="445">        }</span><span class="ln" data-n="446">        pids[started++] = pid;</span><span class="ln" data-n="447">    }</span><span class="ln" data-n="448">    <span class="t-kw">if</span> (in &gt;= <span class="t-num">0</span>) close(in);</span><span class="ln" data-n="449">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; started; i++) {</span><span class="ln" data-n="450">        <span class="t-kw">int</span> code;</span><span class="ln hot" data-n="451">        wait(pids[i], &amp;code);</span><span class="ln" data-n="452">    }</span><span class="ln" data-n="453">}</span><span class="ln" data-n="454"></span><span class="ln" data-n="455"><span class="t-kw">static</span> <span class="t-kw">void</span> run_line(<span class="t-kw">char</span> *s) {</span><span class="ln" data-n="456">    <span class="t-kw">int</span> n = split(s);</span><span class="ln" data-n="457">    <span class="t-kw">if</span> (n &lt; <span class="t-num">1</span> || stages[<span class="t-num">0</span>].argc == <span class="t-num">0</span>) {</span><span class="ln" data-n="458">        <span class="t-kw">return</span>;                            <span class="t-cmt">/* 寫錯了，或整行是空的 */</span></span><span class="ln" data-n="459">    }</span><span class="ln" data-n="460">    <span class="t-kw">const</span> <span class="t-kw">struct</span> command *c = builtin(stages[<span class="t-num">0</span>].argv[<span class="t-num">0</span>]);</span></pre></figure>
+<p>中間某一段啟動不了怎麼辦？行程表只有 8 格，記憶體也可能不夠。這時不用特別去停掉前面幾段：shell 把手上的讀端關掉，前一段寫東西就會拿到 -32，自己結束；後面的 <code>wait</code> 照樣把已經啟動的都收回來。靠「關掉」來傳達「不用了」，每一段都不必認得別人是誰。</p>
+<p>子行程呼叫的 <code>run_stage</code> 不會回來：要嘛 exec 成別的程式，要嘛自己跑完內建指令就 <code>exit</code>。內建指令也放進子行程，好處是 shell 自己的 fd 1 從頭到尾都是螢幕，不用換過去再換回來。代價是 <code>exit | wc</code> 結束的只是那個子行程，shell 還在；真正的 shell 也是這樣。</p>
+<!--gen:f-split-->
+<figure class="fig" id="f-split">
+<svg viewBox="0 0 900 250" role="img" aria-label="shell 怎麼切一行。輸入是 cat notes.txt|wc &gt; n。先照直線切成兩段，再在每一段裡找大於符號，最後照空白切參數。得到第一段 argv 是 cat、notes.txt；第二段 argv 是 wc，輸出檔是 n">
+<defs><marker id="f-split-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="30" y="20" width="840" height="40" rx="6"/>
+<text class="s-key" x="450" y="44.5" text-anchor="middle">cat notes.txt|wc &gt; n</text>
+<rect class="s-box r-dev" x="30" y="100" width="400" height="44" rx="6"/>
+<text class="s-mono" x="230" y="126.5" text-anchor="middle">cat notes.txt</text>
+<rect class="s-box r-asm" x="470" y="100" width="400" height="44" rx="6"/>
+<text class="s-mono" x="670" y="126.5" text-anchor="middle">wc &gt; n</text>
+<line x1="230" y1="60" x2="230" y2="98" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<line x1="670" y1="60" x2="670" y2="98" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<text class="s-lbl" x="450" y="86" text-anchor="middle">① 照 | 切</text>
+<rect class="s-box r-dev" x="30" y="184" width="400" height="46" rx="6"/>
+<text class="s-mono" x="230" y="211.5" text-anchor="middle">argv = { "cat", "notes.txt", 0 }</text>
+<rect class="s-box r-asm" x="470" y="184" width="230" height="46" rx="6"/>
+<text class="s-mono" x="585" y="211.5" text-anchor="middle">argv = { "wc", 0 }</text>
+<rect class="s-box r-bios" x="716" y="184" width="154" height="46" rx="6"/>
+<text class="s-mono" x="793" y="211.5" text-anchor="middle">out = "n"</text>
+<line x1="230" y1="144" x2="230" y2="182" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<line x1="585" y1="144" x2="585" y2="182" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<line x1="793" y1="144" x2="793" y2="182" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-split-ar)"/>
+<text class="s-lbl" x="450" y="170" text-anchor="middle">② 找 &gt;，③ 照空白切</text>
+</svg>
+<figcaption>圖 27.9 — 記號的位置直接改成 0，字串就斷開了，所以 | 前後不需要空白。</figcaption>
+</figure>
+<!--/gen:f-split-->
+<p>切的順序是先 <code>|</code>、再 <code>&gt;</code>、最後空白。記號直接在原本的字串上改成 0，所以 <code>a|b</code> 前後沒有空白也切得開，也不用另外配記憶體。<code>&gt;</code> 就是 <code>creat</code> 加 <code>dup2</code>，所以 <code>echo</code> 自己處理 <code>&gt;</code> 的程式碼可以整段刪掉，每個指令都免費得到這個功能。</p>
+<div class="ask"><p class="q">在 shell 裡打 <code>ls | wc</code>，背後發生了哪些 system call？</p>
+<p><strong>shell 先 pipe 拿到兩個 fd，fork 第一個子行程，它用 dup2 把 fd 1 換成寫端、關掉多餘的，再 exec ls；fork 第二個子行程，把 fd 0 換成讀端，再 exec wc。shell 關掉自己手上的兩端，然後 wait 兩個子行程。</strong></p>
+<p>myVibeOS：順序相同；<code>ls</code> 是內建指令，所以第一個子行程不 exec，直接跑完就 exit。</p>
+<p>延伸：fork 和 exec 分開的好處在這裡看得最清楚：中間那幾個 dup2 與 close，如果只有 spawn，每一種都得變成它的參數。</p></div>
+
+<h2 id="stderr"><span class="no">27.7</span>錯誤訊息走另一條路</h2>
+<!--norun: 實跑結果是 27.1 的 cat nosuch.txt | wc-->
+<!--gen:f-stderr-->
+<figure class="fig" id="f-stderr">
+<svg viewBox="0 0 900 226" role="img" aria-label="cat nosuch.txt | wc。cat 的錯誤訊息寫到 fd 2，到螢幕；fd 1 接著 pipe，一個字都沒寫。wc 讀到 0，印 0 0 0。如果錯誤訊息也寫到 fd 1，wc 會數到 1 行 5 個字">
+<defs><marker id="f-stderr-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="30" y="70" width="190" height="60" rx="6"/>
+<text class="s-key" x="125" y="97" text-anchor="middle">cat nosuch.txt</text>
+<text class="s-sm" x="125" y="114" text-anchor="middle">檔案不存在</text>
+<rect class="s-box r-c" x="360" y="70" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="425" y="97" text-anchor="middle">pipe</text>
+<text class="s-sm" x="425" y="114" text-anchor="middle">0 bytes</text>
+<rect class="s-box r-asm" x="560" y="70" width="130" height="60" rx="6"/>
+<text class="s-key" x="625" y="104.5" text-anchor="middle">wc</text>
+<rect class="s-box r-c" x="750" y="70" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="815" y="104.5" text-anchor="middle">螢幕</text>
+<line x1="220" y1="100" x2="358" y2="100" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stderr-ar)"/>
+<line x1="490" y1="100" x2="558" y2="100" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stderr-ar)"/>
+<line x1="690" y1="100" x2="748" y2="100" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stderr-ar)"/>
+<text class="s-sm" x="240" y="90">fd 1：沒有東西</text>
+<text class="s-key" x="694" y="90">0 0 0</text>
+<path d="M125,130 L125,180 L815,180 L815,132" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stderr-ar)"/>
+<text class="s-key" x="260" y="172">fd 2：cat: nosuch.txt: no such file</text>
+</svg>
+<figcaption>圖 27.10 — 資料走 fd 1、給人看的話走 fd 2，接上管線才不會混在一起。</figcaption>
+</figure>
+<!--/gen:f-stderr-->
+<p>有了管線，fd 1 就不一定是給人看的了，所以才需要 fd 2。<code>cat</code>、<code>wc</code> 和 shell 的錯誤訊息都改用 <code>eputs</code> 印到 fd 2。寫 fd 1 失敗也要說：<code>ls &gt; big.txt</code> 遇到磁碟滿了，如果安靜地結束，留下的半個檔案看起來就像完整的。</p>
+<figure class="listing" data-src="user/ulib.h" data-rev="a00a671" data-lines="56-61"><figcaption>user/ulib.h@a00a671:56–61 — emit：每一次印出都檢查，第一個錯誤留到最後回報</figcaption><pre><span class="ln" data-n="56"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">void</span> emit(<span class="t-kw">const</span> <span class="t-kw">char</span> *buf, <span class="t-kw">int</span> len) {</span><span class="ln hot" data-n="57">    <span class="t-kw">int</span> n = write(<span class="t-num">1</span>, buf, len);</span><span class="ln" data-n="58">    <span class="t-kw">if</span> (n != len &amp;&amp; !out_error) {</span><span class="ln hot" data-n="59">        out_error = n &lt; <span class="t-num">0</span> ? n : -ENOSPC;       <span class="t-cmt">/* 只寫了一部分：磁碟滿了 */</span></span><span class="ln" data-n="60">    }</span><span class="ln" data-n="61">}</span></pre></figure>
+<p>shell 自己也會變成讀 pipe 的人：<code>echo echo hi | shell</code> 會跑第二個 shell，從 pipe 讀到一行指令、執行，然後讀到檔尾、結束。檔尾是 0，不是錯誤，也不是「再試一次」；原本的 <code>getc</code> 把 0 當成沒讀到就重讀，會一直空轉，這是自審的時候才發現的。</p>
+
+<h2 id="pitfalls"><span class="no">27.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>父行程沒關寫端</h3><dl><dt>症狀</dt><dd>資料都到了，最後一個程式就是不結束</dd><dt>後果</dt><dd>shell 跟著卡住（<a href="#eof">27.4</a> 的實驗）</dd><dt>正解</dt><dd>fork 完馬上關掉自己不用的端</dd></dl></div>
+<div class="pit"><h3>先等第一段，再啟動第二段</h3><dl><dt>症狀</dt><dd>小檔案正常，大檔案卡死</dd><dt>後果</dt><dd>寫的人等讀的人，讀的人還沒出生（<a href="#shell">27.6</a> 的實驗）</dd><dt>正解</dt><dd>全部啟動之後才 wait</dd></dl></div>
+<div class="pit"><h3>關掉一端，沒叫醒另一端</h3><dl><dt>症狀</dt><dd>讀的人提早離開，寫的人永遠睡著</dd><dt>後果</dt><dd>行程表裡留著叫不醒的行程（<a href="#eof">27.4</a> 的實驗）</dd><dt>正解</dt><dd>改完狀態就 <code>wake_all</code> 兩邊</dd></dl></div>
+<div class="pit"><h3>dup2 沒處理兩個一樣</h3><dl><dt>症狀</dt><dd>下一次用那個 fd 就讀到壞掉的物件</dd><dt>後果</dt><dd>物件先被釋放、又放回表裡（推論）</dd><dt>正解</dt><dd><code>from == to</code> 就直接回傳</dd></dl></div>
+<div class="pit"><h3>寫檔或寫 pipe 失敗不說</h3><dl><dt>症狀</dt><dd>磁碟滿了，檔案少一截，沒有任何訊息</dd><dt>後果</dt><dd>以為存好了（自審讀程式碼發現的，推論）</dd><dt>正解</dt><dd>檢查 <code>write</code> 的回傳值，印到 fd 2</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">27.9</span>小結與下一步</h2>
+<ul>
+<li>fd 是間接的：程式只認得號碼，號碼指到什麼由表決定（<a href="#table">27.2</a>、<a href="#dup2">27.5</a>）。</li>
+<li>pipe 是生產者與消費者：滿了寫的人睡，空了讀的人睡（<a href="#ring">27.3</a>）。</li>
+<li>寫端全部關掉才是檔尾，所以每一個用不到的端都要關（<a href="#eof">27.4</a>）。</li>
+<li>shell 的順序：全部啟動，關掉自己手上的，最後才等（<a href="#shell">27.6</a>）。</li>
+<li>給人看的錯誤走 fd 2，不混進資料裡（<a href="#stderr">27.7</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：一行最多 4 段；沒有 <code>&lt;</code>、<code>&gt;&gt;</code>、<code>&amp;</code>；鍵盤沒有檔尾，所以單獨打 <code>wc</code> 會一直等，只能重開機。下一章 <strong>signal 與 Ctrl+C</strong> 就來解決它：按下 Ctrl+C，整條管線一起停。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>cat notes.txt | wc</code> 執行到一半，shell、cat、wc 三個行程手上各有哪些 pipe 的端？</summary><p>shell 一個都沒有，兩端都關了；cat 只有寫端（fd 1）；wc 只有讀端（fd 0）。少一個或多一個都會出問題。</p></details>
+<details class="quiz"><summary>自我測驗 2：把 <code>PIPE_SIZE</code> 改成 4096，<a href="#shell">27.6</a> 的「先等再啟動」實驗還會卡住嗎？</summary><p>不會，1600 bytes 一次就放得下，cat 寫完就結束。錯誤還在，只是要更大的檔案才看得到，這正是它難抓的原因。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>pipe_write</code> 醒來之後為什麼用 <code>continue</code> 回到迴圈開頭，而不是直接開始寫？</summary><p>叫醒它的可能是「有空位了」，也可能是「讀端關了」；而且同時有兩個人在寫的時候，空位可能已經被另一個人用掉。每次都要重新檢查。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 <code>cat nosuch.txt | wc</code> 印 0 0 0，而不是什麼都不印？</summary><p>cat 印完錯誤就結束，寫端關掉，wc 第一次 read 就拿到 0。對 wc 來說這是一個空的輸入，正常數完是三個 0。它不知道、也不需要知道前一段失敗了。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step26.html">← 前章 Step 26：fork、exec 與 COW</a>
+  <span class="off">後章 → Step 28：signal 與 Ctrl+C（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>a00a671</code>（<code>git show a00a671:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step27/</code>，實跑日期 2026-12-22，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step27.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

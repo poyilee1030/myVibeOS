@@ -3,7 +3,7 @@
  * =============================================================================
  *  fd（file descriptor）是一個小整數，代表「這個行程開著的一個檔案」。kernel 在 PCB 裡放一張表：
  *      task->files[fd] → struct file（開檔物件：哪個檔案、讀到哪裡）
- *  0、1、2 是主控台（標準輸入、輸出、錯誤），不在表裡；open 從 FD_FIRST 起給最小的空號。
+ *  0、1、2 是標準輸入、輸出、錯誤，一開始都指到主控台；Step 27 起它們也在表裡，換得掉。open 給最小的空號。
  *  使用者只拿得到數字，拿不到 kernel 的指標：每次呼叫 kernel 都重新查表、檢查範圍。
  * ========================================================================== */
 #ifndef FILE_H
@@ -12,12 +12,16 @@
 #include "types.h"
 #include "fat.h"
 
-#define FD_FIRST 3                     /* 0、1、2 是主控台 */
+enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE };
 
-struct file {                          /* 開檔物件，從 heap 拿 */
-    struct fat_file f;                 /* 哪一個檔案（名字、大小、第一個 cluster）*/
-    uint32_t refs;                     /* 幾個 fd 指著它：fork 之後父子共用同一個（Step 26）*/
-    uint32_t off;                      /* 目前讀到哪裡：read 讀多少就往前推多少 */
+struct pipe;
+
+struct file {                          /* 開檔物件，從 heap 拿（主控台那一個是靜態的）*/
+    enum file_kind kind;               /* Step 27：fd 指到哪一種東西；讀寫照它分派 */
+    uint32_t refs;                     /* 幾個 fd 指著它：fork、dup2 之後共用同一個（Step 26）*/
+    struct fat_file f;                 /* FAT：哪一個檔案（名字、大小、第一個 cluster）*/
+    uint32_t off;                      /* FAT：目前讀到哪裡，read 讀多少就往前推多少 */
+    struct pipe *pipe;                 /* pipe 的某一端 */
 };
 
 struct task;
@@ -28,8 +32,10 @@ int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf �
 int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
 int  file_unlink(const char *name);                                     /* Step 23：開著的不准刪（-EBUSY）*/
 int  file_close(struct task *t, int fd);
-void file_share_all(struct task *to, const struct task *from);     /* fork：fd 表照抄，每個開檔物件多一個人用（Step 26）*/
+void file_share(struct task *to, const struct task *from, int n);   /* 抄前 n 個 fd：同一個開檔物件，多一個人用。fork 全部，spawn 只有 0–2（Step 27）*/
 void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
-uint32_t file_count(const struct task *t);                        /* 開著幾個（觀察用）*/
+void file_init(struct task *t);                                   /* pid 0：fd 0–2 指到主控台（Step 27）*/
+int  file_pipe(struct task *t, int fds[2]);                       /* 建一條 pipe、佔兩個 fd；0 或 -errno */
+int  file_dup2(struct task *t, int from, int to);                 /* 讓 to 指到 from 指的東西（to 原本開著就先關）；回 to */
 
 #endif /* FILE_H */

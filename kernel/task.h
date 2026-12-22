@@ -55,7 +55,7 @@ struct task {
     struct task *wait_next;       /* 同一條 wait queue 上的下一個 */
     uint32_t wake_at;             /* task_sleep：睡到這個 tick */
     struct wait_queue exited;     /* 等這個 task 結束的人睡在這裡 */
-    struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 不用（主控台）*/
+    struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 一開始是主控台（Step 27）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
 

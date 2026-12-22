@@ -29,7 +29,9 @@
 #define SYS_SLEEP   15    /* sleep(ms)               睡至少這麼久，不佔 CPU，回傳 0（Step 25）*/
 #define SYS_FORK    16    /* fork()                  複製自己：父行程拿到子行程的 pid，子行程拿到 0（Step 26）*/
 #define SYS_EXEC    17    /* exec(name, argv)        換成另一個程式，pid 不變；成功就不回來（Step 26）*/
-#define SYS_COUNT   18
+#define SYS_PIPE    18    /* pipe(fds)               建一條管線：fds[0] 讀、fds[1] 寫，回傳 0（Step 27）*/
+#define SYS_DUP2    19    /* dup2(old, new)          讓 new 指到 old 指的東西，回傳 new（Step 27）*/
+#define SYS_COUNT   20
 
 #define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
 
@@ -45,6 +47,7 @@
 #define EINVAL      22    /* 參數不合理 */
 #define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/
 #define ENOSPC      28    /* 磁碟滿了：沒有空的 cluster 或目錄項（Step 23）*/
+#define EPIPE       32    /* 寫進沒有人會讀的 pipe（Step 27）*/
 #define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
 #define ENOSYS      38    /* 沒有這個 system call */
 

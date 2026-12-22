@@ -5,10 +5,10 @@
  *    鍵盤        read(0, …)       有幾個字就拿幾個（Step 20），回顯與 Backspace 由 shell 自己做
  *    畫面        write(1, …)      clear 寫一個 '\f'（換頁），kernel 的 vga_putchar 把它當成清畫面
  *    ls          readdir          根目錄的第 i 個檔案
- *    echo > 檔名  creat/write/close Step 23
  *    rm          unlink           Step 23
  *    run         spawnv + wait    Step 20（Step 24 起可以帶參數）
- *    其他名字    spawnv + wait    Step 24：不在指令表裡就補上 .ELF、從磁碟執行（cat、wc 都是這樣來的）
+ *    其他名字    fork + exec      不在指令表裡就補上 .ELF、從磁碟執行（Step 24；Step 27 起用 fork、exec）
+ *    a | b、> 檔名  fork、pipe、dup2、exec   Step 27：每一段一個子行程，在 exec 之前換好 fd 0、1
  *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode
  *    ps          ps               task 的快照
  *    reboot      reboot
@@ -33,7 +33,7 @@ static int str_eq(const char *a, const char *b) {
 }
 
 static void putc(char c) {
-    write(1, &c, 1);
+    emit(&c, 1);
 }
 
 /* pad：先印空白，讓接著印的東西佔滿 width 欄 */
@@ -56,53 +56,26 @@ static int dec_len(unsigned v) {
 
 static void cmd_help(int argc, char **argv);
 
-/* echo：印出參數。Step 23：最後兩個參數是「> 檔名」就寫進那個檔案（沒有就建、有就清空）*/
+/* echo：印出參數。「> 檔名」不歸它管：shell 在它開始之前就把 fd 1 換成檔案了（Step 27）*/
 static void cmd_echo(int argc, char **argv) {
-    int fd = 1;
-    if (argc >= 3 && str_eq(argv[argc - 2], ">")) {
-        fd = creat(argv[argc - 1]);
-        if (fd < 0) {
-            puts("echo: cannot create ");
-            puts(argv[argc - 1]);
-            puts(" (");
-            putd(fd);
-            puts(")\n");
-            return;
-        }
-        argc -= 2;
-    }
-    int bad = 0;                           /* 寫檔案可能失敗（磁碟滿了）：記下第一個錯誤 */
     for (int i = 1; i < argc; i++) {
-        if (i > 1) {
-            int w = write(fd, " ", 1);
-            if (w < 0 && !bad) bad = w;
-        }
-        int w = write(fd, argv[i], strlen(argv[i]));
-        if (w < 0 && !bad) bad = w;
+        if (i > 1) putc(' ');
+        puts(argv[i]);
     }
-    int w = write(fd, "\n", 1);
-    if (w < 0 && !bad) bad = w;
-    if (fd != 1) {
-        close(fd);
-        if (bad) {
-            puts("echo: write failed (");
-            putd(bad);
-            puts(")\n");
-        }
-    }
+    putc('\n');
 }
 
 /* rm：刪檔（Step 23）*/
 static void cmd_rm(int argc, char **argv) {
     if (argc != 2) {
-        puts("usage: rm <file>\n");
+        eputs("usage: rm <file>\n");
         return;
     }
     int r = unlink(argv[1]);
     if (r < 0) {
-        puts("rm: ");
-        puts(argv[1]);
-        puts(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" : ": cannot delete\n");
+        eputs("rm: ");
+        eputs(argv[1]);
+        eputs(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" : ": cannot delete\n");
     }
 }
 
@@ -154,7 +127,7 @@ static void cmd_sleep(int argc, char **argv) {
         sec = sec * 10 + (unsigned)(*p++ - '0');
     }
     if (argc != 2 || *p || sec == 0 || sec > 60) {
-        puts("usage: sleep <seconds, 1-60>\n");
+        eputs("usage: sleep <seconds, 1-60>\n");
         return;
     }
     struct sysinfo before, now;
@@ -186,17 +159,15 @@ static void cmd_ps(int argc, char **argv) {
     }
 }
 
-/* start（Step 24）：從磁碟啟動 argv[0]，argv 原樣交給它。名字沒有「.」就補上 .ELF；回傳 pid 或負的錯誤碼。
- *  argv 指到 line[] 裡：shell 在等的期間不會動它，而且 kernel 在 spawn 返回之前就抄走了 */
-static int start(char **argv) {
-    char name[NAME_MAX + 1];
+/* file_name（Step 24）：指令的名字 → 磁碟上的檔名。沒有「.」就補上 .ELF；太長 -36 */
+static int file_name(const char *cmd, char *name) {
     int k = 0, dot = 0;
-    for (; argv[0][k]; k++) {
+    for (; cmd[k]; k++) {
         if (k == NAME_MAX) {
             return -ENAMETOOLONG;
         }
-        name[k] = argv[0][k];
-        dot |= argv[0][k] == '.';
+        name[k] = cmd[k];
+        dot |= cmd[k] == '.';
     }
     if (!dot) {
         if (k + 4 > NAME_MAX) {
@@ -205,7 +176,7 @@ static int start(char **argv) {
         name[k++] = '.'; name[k++] = 'E'; name[k++] = 'L'; name[k++] = 'F';
     }
     name[k] = 0;
-    return spawnv(name, argv);
+    return 0;
 }
 
 /* finish：等 start 啟動的程式結束、收結束碼。回 0 = 收到了 */
@@ -221,24 +192,33 @@ static int finish(const char *name, int pid, int *code) {
     return w;
 }
 
+/* err_num：錯誤訊息加上號碼，印到 fd 2 */
+static void err_num(const char *a, const char *b, int n) {
+    eputs(a);
+    eputs(b);
+    eputd(n);
+    eputs(")\n");
+}
+
 static void cannot_run(const char *name, int err) {
-    puts(name);
-    puts(": cannot run (");
-    putd(err);
-    puts(")\n");
+    err_num(name, ": cannot run (", err);
 }
 
 /* run NAME [ARGS]：啟動、等它結束、印出結束碼。直接打 NAME 也會執行（run_line），只是不印結束碼 */
 static void cmd_run(int argc, char **argv) {
     if (argc < 2) {
-        puts("usage: run <file> [arguments]   (run hello = run HELLO.ELF)\n");
+        eputs("usage: run <file> [arguments]   (run hello = run HELLO.ELF)\n");
         return;
     }
     int code = 0;
-    int pid = start(argv + 1);
+    char name[NAME_MAX + 1];
+    int pid = file_name(argv[1], name);
+    if (pid == 0) {
+        pid = spawnv(name, argv + 1);
+    }
     if (pid == -ENOENT || pid == -ENAMETOOLONG) {
-        puts(argv[1]);
-        puts(": no such file\n");
+        eputs(argv[1]);
+        eputs(": no such file\n");
     } else if (pid < 0) {
         cannot_run(argv[1], pid);
     } else if (finish(argv[1], pid, &code) == 0) {
@@ -312,7 +292,7 @@ static void cmd_help(int argc, char **argv) {
         puts(commands[i].help);
         putc('\n');
     }
-    puts("  any other name runs NAME.ELF from the disk: cat notes.txt, wc notes.txt\n");
+    puts("  any other name runs NAME.ELF from the disk: cat notes.txt | wc\n");
 }
 
 /* ---------------------------------------------------------------- 解析與分派（Step 12 原樣）*/
@@ -336,33 +316,152 @@ static int parse(char *s, char **argv) {
     }
 }
 
-static void run_line(char *s) {
-    char *argv[ARGS_MAX + 1];              /* 多一格放結尾的 0：spawnv 靠它知道 argv 到哪裡為止 */
-    int argc = parse(s, argv);
-    if (argc == 0) {
-        return;
-    }
-    if (argc < 0) {
-        puts("too many arguments (at most 8)\n");
-        return;
-    }
-    argv[argc] = 0;
-    for (int i = 0; i < NCOMMANDS; i++) {
-        if (str_eq(argv[0], commands[i].name)) {
-            commands[i].run(argc, argv);
-            return;
+/* ---------------------------------------------------------------- 管線與重導向（Step 27）*/
+#define STAGES_MAX 4
+
+struct stage {
+    int argc;
+    char *argv[ARGS_MAX + 1];              /* 多一格放結尾的 0：exec 靠它知道 argv 到哪裡為止 */
+    char *out;                             /* 「> 檔名」；0 = 沒有 */
+};
+static struct stage stages[STAGES_MAX];
+
+/* split：一行切成好幾段。先照「|」切，每一段再找「>」，剩下的照空白切。
+ *  記號直接改成 0，所以 a|b 前後沒有空白也切得開。回傳幾段；-1 = 寫錯了（已經印出原因）*/
+static int split(char *s) {
+    int n = 0;
+    for (char *next = s; next; n++) {
+        if (n == STAGES_MAX) {
+            puts("too many commands in one line (at most 4)\n");
+            return -1;
+        }
+        struct stage *g = &stages[n];
+        char *part = next, *out = 0;
+        int bad = 0;
+        next = 0;
+        for (char *p = part; *p; p++) {
+            if (*p == '|') {
+                *p = 0;
+                next = p + 1;
+                break;
+            }
+            if (*p == '>') {
+                *p = 0;
+                bad |= out != 0;           /* 一段只能有一個 > */
+                out = p + 1;
+            }
+        }
+        g->argc = parse(part, g->argv);
+        if (g->argc < 0) {
+            puts("too many arguments (at most 8)\n");
+            return -1;
+        }
+        g->argv[g->argc] = 0;
+        g->out = 0;
+        if (out) {
+            char *words[ARGS_MAX];
+            if (parse(out, words) != 1 || bad) {
+                puts("syntax: command > file\n");
+                return -1;
+            }
+            g->out = words[0];
+        }
+        if (g->argc == 0 && (n || next || out)) {
+            puts("syntax: command | command, command > file\n");
+            return -1;
         }
     }
-    /* Step 24：不是內建指令，就是磁碟上的程式 */
-    int code;
-    int pid = start(argv);
-    if (pid == -ENOENT || pid == -ENAMETOOLONG) {
-        puts(argv[0]);
-        puts(": unknown command (try help)\n");
-    } else if (pid < 0) {
-        cannot_run(argv[0], pid);
+    return n;
+}
+
+static const struct command *builtin(const char *name) {
+    for (int i = 0; i < NCOMMANDS; i++) {
+        if (str_eq(name, commands[i].name)) return &commands[i];
+    }
+    return 0;
+}
+
+/* 子行程：fd 0、1 換好之後變成那個程式。不會返回 */
+static void run_stage(struct stage *g) {
+    if (g->out) {
+        int fd = creat(g->out);
+        if (fd < 0) {
+            eputs("shell: cannot create ");
+            err_num(g->out, " (", fd);
+            exit(1);
+        }
+        dup2(fd, 1);
+        close(fd);                         /* fd 1 已經指到檔案了，這一個多餘 */
+    }
+    const struct command *c = builtin(g->argv[0]);
+    if (c) {
+        c->run(g->argc, g->argv);          /* 內建指令也在子行程裡跑：shell 自己的 fd 1 不用換來換去 */
+        if (out_error) {
+            err_num(g->argv[0], ": write failed (", out_error);   /* 磁碟滿了、下一段先結束了：不要默默留下半個檔案 */
+        }
+        exit(out_error != 0);
+    }
+    char name[NAME_MAX + 1];
+    int e = file_name(g->argv[0], name);
+    if (e == 0) {
+        e = execv(name, g->argv);          /* 成功就不回來 */
+    }
+    if (e == -ENOENT || e == -ENAMETOOLONG) {
+        eputs(g->argv[0]);
+        eputs(": unknown command (try help)\n");
     } else {
-        finish(argv[0], pid, &code);
+        cannot_run(g->argv[0], e);
+    }
+    exit(127);
+}
+
+/* 每一段一個子行程，全部啟動之後才等。前一段的讀端留給下一段；shell 自己手上的每一端都要關，不然讀的人等不到檔尾 */
+static void run_pipeline(int n) {
+    int pids[STAGES_MAX], started = 0, in = -1;
+    for (int i = 0; i < n; i++) {
+        int p[2] = { -1, -1 };
+        int pid = i < n - 1 ? pipe(p) : 0;
+        if (pid == 0) {
+            pid = fork();
+        }
+        if (pid == 0) {
+            if (in >= 0) {
+                dup2(in, 0);
+                close(in);
+            }
+            if (p[1] >= 0) {
+                dup2(p[1], 1);
+                close(p[0]);
+                close(p[1]);
+            }
+            run_stage(&stages[i]);
+        }
+        if (in >= 0) close(in);
+        if (p[1] >= 0) close(p[1]);
+        in = p[0];
+        if (pid < 0) {                     /* 記憶體或行程表不夠：已經啟動的會讀到檔尾、自己結束 */
+            err_num("shell", ": cannot start a command (", pid);
+            break;
+        }
+        pids[started++] = pid;
+    }
+    if (in >= 0) close(in);
+    for (int i = 0; i < started; i++) {
+        int code;
+        wait(pids[i], &code);
+    }
+}
+
+static void run_line(char *s) {
+    int n = split(s);
+    if (n < 1 || stages[0].argc == 0) {
+        return;                            /* 寫錯了，或整行是空的 */
+    }
+    const struct command *c = builtin(stages[0].argv[0]);
+    if (n == 1 && !stages[0].out && c) {
+        c->run(stages[0].argc, stages[0].argv);    /* 單獨一個內建指令：在 shell 自己裡面跑（exit 一定要這樣）*/
+    } else {
+        run_pipeline(n);
     }
 }
 
@@ -370,14 +469,15 @@ static void run_line(char *s) {
 
 /* getc：一次拿一個字。read(0) 一次可能給好幾個字（打字快的時候），沒用完的留到下一次：
  * Enter 後面已經打的字是下一行的開頭，不能丟 */
+#define END_OF_INPUT (-1000)              /* 不是任何 -errno：標準輸入接在 pipe 上，寫端都關了（Step 27）*/
 static char keys[16];
 static int nkeys, next_key;
 
 static int getc(void) {
     if (next_key == nkeys) {
         int n = read(0, keys, sizeof keys);
-        if (n < 0) {
-            return n;
+        if (n <= 0) {
+            return n < 0 ? n : END_OF_INPUT;
         }
         nkeys = n;
         next_key = 0;
@@ -392,6 +492,9 @@ int main(void) {
         puts(PROMPT);
         for (;;) {
             int c = getc();
+            if (c == END_OF_INPUT) {
+                return 0;
+            }
             if (c < 0) {
                 puts("shell: cannot read the keyboard (");
                 putd(c);

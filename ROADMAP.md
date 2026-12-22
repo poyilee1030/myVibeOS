@@ -342,7 +342,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **決策（PR #26）**：做成一個 PR。`KERNEL_SECTORS` 128 → 192（kernel 67 KB），檔案系統移到 LBA 193、測試磁區 LBA 449。`task_spawn_in` 拆成 `task_new`（配好、填好）與 `task_link`（上環）；`INT_COMMON` 巨集多了 `\label_return` 標籤，子行程從 `syscall_common_return` 開始。「多出來的使用者數」是一張每頁框 1 byte 的表（128 MB 的機器約 32 KB，放 kernel heap）。`cow_break` 經過 kernel 的一頁 `cow_buf` 複製；沒有頁框時印 `copy-on-write, out of memory`、結束那個程式。`load_image` 給 spawn 與 exec 共用，從找檔案到讀完拿著 `fat_lock`。exec 連段暫存器一起重設。自審修掉三個競爭或漏洞：`process_spawn` 從上環到填好行程表要關中斷（不然子行程先 exec 會找不到自己那一格）、`pd_create` 找 `live_pds` 空格要關中斷、exec 沒重設段暫存器。`fork` 用在 `spawn` 之外，shell 先不改。
   - **驗收結果**：`fork() = 0`／`fork() = 40`，父行程的 value 還是 1；fork 三頁只用 2 個頁框，第一次寫多 1 個；子行程 read 進共用的頁成功；寫 text 被殺（-1）；exec 失敗回 -2、-8、-14；COUNTER 的結束碼等於 fork 給的 pid；同時 7 個子行程、第 8 個 -12；全部結束後頁框與 heap 回到原本。實驗：不清 TLB → 子行程看得到父行程 fork 之後寫的（原本的測試抓不到，補了一個）；不記人數 → value 變 2；`user_range_ok` 不認 COW → read 回 -14；text 也標 COW → 寫 text 沒被擋。
 
-- [ ] **PR #27 — pipe 與重導向：shell 的 `|` 和 `>`**　`M–L`（把 #24–#26 串起來）
+- [x] **PR #27 — pipe 與重導向：shell 的 `|` 和 `>`**　`M–L`（把 #24–#26 串起來）
   - **三大觀念**：①pipe 是 kernel 裡的一個環狀緩衝區，一頭寫、一頭讀：空了讀的人睡、滿了寫的人睡（Step 25 的生產者與消費者）　②fd 是間接的：程式只寫 fd 1，`dup2` 換掉 fd 1 指的東西，程式不用知道輸出去了哪裡　③檔尾由「寫端全部關掉」決定，所以每一個用不到的寫端都要關
   - **設計**：
     - **fd 0–2 變成真的 fd**：現在 `sys_read`、`sys_write` 直接把 0、1、2 當主控台，`file.c` 的 `lookup` 拒絕小於 3 的 fd，所以沒辦法重導向。`struct file` 加種類（主控台、FAT 檔案、pipe 的讀端與寫端），`files[0..2]` 指向一個共用的主控台物件（靜態的，不佔 heap）；讀寫都先查表再分派。`open` 從 0 起找最小的空號，一般程式照舊拿到 3。`spawn` 出來的行程繼承呼叫者的 0–2。
@@ -351,6 +351,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - `<`、`>>` 與背景執行 `&` 不在這一步；從鍵盤讀沒有檔尾，所以單獨打 `wc` 會一直等（Step 28 的 Ctrl+C 才停得掉）。
   - **常見錯誤**：shell 沒關自己那份寫端（`wc` 永遠等不到檔尾）；先 wait 第一段才啟動第二段（資料超過緩衝區就互等）；`dup2` 之後沒關原本的 fd；`dup2(fd, fd)` 把自己關掉；fork 之後參考計數沒加，子行程關掉就把父行程的那一端也關了；讀端關掉時沒叫醒正在等空位的寫端。
   - **驗收**：shell 打 `cat notes.txt | wc` 印 `30 335 1600`，和 `wc notes.txt` 一樣（1600 bytes 大於緩衝區，兩邊都睡過）；三段的 `cat notes.txt | cat | wc` 結果相同；`cat notes.txt > copy.txt` 之後 `wc copy.txt` 一樣是 1600 bytes；`echo hello disk > hello.txt` 照舊；`ls | wc` 證明內建指令也接得上；讀端先關時寫的人拿到 -32；全部結束後 heap、空頁框與空 cluster 都沒有少。
+  - **決策（PR #27）**：主控台的讀寫從 `syscall.c` 搬到 `kernel/console.c`；主控台是一個靜態的 `struct file`，`refs` 永遠不到 0。pipe 的 `struct pipe` 只記兩端「還開著嗎」，有幾個人拿著由開檔物件的 `refs` 算（Step 26 的那一個），最後一個關掉才呼叫 `pipe_close`。`copy_to_user` 失敗時沒交出去的留在環裡。`spawn` 只繼承 0–2，`fork` 全部繼承。shell 一行最多 4 段，找不到的指令在子行程裡結束碼 127；單獨一個內建指令仍在 shell 自己裡面跑（`exit` 一定要這樣）。`run` 還是用 `spawnv`。自審補上：錯誤訊息走 fd 2（`eputs`）、寫 fd 1 失敗要回報（`out_error`）、`cat` 寫不出去就停、shell 與 echoline 讀到檔尾就結束（原本會空轉）。沒有收的意見：在管線裡放四個 `run` 會超過 8 個行程，印 `cannot run` 就好。
+  - **驗收結果**：`cat notes.txt | wc` 與 `cat notes.txt|cat|wc` 都是 `30 335 1600`；`cat notes.txt > copy.txt` 之後 `wc copy.txt` 是 1600 bytes；`help | wc`、`ls | wc` 內建指令接得上；`cat nosuch.txt | wc` 錯誤訊息到螢幕、`wc` 印 `0 0 0`；讀的人先走，寫的人先拿到 512 再拿到 -32；`echo echo hi | shell` 裡面的 shell 讀到檔尾結束；PIPE.ELF 結束後頁框與 heap 不變。實驗：shell 不關寫端 → 卡住；先等第一段再啟動第二段 → 卡住；`pipe_close` 不叫醒 → 開機測試停住。
 
 - [ ] **PR #28 — signal 與 Ctrl+C**　`L`
   - **三大觀念**：①signal 是 kernel 塞給行程的「軟體中斷」：送的時候只記一個 pending 位元，等那個行程要回 ring 3 時才處理　②三種下場：預設（多半是結束）、忽略、呼叫使用者自己的函式（kernel 在使用者堆疊上擺一個框架，函式做完用 `sigreturn` 回到原本的地方）　③前景 process group：Ctrl+C 不是送給某一個 pid，而是送給「目前佔著鍵盤的那一組」，整條管線一起停、shell 自己不死

@@ -63,7 +63,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
               build/syscall.o build/process.o \
               build/ata.o build/disk.o build/fat.o build/elf.o \
-              build/uaccess.o build/file.o build/wait.o
+              build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
@@ -137,7 +137,7 @@ build/ring3.bin: build/ring3.elf
 # Step 17：改連結成 ELF（user/elf.ld：text 與 data 兩個 PT_LOAD），放進檔案系統，不再編進 kernel
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
-            build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf
+            build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -187,7 +187,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		SPAWN.ELF=build/spawn.elf ECHOLINE.ELF=build/echoline.elf \
 		SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf \
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
-		FORK.ELF=build/fork.elf
+		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
