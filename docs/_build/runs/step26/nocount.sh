@@ -11,5 +11,5 @@ PY
 make > /dev/null 2>&1
 echo '[test] PASS: fork' > build/x.expect
 scripts/qemu-check.sh -t 14 -l build/x.log build/x.expect | head -n 1
-tr -d '\r' < build/x.log | sed -n '/^\[test\] cow: fork/,$p' | head -n 12
+tr -d '\r' < build/x.log | sed -n '/^\[test\] cow: fork/,$p' | head -n 8
 git checkout kernel/pmm.c

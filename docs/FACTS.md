@@ -340,3 +340,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - PMM 不關中斷：在 `pmm_alloc_frame` 的 22 條指令之後插隊會拿到同一頁（條數依編譯器而不同）。
 - PCB 120 bytes，kmalloc 湊成 128；開機測試同時有 3 個 kernel 堆疊，heap 長到 5 頁：mem 是 16208 bytes。
 - pid：測試用到 38，SHELL 39，run hello 40，第二個 shell 48。
+
+## Step 26（2026-12-22，替身工具鏈）
+
+- payload 67.5 KB（替身），上限 98304（192 個磁區）。FORK.ELF 8792 bytes；`ls` 17 個檔案（有 KEEP.TXT 時 18 個）。FS_LBA 193、SCRATCH_LBA 449、os.img 450 個磁區。
+- pid：FORK 39（子行程 40–52）、SHELL 53、run hello 54、第二個 shell 62。開機測試 308 行。
+- heap：多一張 32736 bytes 的表，17 頁、4 塊、32592 bytes 空著。
+- 不清 TLB 的實驗要「不換 CR3、直接寫」才看得到；FORK.ELF 自己測不出來。
