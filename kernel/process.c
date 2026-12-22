@@ -138,18 +138,21 @@ static int32_t fill_slot(int slot, const struct task *t, uint32_t cr3) {
 int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
     struct fat_file f;
     struct user_image u;
-    int slot = take_slot();
-    if (slot < 0) {
-        return PROC_NO_MEMORY;
-    }
     int r = load_image(name, args, &f, &u);
     if (r != 0) {
-        procs[slot].pid = 0;
-        return r;
+        return r;                      /* 先看檔案：行程表滿的時候，沒有這個檔案還是回「沒有這個檔案」 */
     }
+    int slot = take_slot();
+    if (slot < 0) {
+        pd_destroy(u.cr3);
+        return PROC_NO_MEMORY;
+    }
+    uint32_t irq = irq_save();         /* Step 26：子行程一上環就可能跑、馬上 exec。那時行程表要已經填好，不然 exec 找不到自己那一格 */
     struct task *t = task_spawn_in(f.name, user_entry, 1, &u);
     if (t) *pid = t->pid;
-    return fill_slot(slot, t, u.cr3);
+    r = fill_slot(slot, t, u.cr3);
+    irq_restore(irq);
+    return r;
 }
 
 /* Step 26：位址空間抄一份映射（頁框共用），task 抄一份現場。子行程與父行程的差別只有 pid 與 fork 的回傳值 */
@@ -187,6 +190,7 @@ int process_exec(const char *name, const struct exec_args *args, struct regs *r)
     task_exec(f.name, &u);
     pd_destroy(old);
     r->edi = r->esi = r->ebp = r->ebx = r->edx = r->ecx = r->eax = 0;   /* 新程式不該看到舊程式留在暫存器裡的東西 */
+    r->ds = r->es = r->fs = r->gs = 0x23;   /* 段暫存器也是：舊程式可能改過（和 enter_user 一樣的值）*/
     r->eip = u.eip;
     r->useresp = u.esp;
     r->eflags = 0x202;                 /* IF = 1，其他（方向旗標、進位……）回到剛開始的樣子 */

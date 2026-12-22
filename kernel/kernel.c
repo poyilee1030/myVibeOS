@@ -683,15 +683,16 @@ static void print_code(int32_t c) {
     print_dec((uint32_t)c);
 }
 
-/* 空的頁框，加上 kernel heap 拿去的（Step 26）：測試途中 heap 可能長大，那幾頁沒有不見，只是換了地方 */
-static uint32_t frames_left(void) {
+/* 還空著的記憶體（bytes）：空的頁框加上 kernel heap 裡空著的（Step 26）。測試途中 heap 可能長大：
+ * 那幾頁換了地方，沒有不見；但 heap 裡漏掉的東西照樣看得出來 */
+static uint32_t memory_left(void) {
     uint32_t blocks, free_blocks, free_bytes, pages;
     heap_walk(&blocks, &free_blocks, &free_bytes, &pages);
-    return pmm_free_count() + pages;
+    return pmm_free_count() * PAGE_SIZE + free_bytes;
 }
 
 static int elf_selftest(void) {
-    uint32_t before = frames_left();
+    uint32_t before = memory_left();
     uint32_t pid[2];
     int32_t code[2];
     int ok = 1;
@@ -728,7 +729,7 @@ static int elf_selftest(void) {
         ok &= r == PROC_BAD_ELF;
     }
 
-    uint32_t after = frames_left();
+    uint32_t after = memory_left();
     vga_write("[test] free frames after the two copies: ");
     if (after == before) {
         vga_write("all returned\n");
@@ -941,7 +942,7 @@ static int files_selftest(void) {
  *  SPAWN 與它的五個子行程（包括孤兒）的頁全部還了。
  * --------------------------------------------------------------------------- */
 static int spawn_selftest(void) {
-    uint32_t before = frames_left();
+    uint32_t before = memory_left();
     uint32_t pid;
     int32_t code;
     if (process_run("SPAWN.ELF", 0, &pid, &code) != 0) {
@@ -961,7 +962,7 @@ static int spawn_selftest(void) {
     vga_write("; its orphan ");
     print_code(code);
     vga_write(reaped ? " was adopted and reaped by pid 0\n" : " is still in the process table (leaked)\n");
-    uint32_t after = frames_left();
+    uint32_t after = memory_left();
     vga_write("[test] free frames after SPAWN.ELF and its children: ");
     if (after == before) {
         vga_write("all returned\n");
@@ -1186,7 +1187,7 @@ static int uheap_selftest(void) {
     pmm_free_frame(low);
     ok &= sbrk_rollback_ok();
 
-    uint32_t before = frames_left();
+    uint32_t before = memory_left();
     for (int i = 0; i < 2; i++) {
         uint32_t pid;
         int32_t code;
@@ -1201,7 +1202,7 @@ static int uheap_selftest(void) {
         vga_putchar('\n');
         ok &= code == 0;
     }
-    uint32_t after = frames_left();
+    uint32_t after = memory_left();
     vga_write("[test] free frames after both runs: ");
     if (after == before) {
         vga_write("all returned\n");
@@ -1533,6 +1534,7 @@ static int cow_selftest(void) {
     if (!pb) {
         paging_switch(0);
         irq_restore(irq);
+        if (pa) pd_destroy(pa);
         vga_write("[test] cow: cannot set up the test\n");
         return 0;
     }
@@ -1576,9 +1578,8 @@ static int cow_selftest(void) {
 }
 
 static int fork_selftest(void) {
-    uint32_t b0, fb0, free0, pg0, b1, fb1, free1, pg1, pid, start = frames_left();
+    uint32_t pid, start = memory_left();
     int32_t code;
-    heap_walk(&b0, &fb0, &free0, &pg0);
     process_set_verbose(0);
     int r = process_run("FORK.ELF", 0, &pid, &code);
     process_set_verbose(1);
@@ -1586,9 +1587,7 @@ static int fork_selftest(void) {
         vga_write("[test] cannot run FORK.ELF\n");
         return 0;
     }
-    heap_walk(&b1, &fb1, &free1, &pg1);
-    /* 同時 8 個行程，heap 可能長大了幾頁：用掉的要一樣多，多出來的頁都是空的 */
-    int same = b1 == b0 && free1 - free0 == (pg1 - pg0) * PAGE_SIZE && frames_left() == start;
+    int same = memory_left() == start;
     vga_write("[test] FORK.ELF (pid ");
     print_dec(pid);
     vga_write(") exited with code ");

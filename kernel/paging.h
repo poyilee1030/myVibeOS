@@ -43,7 +43,7 @@ int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
 int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1 */
 uint32_t pd_fork(uint32_t pd);                              /* Step 26：複製使用者區的「映射」，頁框共用；沒頁框回 0 */
-int      cow_break(uint32_t virt);                          /* Step 26：目前 CR3 裡這一頁是 COW 就讓它可寫；0，不是 COW 或沒頁框 -1 */
+int      cow_break(uint32_t virt);                          /* Step 26：目前 CR3 裡這一頁是 COW 就讓它可寫；0；不是 COW -1；沒頁框 -2 */
 uint32_t pd_destroy(uint32_t pd);                           /* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁 */
 
 #endif /* PAGING_H */

@@ -202,13 +202,14 @@ void paging_switch(uint32_t pd) {
 }
 
 uint32_t pd_create(void) {
-    uint32_t slot = 0;
+    uint32_t slot = 0, irq = irq_save();       /* Step 26：找空格與填進去之間不能被換走（pid 0 開著中斷 spawn，別人這時可以 fork）*/
     while (slot < MAX_PDS && live_pds[slot]) {
         slot++;
     }
     uint32_t pd = slot < MAX_PDS ? pmm_alloc_frame() : 0;
     if (pd == 0 || pd >= IDENTITY_LIMIT) {
         if (pd) pmm_free_frame(pd);
+        irq_restore(irq);
         return 0;
     }
     uint32_t *n = (uint32_t *)pd;
@@ -216,6 +217,7 @@ uint32_t pd_create(void) {
         n[i] = (i >= USER_PDE_FIRST && i < USER_PDE_END) ? 0 : page_directory[i];
     }
     live_pds[slot] = pd;
+    irq_restore(irq);
     return pd;
 }
 
@@ -311,6 +313,7 @@ int cow_break(uint32_t virt) {
             r = pd_map(pd, virt, old, keep);       /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
         } else {
             uint32_t frame = pmm_alloc_user_frame();
+            r = -2;
             if (frame) {
                 uint8_t *p = (uint8_t *)virt;
                 for (uint32_t i = 0; i < PAGE_SIZE; i++) cow_buf[i] = p[i];
@@ -357,7 +360,8 @@ static int page_fault(struct regs *r) {
     __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
 
     /* Step 26：寫到共用中的頁，是正常的事：複製那一頁、回去重做那條指令，什麼都不印 */
-    if ((r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) && cow_break(addr) == 0) {
+    int cow = (r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) ? cow_break(addr) : -1;
+    if (cow == 0) {
         return 1;
     }
 
@@ -389,7 +393,7 @@ static int page_fault(struct regs *r) {
         vga_write(": no frame below 4 MB for it or its page table\n");
         return 0;
     }
-    vga_write(": not handled\n");
+    vga_write(cow == -2 ? ": copy-on-write, out of memory\n" : ": not handled\n");   /* 程式沒有錯，是沒有頁框可以複製 */
     return 0;
 }
 
