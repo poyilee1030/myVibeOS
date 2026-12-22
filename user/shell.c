@@ -33,7 +33,7 @@ static int str_eq(const char *a, const char *b) {
 }
 
 static void putc(char c) {
-    write(1, &c, 1);
+    emit(&c, 1);
 }
 
 /* pad：先印空白，讓接著印的東西佔滿 width 欄 */
@@ -58,30 +58,24 @@ static void cmd_help(int argc, char **argv);
 
 /* echo：印出參數。「> 檔名」不歸它管：shell 在它開始之前就把 fd 1 換成檔案了（Step 27）*/
 static void cmd_echo(int argc, char **argv) {
-    int bad = 0;                           /* 寫檔案可能失敗（磁碟滿了）：記下第一個錯誤 */
-    for (int i = 1; i <= argc; i++) {      /* 參數之間一個空白，最後換行 */
-        int w = i < argc ? write(1, argv[i], strlen(argv[i])) : 0;
-        if (w >= 0 && (i < argc - 1 || i == argc)) {
-            w = write(1, i == argc ? "\n" : " ", 1);
-        }
-        if (w < 0 && !bad) bad = w;
+    for (int i = 1; i < argc; i++) {
+        if (i > 1) putc(' ');
+        puts(argv[i]);
     }
-    if (bad) {
-        eputs("echo: write failed\n");
-    }
+    putc('\n');
 }
 
 /* rm：刪檔（Step 23）*/
 static void cmd_rm(int argc, char **argv) {
     if (argc != 2) {
-        puts("usage: rm <file>\n");
+        eputs("usage: rm <file>\n");
         return;
     }
     int r = unlink(argv[1]);
     if (r < 0) {
-        puts("rm: ");
-        puts(argv[1]);
-        puts(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" : ": cannot delete\n");
+        eputs("rm: ");
+        eputs(argv[1]);
+        eputs(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" : ": cannot delete\n");
     }
 }
 
@@ -133,7 +127,7 @@ static void cmd_sleep(int argc, char **argv) {
         sec = sec * 10 + (unsigned)(*p++ - '0');
     }
     if (argc != 2 || *p || sec == 0 || sec > 60) {
-        puts("usage: sleep <seconds, 1-60>\n");
+        eputs("usage: sleep <seconds, 1-60>\n");
         return;
     }
     struct sysinfo before, now;
@@ -200,11 +194,10 @@ static int finish(const char *name, int pid, int *code) {
 
 /* err_num：錯誤訊息加上號碼，印到 fd 2 */
 static void err_num(const char *a, const char *b, int n) {
-    dup2(2, 1);                            /* 只在馬上要結束的子行程、或 fd 1 本來就是主控台的時候呼叫 */
-    puts(a);
-    puts(b);
-    putd(n);
-    puts(")\n");
+    eputs(a);
+    eputs(b);
+    eputd(n);
+    eputs(")\n");
 }
 
 static void cannot_run(const char *name, int err) {
@@ -214,7 +207,7 @@ static void cannot_run(const char *name, int err) {
 /* run NAME [ARGS]：啟動、等它結束、印出結束碼。直接打 NAME 也會執行（run_line），只是不印結束碼 */
 static void cmd_run(int argc, char **argv) {
     if (argc < 2) {
-        puts("usage: run <file> [arguments]   (run hello = run HELLO.ELF)\n");
+        eputs("usage: run <file> [arguments]   (run hello = run HELLO.ELF)\n");
         return;
     }
     int code = 0;
@@ -224,8 +217,8 @@ static void cmd_run(int argc, char **argv) {
         pid = spawnv(name, argv + 1);
     }
     if (pid == -ENOENT || pid == -ENAMETOOLONG) {
-        puts(argv[1]);
-        puts(": no such file\n");
+        eputs(argv[1]);
+        eputs(": no such file\n");
     } else if (pid < 0) {
         cannot_run(argv[1], pid);
     } else if (finish(argv[1], pid, &code) == 0) {
@@ -403,7 +396,10 @@ static void run_stage(struct stage *g) {
     const struct command *c = builtin(g->argv[0]);
     if (c) {
         c->run(g->argc, g->argv);          /* 內建指令也在子行程裡跑：shell 自己的 fd 1 不用換來換去 */
-        exit(0);
+        if (out_error) {
+            err_num(g->argv[0], ": write failed (", out_error);   /* 磁碟滿了、下一段先結束了：不要默默留下半個檔案 */
+        }
+        exit(out_error != 0);
     }
     char name[NAME_MAX + 1];
     int e = file_name(g->argv[0], name);
@@ -473,14 +469,15 @@ static void run_line(char *s) {
 
 /* getc：一次拿一個字。read(0) 一次可能給好幾個字（打字快的時候），沒用完的留到下一次：
  * Enter 後面已經打的字是下一行的開頭，不能丟 */
+#define END_OF_INPUT (-1000)              /* 不是任何 -errno：標準輸入接在 pipe 上，寫端都關了（Step 27）*/
 static char keys[16];
 static int nkeys, next_key;
 
 static int getc(void) {
     if (next_key == nkeys) {
         int n = read(0, keys, sizeof keys);
-        if (n < 0) {
-            return n;
+        if (n <= 0) {
+            return n < 0 ? n : END_OF_INPUT;
         }
         nkeys = n;
         next_key = 0;
@@ -495,6 +492,9 @@ int main(void) {
         puts(PROMPT);
         for (;;) {
             int c = getc();
+            if (c == END_OF_INPUT) {
+                return 0;
+            }
             if (c < 0) {
                 puts("shell: cannot read the keyboard (");
                 putd(c);

@@ -40,7 +40,7 @@ static int count(int fd, const char *name) {              /* name = 0：標準�
         puts(name);
     }
     puts("\n");
-    return 0;
+    return out_error ? fail("standard output", ": write error\n") : 0;
 }
 
 static int wc(const char *name) {

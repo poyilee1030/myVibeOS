@@ -49,8 +49,19 @@ static inline int strlen(const char *s) {
     return n;
 }
 
+/* emit：印到標準輸出，記下第一個錯誤（Step 27：fd 1 可能是檔案或 pipe，寫得進去不再是理所當然的事）。
+ * 內容比什麼都重要的程式，結束前看一下 out_error：0 = 全部寫出去了，不然是負的錯誤碼 */
+static int out_error __attribute__((unused));
+
+static inline void emit(const char *buf, int len) {
+    int n = write(1, buf, len);
+    if (n != len && !out_error) {
+        out_error = n < 0 ? n : -ENOSPC;       /* 只寫了一部分：磁碟滿了 */
+    }
+}
+
 static inline void puts(const char *s) {
-    write(1, s, strlen(s));
+    emit(s, strlen(s));
 }
 
 /* eputs：印到標準錯誤（fd 2）。接上管線或重導向之後，錯誤訊息還是會出現在畫面上，不會混進資料裡（Step 27）*/
@@ -58,17 +69,28 @@ static inline void eputs(const char *s) {
     write(2, s, strlen(s));
 }
 
-/* putd：印一個有號整數（負數前面加 -）*/
-static inline void putd(int v) {
-    char buf[12];
-    int i = sizeof(buf);
+/* int_text：有號整數 → buf 的結尾（負數前面加 -），回傳從第幾格開始 */
+static inline int int_text(int v, char *buf, int size) {
+    int i = size;
     unsigned u = v < 0 ? -(unsigned)v : (unsigned)v;
     do {
         buf[--i] = (char)('0' + u % 10);
         u /= 10;
     } while (u);
     if (v < 0) buf[--i] = '-';
-    write(1, buf + i, sizeof(buf) - i);
+    return i;
+}
+
+static inline void putd(int v) {
+    char buf[12];
+    int i = int_text(v, buf, sizeof buf);
+    emit(buf + i, (int)sizeof buf - i);
+}
+
+static inline void eputd(int v) {
+    char buf[12];
+    int i = int_text(v, buf, sizeof buf);
+    write(2, buf + i, (int)sizeof buf - i);
 }
 
 #endif /* ULIB_H */

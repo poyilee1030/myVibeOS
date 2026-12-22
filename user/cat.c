@@ -19,7 +19,8 @@ static int copy(int fd, const char *name) {
     int n;
     while ((n = read(fd, buf, sizeof buf)) > 0) {
         if (write(1, buf, n) != n) {
-            return fail(name, ": write error\n");
+            fail(name, ": write error\n");
+            return 2;                       /* 下一段已經結束，或磁碟滿了：後面的檔案也不用讀了 */
         }
     }
     return n < 0 ? fail(name, ": read error\n") : 0;
@@ -41,7 +42,11 @@ int main(int argc, char **argv) {
     }
     int bad = 0;
     for (int i = 1; i < argc; i++) {
-        bad |= cat(argv[i]);
+        int r = cat(argv[i]);
+        if (r == 2) {
+            return 1;
+        }
+        bad |= r;
     }
     return bad;
 }

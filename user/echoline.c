@@ -14,7 +14,7 @@ int main(void) {
     for (;;) {
         char buf[16];
         int n = read(0, buf, sizeof buf);
-        if (n < 0) {
+        if (n <= 0) {                         /* 0：標準輸入接在 pipe 上、寫端都關了（Step 27）*/
             return n;
         }
         for (int i = 0; i < n; i++) {
