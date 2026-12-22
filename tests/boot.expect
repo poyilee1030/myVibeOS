@@ -123,7 +123,7 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entr
 [test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
-syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk
+syscall: int 0x80 gate (DPL 3): exit write getpid yield open read close spawn wait readdir sysinfo ps reboot unlink sbrk sleep
 # 第一個 C 寫的使用者程式（user/hello.c），所有輸出都是它自己用 write 印的
 hello from ring 3
 my pid is 7
@@ -271,9 +271,28 @@ heap: spawn("COUNTER.ELF") now = 25, exit code 25
 [test] HEAP.ELF (pid 24) exited with code 0
 [test] free frames after both runs: all returned
 [test] PASS: user heap
+# Step 25：等待不再空轉。sleep(500) 的 task 狀態是 blocked、不在排隊的行列裡：第一次換進來去睡，時間到再換進來一次，就這兩次
+# （空轉的版本每一輪都會被換進來）；醒來的時間進位到 tick，不會睡得比要求的短
+[test] sleep(500): pid 26 is blocked, switched in 2 times, woke up after 50 ticks or more
+# 等子行程也一樣：task_exit 叫醒正在 task_wait 的那一個
+[test] wait: pid 27 is blocked while pid 28 runs, switched in 2 times
+[test] PASS: wait
+# 兩個 task 各把同一個數字「讀出、讓出、加一寫回」100 次：不加鎖會互相蓋掉；拿著 mutex 做，200 次一次都不少
+[test] 2 tasks x 100 additions: fewer than 200 without a mutex, 200 with it
+# semaphore：緩衝區 4 格。生產者放了 4 個就睡著；消費者拿走才繼續，10 個照順序到
+[test] producer: 4 items in 4 slots, then blocked; consumer: 10 items in order
+# 睡著的 task 被殺：先從 wait queue 拿掉，後面那個照樣叫得醒
+[test] killed the first sleeper, the second one still woke up
+[test] PASS: sync
+# 在 pmm_alloc_frame 的每一條指令之後都假裝來了一個 IRQ0、換另一個 task 也來要一頁：同一頁不會給兩個人
+[test] pmm: another task allocates after every instruction of pmm_alloc_frame: always different frames
+# pid 0 載入程式時，每讀完一個磁區就讓別的 task 也來開檔：FAT 的磁區緩衝區是共用的，靠 mutex 一次只讓一個人用
+counter: value is at 0x40001000
+[test] fat: loaded COUNTER.ELF (pid 38) while pid 37 wanted to open a file: it waited for the lock, exit code 38
+[test] PASS: races
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 26)
+init: started SHELL.ELF (pid 39)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -303,8 +322,10 @@ uptime:
 # heap：Step 12 的 kernel shell 的行緩衝區（96 bytes）不在了；多了 shell 這個 task 的 PCB（96 + 標頭 16）
 # 與 kernel 堆疊（4096 + 標頭 16）：16368 − 4224 = 12144 bytes、3 塊（兩塊用了、一塊空的）
 # Step 24：PCB 多了 brk 與使用者的 esp，96 → 112 bytes：12128
+# Step 25：PCB 多了 wait queue 的欄位與醒來的 tick，112 → 128 bytes：12112。
+# 開機測試裡同時有 3 個 kernel 堆疊（生產者、消費者……），heap 長到 5 頁：多 4096，16208
 vibeOS> mem
- free frames (126 MB); heap 4 pages, 3 blocks, 12128 bytes free
+ free frames (126 MB); heap 5 pages, 3 blocks, 16208 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -327,11 +348,11 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
-   26  running  SHELL.ELF
+   39  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 27
+my pid is 40
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -397,8 +418,8 @@ vibeOS> ls
 17 files, 
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> exit
-init: SHELL.ELF (pid 26) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 35)
+init: SHELL.ELF (pid 39) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 48)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

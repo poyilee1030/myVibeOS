@@ -12,7 +12,7 @@
  *   ③ shell 一啟動就結束（壞掉的 SHELL.ELF）時，不要立刻重啟：每次之間至少隔一秒，不然畫面被洗掉、機器停不下來。
  *
  *  等 shell 的方式不是直接 process_wait（那會一直等到 shell 結束，中間不能收孤兒），而是
- *  「shell 還活著就收孤兒、hlt」，它變成 zombie 之後才 process_wait 收它的結束碼。
+ *  「shell 還活著就收孤兒、讓出（沒有別人可跑才 hlt）」，它變成 zombie 之後才 process_wait 收它的結束碼。
  * ========================================================================== */
 
 #include "init.h"
@@ -21,6 +21,7 @@
 #include "vga.h"
 #include "print.h"
 #include "pit.h"
+#include "io.h"
 
 static void print_code(int32_t code) {
     if (code < 0) {
@@ -30,12 +31,20 @@ static void print_code(int32_t code) {
     print_dec((uint32_t)code);
 }
 
+/* rest（Step 25）：有別人可跑就讓出，大家都睡著了才 hlt。之前每一輪都 hlt 到下一個中斷，
+ * 別的 task 明明可以跑，也要先等 pid 0 醒來 */
+static void rest(void) {
+    uint32_t flags = irq_save();
+    task_idle();
+    irq_restore(flags);
+}
+
 /* 等 ticks 個 tick，等的空檔收孤兒 */
 static void idle(uint32_t ticks) {
     uint32_t start = pit_ticks();
     while (pit_ticks() - start < ticks) {
         process_reap_orphans();
-        __asm__ volatile ("hlt");
+        rest();
     }
 }
 
@@ -63,7 +72,7 @@ void init_run(void) {
         vga_write(")\n");
         while (task_alive(pid)) {
             process_reap_orphans();          /* 等的空檔收孤兒（Step 20 在 kernel shell 的 wait_char 裡做）*/
-            __asm__ volatile ("hlt");        /* 睡到下一個中斷；IRQ0 會把 CPU 換給 shell */
+            rest();
         }
         int32_t code = 0;
         if (process_wait(pid, &code) != 0) { /* 它已經是 zombie：不用等，收結束碼、回收 PCB、還頁 */

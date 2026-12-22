@@ -331,3 +331,12 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - PCB 100 bytes，kmalloc 湊成 112：mem 的 heap 是 12128 bytes（Step 23 是 12144）。
 - `args one`：esp 0x403fffe0、argv[0] 0x403ffff7、argv[1] 0x403ffffc。HEAP.ELF 的 heap 起點 0x40002000（text、.bss 各一頁）。
 - 實驗：kptr → `#PF at 0xe0000041 (protection, read, user)`；lowzone → spawn 回 -12；nozero → 第二次 WRONG；失敗不還頁 → 5 個空頁框變 0 個。程式段放在 0x403FE000 的 ELF：改之前收、改之後 `outside user space`。
+
+## Step 25（2026-12-22，替身工具鏈）
+
+- payload 62500 bytes（替身），比 Step 24 多 6700 bytes（大半是測試的程式與字串），上限 65536。
+- `sleep(500)`：換進來 2 次；換回空轉是 1583222 次（另一次 1630112），等 0.1 秒的子行程 202939 次。
+- mutex 的 `while` 改成 `if`：200 次加法剩 101。`sem_down` 檢查完讓出再睡：卡在生產者與消費者的測試。
+- PMM 不關中斷：在 `pmm_alloc_frame` 的 22 條指令之後插隊會拿到同一頁（條數依編譯器而不同）。
+- PCB 120 bytes，kmalloc 湊成 128；開機測試同時有 3 個 kernel 堆疊，heap 長到 5 頁：mem 是 16208 bytes。
+- pid：測試用到 38，SHELL 39，run hello 40，第二個 shell 48。

@@ -13,6 +13,7 @@
 #define TASK_H
 
 #include "types.h"
+#include "wait.h"
 
 #define TASK_STACK_SIZE 4096u   /* 每個 task 的 kernel 堆疊（從 heap 拿）*/
 #define TASK_SLICE      5u      /* 時間片：幾個 PIT tick（PIT_HZ = 100 → 50 ms）*/
@@ -30,6 +31,7 @@ struct user_image {
 enum task_state {
     TASK_RUNNING,   /* 正在 CPU 上跑（同一時間只有一個）*/
     TASK_READY,     /* 可以跑，排隊等輪到它 */
+    TASK_BLOCKED,   /* 睡在一條 wait queue 上，等別人叫醒：排程跳過它（Step 25）*/
     TASK_ZOMBIE,    /* 結束了，等別的 task 回收它的堆疊與 PCB */
 };
 
@@ -49,6 +51,10 @@ struct task {
     uint32_t user_eip;            /* 使用者程式的進入點（Step 17）*/
     uint32_t user_esp;            /* 進入時的使用者 esp：argc、argv 已經排在那裡（Step 24）*/
     uint32_t brk;                 /* 使用者 heap 的結尾（program break），sbrk 往上推（Step 24）*/
+    struct wait_queue *waiting_on;  /* 睡在哪一條 wait queue 上；0 = 沒在睡（Step 25）*/
+    struct task *wait_next;       /* 同一條 wait queue 上的下一個 */
+    uint32_t wake_at;             /* task_sleep：睡到這個 tick */
+    struct wait_queue exited;     /* 等這個 task 結束的人睡在這裡 */
     struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 不用（主控台）*/
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
@@ -64,8 +70,11 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
 void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/
-int  task_wait(uint32_t pid, int32_t *code);          /* 等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid */
+int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid */
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
+void task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）*/
+void task_idle(void);                                  /* 只給 pid 0（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
+void task_ready(struct task *t);                       /* BLOCKED → READY，並要求盡快重排（wait.c 用，中斷要關著）*/
 struct task *task_current(void);
 int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */
 uint32_t task_count(void);                             /* 環上有幾個 task（含還沒回收的 zombie）*/
@@ -81,7 +90,7 @@ struct task_info {
 uint32_t task_snapshot(struct task_info *out, uint32_t max);
 
 /* 給 PIT 與 irq.c 用 */
-void sched_tick(void);                                 /* IRQ0 每 tick 呼叫：扣時間片，用完就設「需要重排」*/
+void sched_tick(void);                                 /* IRQ0 每 tick 呼叫：叫醒睡到時間的、扣時間片，用完就設「需要重排」*/
 int  sched_need_resched(void);
 void schedule(void);                                   /* 選下一個 READY 的 task 並換過去（呼叫時中斷要關著）*/
 

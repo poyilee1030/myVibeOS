@@ -14,6 +14,11 @@
 #include "vga.h"
 
 static int ready;
+static void (*probe)(void);
+
+void disk_set_probe(void (*fn)(void)) {
+    probe = fn;
+}
 
 int disk_init(void) {
     if (ata_sectors() < FS_LBA + FS_SECTORS) {
@@ -43,7 +48,11 @@ int disk_read(uint32_t lba, uint32_t count, void *buf) {
     if (!in_range(lba, count)) {
         return -1;
     }
-    return ata_read(FS_LBA + lba, count, buf);     /* 分割區的磁區號 + 位移 = 硬碟的磁區號 */
+    int r = ata_read(FS_LBA + lba, count, buf);    /* 分割區的磁區號 + 位移 = 硬碟的磁區號 */
+    if (probe) {
+        probe();
+    }
+    return r;
 }
 
 int disk_write(uint32_t lba, uint32_t count, const void *buf) {

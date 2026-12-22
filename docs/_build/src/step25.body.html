@@ -1,0 +1,780 @@
+<!--LEDE-->
+<p>到 Step 24 為止，這個系統的「等」都是假的：shell 等程式結束、<code>sleep 5</code>、等按鍵，全部是一直被換進來、看一眼、還沒好、讓出去。這一章讓等待的 task 真的睡著：離開排隊的行列，掛在一條 <strong class="k">wait queue</strong> 上，事情發生時由中斷或另一個 task 叫醒。有了睡著與叫醒，再加一個數字，就是 <strong class="k">mutex</strong> 與 <strong class="k">semaphore</strong>。最後用它們修好兩個一直都在、只是沒抓到過的競爭。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>sleep(500)</code> 的 task 從頭到尾只被換進來 2 次（空轉的版本是 158 萬次），狀態是 blocked；兩個 task 各加 100 次，拿著 mutex 剛好 200；4 格的緩衝區放滿，生產者就睡著；同一個頁框、同一個磁區緩衝區不再被兩個人同時用。</dd>
+<dt>誰和誰互動</dt><dd>等的人：<code>read_console</code>、<code>task_wait</code>、<code>task_sleep</code>、<code>mutex_lock</code> → <code>sleep_on</code> → <code>schedule</code>。叫醒的人：IRQ1 → <code>wake_all(&amp;readers)</code>；IRQ0 → <code>sched_tick</code>；<code>task_exit</code> → <code>wake_all(&amp;exited)</code>；<code>mutex_unlock</code> → <code>wake_one</code>。</dd>
+<dt>這一章不講</dt><dd>等硬碟時睡著（IRQ14）；ring 3 用的鎖（行程之間還沒有共用記憶體）；多顆 CPU 與 spinlock；優先權反轉；叫醒睡到一半的人（signal，Step 28）。</dd>
+<!--FILES-->
+tests/boot.expect | wait、sync、races 三組期望；pid 往後移 | run
+kernel/wait.h | 新檔：<code>struct wait_queue</code>、mutex、semaphore | states
+kernel/wait.c | 新檔：<code>sleep_on</code>、<code>wake_one</code>、<code>wake_all</code> | sleepon
+kernel/task.h | TASK_BLOCKED；PCB 多了 wait queue 的欄位 | states
+kernel/task.c | <code>task_sleep</code>、<code>task_idle</code>；<code>task_wait</code> 睡著等；殺掉睡著的 | ticks
+kernel/keyboard.c | IRQ1 叫醒等按鍵的人 | sleepon
+kernel/syscall_nr.h | <code>SYS_SLEEP</code> 15 | ticks
+kernel/syscall.c | <code>sys_sleep</code>；<code>read_console</code> 不再空轉 | ticks
+kernel/init.c | pid 0 有別人可跑就讓出 | idle
+user/shell.c | <code>sleep</code> 指令用新的 system call | ticks
+kernel/fat.h | <code>fat_lock</code> 與「在哪一層拿」 | fat
+kernel/file.c | 開檔、讀、寫、刪檔拿著 <code>fat_lock</code> | fat
+kernel/process.c | <code>prepare</code>：找檔案到讀完是同一把鎖 | fat
+kernel/disk.c | <code>disk_set_probe</code>：測試用 | fat
+kernel/pmm.c | 配頁、還頁時關中斷 | pmm
+kernel/kernel.c | <code>wait_selftest</code>、<code>sync_selftest</code>、兩個競爭測試 | pmm
+<!--BODY-->
+<h2 id="run">等待不再用 CPU</h2>
+<h3>先跑一次：建置、開機測試、在 shell 打 sleep 5</h3>
+@@C run=step25/boot@@
+@@O run=step25/boot lines=93-103,104-106 marks=93,94,96,97,98,100,102,105@@
+<ol class="marks">
+<li>睡 500 毫秒：狀態是 blocked，第一次換進來去睡、時間到再換進來一次，總共 2 次（@@S:ticks@@）。</li>
+<li>等子行程也是睡著等：子行程結束時叫醒它（@@S:sleepon@@）。</li>
+<li>兩個 task 搶同一個數字：沒有鎖會少，有鎖剛好 200（@@S:mutex@@）。</li>
+<li>緩衝區 4 格放滿，生產者睡著；10 個照順序到（@@S:sem@@）。</li>
+<li>睡著的 task 被殺，後面那個照樣叫得醒（@@S:states@@）。</li>
+<li>在配頁框的每一條指令之後都讓別人插隊，沒有一次拿到同一頁（@@S:pmm@@）。</li>
+<li>一邊載入程式、一邊有人要開檔：開檔的人睡著等鎖（@@S:fat@@）。</li>
+<li>shell 的 <code>sleep 5</code> 改成真的睡，丟掉的 scancode 還是剛好 1 個（Step 12 的待辦）。</li>
+</ol>
+<!--gen:f-compare-->
+<figure class="fig" id="f-compare">
+<svg viewBox="0 0 900 300" role="img" aria-label="同樣是等 500 毫秒，兩條時間軸。上面是空轉：從頭到尾一直被換進來、看時間、讓出，實測 1583222 次。下面是睡著：換進來一次去睡，中間都不在排隊的行列裡，時間到再換進來一次，總共 2 次">
+<defs><marker id="f-compare-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="110" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">空轉（Step 24 為止）</text>
+<rect class="s-box r-bios" x="110" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="124.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="138.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="153.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="167.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="182" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="196.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="210.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="225.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="239.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="254" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="268.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="282.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="297.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="311.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="326" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="340.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="354.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="369.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="383.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="398" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="412.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="426.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="441.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="455.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="470" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="484.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="498.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="513.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="527.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="542" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="556.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="570.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="585.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="599.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="614" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="628.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="642.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="657.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="671.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="686" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="700.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="714.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="729.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="743.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="758" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="772.4" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="786.8" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="801.2" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="815.6" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="830" y="46" width="9" height="36" rx="2"/>
+<rect class="s-box r-bios" x="844.4" y="46" width="9" height="36" rx="2"/>
+<text class="s-lbl" x="110" y="108">換進來 → 看時間 → 還沒到 → 讓出 → 換進來 …　　實測 1,583,222 次</text>
+<rect x="10" y="140" width="880" height="110" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="158">睡著（這一章）</text>
+<rect class="s-box r-dev" x="110" y="172" width="12" height="36" rx="2"/>
+<rect class="s-box r-asm" x="126" y="172" width="716" height="36" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="484" y="194.5" text-anchor="middle">blocked：排程看不到它，CPU 給別人用（或 hlt）</text>
+<rect class="s-box r-dev" x="846" y="172" width="12" height="36" rx="2"/>
+<text class="s-lbl" x="110" y="234">① 去睡</text>
+<text class="s-lbl" x="858" y="234" text-anchor="end">② 時間到，IRQ0 叫醒　　實測 2 次</text>
+<line x1="110" y1="272" x2="858" y2="272" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-compare-ar)"/>
+<text class="s-mono" x="110" y="292">0 ms</text>
+<text class="s-mono" x="858" y="292" text-anchor="end">500 ms</text>
+</svg>
+<figcaption>@@FIG:f-compare@@ — 等待本身不需要 CPU。這一章的圖：綠色是正在跑、紫色是 kernel 與中斷、藍綠是睡著與 wait queue、橘色是浪費掉或出錯的地方。</figcaption>
+</figure>
+<!--/gen:f-compare-->
+<h3>實驗：把睡著換回空轉</h3>
+<p>把 <code>task_sleep</code> 與 <code>task_wait</code> 裡的 <code>sleep_on</code> 換成「讓出、再看一次」，也就是 Step 24 的做法：</p>
+@@C run=step25/spin@@
+@@O run=step25/spin lines=2-4 marks=2,3@@
+<ol class="marks">
+<li>半秒鐘換進來 158 萬次，每一次都只是看一眼時間。</li>
+<li>等子行程的 0.1 秒，也白白換進來 20 萬次。</li>
+</ol>
+
+<h2 id="states">第四個狀態：BLOCKED</h2>
+<!--norun: 實跑結果是 25.1 的 sleep(500) 與 killed 那兩行-->
+<!--gen:f-states-->
+<figure class="fig" id="f-states">
+<svg viewBox="0 0 900 330" role="img" aria-label="task 的四個狀態。READY 被 schedule 選中變成 RUNNING；時間片用完或讓出，回到 READY；RUNNING 呼叫 sleep_on 變成 BLOCKED；別人呼叫 wake 把 BLOCKED 改成 READY，不是直接改成 RUNNING；RUNNING 結束變成 ZOMBIE">
+<defs><marker id="f-states-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="60" y="60" width="200" height="60" rx="6"/>
+<text class="s-key" x="160" y="87" text-anchor="middle">READY</text>
+<text class="s-sm" x="160" y="104" text-anchor="middle">排隊等 CPU</text>
+<rect class="s-box r-dev" x="440" y="60" width="200" height="60" rx="6"/>
+<text class="s-key" x="540" y="87" text-anchor="middle">RUNNING</text>
+<text class="s-sm" x="540" y="104" text-anchor="middle">同一時間只有一個</text>
+<rect class="s-box r-asm" x="250" y="230" width="200" height="60" rx="6"/>
+<text class="s-key" x="350" y="257" text-anchor="middle">BLOCKED</text>
+<text class="s-sm" x="350" y="274" text-anchor="middle">掛在一條 wait queue 上</text>
+<rect class="s-box r-bios" x="740" y="60" width="140" height="60" rx="6"/>
+<text class="s-key" x="810" y="87" text-anchor="middle">ZOMBIE</text>
+<text class="s-sm" x="810" y="104" text-anchor="middle">等人收結束碼</text>
+<line x1="260" y1="78" x2="438" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="349" y="68" text-anchor="middle">schedule 選中它</text>
+<line x1="440" y1="104" x2="262" y2="104" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="349" y="124" text-anchor="middle">時間片用完、yield</text>
+<line x1="640" y1="90" x2="738" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="689" y="80" text-anchor="middle">exit</text>
+<path d="M540,120 L540,260 L452,260" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-lbl" x="552" y="200">sleep_on：自己走的</text>
+<path d="M248,260 L160,260 L160,122" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-lbl" x="148" y="200" text-anchor="end">wake：別人叫的</text>
+<text class="s-sm" x="470" y="296">schedule 只看 READY：在這裡的 task 一個時鐘週期都不用</text>
+</svg>
+<figcaption>@@FIG:f-states@@ — 多了一個狀態、兩條邊。醒來是回去排隊，不是馬上跑。</figcaption>
+</figure>
+<!--/gen:f-states-->
+<p>排程器幾乎不用改：Step 13 的 <code>schedule</code> 本來就只挑 READY 的，多了一個狀態，它自然會跳過。要新加的是「誰在等這件事」的名單。</p>
+<!--gen:f-queue-->
+<figure class="fig" id="f-queue">
+<svg viewBox="0 0 900 360" role="img" aria-label="所有 task 仍然串成一個環：pid 0、shell、producer、consumer、nap。環上每個 PCB 都有狀態。另外有兩條 wait queue，用 PCB 裡的 wait_next 串起來：鍵盤的 readers 上睡著 shell，計時器的 sleepers 上睡著 nap 與 producer">
+<defs><marker id="f-queue-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">所有 task 的環（t-&gt;next）：schedule 沿著它找下一個 READY</text>
+<rect class="s-box" x="30" y="46" width="140" height="56" rx="6"/>
+<text class="s-key" x="100" y="71" text-anchor="middle">pid 0</text>
+<text class="s-mono" x="100" y="88" text-anchor="middle">READY</text>
+<line x1="170" y1="74" x2="200" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<rect class="s-box r-asm" x="202" y="46" width="140" height="56" rx="6"/>
+<text class="s-key" x="272" y="71" text-anchor="middle">shell</text>
+<text class="s-mono" x="272" y="88" text-anchor="middle">BLOCKED</text>
+<line x1="342" y1="74" x2="372" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<rect class="s-box r-dev" x="374" y="46" width="140" height="56" rx="6"/>
+<text class="s-key" x="444" y="71" text-anchor="middle">wc</text>
+<text class="s-mono" x="444" y="88" text-anchor="middle">RUNNING</text>
+<line x1="514" y1="74" x2="544" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<rect class="s-box r-asm" x="546" y="46" width="140" height="56" rx="6"/>
+<text class="s-key" x="616" y="71" text-anchor="middle">nap</text>
+<text class="s-mono" x="616" y="88" text-anchor="middle">BLOCKED</text>
+<line x1="686" y1="74" x2="716" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<rect class="s-box r-asm" x="718" y="46" width="140" height="56" rx="6"/>
+<text class="s-key" x="788" y="71" text-anchor="middle">nap2</text>
+<text class="s-mono" x="788" y="88" text-anchor="middle">BLOCKED</text>
+<path d="M788,102 L788,122 L100,122 L100,104" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<text class="s-head" x="20" y="170">wait queue（t-&gt;wait_next）：等同一件事的人</text>
+<rect class="s-box r-c" x="30" y="190" width="190" height="50" rx="6"/>
+<text class="s-mono" x="125" y="212" text-anchor="middle">keyboard.c: readers</text>
+<text class="s-sm" x="125" y="229" text-anchor="middle">IRQ1 會叫醒</text>
+<rect class="s-box r-asm" x="280" y="190" width="120" height="50" rx="6"/>
+<text class="s-key" x="340" y="219.5" text-anchor="middle">shell</text>
+<line x1="220" y1="215" x2="278" y2="215" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<text class="s-mono" x="412" y="220">→ 0</text>
+<rect class="s-box r-c" x="30" y="270" width="190" height="50" rx="6"/>
+<text class="s-mono" x="125" y="292" text-anchor="middle">task.c: sleepers</text>
+<text class="s-sm" x="125" y="309" text-anchor="middle">IRQ0 會叫醒</text>
+<rect class="s-box r-asm" x="280" y="270" width="120" height="50" rx="6"/>
+<text class="s-key" x="340" y="292" text-anchor="middle">nap</text>
+<text class="s-mono" x="340" y="309" text-anchor="middle">wake_at 812</text>
+<rect class="s-box r-asm" x="450" y="270" width="120" height="50" rx="6"/>
+<text class="s-key" x="510" y="292" text-anchor="middle">nap2</text>
+<text class="s-mono" x="510" y="309" text-anchor="middle">wake_at 950</text>
+<line x1="220" y1="295" x2="278" y2="295" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<line x1="400" y1="295" x2="448" y2="295" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<text class="s-mono" x="582" y="300">→ 0</text>
+<text class="s-sm" x="640" y="212">睡著的還在環上（ps 看得到），</text>
+<text class="s-sm" x="640" y="232">只是 schedule 會跳過它</text>
+</svg>
+<figcaption>@@FIG:f-queue@@ — 同一個 PCB 串在兩個地方：環是「有誰」，wait queue 是「誰在等這件事」。</figcaption>
+</figure>
+<!--/gen:f-queue-->
+@@L path=kernel/wait.h lines=18-20 hot=19 cap="一條 wait queue 就是兩個指標；節點是 PCB 自己"@@
+@@L path=kernel/task.h lines=54-57 hot=54,55,56,57 cap="PCB 多的四個欄位"@@
+<p>節點直接用 PCB 的欄位，不另外配記憶體：睡覺不能因為記憶體不夠而失敗。代價是一個 task 同一時間只能睡在一條 queue 上。<code>waiting_on</code> 記著是哪一條，<code>task_kill</code> 才知道要從哪裡把它拿掉；漏了這一步，queue 會指到已經還掉的 PCB。</p>
+
+<h2 id="sleepon">睡著，與叫醒</h2>
+<!--norun: 實跑結果是 25.1 的 sleep(500) 與 wait 兩行；shell 每讀一個字都會走一遍-->
+<!--gen:f-wake-->
+<figure class="fig" id="f-wake">
+<svg viewBox="0 0 900 400" role="img" aria-label="shell 讀鍵盤的一次等待，三條泳道。shell：緩衝區空的，sleep_on 把自己掛上 readers、狀態改成 BLOCKED、呼叫 schedule；pid 0：沒有別人可跑，hlt。按下一個鍵：IRQ1 把 scancode 放進緩衝區，wake_all 把 shell 改成 READY、設需要重排，handler 返回，送 EOI，然後才 schedule 換到 shell。shell 從 sleep_on 裡返回，再檢查一次，這次有字了">
+<defs><marker id="f-wake-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">shell（在 read 裡）</text>
+<rect x="10" y="138" width="880" height="80" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="156">pid 0</text>
+<rect x="10" y="230" width="880" height="156" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="248">IRQ1（借用 pid 0 的 kernel 堆疊跑）</text>
+<rect class="s-box r-dev" x="30" y="48" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="95" y="71" text-anchor="middle">① 緩衝區空的</text>
+<text class="s-mono" x="95" y="88" text-anchor="middle">IF = 0</text>
+<rect class="s-box r-asm" x="172" y="48" width="150" height="52" rx="6"/>
+<text class="s-lbl" x="247" y="71" text-anchor="middle">② sleep_on</text>
+<text class="s-sm" x="247" y="88" text-anchor="middle">掛上去、BLOCKED</text>
+<rect class="s-box r-asm" x="334" y="48" width="340" height="52" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="504" y="78.5" text-anchor="middle">睡著</text>
+<rect class="s-box r-dev" x="686" y="48" width="190" height="52" rx="6"/>
+<text class="s-lbl" x="781" y="71" text-anchor="middle">⑦ 醒來、再看一次</text>
+<text class="s-sm" x="781" y="88" text-anchor="middle">有字了：拿走</text>
+<line x1="160" y1="74" x2="170" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box" x="334" y="160" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="389" y="186.5" text-anchor="middle">③ hlt</text>
+<path d="M322,88 L328,88 L328,182 L332,182" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="360" y="262" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="425" y="285" text-anchor="middle">④ 讀 scancode</text>
+<text class="s-sm" x="425" y="302" text-anchor="middle">放進環狀緩衝區</text>
+<rect class="s-box r-c" x="502" y="262" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="587" y="285" text-anchor="middle">⑤ wake_all</text>
+<text class="s-sm" x="587" y="302" text-anchor="middle">shell → READY</text>
+<rect class="s-box r-c" x="502" y="326" width="170" height="48" rx="6"/>
+<text class="s-lbl" x="587" y="354.5" text-anchor="middle">⑥ EOI，然後 schedule</text>
+<line x1="400" y1="206" x2="416" y2="260" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<text class="s-lbl" x="310" y="238">按下一個鍵</text>
+<line x1="490" y1="288" x2="500" y2="288" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<line x1="587" y1="314" x2="587" y2="324" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<path d="M672,350 L780,350 L780,102" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<text class="s-sm" x="690" y="340">換 task</text>
+</svg>
+<figcaption>@@FIG:f-wake@@ — 叫醒（⑤）和換過去（⑥）是兩件事：中間一定要先送 EOI，不然鍵盤與計時器的中斷都進不來。</figcaption>
+</figure>
+<!--/gen:f-wake-->
+@@L path=kernel/wait.c lines=25-45 hot=27,32,34,39,40 cap="sleep_on：掛上去、改狀態、換別人"@@
+@@L path=kernel/wait.c lines=63-75 hot=66,67,72 cap="wake：拿下來、改回 READY"@@
+@@L path=kernel/task.c lines=188-191 hot=189,190 cap="叫醒只做兩件事，不換 task"@@
+<p>叫醒的人常常是中斷 handler。這時 EOI 還沒送，不能直接換 task（Step 13），所以只設 <code>need_resched</code>，由 <code>irq_handler</code> 送完 EOI 之後去換。按下一個鍵，shell 在同一次中斷結束前就跑起來了，不用等下一個 tick。</p>
+@@L path=kernel/syscall.c lines=111-113 hot=111,112 cap="等按鍵：醒來一定再看一次"@@
+<p>這裡是 <code>while</code>，因為按下 Shift 也會叫醒它，而 Shift 翻不出字元：醒來看一下，再睡。</p>
+<div class="tablewrap"><table>
+<tr><th>誰在等</th><th>睡在哪</th><th>誰叫醒</th></tr>
+<tr><td>shell 讀鍵盤</td><td><code>readers</code>（keyboard.c）</td><td>IRQ1，每收到一個 scancode</td></tr>
+<tr><td><code>sleep(ms)</code></td><td><code>sleepers</code>（task.c）</td><td>IRQ0，到了 <code>wake_at</code></td></tr>
+<tr><td><code>wait(pid)</code></td><td>子行程 PCB 裡的 <code>exited</code></td><td>子行程的 <code>task_exit</code></td></tr>
+<tr><td><code>mutex_lock</code></td><td>mutex 的 <code>q</code></td><td>拿著鎖的人 <code>mutex_unlock</code></td></tr>
+</table></div>
+<div class="ask"><p class="q">行程呼叫 read 等鍵盤時，CPU 在做什麼？</p>
+<p><strong>在跑別的行程。讀不到資料的行程被標成 blocked、掛到這個裝置的 wait queue 上，排程器不再選它。按鍵觸發中斷，中斷 handler 把資料放進緩衝區，再把 queue 上的行程改回 ready；輪到它的時候，它從睡著的地方接著跑，再檢查一次資料。</strong></p>
+<p>myVibeOS：<code>keyboard_irq1</code> → <code>wake_all(&amp;readers)</code>。沒有別的行程可跑時，pid 0 執行 <code>hlt</code>。</p>
+<p>延伸：blocked 的行程不算進 CPU 使用率。Linux 的 <code>ps</code> 顯示 S（可以被 signal 打斷）或 D（不行，通常在等硬碟）。</p></div>
+
+<h2 id="lost">lost wakeup：叫醒不會被記下來</h2>
+<h3>先跑一次：在檢查和睡著之間讓出一次</h3>
+<p>把 <code>sem_down</code> 改成「檢查 count、開中斷讓出、再睡」，空隙就出現了：</p>
+@@C run=step25/lost@@
+@@O run=step25/lost lines=1-2 marks=1,2@@
+<ol class="marks">
+<li>14 秒跑完，後面的測試一行都沒出現。</li>
+<li>這是最後一行：生產者與消費者的測試卡住了，兩個都睡著，沒有人叫。</li>
+</ol>
+<!--gen:f-lost-->
+<figure class="fig" id="f-lost">
+<svg viewBox="0 0 900 372" role="img" aria-label="lost wakeup。上半：檢查 count 等於 0 之後、睡下去之前有空隙，生產者剛好在這時 sem_up：count 變 1，wake_one 看到 queue 是空的，什麼都沒做；消費者接著才睡下去，再也沒有人叫它。下半：檢查和睡下去包在同一段關中斷裡，sem_up 只能發生在它們之前或之後，兩種都對">
+<defs><marker id="f-lost-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檢查與睡著之間有空隙</text>
+<rect class="s-box r-dev" x="30" y="42" width="190" height="50" rx="6"/>
+<text class="s-lbl" x="125" y="64" text-anchor="middle">消費者：count == 0？</text>
+<text class="s-sm" x="125" y="81" text-anchor="middle">是，要睡</text>
+<rect class="s-box r-bios" x="250" y="42" width="220" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="360" y="64" text-anchor="middle">空隙：被換走</text>
+<text class="s-sm" x="360" y="81" text-anchor="middle">這時中斷是開的</text>
+<rect class="s-box r-asm" x="500" y="42" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="590" y="64" text-anchor="middle">消費者：sleep_on</text>
+<text class="s-sm" x="590" y="81" text-anchor="middle">count 明明是 1</text>
+<rect class="s-box r-bios" x="710" y="42" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="795" y="64" text-anchor="middle">永遠睡下去</text>
+<text class="s-sm" x="795" y="81" text-anchor="middle">沒有人會再叫</text>
+<line x1="220" y1="67" x2="248" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<line x1="470" y1="67" x2="498" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<line x1="680" y1="67" x2="708" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<rect class="s-box r-dev" x="230" y="118" width="260" height="50" rx="6"/>
+<text class="s-lbl" x="360" y="140" text-anchor="middle">生產者：sem_up</text>
+<text class="s-sm" x="360" y="157" text-anchor="middle">count = 1；queue 上沒有人，不用叫</text>
+<line x1="360" y1="94" x2="360" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<text class="s-head" x="20" y="216">檢查與睡著在同一段關中斷裡</text>
+<rect class="s-box r-asm" x="230" y="232" width="440" height="76" rx="6"/>
+<text class="s-sm" x="244" y="250">IF = 0：別人插不進來</text>
+<rect class="s-box r-dev" x="244" y="258" width="190" height="40" rx="6"/>
+<text class="s-mono" x="339" y="282.5" text-anchor="middle">count == 0？</text>
+<rect class="s-box r-asm" x="466" y="258" width="190" height="40" rx="6"/>
+<text class="s-mono" x="561" y="282.5" text-anchor="middle">sleep_on</text>
+<line x1="434" y1="278" x2="464" y2="278" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<rect class="s-box r-dev" x="20" y="246" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="110" y="268" text-anchor="middle">sem_up 先發生</text>
+<text class="s-sm" x="110" y="285" text-anchor="middle">count 是 1：不用睡</text>
+<rect class="s-box r-dev" x="700" y="246" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="790" y="268" text-anchor="middle">sem_up 後發生</text>
+<text class="s-sm" x="790" y="285" text-anchor="middle">queue 上有人：叫醒</text>
+<line x1="200" y1="271" x2="228" y2="271" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<line x1="700" y1="271" x2="672" y2="271" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<text class="s-sm" x="20" y="346">單一 CPU 上「不會被插隊」就是關中斷。中斷不會一直關著：schedule 換過去的 task 會還原它自己的 IF。</text>
+</svg>
+<figcaption>@@FIG:f-lost@@ — 叫醒不會被記下來：queue 上沒有人的時候，wake 就只是什麼都沒發生。</figcaption>
+</figure>
+<!--/gen:f-lost-->
+<p>規則只有一條：<strong>檢查條件和 <code>sleep_on</code> 要在同一段關中斷裡</strong>。看起來像是關著中斷去睡覺，其實不是：<code>schedule</code> 換過去的 task 會還原它自己的 IF，中斷馬上就開了；等這個 task 被換回來，IF 又是它睡前的樣子。</p>
+@@L path=kernel/wait.c lines=107-114 hot=108,109,110,112,113 cap="固定的寫法：關中斷、while、睡、用掉、還原"@@
+<div class="ask"><p class="q">什麼是 lost wakeup？怎麼避免？</p>
+<p><strong>等的人檢查了條件、決定要睡，還沒掛上 queue 之前，條件成立了，叫醒的人看到 queue 是空的就走了；等的人接著睡下去，再也沒有人叫它。要讓「檢查條件」和「掛上 queue」成為不可分割的一步：單一 CPU 的 kernel 關中斷，一般程式用一把鎖。</strong></p>
+<p>myVibeOS：每一個呼叫 <code>sleep_on</code> 的地方，條件都在同一個 <code>irq_save</code> 裡檢查。</p>
+<p>延伸：這就是 <code>pthread_cond_wait(&amp;cond, &amp;mutex)</code> 一定要給一把 mutex 的原因，它把「放開鎖」和「睡著」做成一步。醒來也要用 <code>while</code> 再檢查，因為條件可能又被別人用掉了。</p></div>
+
+<h2 id="ticks">sleep：睡到某個 tick</h2>
+<!--norun: 實跑結果是 25.1 的 sleep(500) 與 sleep 5-->
+<!--gen:f-ticks-->
+<figure class="fig" id="f-ticks">
+<svg viewBox="0 0 900 250" role="img" aria-label="sleep(15) 換成 tick。一個 tick 10 毫秒。在 tick 100 之後 7 毫秒呼叫：15 毫秒進位成 2 個 tick，如果只等 2 個 tick，在 tick 102 醒來，只睡了 13 毫秒；多加 1，在 tick 103 醒來，睡了 23 毫秒，不會比要求的短">
+<defs><marker id="f-ticks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<line x1="40" y1="110" x2="880" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ticks-ar)"/>
+<line x1="60" y1="98" x2="60" y2="122" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-mono" x="60" y="142" text-anchor="middle">tick 100</text>
+<text class="s-sm" x="155" y="128" text-anchor="middle">10 ms</text>
+<line x1="250" y1="98" x2="250" y2="122" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-mono" x="250" y="142" text-anchor="middle">tick 101</text>
+<text class="s-sm" x="345" y="128" text-anchor="middle">10 ms</text>
+<line x1="440" y1="98" x2="440" y2="122" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-mono" x="440" y="142" text-anchor="middle">tick 102</text>
+<text class="s-sm" x="535" y="128" text-anchor="middle">10 ms</text>
+<line x1="630" y1="98" x2="630" y2="122" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-mono" x="630" y="142" text-anchor="middle">tick 103</text>
+<text class="s-sm" x="725" y="128" text-anchor="middle">10 ms</text>
+<line x1="820" y1="98" x2="820" y2="122" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-mono" x="820" y="142" text-anchor="middle">tick 104</text>
+<rect class="s-box r-dev" x="133" y="24" width="120" height="34" rx="6"/>
+<text class="s-lbl" x="193" y="45.5" text-anchor="middle">呼叫 sleep(15)</text>
+<line x1="193" y1="58" x2="193" y2="106" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ticks-ar)"/>
+<line x1="478" y1="74" x2="478" y2="106" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-ticks-ar)"/>
+<text class="s-sm" x="478" y="66" text-anchor="middle">要求：至少到這裡</text>
+<rect class="s-box r-bios" x="193" y="168" width="247" height="26" rx="6"/>
+<text class="s-sm" x="316.5" y="186" text-anchor="middle">等 2 個 tick：13 ms，太短</text>
+<rect class="s-box r-asm" x="193" y="206" width="437" height="26" rx="6"/>
+<text class="s-sm" x="411.5" y="224" text-anchor="middle">等 2 + 1 個 tick：23 ms</text>
+</svg>
+<figcaption>@@FIG:f-ticks@@ — 計時器只在刻度上叫人，而你一定是在兩個刻度之間開始睡的，所以進位之後還要再加 1。</figcaption>
+</figure>
+<!--/gen:f-ticks-->
+@@L path=kernel/syscall.c lines=302-310 hot=303,305,307 cap="毫秒 → tick：進位，再加 1"@@
+@@L path=kernel/task.c lines=195-206 hot=196,201,202,203 cap="到期用相減比，不用 >="@@
+<p><code>now &gt;= wake_at</code> 在 tick 繞回 0 的時候會反過來：<code>wake_at</code> 是 5、現在是 0xFFFFFFF0，明明還沒到，卻比它大。相減再看正負就沒有這個問題，兩個時間差不超過 2<sup>31</sup> 個 tick（約 248 天）都對。</p>
+@@L path=kernel/task.c lines=336-347 hot=337,339,340,341,344 cap="IRQ0 每個 tick 看一遍誰的時間到了"@@
+
+<h2 id="idle">總要有一個人醒著</h2>
+<!--norun: 這一節沒有自己的輸出：每次在 vibeOS> 等你打字時，pid 0 就停在 hlt-->
+<!--gen:f-idle-->
+<figure class="fig" id="f-idle">
+<svg viewBox="0 0 900 300" role="img" aria-label="pid 0 的迴圈：收孤兒，然後看環上有沒有別的 READY。有就 schedule 讓出；沒有，表示大家都睡著了，hlt 到下一個中斷。中斷可能叫醒了某個人，回到迴圈開頭。pid 0 永遠不會是 BLOCKED">
+<defs><marker id="f-idle-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="40" y="110" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="125" y="135" text-anchor="middle">收孤兒</text>
+<text class="s-mono" x="125" y="152" text-anchor="middle">process_reap_orphans</text>
+<rect class="s-box r-c" x="280" y="110" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="380" y="135" text-anchor="middle">有別的 READY 嗎？</text>
+<text class="s-sm" x="380" y="152" text-anchor="middle">關著中斷看</text>
+<rect class="s-box r-dev" x="580" y="40" width="280" height="56" rx="6"/>
+<text class="s-lbl" x="720" y="65" text-anchor="middle">schedule：讓給它</text>
+<text class="s-sm" x="720" y="82" text-anchor="middle">輪回來時再繼續</text>
+<rect class="s-box r-asm" x="580" y="180" width="280" height="56" rx="6"/>
+<text class="s-key" x="720" y="205" text-anchor="middle">sti; hlt</text>
+<text class="s-sm" x="720" y="222" text-anchor="middle">CPU 停下來，直到下一個中斷</text>
+<line x1="210" y1="138" x2="278" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idle-ar)"/>
+<path d="M480,128 L530,128 L530,68 L578,68" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idle-ar)"/>
+<text class="s-lbl" x="500" y="58">有</text>
+<path d="M480,148 L530,148 L530,208 L578,208" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idle-ar)"/>
+<text class="s-lbl" x="486" y="224">都睡著了</text>
+<path d="M720,40 L720,18 L125,18 L125,108" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idle-ar)"/>
+<path d="M720,236 L720,270 L125,270 L125,168" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idle-ar)"/>
+<text class="s-sm" x="300" y="262">IRQ0、IRQ1 可能叫醒了某個人</text>
+</svg>
+<figcaption>@@FIG:f-idle@@ — 總要有一個人永遠可以跑，schedule 才一定找得到下一個；這個人叫 idle，這裡就是 pid 0。</figcaption>
+</figure>
+<!--/gen:f-idle-->
+@@L path=kernel/task.c lines=178-186 hot=180,181,185 cap="有別人就讓，沒有才 hlt"@@
+<p>所有的 task 都睡著時，<code>schedule</code> 會找不到下一個。所以 pid 0 不准睡：它呼叫 <code>sleep_on</code> 會變成 <code>task_idle</code>，回來時條件不一定成立，反正呼叫者都是 <code>while</code>。這也修掉一個浪費：之前 pid 0 每一輪都先 <code>hlt</code>，別的 task 明明可以跑，也得等下一個中斷。</p>
+<p><code>sti; hlt</code> 要連在一起，和 lost wakeup 是同一個道理：<code>sti</code> 要到下一條指令之後才生效，「看完沒有人 READY」與「停下來」之間沒有中斷鑽得進去的縫。</p>
+
+<h2 id="mutex">mutex：一次只讓一個人進去</h2>
+<h3>先跑一次：拿到鎖之前只檢查一次</h3>
+<p>把 <code>mutex_lock</code> 的 <code>while</code> 改成 <code>if</code>：</p>
+@@C run=step25/iflock@@
+@@O run=step25/iflock lines=2-3 marks=2,3@@
+<ol class="marks">
+<li>有鎖也只剩 101：醒來的人沒有再看一次，以為鎖是自己的。</li>
+<li>這個實驗同時把 <code>mutex_unlock</code> 的檢查關掉了，不然它會先抓到「放鎖的人不是拿鎖的人」、停下來。</li>
+</ol>
+<!--gen:f-race-->
+<figure class="fig" id="f-race">
+<svg viewBox="0 0 900 320" role="img" aria-label="兩個 task 各把同一個數字加一，時間由左到右。add1 讀到 5、被換走；add2 也讀到 5、寫回 6；add1 醒來，拿著舊的 5，寫回 6。加了兩次，只多了 1">
+<defs><marker id="f-race-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">add1</text>
+<rect x="10" y="108" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="126">add2</text>
+<rect x="10" y="202" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="220">記憶體裡的 sum</text>
+<rect class="s-box r-dev" x="90" y="38" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="155" y="64.5" text-anchor="middle">讀 sum：5</text>
+<rect class="s-box r-bios" x="560" y="38" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="650" y="64.5" text-anchor="middle">寫 5 + 1 = 6</text>
+<rect class="s-box" x="236" y="38" width="308" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="390" y="64.5" text-anchor="middle">被換走，手上還拿著 5</text>
+<rect class="s-box r-dev" x="250" y="132" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="315" y="158.5" text-anchor="middle">讀 sum：5</text>
+<rect class="s-box r-dev" x="396" y="132" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="461" y="158.5" text-anchor="middle">寫 6</text>
+<rect class="s-box r-asm" x="90" y="226" width="290" height="44" rx="6"/>
+<text class="s-key" x="235" y="252.5" text-anchor="middle">5</text>
+<rect class="s-box r-asm" x="396" y="226" width="160" height="44" rx="6"/>
+<text class="s-key" x="476" y="252.5" text-anchor="middle">6</text>
+<rect class="s-box r-bios" x="566" y="226" width="300" height="44" rx="6"/>
+<text class="s-key" x="716" y="252.5" text-anchor="middle">6（應該是 7）</text>
+<line x1="155" y1="224" x2="155" y2="84" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-race-ar)"/>
+<line x1="315" y1="224" x2="315" y2="178" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-race-ar)"/>
+<line x1="461" y1="178" x2="461" y2="224" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-race-ar)"/>
+<line x1="650" y1="84" x2="650" y2="224" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-race-ar)"/>
+<text class="s-sm" x="90" y="308">實測：200 次加法，沒有鎖的時候少於 200</text>
+</svg>
+<figcaption>@@FIG:f-race@@ — 讀、改、寫是三步；只要中間換得走，後寫的人就蓋掉先寫的。</figcaption>
+</figure>
+<!--/gen:f-race-->
+<!--gen:f-mutex-->
+<figure class="fig" id="f-mutex">
+<svg viewBox="0 0 900 330" role="img" aria-label="mutex 的樣子與兩個 task 搶它的過程。struct mutex 有 owner 與一條 wait queue。add1 鎖住，owner 是 add1；add2 來鎖，owner 不是 0，睡在 q 上；add1 放開，owner 變 0、叫醒 add2；add2 醒來再看一次 owner，是 0 才拿走，不是就繼續睡">
+<defs><marker id="f-mutex-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">add1</text>
+<rect x="10" y="108" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="126">add2</text>
+<rect class="s-box r-dev" x="90" y="38" width="90" height="44" rx="6"/>
+<text class="s-key" x="135" y="64.5" text-anchor="middle">lock</text>
+<rect class="s-box r-dev" x="190" y="38" width="250" height="44" rx="6"/>
+<text class="s-lbl" x="315" y="64.5" text-anchor="middle">讀、（被換走）、寫</text>
+<rect class="s-box r-dev" x="450" y="38" width="100" height="44" rx="6"/>
+<text class="s-key" x="500" y="64.5" text-anchor="middle">unlock</text>
+<rect class="s-box r-dev" x="210" y="132" width="90" height="44" rx="6"/>
+<text class="s-key" x="255" y="158.5" text-anchor="middle">lock</text>
+<rect class="s-box r-asm" x="310" y="132" width="250" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="435" y="158.5" text-anchor="middle">睡在 m-&gt;q 上</text>
+<rect class="s-box r-dev" x="570" y="132" width="120" height="44" rx="6"/>
+<text class="s-mono" x="630" y="158.5" text-anchor="middle">owner == 0？</text>
+<rect class="s-box r-dev" x="700" y="132" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="790" y="158.5" text-anchor="middle">讀、寫</text>
+<path d="M500,82 L500,130" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-mutex-ar)"/>
+<text class="s-sm" x="510" y="104">wake_one</text>
+<line x1="690" y1="154" x2="698" y2="154" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-mutex-ar)"/>
+<path d="M630,176 L630,196 L436,196 L436,178" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-mutex-ar)"/>
+<text class="s-sm" x="642" y="208">又被別人搶先：回去睡（所以是 while）</text>
+<text class="s-head" x="20" y="244">struct mutex</text>
+<rect class="s-box" x="90" y="256" width="110" height="40" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="145" y="280.5" text-anchor="middle">owner = 0</text>
+<rect class="s-box r-dev" x="210" y="256" width="330" height="40" rx="6"/>
+<text class="s-mono" x="375" y="280.5" text-anchor="middle">owner = add1</text>
+<rect class="s-box" x="550" y="256" width="80" height="40" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="590" y="280.5" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="640" y="256" width="240" height="40" rx="6"/>
+<text class="s-mono" x="760" y="280.5" text-anchor="middle">owner = add2</text>
+<text class="s-sm" x="90" y="318">實測：200 次加法，剛好 200</text>
+</svg>
+<figcaption>@@FIG:f-mutex@@ — 拿不到就睡，放的人叫醒一個。鎖住的是「讀、改、寫」這整段，不是那個數字。</figcaption>
+</figure>
+<!--/gen:f-mutex-->
+@@L path=kernel/wait.c lines=84-105 hot=86,89,91,93,102,103 cap="mutex_lock 與 mutex_unlock"@@
+<p>放鎖的人把 <code>owner</code> 清成 0、叫醒一個，但醒來的人不是馬上跑，中間鎖可能又被別人拿走。所以是 <code>while</code>。</p>
+<div class="ask"><p class="q">mutex 和 semaphore 差在哪裡？spinlock 呢？</p>
+<p><strong>mutex 有主人：誰鎖的誰放，用來保護一段程式一次只有一個人做。semaphore 是一個計數：還有幾份資源，誰都可以加一，所以能拿來通知別人「有東西了」，包括從中斷 handler 裡。兩者拿不到都會睡；spinlock 拿不到就原地轉，適合鎖住的時間比換一次 task 還短、或不能睡的地方，而且要有另一顆 CPU 才有意義。</strong></p>
+<p>myVibeOS：mutex 記 <code>owner</code>，放錯人會停下來；單一 CPU 上，「不能睡的短鎖」就是關中斷。</p>
+<p>延伸：拿著 spinlock 睡著、或在中斷 handler 裡拿 mutex，是 kernel 最典型的兩種錯。</p></div>
+
+<h2 id="sem">semaphore：還有幾份</h2>
+<!--norun: 實跑結果是 25.1 的 producer 那一行；卡住的樣子在 25.4-->
+<!--gen:f-sem-->
+<figure class="fig" id="f-sem">
+<svg viewBox="0 0 900 372" role="img" aria-label="有 4 格的環狀緩衝區與兩個 semaphore。empty 是還有幾格空的，從 4 開始；full 是有幾格放了東西，從 0 開始。生產者先 down empty、放、再 up full；消費者先 down full、拿、再 up empty。放滿 4 個之後 empty 是 0，生產者睡著；消費者拿走一個，up empty 把它叫醒">
+<defs><marker id="f-sem-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="60" width="210" height="120" rx="6"/>
+<text class="s-lbl" x="125" y="124.5" text-anchor="middle"></text>
+<text class="s-lbl" x="34" y="84">生產者</text>
+<text class="s-mono" x="34" y="110">sem_down(&amp;empty);</text>
+<text class="s-mono" x="34" y="134">slot[…] = i;</text>
+<text class="s-mono" x="34" y="158">sem_up(&amp;full);</text>
+<rect class="s-box r-dev" x="670" y="60" width="210" height="120" rx="6"/>
+<text class="s-lbl" x="775" y="124.5" text-anchor="middle"></text>
+<text class="s-lbl" x="684" y="84">消費者</text>
+<text class="s-mono" x="684" y="110">sem_down(&amp;full);</text>
+<text class="s-mono" x="684" y="134">got[…] = slot[…];</text>
+<text class="s-mono" x="684" y="158">sem_up(&amp;empty);</text>
+<rect class="s-box r-asm" x="290" y="90" width="74" height="56" rx="6"/>
+<text class="s-key" x="327" y="122.5" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="372" y="90" width="74" height="56" rx="6"/>
+<text class="s-key" x="409" y="122.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="454" y="90" width="74" height="56" rx="6"/>
+<text class="s-key" x="491" y="122.5" text-anchor="middle">2</text>
+<rect class="s-box r-asm" x="536" y="90" width="74" height="56" rx="6"/>
+<text class="s-key" x="573" y="122.5" text-anchor="middle">3</text>
+<text class="s-mono" x="451" y="78" text-anchor="middle">slot[4]</text>
+<line x1="232" y1="118" x2="286" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sem-ar)"/>
+<line x1="616" y1="118" x2="668" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sem-ar)"/>
+<text class="s-head" x="20" y="226">還沒有消費者時</text>
+<text class="s-sm" x="66" y="252" text-anchor="middle"></text>
+<text class="s-sm" x="169" y="252" text-anchor="middle">一開始</text>
+<text class="s-sm" x="272" y="252" text-anchor="middle">放 1 個</text>
+<text class="s-sm" x="375" y="252" text-anchor="middle">放 2 個</text>
+<text class="s-sm" x="478" y="252" text-anchor="middle">放 3 個</text>
+<text class="s-sm" x="581" y="252" text-anchor="middle">放 4 個</text>
+<text class="s-sm" x="684" y="252" text-anchor="middle">第 5 個</text>
+<text class="s-sm" x="815" y="252" text-anchor="middle">消費者拿 1 個</text>
+<text class="s-key" x="30" y="289">empty</text>
+<rect class="s-box" x="122" y="264" width="93" height="40" rx="6"/>
+<text class="s-mono" x="168.5" y="288.5" text-anchor="middle">4</text>
+<rect class="s-box" x="225" y="264" width="93" height="40" rx="6"/>
+<text class="s-mono" x="271.5" y="288.5" text-anchor="middle">3</text>
+<rect class="s-box" x="328" y="264" width="93" height="40" rx="6"/>
+<text class="s-mono" x="374.5" y="288.5" text-anchor="middle">2</text>
+<rect class="s-box" x="431" y="264" width="93" height="40" rx="6"/>
+<text class="s-mono" x="477.5" y="288.5" text-anchor="middle">1</text>
+<rect class="s-box" x="534" y="264" width="93" height="40" rx="6"/>
+<text class="s-mono" x="580.5" y="288.5" text-anchor="middle">0</text>
+<rect class="s-box r-bios" x="637" y="264" width="93" height="40" rx="6"/>
+<text class="s-mono" x="683.5" y="288.5" text-anchor="middle">睡著</text>
+<rect class="s-box r-asm" x="740" y="264" width="133" height="40" rx="6"/>
+<text class="s-mono" x="806.5" y="288.5" text-anchor="middle">0 → 1，叫醒</text>
+<text class="s-key" x="30" y="337">full</text>
+<rect class="s-box" x="122" y="312" width="93" height="40" rx="6"/>
+<text class="s-mono" x="168.5" y="336.5" text-anchor="middle">0</text>
+<rect class="s-box" x="225" y="312" width="93" height="40" rx="6"/>
+<text class="s-mono" x="271.5" y="336.5" text-anchor="middle">1</text>
+<rect class="s-box" x="328" y="312" width="93" height="40" rx="6"/>
+<text class="s-mono" x="374.5" y="336.5" text-anchor="middle">2</text>
+<rect class="s-box" x="431" y="312" width="93" height="40" rx="6"/>
+<text class="s-mono" x="477.5" y="336.5" text-anchor="middle">3</text>
+<rect class="s-box" x="534" y="312" width="93" height="40" rx="6"/>
+<text class="s-mono" x="580.5" y="336.5" text-anchor="middle">4</text>
+<rect class="s-box" x="637" y="312" width="93" height="40" rx="6"/>
+<text class="s-mono" x="683.5" y="336.5" text-anchor="middle">4</text>
+<rect class="s-box" x="740" y="312" width="133" height="40" rx="6"/>
+<text class="s-mono" x="806.5" y="336.5" text-anchor="middle">3</text>
+</svg>
+<figcaption>@@FIG:f-sem@@ — semaphore 是「還有幾份」：數字管要不要等，wait queue 管誰在等。</figcaption>
+</figure>
+<!--/gen:f-sem-->
+@@L path=kernel/kernel.c lines=1310-1326 hot=1312,1313,1315,1321,1322,1324 cap="生產者與消費者，各等各的 semaphore"@@
+<p>兩個方向各要一個：<code>empty</code> 讓生產者在滿的時候停，<code>full</code> 讓消費者在空的時候停。Step 27 的 pipe 就是這個樣子，只是資料換成 bytes、兩邊換成兩個行程。</p>
+
+<h2 id="fat">第一個客人：FAT 的緩衝區</h2>
+<h3>先跑一次：拿掉 fat_lock 與 PMM 的關中斷</h3>
+@@C run=step25/races@@
+@@O run=step25/races lines=2-4 marks=2,3@@
+<ol class="marks">
+<li>同一個頁框給了兩個人，22 次（@@S:pmm@@）。</li>
+<li>載入程式的時候有人開檔：這一次程式載對了，開檔的人卻拿到錯的檔案大小。誰壞掉看誰運氣不好。</li>
+</ol>
+<!--gen:f-fat-->
+<figure class="fig" id="f-fat">
+<svg viewBox="0 0 900 352" role="img" aria-label="FAT 的競爭。fat.c 只有一個 sec_buf 與一個 sec_cached。pid 0 開著中斷載入程式：把磁區 70 讀進 sec_buf，還沒用就被換走；另一個行程開檔，把根目錄的磁區 3 讀進同一個 sec_buf；換回 pid 0，它把 sec_cached 寫成 70，接著拿 sec_buf 當程式碼用，裡面其實是根目錄">
+<defs><marker id="f-fat-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="14" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="32">pid 0：載入程式（IF = 1）</text>
+<rect x="10" y="108" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="126">另一個 task：open("notes.txt")</text>
+<rect x="10" y="202" width="880" height="130" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="220">fat.c 的全域變數（只有一份）</text>
+<rect class="s-box r-dev" x="30" y="40" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="130" y="66.5" text-anchor="middle">磁區 70 → sec_buf</text>
+<rect class="s-box" x="244" y="40" width="300" height="44" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="394" y="66.5" text-anchor="middle">被 IRQ0 換走</text>
+<rect class="s-box r-bios" x="558" y="40" width="320" height="44" rx="6"/>
+<text class="s-lbl" x="718" y="66.5" text-anchor="middle">sec_cached = 70，拿 sec_buf 去用</text>
+<rect class="s-box r-dev" x="290" y="134" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="400" y="160.5" text-anchor="middle">磁區 3（根目錄）→ sec_buf</text>
+<rect class="s-box r-asm" x="120" y="226" width="160" height="40" rx="6"/>
+<text class="s-mono" x="200" y="250.5" text-anchor="middle">磁區 70 的內容</text>
+<rect class="s-box r-bios" x="300" y="226" width="578" height="40" rx="6"/>
+<text class="s-mono" x="589" y="250.5" text-anchor="middle">磁區 3 的內容</text>
+<text class="s-key" x="30" y="250">sec_buf</text>
+<rect class="s-box" x="120" y="276" width="160" height="40" rx="6" fill-opacity="0.35"/>
+<text class="s-mono" x="200" y="300.5" text-anchor="middle">（舊的）</text>
+<rect class="s-box r-asm" x="300" y="276" width="250" height="40" rx="6"/>
+<text class="s-mono" x="425" y="300.5" text-anchor="middle">3</text>
+<rect class="s-box r-bios" x="558" y="276" width="320" height="40" rx="6"/>
+<text class="s-mono" x="718" y="300.5" text-anchor="middle">70：從此一直是錯的</text>
+<text class="s-key" x="30" y="300">sec_cached</text>
+<line x1="222" y1="86" x2="240" y2="224" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fat-ar)"/>
+<line x1="400" y1="180" x2="400" y2="224" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fat-ar)"/>
+<line x1="720" y1="86" x2="720" y2="274" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fat-ar)"/>
+</svg>
+<figcaption>@@FIG:f-fat@@ — 快取說「我裝的是磁區 70」，裝的卻是別的。錯的內容會一直被拿來用，直到換下一個磁區。（70 是舉例的磁區號。）</figcaption>
+</figure>
+<!--/gen:f-fat-->
+<p>system call 裡中斷是關著的，做到一半不會被換走，所以這個問題一直沒出現過。但 pid 0 是開著中斷重啟 shell 的。真的 IRQ0 要剛好落在讀磁區的中間才會出事，測試不能靠運氣，所以 <code>disk_read</code> 多了一個測試用的鉤子：每讀完一個磁區就讓出一次，而且只在中斷開著的時候讓，也就是只在 IRQ0 本來就進得來的地方。</p>
+@@L path=kernel/file.c lines=150-159 hot=155,156,157 cap="鎖在外面一層拿、一層放"@@
+<!--gen:f-layer-->
+<figure class="fig" id="f-layer">
+<svg viewBox="0 0 900 372" role="img" aria-label="鎖要在哪一層拿。上層是 file_read、process_spawn、sys_readdir，在這裡拿 fat_lock，CR3 是呼叫者自己的；中間 elf_load 第二趟把 CR3 換成新程式的；下層是 fat_read、read_sector。如果在 fat_read 裡才拿鎖、拿不到而睡著，醒來時 schedule 把 CR3 換回呼叫者的，接下來寫 0x40000000 就寫進呼叫者自己的程式">
+<defs><marker id="f-layer-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="30" y="30" width="400" height="50" rx="6"/>
+<text class="s-lbl" x="230" y="52" text-anchor="middle">file.c、process_spawn、sys_readdir</text>
+<text class="s-sm" x="230" y="69" text-anchor="middle">在這裡拿 fat_lock：睡著也沒關係</text>
+<rect class="s-box r-c" x="30" y="130" width="400" height="50" rx="6"/>
+<text class="s-lbl" x="230" y="152" text-anchor="middle">elf_load 第二趟</text>
+<text class="s-mono" x="230" y="169" text-anchor="middle">paging_switch(新程式)</text>
+<rect class="s-box r-c" x="30" y="230" width="400" height="50" rx="6"/>
+<text class="s-lbl" x="230" y="252" text-anchor="middle">fat_read → read_sector</text>
+<text class="s-mono" x="230" y="269" text-anchor="middle">讀進 0x40000000…</text>
+<line x1="230" y1="80" x2="230" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layer-ar)"/>
+<line x1="230" y1="180" x2="230" y2="228" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layer-ar)"/>
+<text class="s-head" x="480" y="30">CR3 指著誰</text>
+<rect class="s-box r-dev" x="480" y="40" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="570" y="61.5" text-anchor="middle">呼叫者</text>
+<rect class="s-box r-asm" x="480" y="138" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="570" y="159.5" text-anchor="middle">新程式</text>
+<rect class="s-box r-asm" x="480" y="238" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="570" y="259.5" text-anchor="middle">新程式</text>
+<rect class="s-box r-bios" x="30" y="306" width="400" height="48" rx="6"/>
+<text class="s-lbl" x="230" y="334.5" text-anchor="middle">✗ 在這裡才拿鎖，拿不到而睡著</text>
+<line x1="230" y1="280" x2="230" y2="304" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-layer-ar)"/>
+<rect class="s-box r-bios" x="480" y="306" width="400" height="48" rx="6"/>
+<text class="s-lbl" x="680" y="327" text-anchor="middle">醒來：schedule 換回 task-&gt;cr3 = 呼叫者</text>
+<text class="s-sm" x="680" y="344" text-anchor="middle">接著寫的 0x40000000 是呼叫者的程式碼</text>
+<line x1="430" y1="330" x2="478" y2="330" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layer-ar)"/>
+</svg>
+<figcaption>@@FIG:f-layer@@ — 會睡的東西要在「狀態都正常」的地方拿。elf_load 中途借用了別人的 CR3，那一段裡不能睡。</figcaption>
+</figure>
+<!--/gen:f-layer-->
+<p>鎖不能放在最底下的 <code>fat_read</code>。<code>elf_load</code> 讀程式段的時候 CR3 是新程式的（Step 17），而 <code>schedule</code> 換回一個 task 時，照它 PCB 裡的 <code>cr3</code> 換。在那裡睡著，醒來 CR3 就不對了。</p>
+
+<h2 id="pmm">把千分之一的運氣，變成每一次</h2>
+<!--norun: 實跑結果是 25.1 與 25.9 的 pmm: 那一行-->
+<!--gen:f-step-->
+<figure class="fig" id="f-step">
+<svg viewBox="0 0 900 300" role="img" aria-label="用單步把競爭逼出來。pmm_alloc_frame 編譯出來是幾十條指令：找到空格、標成用掉、回傳。第 k 輪在第 k 條指令之後，CPU 因為 TF 等於 1 發出例外，handler 在那裡再要一頁，假裝是被換進來的另一個 task。落在看到空格與標成用掉之間，兩邊拿到同一頁：22 個位置會出事。加了關中斷之後，那一段 IF 等於 0，IRQ0 進不來，handler 就不插隊">
+<defs><marker id="f-step-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">修正前：每一格是 pmm_alloc_frame 的一條指令</text>
+<rect class="s-box r-c" x="30" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="53" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="76" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="99" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="122" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="145" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="168" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="191" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="214" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="237" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="260" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="283" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="306" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="329" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="352" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="375" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="398" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="421" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="444" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="467" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="490" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="513" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="536" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="559" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="582" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="605" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="628" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="651" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-bios" x="674" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="697" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="720" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="743" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="766" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="789" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="812" y="42" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="835" y="42" width="19" height="36" rx="3"/>
+<text class="s-sm" x="100" y="98" text-anchor="middle">還沒看</text>
+<text class="s-lbl" x="445" y="98" text-anchor="middle">在這 22 條之後插隊：兩個人拿到同一頁</text>
+<text class="s-sm" x="785" y="98" text-anchor="middle">已經標成用掉</text>
+<rect class="s-box r-dev" x="300" y="118" width="290" height="40" rx="6"/>
+<text class="s-lbl" x="445" y="142.5" text-anchor="middle">#DB 的 handler：也來要一頁</text>
+<line x1="445" y1="116" x2="445" y2="104" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-step-ar)"/>
+<text class="s-head" x="20" y="200">修正後：irq_save 到 irq_restore 之間 IF = 0</text>
+<rect class="s-box r-c" x="30" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="53" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="76" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="99" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="122" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="145" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="168" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="191" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="214" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="237" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="260" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="283" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="306" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="329" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="352" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="375" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="398" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="421" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="444" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="467" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="490" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="513" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="536" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="559" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="582" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="605" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="628" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="651" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="674" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="697" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="720" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="743" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-asm" x="766" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="789" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="812" y="214" width="19" height="36" rx="3"/>
+<rect class="s-box r-c" x="835" y="214" width="19" height="36" rx="3"/>
+<text class="s-lbl" x="455" y="272" text-anchor="middle">這一段 IRQ0 進不來：不會有人插隊</text>
+</svg>
+<figcaption>@@FIG:f-step@@ — 機率很小的錯，用單步變成每一條指令都試一次。（格數是示意，22 是實測。）</figcaption>
+</figure>
+<!--/gen:f-step-->
+@@L path=kernel/kernel.c lines=1388-1396 hot=1389,1390,1393 cap="單步的 handler：走到第 k 條時插隊"@@
+<p>EFLAGS 的 TF 是 1 時，CPU 每執行完一條指令就發出 #DB（例外 1），除錯器的「單步」就是這樣做的。測試跑很多輪，第 k 輪在第 k 條指令之後插隊要一頁，直到整個函式都走過。這樣一來，不需要在 <code>pmm.c</code> 裡加任何測試用的程式碼。</p>
+@@L path=kernel/pmm.c lines=243-248 hot=244,245,246 cap="修正：找空格到標成用掉，中斷關著"@@
+<div class="tablewrap"><table>
+<tr><th>要保護的事</th><th>用什麼</th><th>為什麼</th></tr>
+<tr><td>bitmap、heap、排程的環</td><td>關中斷</td><td>很短，而且中斷 handler 也會碰</td></tr>
+<tr><td>FAT 的緩衝區</td><td>mutex</td><td>要等硬碟，很久；中斷 handler 不會碰</td></tr>
+</table></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>檢查完、開了中斷才睡</h3><dl><dt>症狀</dt><dd>偶爾整個系統安靜下來，再也不動</dd><dt>後果</dt><dd>叫醒落在空隙裡，沒有人會再叫（@@S:lost@@ 的實驗）</dd><dt>正解</dt><dd>檢查與 <code>sleep_on</code> 放在同一段關中斷裡</dd></dl></div>
+<div class="pit"><h3>醒來用 if，沒有再看一次</h3><dl><dt>症狀</dt><dd>有鎖還是少算</dd><dt>後果</dt><dd>兩個人都以為鎖是自己的（@@S:mutex@@ 的實驗）</dd><dt>正解</dt><dd>一律 <code>while</code></dd></dl></div>
+<div class="pit"><h3>殺掉睡著的 task，沒從 queue 拿掉</h3><dl><dt>症狀</dt><dd>後面排隊的人永遠醒不來</dd><dt>後果</dt><dd>queue 指到還掉的 PCB，叫醒的是一塊舊記憶體</dd><dt>正解</dt><dd><code>task_kill</code> 先 <code>wait_remove</code></dd></dl></div>
+<div class="pit"><h3>在中斷 handler 裡睡</h3><dl><dt>症狀</dt><dd>按鍵或時鐘從此停住</dd><dt>後果</dt><dd>EOI 還沒送就換走了（推論）</dd><dt>正解</dt><dd>handler 只叫醒別人：可以 <code>sem_up</code>，不能 <code>sem_down</code></dd></dl></div>
+<div class="pit"><h3>在借用別人 CR3 的時候拿鎖</h3><dl><dt>症狀</dt><dd>呼叫者自己的程式碼被改掉</dd><dt>後果</dt><dd>醒來時 CR3 換回呼叫者的（推論）</dd><dt>正解</dt><dd>在換 CR3 之前、最外面一層就拿好</dd></dl></div>
+<div class="pit"><h3>毫秒換 tick 沒有進位</h3><dl><dt>症狀</dt><dd><code>sleep(5)</code> 立刻就回來</dd><dt>後果</dt><dd>睡得比要求的短，等硬體的程式會出錯</dd><dt>正解</dt><dd>無條件進位，再加 1 個 tick</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>等待的 task 是 BLOCKED，不佔 CPU；叫醒只是改回 READY，換過去是之後的事（@@S:states@@、@@S:sleepon@@）。</li>
+<li>檢查與睡著要在同一段關中斷裡，醒來要再檢查一次（@@S:lost@@）。</li>
+<li>pid 0 永遠可以跑，沒事就 <code>hlt</code>（@@S:idle@@）。</li>
+<li>mutex 是「owner 加一條 queue」，semaphore 是「count 加一條 queue」（@@S:mutex@@、@@S:sem@@）。</li>
+<li>會睡的鎖要在狀態正常的那一層拿；很短、中斷也會碰的，用關中斷（@@S:fat@@、@@S:pmm@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：等硬碟還是輪詢，而且 system call 裡等的時候中斷是關著的；<code>task_kill</code> 只給測試用，殺掉拿著鎖的 task，鎖不會放；睡著的人沒辦法提早叫起來。下一章是 <strong>fork、exec 與 copy-on-write</strong>：一個行程變成兩個，卻先不複製記憶體。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>ps</code> 是 shell 執行的，為什麼看到 pid 0 是 ready，而不是 blocked？</summary><p>pid 0 是 idle，不准睡。shell 正在跑，pid 0 就在排隊：輪到它時看一眼環上有沒有別的 READY，有就馬上讓出去。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>sleep(500)</code> 換成 tick 是多少？最長可能睡多久？</summary><p>500 ÷ 10 = 50，沒有餘數，再加 1 是 51 個 tick。剛過一個 tick 就呼叫的話，會睡將近 510 毫秒；加上醒來之後排隊的時間，還可能再長一點。保證的只有「不會比 500 短」。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>sem_up</code> 在沒有人睡的時候呼叫，這一次會不會白費？</summary><p>不會。count 已經加一，下一個 <code>sem_down</code> 看到它大於 0，直接拿走、不用睡。會白費的是單獨的 <code>wake_one</code>：它不留紀錄。所以 wait queue 一定要配一個條件。</p></details>
+<details class="quiz"><summary>自我測驗 4：單一 CPU 為什麼用不到 spinlock？</summary><p>拿不到就原地轉，是在等另一顆 CPU 上的人放開。只有一顆 CPU 時，拿著鎖的人現在沒在跑，你轉多久它都不會放。短的鎖用關中斷，長的鎖就睡。</p></details>

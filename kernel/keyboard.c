@@ -24,6 +24,7 @@
 #include "keyboard.h"
 #include "irq.h"
 #include "io.h"
+#include "wait.h"
 
 #define KBD_DATA        0x60   /* 資料 port：讀 scancode */
 #define KBD_STATUS      0x64   /* 狀態 port（讀）*/
@@ -47,6 +48,7 @@
  *   兩邊都要 volatile：對方隨時會改它（Step 7 ticks 的同一個理由）。
  * --------------------------------------------------------------------------- */
 static volatile uint8_t  buf[KBD_BUF_SIZE];
+static struct wait_queue readers;  /* 等按鍵的 task（Step 25）*/
 static volatile uint32_t head;      /* 下一個要寫的位置（IRQ1 寫）*/
 static volatile uint32_t tail;      /* 下一個要讀的位置（主迴圈寫）*/
 static volatile uint32_t dropped;   /* 緩衝區滿時丟掉的個數（IRQ1 寫）*/
@@ -104,6 +106,11 @@ static void keyboard_irq1(struct regs *r) {
     }
     buf[head & (KBD_BUF_SIZE - 1)] = sc;
     head++;                             /* 先寫資料、再移 head：主迴圈看到 head 前進時資料已經在了 */
+    wake_all(&readers);                 /* Step 25：叫醒在等按鍵的人 */
+}
+
+void keyboard_wait(void) {
+    sleep_on(&readers);
 }
 
 void keyboard_init(void) {

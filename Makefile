@@ -63,7 +63,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
               build/syscall.o build/process.o \
               build/ata.o build/disk.o build/fat.o build/elf.o \
-              build/uaccess.o build/file.o
+              build/uaccess.o build/file.o build/wait.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：

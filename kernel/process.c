@@ -71,9 +71,11 @@ static int load(const struct fat_file *f, const char *name, uint32_t pd,
     return r;
 }
 
-int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
-    struct fat_file f;
-    if (fat_open(name, &f) != 0) {
+/* prepare：spawn 裡要用到檔案的那一半，呼叫時拿著 fat_lock：從找到檔案到讀完它，中間不能有人刪它或改它。
+ * 成功時佔好一格行程表（*pslot）、建好位址空間（*ppd） */
+static int prepare(const char *name, const struct exec_args *args, struct fat_file *f,
+                   int *pslot, uint32_t *ppd, struct elf_image *img) {
+    if (fat_open(name, f) != 0) {
         return PROC_NOT_FOUND;
     }
     int slot = -1;
@@ -91,12 +93,27 @@ int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid)
         if (slot >= 0) procs[slot].pid = 0;
         return PROC_NO_MEMORY;
     }
-    struct elf_image img;
-    int r = load(&f, name, pd, args, &img);
+    int r = load(f, name, pd, args, img);
     if (r != 0) {
         pd_destroy(pd);                /* 載到一半失敗：已經配的頁一起還 */
         procs[slot].pid = 0;
         return r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
+    }
+    *pslot = slot;
+    *ppd = pd;
+    return 0;
+}
+
+int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
+    struct fat_file f;
+    struct elf_image img;
+    int slot;
+    uint32_t pd;
+    mutex_lock(&fat_lock);
+    int r = prepare(name, args, &f, &slot, &pd, &img);
+    mutex_unlock(&fat_lock);
+    if (r != 0) {
+        return r;
     }
     if (verbose) {
         vga_write("elf: ");

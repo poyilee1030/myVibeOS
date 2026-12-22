@@ -8,6 +8,7 @@
 #define FAT_H
 
 #include "types.h"
+#include "wait.h"
 
 #define FAT_EOC  0xFF8                 /* FAT12 的項目 ≥ 0xFF8：這是檔案的最後一個 cluster */
 
@@ -17,6 +18,12 @@ struct fat_file {
     uint16_t cluster;                  /* 第一個 cluster；大小 0 的檔案是 0 */
     uint16_t entry;                    /* Step 23：在根目錄的第幾項（寫入時要回去改大小與第一個 cluster）*/
 };
+
+/* Step 25：fat.c 的磁區緩衝區與記憶體裡的 FAT 是大家共用的，一次只能有一個 task 在用。
+ *  鎖在「外面一層」拿（file.c、process_spawn、sys_readdir），fat.c 自己不拿：elf_load 讀資料段時 CR3 已經換成
+ *  新程式的，在那裡睡著的話，醒來時 schedule 換回的是呼叫者的 CR3，接著就寫進錯的位址空間。
+ *  開機測試只有 pid 0 一個 task 在用 FAT，直接呼叫、不拿鎖。 */
+extern struct mutex fat_lock;
 
 int      fat_mount(void);                                  /* 檢查 BPB、讀進 FAT。成功 0，不認得就 -1 */
 int      fat_dir(uint32_t index, struct fat_file *f);      /* 根目錄的第 index 個檔案（從 0 起）。有 1、沒有了 0 */

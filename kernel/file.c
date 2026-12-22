@@ -55,6 +55,7 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
         return -ENOMEM;
     }
     int err = 0;
+    mutex_lock(&fat_lock);             /* Step 25：到 open_count 加一為止是同一件事：中間不能有別人來刪這個檔 */
     if (flags & O_CREATE) {
         if (is_open(name)) {
             err = -EBUSY;              /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
@@ -68,30 +69,30 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
     if (err == 0 && ff.entry >= MAX_ENTRIES) {
         err = -EIO;
     }
+    if (!err) {
+        open_count[ff.entry]++;
+    }
+    mutex_unlock(&fat_lock);
     if (err) {
         kfree(f);
         return err;
     }
     f->f = ff;
     f->off = 0;
-    open_count[ff.entry]++;
     t->files[fd] = f;
     return fd;
 }
 
 int file_unlink(const char *name) {
-    if (is_open(name)) {
-        return -EBUSY;
-    }
-    int r = fat_unlink(name);
-    return r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
+    mutex_lock(&fat_lock);
+    int busy = is_open(name);
+    int r = busy ? 0 : fat_unlink(name);
+    mutex_unlock(&fat_lock);
+    return busy ? -EBUSY : r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
 }
 
-int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
-    struct file *f = lookup(t, fd);
-    if (!f) {
-        return -EBADF;
-    }
+/* do_read、do_write：拿著 fat_lock 做事的那一半。中途返回的地方很多，鎖放在外面一層拿、一層放，不會漏放 */
+static int do_read(struct file *f, uint32_t ubuf, uint32_t len) {
     uint8_t buf[READ_CHUNK];           /* kernel 堆疊上（每個 task 4 KB，夠用）*/
     if (copy_to_user(ubuf, "", 0) != 0) {
         return -EFAULT;                /* 長度 0、或已經在檔尾，也要求指標本身合理（和 write 一樣）*/
@@ -117,11 +118,7 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
 }
 
 /* Step 23：寫檔案。一段一段抄進 kernel（copy_from_user），從目前的位移寫下去、推進位移 */
-int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
-    struct file *f = lookup(t, fd);
-    if (!f) {
-        return -EBADF;
-    }
+static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
     uint8_t buf[READ_CHUNK];
     if (copy_from_user(buf, ubuf, 0) != 0) {
         return -EFAULT;
@@ -150,6 +147,29 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     return (int)done;
 }
 
+int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    mutex_lock(&fat_lock);
+    int r = do_read(f, ubuf, len);
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
+int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    mutex_lock(&fat_lock);
+    int r = do_write(f, ubuf, len);
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
+/* 不拿 fat_lock：不碰 FAT 的緩衝區，而且 reap 會在 schedule 裡呼叫它（那裡不能睡）*/
 int file_close(struct task *t, int fd) {
     struct file *f = lookup(t, fd);
     if (!f) {
