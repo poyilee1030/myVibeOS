@@ -4,7 +4,7 @@
 >
 > **目標平台**：x86 32-bit Protected Mode（最經典、文件最齊全的教學路線）。
 >
-> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標；階段五的 PR #13–#17 是選修的延伸（多工、user mode、system call、檔案系統、ELF）；階段六的 PR #18–#23 也是選修：讓 shell 本身變成 ring 3 的使用者程式、檔案能寫回硬碟。
+> **工作方式**：**每一個 step = 一個 Pull Request**。從 Step 0 開始，一次只開一個 PR、完成一個 step、merge 後再進下一個。完成 PR #0–#12 即達成目標；階段五的 PR #13–#17 是選修的延伸（多工、user mode、system call、檔案系統、ELF）；階段六的 PR #18–#23 也是選修：讓 shell 本身變成 ring 3 的使用者程式、檔案能寫回硬碟；階段七的 PR #24–#28 一樣是選修：行程之間怎麼合作，做到 shell 能跑 `cat notes.txt | wc`。
 
 ---
 
@@ -73,6 +73,11 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 | **#21** | Shell 搬到 ring 3 | M–L | 階段六 | 把 #18–#20 串起來；kernel 不再有 shell |
 | **#22** | ATA PIO 硬碟驅動 | **L** | 階段六 | 使用者 2026-12-20 要求加入：寫入才能留到重開機之後 |
 | **#23** | 可寫入的 FAT12（write、建檔、刪檔）| **L** | 階段六 | echo 寫檔、rm；重開機之後檔案還在 |
+| **#24** | 程式參數（argv）與使用者 heap | M–L | 階段七 | 階段七（選修）從這裡起，2026-12-22 排定 |
+| **#25** | 阻塞與喚醒（wait queue、mutex、semaphore）| M–L | 階段七 | 等待不再空轉；#27、#28 的前提 |
+| **#26** | fork、exec 與 copy-on-write | **L** | 階段七 | 建在 #18 的 CR0.WP 上 |
+| **#27** | pipe 與重導向（`\|`、`>`）| M–L | 階段七 | 把 #24–#26 串起來：`cat notes.txt \| wc` |
+| **#28** | signal 與 Ctrl+C | **L** | 階段七 | 停得住卡住的程式；加 kill |
 
 **重整重點：**
 - **唯一的合併**：原 Step 7（PIC）+ Step 8（PIT）→ 本 repo PR #7。PIT 原本是全表唯一的「特小號」，而且功能上就是拿來驗證 PIC remap 有沒有成功，兩者天生綁定。
@@ -282,6 +287,72 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **驗收**：`echo hello disk > HELLO.TXT` 之後 `ls` 看得到、`cat` 印得出；寫一個跨好幾個 cluster 的檔案再讀回一致；`rm` 之後 `ls` 沒有它、空 cluster 數回到原本的數字；**同一個映像重開機一次，寫進去的檔案還在**。
   - **決策（PR #23）**：`fat.c` 加 `fat_set`（只改自己的 12 位）、`fat_flush`（照 BPB 每一份都寫）、`alloc_cluster`（從 2 起找第一個 0）、`free_chain`、`fat_create`（8.3、只收字母數字 _ -；直接比對 11 個 byte，撞到卷標、子目錄、唯讀檔就拒絕；已經有就清成 0 bytes）、`fat_write`（資料 → FAT → 目錄項；不准在檔尾後留洞）、`fat_unlink`（目錄項 0xE5 → 還 cluster）。`struct fat_file` 多記目錄項的位置。file 層：`open` 的第二個參數是 flags（`O_CREATE`），`write` 的 fd ≥ 3 寫檔案，新的 `unlink`（13）；每次讀寫前 `fat_refresh` 從目錄項更新；`open_count` 記每個目錄項被幾個 fd 開著，開著的不准刪或清空（-EBUSY）。shell 的 `echo … > 檔名` 與 `rm`。`qemu-check.sh` 每次從 os.img 複製 disk.img 來開，`-r` 接著開同一份（重開機測試 `tests/reboot.*`，CI 也跑）；`make run` 開複本、`make run-again` 接著開。開機測試的 mem 那一行不再比對頁框數（SHELL.ELF 的 text 頁數依工具鏈而不同）。自審：兩個 fd 寫同一個檔、開著的檔被刪（先寫 WFILE.ELF 的期望，拿掉修正確認讀出 abcde、cluster 漏掉）；卷標同名；unlink 分辨找不到（-2）與寫失敗（-5）；建檔前先配記憶體；echo 檢查 write 的結果。
   - **驗收結果（PR #23）**：`[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same`、兩份 FAT 一致、刪掉後空 cluster 回到原本（替身 121）；WFILE.ELF：兩個 fd 寫出 `abcde56789`、開著 unlink 與 creat 都 -16、關掉後 unlink 0、`creat("vibeos")` 與 `creat("bad*.txt")` -22；shell：`echo hello disk > hello.txt`、`cat` 得 hello disk、`rm` 之後 no such file、ls 13 個檔案含 KEEP.TXT 11 bytes；第二次開機 `cat keep.txt` 得 `still here`。實驗：拿掉更新與開著的檢查 → `T.TXT now reads "abcde"`、開著也刪得掉、cluster 漏掉；只寫第一份 FAT → `the two FAT copies on the disk DIFFER`。payload 51108 bytes（替身），比 Step 22 多 6040 bytes。
+
+## 階段七（選修：行程之間怎麼合作）
+
+> 2026-12-22 排定。階段六結束時，shell 是 ring 3 的程式、檔案寫得回硬碟，但每個程式都是孤島：拿不到參數、沒有自己的 heap、
+> 等待靠 `yield` 空轉、只能由 kernel 一次做完的 `spawn` 啟動、輸出只能到主控台、卡住了也停不下來。
+> 這個階段的目標是 shell 能跑 `cat notes.txt | wc`，而且 Ctrl+C 停得住卡住的程式。順序：先讓程式拿得到參數與記憶體（#24），
+> 再讓等待的行程真的睡著（#25：pipe 與 signal 都建在它上面），把 spawn 拆成 fork 與 exec（#26），用 pipe 與 dup2 把行程接起來（#27），最後是 signal（#28）。
+> 網路（網卡驅動、ping）與多核心都比較大，各自留給之後的階段。
+>
+> 開工時的餘裕（2026-12-22 用替身工具鏈在 main 9fa38a6 量的）：kernel 51108 / 65536 bytes（階段六從 Step 18 到 Step 23 長了約 10 KB）；檔案系統 249 個 cluster 用了 128、空 121，一個小程式佔 10–13 個。
+> 兩邊大概都放得下，但每一步都要看。要加大的話：改 `KERNEL_SECTORS` 會移動 `FS_LBA` 與 `SCRATCH_LBA`（boot.expect、disk-check.py 裡的 129、385 要跟著改）；`FS_SECTORS` 變大會動到 mkfat.py 的 `FAT_SECTORS`（現在 FAT 只佔一個磁區，340 個以上的 cluster 就放不下）與 NOTES.TXT 裡寫的 249。
+> 下面的 system call 號碼從 14 接著編，是預定的，實作時以 `syscall_nr.h` 為準。新的程式會用掉 pid、也會讓 `ls` 多幾個檔案，所以 boot.expect 後段的 pid 與檔案數每一步都要先改。
+
+- [ ] **PR #24 — 程式參數（argv）與使用者 heap（sbrk、malloc）**　`M–L`
+  - **三大觀念**：①程式開始跑的那一刻，堆疊上已經有東西：kernel 在使用者堆疊頂放好字串、`argv[]`（以 0 結尾）與 `argc`，crt0 把它們交給 `main(argc, argv)`　②使用者 heap 分兩層：`sbrk` 向 kernel 要整頁、把 program break 往上推；`malloc` 在 ring 3 把頁切成小塊（和 Step 11 的 kmalloc 同一套，只是不在 kernel 裡）　③兩個位址空間之間搬資料要經過 kernel：呼叫者的 argv 在舊的 CR3 底下，新程式的堆疊在新的 CR3 底下，同一時間只看得到一邊
+  - **設計**：
+    - **argv**：`spawn(name, argv)` 用上第二個參數（現在的 `ulib.h` 傳 0，0 就當成只有 `argv[0]` = 檔名，舊程式不用改）。`sys_spawn` 先把指標陣列與字串用 `copy_from_user` / `copy_str_from_user` 抄進 kmalloc 的緩衝區（最多 8 個、合計 256 bytes，超過回 `-E2BIG` 7；不放在 4 KB 的 kernel 堆疊上），`process_spawn` 多收這一份，`elf_load` 在切到新 CR3 的第二趟把它排進堆疊頁。進入時的 esp 不再固定是 `USER_STACK_TOP`：PCB 多一個欄位，`user_entry` 傳給 `enter_user`。`crt0.S` 從 esp 讀 argc、算出 argv，推好再 `call main`。
+    - **sbrk**（14）：`elf_load` 多回傳段的結尾（對齊到頁）當起點，PCB 記 `brk`。只准往上長（負數回 `-EINVAL`），上限在堆疊頁 0x403FF000 之前再空一頁不映射。頁當場配好、清 0，不做需求分頁：`user_range_ok` 只認已經存在的頁，沒配的頁交給 `read` 會拿到 -14。行程結束時 `pd_destroy` 本來就會還掉使用者區的每一頁。
+    - **頁框分兩區**：page table 與 page directory 一定要在一對一映射的 4 MB 裡，現在使用者的頁也從最低的頁框配起。一個程式 `sbrk` 到 3 MB 就會把 1–4 MB 那 768 個頁框用光，之後誰都不能 spawn。PMM 加一個從 4 MB 以上配起、不夠才往下找的入口，給 `map_range` 與 `sbrk` 用（這些頁 kernel 都經過虛擬位址寫，不需要在 4 MB 以內）。
+    - **程式**：`user/malloc.c`（first-fit、切開、合併）、CAT.ELF、WC.ELF（印行數、字數、bytes）、一個測 argv 與 malloc 的程式；Makefile 的連結規則要能多連一個 .o。shell 找不到內建指令時補 `.ELF` 去 spawn，`cat` 從內建指令表拿掉。`process_spawn` 成功時印的 `elf: …` 那一行改成只有開機測試印，不然每打一個指令都會多一行。
+  - **常見錯誤**：切了 CR3 之後才去讀呼叫者的 argv（同一個位址，讀到的是新程式的頁）；`argv[i]` 填成 kernel 緩衝區的位址，而不是字串在新堆疊上的位址；忘了 `argv[argc] = 0`；只檢查 argv 陣列、沒檢查裡面每一個指標；`sbrk` 給的頁沒清 0（漏出上一個行程的資料）；`sbrk` 配到一半失敗沒把已經配的還回去；shell 對找不到的程式與太長的名字都要照舊印 unknown command（回來的是 -2 與 -36）。
+  - **驗收**：測試程式印出 argc 與每一個 argv；參數太多回 -7、argv 指到 kernel 回 -14；`malloc` 要幾塊大小不同的、寫滿、釋放、再要，合併之後拿回同一個位址；一個行程 `sbrk` 超過 3 MB 時另一個程式照樣 spawn 得起來；結束後空頁框回到原本的數字。shell：`cat notes.txt` 由 CAT.ELF 印出、`wc notes.txt` 印 `30 335 1600`，`foo` 照舊是 unknown command。
+
+- [ ] **PR #25 — 阻塞與喚醒：wait queue、sleep、mutex 與 semaphore**　`M–L`
+  - **三大觀念**：①BLOCKED 狀態：等待的行程離開排隊、不佔 CPU，事件發生時由別人（中斷或另一個行程）叫醒　②lost wakeup：「檢查條件」與「睡下去」之間不能有空隙，單一 CPU 上靠關中斷；醒來之後要再檢查一次條件（所以是 `while`、不是 `if`）　③mutex 與 semaphore 都是「一個數字 + 一條 wait queue」：拿不到就睡，放的人叫醒下一個
+  - **設計**：
+    - **排程**：`task_state` 加 `TASK_BLOCKED`（`syscall_nr.h` 的 `psent` 註解已經預留 "blocked"）。新檔 `kernel/wait.c`：`struct wait_queue`（FIFO，串在 PCB 的欄位上）、`sleep_on`、`wake_one`、`wake_all`；呼叫時中斷要關著。叫醒只是改成 READY 並設 `need_resched`，真正換過去由 `irq_handler` 在 EOI 之後做。`task_kill` 殺掉睡著的 task 要先從 wait queue 拿掉。
+    - **pid 0 不准睡**：`schedule` 靠「pid 0 永遠可以跑」才一定找得到下一個，它就是 idle。pid 0 呼叫 `task_wait` 時維持讓出、沒有別人可跑才 `hlt`。`init_run` 的迴圈也改成有別的 READY 就讓出：現在它每一輪都 `hlt` 掉自己的整個時間片。
+    - **換掉三個空轉的地方**：`task_wait`（`task_exit` 叫醒父行程）、`read_console`（IRQ1 叫醒；只按 Shift 之類沒有字元的，醒來看一下再睡）、shell 的 `sleep`（新的 `sleep(ms)` 15：PCB 記醒來的 tick，`sched_tick` 檢查）。
+    - **mutex / semaphore**：給 kernel 用（行程之間還沒有共用記憶體，ring 3 用不到）。第一個使用者是 FAT：`fat.c` 的 `sec_buf`、`fat_buf` 是全域的，system call 裡中斷關著所以沒事，但 pid 0 開著中斷跑 `process_spawn`（重啟 shell）時可能讀到一半被換走，由另一個行程的 system call 換掉 `sec_buf` 的內容（讀程式碼推論的，還沒重現；先寫出會紅的測試）。鎖要在外層拿（`file.c`、`process_spawn`、`sys_readdir`），不能在 `fat_read` 裡拿：`elf_load` 第二趟換了 CR3，在那裡睡著，醒來時 `schedule` 會換回 `task->cr3`，接著就寫錯位址空間。
+    - 等硬碟仍然是輪詢；用 IRQ14 讓它睡著要先解決同一個 CR3 的問題，不在這一步。
+  - **常見錯誤**：先檢查、再開中斷、才睡（喚醒剛好落在中間，永遠醒不來）；醒來沒有再檢查條件；在中斷 handler 裡呼叫會睡的函式；拿著 mutex 結束；tick 用 `now >= wake_at` 比（繞回時出錯，要用相減）；`sleep` 沒進位，睡得比要求的短；所有 task 都 BLOCKED 時沒有人可以跑。
+  - **驗收**：一個 `sleep` 500 ms 的行程，期間狀態是 blocked、被換進來的次數不超過 2（改之前每一輪都會被換進來）；兩個 kernel thread 各把同一個變數讀出、讓出、加一寫回 100 次，不加 mutex 少於 200、加了剛好 200；semaphore 做的生產者與消費者，緩衝區滿了會停、順序不變；FAT 的競爭測試先紅後綠；`sleep 5` 照舊丟 1 個 scancode，`run echoline` 照舊讀得到整行。
+
+- [ ] **PR #26 — fork、exec 與 copy-on-write**　`L`（做的時候若 PR 太大，切成「fork + COW」與「exec」兩個，各自都能開機驗證）
+  - **三大觀念**：①`fork` 回來兩次：子行程是父行程的複本，從同一條指令接著跑，只有 eax 不同（父拿到 pid、子拿到 0）　②`exec` 換掉位址空間、留下行程：pid、父子關係、fd 表不變，程式與堆疊全換　③copy-on-write：fork 只抄頁表、兩邊都改成唯讀並共用頁框，第一個寫的人 #PF，那時才複製那一頁（前提是 Step 18 的 CR0.WP：kernel 替使用者寫的時候也要遵守）
+  - **設計**：
+    - **fork**（16）：新的 PCB 與 kernel 堆疊，把父行程 system call 的 `struct regs` 整份抄到子行程堆疊的頂端、`eax` 改成 0；假堆疊的返回位址指到 `isr_stubs.S` 裡 `syscall_common` 還原暫存器的那一段（要多一個標籤），第一次被換進來就直接 `iret` 回 ring 3。行程表、`brk`、CR3 一起處理。
+    - **共用開檔物件**：父子的 fd 指到同一個 `struct file`、共用位移，所以 `struct file` 加參考計數，`file_close` 減到 0 才釋放、才減 `open_count`。
+    - **COW**：PTE 的 bit 9（CPU 不看的位元）當 `PG_COW`。`paging.c` 加 `pd_fork`：可寫的頁兩邊都拿掉 `PG_WRITE`、加上 `PG_COW`，本來就唯讀的 text 直接共用；抄完要清父行程的 TLB。PMM 的 bitmap 只記有沒有人用，加一個每頁 1 byte 的「多出來的使用者數」（從 heap 拿、預設 0），`pmm_free_frame` 遇到大於 0 就只減一。
+    - **寫的時候複製**：`cow_break(virt)`：只剩自己在用就直接改回可寫，否則配新頁、經過 kernel 的一頁緩衝區複製（頁框可能在 4 MB 以外，不能用實體位址抄）。兩個地方會呼叫：`page_fault`（要在印 `#PF at` 之前就判斷，不然每次複製都印一行），以及 `user_range_ok` 的 write 檢查。後者不加的話，fork 之後第一次 `read` 進 .bss 就會拿到 -14。
+    - **exec**（17）：`exec(name, argv)` 先把名字與參數抄進 kernel，在新的 page directory 載入成功之後才換 `task->cr3`、行程表的 `cr3` 與目前的 CR3，再還掉舊的那一份，改寫 `regs` 的 eip、esp 與通用暫存器。失敗就原封不動回傳錯誤，舊程式繼續跑。`spawn` 保留，init 與開機測試照用。
+  - **常見錯誤**：fork 完沒清父行程的 TLB（父行程還用舊的可寫翻譯，寫進共用的頁，子行程看到了）；參考計數沒加就 `pd_destroy`（子行程一結束，父行程的頁被還掉、配給別人）；把真的唯讀的 text 也標成 COW（寫 text 不再被擋）；`exec` 先拆舊的位址空間才發現檔案不存在；`exec` 只改了 `task->cr3`、沒改行程表那一份（`process_wait` 還掉錯的）；fork 之後忘了 `struct file` 是共用的，兩邊各關一次變成 double free。
+  - **驗收**：父子各印一行，pid 與回傳值對得上；fork 之後子行程改全域變數，父行程讀到的還是舊值；fork 當下使用者區只多用 page directory 與 page table 的頁框，之後寫一頁才多一頁（kernel 堆疊與 PCB 從 heap 來，另外算）；子行程 `read` 進還沒碰過的緩衝區成功；寫 text 照樣被殺；`exec("nosuch.elf")` 回 -2 而且程式還在跑；fork + exec CAT.ELF 印出檔案、wait 收到結束碼；全部結束後空頁框與 heap 回到原本的數字。
+
+- [ ] **PR #27 — pipe 與重導向：shell 的 `|` 和 `>`**　`M–L`（把 #24–#26 串起來）
+  - **三大觀念**：①pipe 是 kernel 裡的一個環狀緩衝區，一頭寫、一頭讀：空了讀的人睡、滿了寫的人睡（Step 25 的生產者與消費者）　②fd 是間接的：程式只寫 fd 1，`dup2` 換掉 fd 1 指的東西，程式不用知道輸出去了哪裡　③檔尾由「寫端全部關掉」決定，所以每一個用不到的寫端都要關
+  - **設計**：
+    - **fd 0–2 變成真的 fd**：現在 `sys_read`、`sys_write` 直接把 0、1、2 當主控台，`file.c` 的 `lookup` 拒絕小於 3 的 fd，所以沒辦法重導向。`struct file` 加種類（主控台、FAT 檔案、pipe 的讀端與寫端），`files[0..2]` 指向一個共用的主控台物件（靜態的，不佔 heap）；讀寫都先查表再分派。`open` 從 0 起找最小的空號，一般程式照舊拿到 3。`spawn` 出來的行程繼承呼叫者的 0–2。
+    - **pipe**（18）**、dup2**（19）：新檔 `kernel/pipe.c`：512 bytes 的環、兩條 wait queue、讀端與寫端是否還開著。空而且寫端全關 → 讀到 0；讀端全關 → 寫回 `-EPIPE` 32。關掉一端要叫醒另一端。
+    - **shell**：`echo` 自己處理的 `>` 拿掉，改成 shell 對每一個指令都認得 `|` 與 `>`（前後沒有空白也要認得）。每一段 fork 一個子行程，子行程裡 `dup2`、關掉其他 fd，再 `exec`；內建指令在管線裡或有重導向時也在子行程裡跑，shell 自己的 fd 不用換來換去。shell 關掉手上所有的 pipe 端，再 wait 每一個子行程。CAT.ELF 與 WC.ELF 沒有檔名時讀 fd 0。
+    - `<`、`>>` 與背景執行 `&` 不在這一步；從鍵盤讀沒有檔尾，所以單獨打 `wc` 會一直等（Step 28 的 Ctrl+C 才停得掉）。
+  - **常見錯誤**：shell 沒關自己那份寫端（`wc` 永遠等不到檔尾）；先 wait 第一段才啟動第二段（資料超過緩衝區就互等）；`dup2` 之後沒關原本的 fd；`dup2(fd, fd)` 把自己關掉；fork 之後參考計數沒加，子行程關掉就把父行程的那一端也關了；讀端關掉時沒叫醒正在等空位的寫端。
+  - **驗收**：shell 打 `cat notes.txt | wc` 印 `30 335 1600`，和 `wc notes.txt` 一樣（1600 bytes 大於緩衝區，兩邊都睡過）；三段的 `cat notes.txt | cat | wc` 結果相同；`cat notes.txt > copy.txt` 之後 `wc copy.txt` 一樣是 1600 bytes；`echo hello disk > hello.txt` 照舊；`ls | wc` 證明內建指令也接得上；讀端先關時寫的人拿到 -32；全部結束後 heap、空頁框與空 cluster 都沒有少。
+
+- [ ] **PR #28 — signal 與 Ctrl+C**　`L`
+  - **三大觀念**：①signal 是 kernel 塞給行程的「軟體中斷」：送的時候只記一個 pending 位元，等那個行程要回 ring 3 時才處理　②三種下場：預設（多半是結束）、忽略、呼叫使用者自己的函式（kernel 在使用者堆疊上擺一個框架，函式做完用 `sigreturn` 回到原本的地方）　③前景 process group：Ctrl+C 不是送給某一個 pid，而是送給「目前佔著鍵盤的那一組」，整條管線一起停、shell 自己不死
+  - **設計**：
+    - **送與收**：PCB 加 pending、每個 signal 的處理方式、`pgid`。`kill(pid, sig)`（20）只設位元並叫醒；檢查放在 `syscall_handler`、`irq_handler`、`isr_handler` 的結尾，而且只在要回 ring 3（`cs & 3 == 3`）時做，所以在 ring 3 死迴圈的程式下一個 tick 就會被處理。預設動作是行程自己走 `task_exit_with(128 + sig)`，fd 當場關掉；不用 `task_kill`，它只標成 zombie，pipe 的另一端會等到有人 wait 才發現。
+    - **睡著的也叫得醒**：`read`、`sleep`、`wait`、pipe 的等待在醒來後先看 pending，有就回 `-EINTR` 4（pipe 已經寫了一部分就回那個數量）。mutex 的等待不能被打斷。
+    - **Ctrl 要在 IRQ1 裡認**：現在修飾鍵只在 `keyboard_getchar` 被呼叫時才追蹤，而卡住的程式正好不讀鍵盤。所以 `keyboard_irq1` 自己記左右 Ctrl（0x1D 與 0xE0 0x1D），看到 Ctrl + C 就送 SIGINT 給前景那一組、那個按鍵不進緩衝區；判斷要排在「緩衝區滿了就丟」之前。
+    - **自己的處理函式**：`signal(sig, fn)`（21）、`sigreturn`（22；返回用的那一小段放在 `ulib.h`，不在堆疊上放程式碼）。`sigreturn` 從使用者堆疊拿回 `regs`，cs、ss 與 eflags 不能照單全收。fork 繼承處理方式，`exec` 把函式改回預設。
+    - **shell**：`setpgid`（23）與 `tcsetpgrp`（24）：每條管線一組，跑的時候設成前景，結束再換回 shell。shell 自己接 SIGINT，印一個新的提示字元。加 `kill <pid>`。
+    - 先支援 SIGINT 2、SIGKILL 9（不能忽略、不能接）、SIGPIPE 13、SIGTERM 15。寫到沒人讀的 pipe 從 -32 變成預設被 SIGPIPE 結束。pid 0 與 kernel thread 不能送（`-EPERM` 1），沒有這個 pid 回 `-ESRCH` 3。沒有使用者帳號，所以任何程式都能 kill 別的程式。
+  - **常見錯誤**：在 IRQ1 裡直接結束目標（結束掉的是剛好在跑的那一個）；還在 kernel 裡就跑使用者的處理函式；`sigreturn` 相信堆疊上的 cs 與 eflags（ring 3 可以把自己變成 ring 0、或關掉中斷）；Ctrl+C 之後忘了把前景換回 shell（之後按 Ctrl+C 送給已經不在的那一組）；子行程還沒 `setpgid` 就按下 Ctrl+C（父子兩邊都要設）；醒來沒看 pending 又睡回去。
+  - **驗收**：死迴圈的程式按 Ctrl+C 後結束碼 130，shell 回到提示字元；沒有檔名的 `cat`（睡在讀鍵盤）與 `cat | wc` 整條也停得掉；在提示字元按 Ctrl+C 只換一行、shell 還是同一個 pid；接了 SIGINT 的程式跑完處理函式後從原本的地方繼續；`sigreturn` 帶假的 cs 不會進 ring 0；程式留下一個死迴圈的孤兒後結束，`ps` 看得到、`kill <pid>` 之後消失；`kill 0` 回 -1、不存在的 pid 回 -3；結束後空頁框與 heap 不變。
 
 ---
 
