@@ -193,7 +193,7 @@ def f_readers():
         f.labeled(20 + (i % 2) * 0, 120 + i * 30, 420, 26, t, role=role, title_cls="s-sm")
     f.text(470, 140, "沒保護的話：", "s-head")
     f.text(470, 166, "同一個字給了兩個人，", "s-sm")
-    f.text(470, 190, "下一個字誰都沒拿到；", "s-sm")
+    f.text(470, 190, "後面沒有字的話，tail 會超過 head：整圈舊的重播。", "s-sm")
     f.text(470, 214, "Shift 的狀態也可能被改到一半。", "s-sm")
     f.text(470, 250, "現在：keyboard_getchar 整段 irq_save。", "s-sm")
     f.text(470, 274, "誰先進去誰拿，但不會拿重複。", "s-sm")

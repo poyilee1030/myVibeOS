@@ -250,7 +250,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 <text class="s-sm" x="540" y="340">（新 task 則是 task_trampoline）</text>
 <text class="s-sm" x="540" y="372">eax、ecx、edx 不用存：cdecl 規定呼叫者自己負責</text>
 </svg>
-<figcaption>@@FIG:f-switch@@ — context switch 的核心只有一行：<code>movl %ecx, %esp</code>。前面三行把舊 task 的狀態留在它自己的堆疊上，後面五行從新 task 的堆疊上拿回它的狀態。</figcaption>
+<figcaption>@@FIG:f-switch@@ — context switch 的核心只有一行：<code>movl %ecx, %esp</code>。前面七條把舊 task 的狀態留在它自己的堆疊上（讀參數、四個 push、存 esp），後面五行從新 task 的堆疊上拿回它的狀態。</figcaption>
 </figure>
 <!--/gen:f-switch-->
 @@L path=kernel/switch.S lines=22-36 hot=24,27,29,30,31,32,35,36 cap="task_switch：整個多工的核心只有 13 行"@@
@@ -583,7 +583,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 <!--/gen:f-race-->
 @@L path=kernel/io.h lines=28-40 hot=31,33,37,38 cap="irq_save / irq_restore：記下 IF、關中斷；之後照原樣還原"@@
 @@L path=kernel/heap.c lines=233-244 hot=234,235,236,241,242,243 cap="kmalloc / kfree：關中斷呼叫原本的實作"@@
-<p>有了搶佔，「一段程式碼跑到一半被換走」就是常態。只要兩個 task 會碰同一份資料，中間被換走就可能看到切到一半的狀態：@@F:f-race@@ 的 heap 就是例子，兩個 task 拿到同一塊記憶體。單一 CPU 上，最簡單的辦法是在改共用資料的期間關中斷：IRQ0 進不來，就不會被換走。</p>
+<p>有了搶佔，「一段程式碼跑到一半被換走」就是常態。只要兩個 task 會碰同一份資料，中間被換走就可能看到切到一半的狀態：@@F:f-race@@ 的 heap 就是例子，兩個 task 拿到同一塊記憶體。我讓兩個 task 搶著 <code>kmalloc</code>、<code>kfree</code> 三秒：有關中斷，做了 131 萬次沒事；拿掉關中斷，跑三次壞三次，其中兩次是 <code>#PF at 0x45454545</code>，也就是別人填的字母 E 被當成 heap 的指標。單一 CPU 上，最簡單的辦法是在改共用資料的期間關中斷：IRQ0 進不來，就不會被換走。</p>
 <p><code>irq_save</code> 不是單純的 <code>cli</code>：它先把 EFLAGS 存起來，<code>irq_restore</code> 再原樣放回去。這讓它可以巢狀使用：<code>schedule</code> 裡的 <code>reap</code> 會呼叫 <code>kfree</code>，那時中斷本來就關著，<code>kfree</code> 結束時不能自作主張地 <code>sti</code>。這一步裡用到它的地方：排程的環與 current（task.c）、heap 的三個入口、鍵盤驅動的斷點檢查（上一個修正寫的，原本是內嵌的組語）、<code>ps</code> 的快照。VGA 驅動沒有上鎖：兩個 task 同時印字會交錯，所以測試 task 都只寫全域變數、由 kernel 印。</p>
 <div class="ask"><p class="q">什麼是 race condition？在 kernel 裡怎麼保護共用資料？</p>
 <p><strong>兩條執行流存取同一份資料、結果取決於它們交錯的順序，就是 race condition。保護的方法是讓「讀、改、寫」這一段不可分割：單一 CPU 上關中斷（或關搶佔）就夠；多顆 CPU 時還要 spinlock 這類原子操作，因為另一顆 CPU 不受這顆的 IF 影響。和中斷 handler 共用的資料，則要用「關中斷 + spinlock」。</strong></p>
@@ -595,7 +595,7 @@ Makefile | 加 <code>build/task.o</code>、<code>build/switch.o</code> | run
 <div class="pit"><h3>換 task 之前沒送 EOI</h3><dl><dt>症狀</dt><dd>第一次被搶佔之後 tick 不再增加，排程停擺</dd><dt>後果</dt><dd>PIC 的 ISR 卡在 1（@@S:preempt@@ 的實驗：<code>irr=01 isr=01</code>）</dd><dt>正解</dt><dd><code>pic_send_eoi</code> 之後才 <code>schedule()</code></dd></dl></div>
 <div class="pit"><h3>假堆疊和 pop 的順序不一致</h3><dl><dt>症狀</dt><dd>第一次換到新 task 就重新開機</dd><dt>後果</dt><dd><code>ret</code> 彈到錯的位址（@@S:create@@ 的實驗：跳到 0）</dd><dt>正解</dt><dd>由高往低：返回位址、ebp、ebx、esi、edi</dd></dl></div>
 <div class="pit"><h3>新 task 沒有 sti</h3><dl><dt>症狀</dt><dd>不讓出的 task 一進來就霸佔 CPU</dd><dt>後果</dt><dd>從 <code>schedule</code> 換進來時 IF=0（@@S:create@@ 的實驗：EFL 的 IF 位是 0）</dd><dt>正解</dt><dd>trampoline 第一行 <code>sti</code></dd></dl></div>
-<div class="pit"><h3>在自己的堆疊上釋放自己</h3><dl><dt>症狀</dt><dd>task 結束之後，隨機的地方壞掉</dd><dt>後果</dt><dd>還在用的返回位址被下一個 <code>kmalloc</code> 蓋掉（推論）</dd><dt>正解</dt><dd>標成 zombie，由別的 task 在 <code>schedule</code> 裡回收（@@S:reap@@）</dd></dl></div>
+<div class="pit"><h3>在自己的堆疊上釋放自己</h3><dl><dt>症狀</dt><dd>不一定看得到：這個 kernel 裡這樣改，自我測試照樣 PASS（實測）</dd><dt>後果</dt><dd>還在用的返回位址可能被下一個 <code>kmalloc</code> 蓋掉。這裡沒事，是因為換走之前中斷一直關著、<code>kfree</code> 也不清資料；多一顆 CPU 就出事</dd><dt>正解</dt><dd>標成 zombie，由別的 task 在 <code>schedule</code> 裡回收（@@S:reap@@）</dd></dl></div>
 <div class="pit"><h3>共用資料沒上鎖</h3><dl><dt>症狀</dt><dd>偶爾出現的 heap 損毀、環斷掉</dd><dt>後果</dt><dd>改到一半被 IRQ0 換走（@@S:lock@@）</dd><dt>正解</dt><dd>在 <code>irq_save</code> / <code>irq_restore</code> 之間改</dd></dl></div>
 <div class="pit"><h3>換堆疊之後才讀參數</h3><dl><dt>症狀</dt><dd>換到一個亂七八糟的堆疊</dd><dt>後果</dt><dd><code>24(%esp)</code> 已經是新堆疊上的東西（推論）</dd><dt>正解</dt><dd>先把 <code>new_esp</code> 讀進暫存器，再換 esp（@@S:switch@@）</dd></dl></div>
 </div>

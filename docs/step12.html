@@ -216,7 +216,7 @@ footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
 <tr><td class="num"><a href="#table">12.7</a></td><td><code>kernel/pit.h</code>（修改）</td><td><code>PIT_HZ</code> 從 kernel.c 搬過來，uptime 也要用</td></tr>
 </table></div>
   <dl class="brief">
-<dt>一句話</dt><dd>開機最後一行是 <code>vibeOS&gt;</code>。測試用的按鍵打了七行：help 列出六個指令；<code>echo hello   world</code> 印 <code>hello world</code>（多個空白只是分隔）；打 <code>echo abcx</code>、Backspace、<code>d</code> 印 <code>abcd</code>；uptime 印 tick 數；mem 印 32470 個空頁框與 heap 的兩塊；<code>foo</code> 印 unknown command；<code>echo 1 2 3 4 5 6 7 8</code> 參數太多，印 too many arguments。程式變大到 17824 bytes，Stage 2 從 32 個磁區改成 48 個。</dd>
+<dt>一句話</dt><dd>開機最後一行是 <code>vibeOS&gt;</code>。測試用的按鍵打了七行：help 列出六個指令；<code>echo hello   world</code> 印 <code>hello world</code>（多個空白只是分隔）；打 <code>echo abcx</code>、Backspace、<code>d</code> 印 <code>abcd</code>；uptime 印 tick 數；mem 印 32470 個空頁框與 heap 的兩塊；<code>foo</code> 印 unknown command；<code>echo 1 2 3 4 5 6 7 8</code> 參數太多，印 too many arguments。程式變大到 17920 bytes，Stage 2 從 32 個磁區改成 48 個。</dd>
 <dt>誰和誰互動</dt><dd>按鍵 → PS/2 控制器 → IRQ1 → 環狀緩衝區（Step 8）；主迴圈用 <code>keyboard_getchar</code> 拿字元，沒有就 <code>hlt</code> 等下一個中斷。shell 只用 C：行編輯寫 VGA（同時鏡像到序列埠），指令呼叫 PIT、PMM、heap 的查詢函式；<code>reboot</code> 對 8042 鍵盤控制器下 0xFE 命令，由它拉 CPU 的 RESET 線。</dd>
 <dt>這一章不講</dt><dd>沒有方向鍵移動游標、沒有歷史紀錄（↑ 叫回上一行）、沒有 Tab 補全；不支援引號包住含空白的參數；沒有 user mode，指令就是 kernel 裡的函式；不讀磁碟、沒有檔案系統（ROADMAP 的階段五）。</dd>
   </dl>
@@ -361,7 +361,7 @@ vibeOS&gt;  <span class="mk">⑬</span></pre></div><p class="outnote">節錄：�
 <text class="s-sm" x="470" y="142">其他字：回去等下一個</text>
 <path d="M250,236 H300 C340,236 340,96 316,96" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#s12-ar2)"/>
 <text class="s-sm" x="330" y="272">keyboard_getchar 從這裡拿</text>
-<text class="s-sm" x="660" y="236" text-anchor="middle">指令跑多久都沒關係：這段時間的按鍵</text>
+<text class="s-sm" x="660" y="236" text-anchor="middle">指令跑一下子沒關係：這段時間的按鍵</text>
 <text class="s-sm" x="660" y="254" text-anchor="middle">還是被中斷存進緩衝區，回到 wait_char 再拿</text>
 </svg>
 <figcaption>圖 12.2 — 兩邊之間唯一的接觸點是環狀緩衝區。中斷只寫、主迴圈只讀，Step 8 的單一生產者、單一消費者設計就是為了這一刻。方框可以點。</figcaption>
@@ -449,7 +449,7 @@ VGA 第 23 列：abd  <span class="mk">④</span></pre></div><p class="outnote">
 </svg>
 <figcaption>圖 12.3 — 行編輯的規則只有一條：每一次改緩衝區，畫面都要做「同一件事」。退一格 = 游標左移、蓋成空白、游標再左移。</figcaption>
 </figure>
-<p>第 217 行的 <code>len &gt; 0</code> 也很重要：緩衝區是空的時候按 Backspace，什麼都不做。少了這個條件，<code>len</code> 從 0 減一變成 0xFFFFFFFF（無號數往下溢位），下一個字會寫到 <code>line[0xFFFFFFFF]</code>，也就是緩衝區前面 1 byte，那裡是 heap 標頭的最後一個欄位；畫面上提示字元也會被擦掉一格（推論，這一章沒有實測）。第 223 行把 Tab、Esc 這些控制字元直接丟掉：它們在畫面上沒有固定的一格，放進緩衝區只會讓畫面與緩衝區對不上。</p>
+<p>第 217 行的 <code>len &gt; 0</code> 也很重要：緩衝區是空的時候按 Backspace，什麼都不做。少了這個條件，<code>len</code> 從 0 減一變成 0xFFFFFFFF（無號數往下溢位），比上限大得多，之後打的字全部不收、也不印；按 Enter 時結尾的 0 寫到緩衝區前面 1 byte，接著把上一行留下的內容又執行一次。畫面上提示字元也會被擦掉一格（實測）。第 223 行把 Tab、Esc 這些控制字元直接丟掉：它們在畫面上沒有固定的一格，放進緩衝區只會讓畫面與緩衝區對不上。</p>
 
 <h2 id="limit"><span class="no">12.5</span>行長上限：緩衝區滿了就不收</h2>
 <h3>先跑一次：打 100 個 a，再打 mem</h3>
@@ -625,7 +625,7 @@ rebooting...  <span class="mk">②</span>
 <ol class="marks">
 <li><b>①</b>QEMU 自己結束了（結束碼 0），不是被 timeout 砍掉（那會是 124）。</li>
 <li><b>②</b><code>rebooting...</code> 是最後一行：下一行「控制器沒有重設 CPU」沒有出現，因為在那之前 CPU 已經被重設了。</li>
-<li><b>③</b>兩次 CPU Reset：一次是開機，一次是 reboot。</li>
+<li><b>③</b>兩次 CPU Reset 都是開機時的：沒打 reboot、直接結束 QEMU 也是 2 次，因為 <code>-no-reboot</code> 讓 QEMU 不做最後那次重設就結束。拿掉它再試會變成 4 次。能證明 reboot 有效的是前兩點。</li>
 </ol>
 <figure class="listing" data-src="kernel/shell.c" data-rev="9ee6b97" data-lines="100-114"><figcaption>kernel/shell.c@9ee6b97:100–114 — cmd_reboot：等 8042 的輸入緩衝區空了（有上限），送 0xFE</figcaption><pre><span class="ln" data-n="100"><span class="t-kw">static</span> <span class="t-kw">void</span> cmd_reboot(<span class="t-kw">int</span> argc, <span class="t-kw">char</span> **argv) {</span><span class="ln" data-n="101">    (<span class="t-kw">void</span>)argc;</span><span class="ln" data-n="102">    (<span class="t-kw">void</span>)argv;</span><span class="ln" data-n="103">    vga_write(<span class="t-str">"rebooting...\n"</span>);</span><span class="ln" data-n="104">    <span class="t-cmt">/* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線。先等它的輸入緩衝區空了（狀態 bit 1 = 0）*/</span></span><span class="ln hot" data-n="105">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"cli"</span>);</span><span class="ln hot" data-n="106">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> tries = <span class="t-num">0</span>; (inb(<span class="t-num">0x64</span>) &amp; <span class="t-num">0x02</span>) &amp;&amp; tries &lt; <span class="t-num">100000</span>; tries++) {</span><span class="ln" data-n="107">        <span class="t-cmt">/* 有上限：沒有 8042 的機器上 0x64 讀到 0xFF，bit 1 永遠是 1，不能等到天荒地老 */</span></span><span class="ln" data-n="108">    }</span><span class="ln hot" data-n="109">    outb(<span class="t-num">0x64</span>, <span class="t-num">0xFE</span>);</span><span class="ln hot" data-n="110">    vga_write(<span class="t-str">"reboot: the keyboard controller did not reset the CPU\n"</span>);</span><span class="ln" data-n="111">    <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="112">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"hlt"</span>);</span><span class="ln" data-n="113">    }</span><span class="ln" data-n="114">}</span></pre></figure>
 <figure class="fig" id="f-reboot">
@@ -661,21 +661,21 @@ rebooting...  <span class="mk">②</span>
 <div class="pitfalls">
 <div class="pit"><h3>在鍵盤中斷裡執行指令</h3><dl><dt>症狀</dt><dd>指令一久就掉按鍵；指令裡等鍵盤就卡死</dd><dt>後果</dt><dd>中斷沒結束、EOI 沒送，下一個 IRQ1 進不來（推論，這一章沒有實測）</dd><dt>正解</dt><dd>中斷只存 scancode，指令在主迴圈跑（<a href="#loop">12.3</a>）</dd></dl></div>
 <div class="pit"><h3>Backspace 只移游標</h3><dl><dt>症狀</dt><dd>畫面上留著已經刪掉的字</dd><dt>後果</dt><dd>VGA 的 \b 不抹除（<a href="#edit">12.4</a> 的實驗）</dd><dt>正解</dt><dd>印 <code>"\b \b"</code>，而且只在緩衝區真的少一個字時才印</dd></dl></div>
-<div class="pit"><h3>空行上按 Backspace</h3><dl><dt>症狀</dt><dd>提示字元被擦掉；之後的字寫到緩衝區前面</dd><dt>後果</dt><dd>無號的 len 從 0 往下溢位（推論）</dd><dt>正解</dt><dd>先檢查 <code>len &gt; 0</code></dd></dl></div>
+<div class="pit"><h3>空行上按 Backspace</h3><dl><dt>症狀</dt><dd>提示字元被擦掉；後面打的字全部沒反應，Enter 重新執行上一行</dd><dt>後果</dt><dd>無號的 len 從 0 往下溢位，變成比上限大的數（實測）</dd><dt>正解</dt><dd>先檢查 <code>len &gt; 0</code></dd></dl></div>
 <div class="pit"><h3>不限制一行的長度</h3><dl><dt>症狀</dt><dd>打很長的一行之後，heap 或別的資料壞掉</dd><dt>後果</dt><dd>緩衝區寫超過（<a href="#limit">12.5</a> 的實驗）</dd><dt>正解</dt><dd>滿了就不收、不印；留一格給結尾的 0</dd></dl></div>
-<div class="pit"><h3>parse 沒檢查參數個數</h3><dl><dt>症狀</dt><dd>參數很多時 kernel 莫名壞掉</dd><dt>後果</dt><dd>寫出 argv 陣列的範圍，蓋到堆疊上的別的變數（推論）</dd><dt>正解</dt><dd>迴圈條件裡比 <code>argc == SHELL_ARGS_MAX</code>（<a href="#parse">12.6</a>）</dd></dl></div>
+<div class="pit"><h3>parse 沒檢查參數個數</h3><dl><dt>症狀</dt><dd>不一定看得到：實測拿掉檢查、打 25 個參數，這次什麼事都沒有</dd><dt>後果</dt><dd>寫出 argv 陣列的範圍，蓋到堆疊上的別的東西；這次剛好沒人用，換個編譯器就不一定</dd><dt>正解</dt><dd>迴圈條件裡比 <code>argc == SHELL_ARGS_MAX</code>（<a href="#parse">12.6</a>）</dd></dl></div>
 <div class="pit"><h3>程式變大卻沒改磁區數</h3><dl><dt>症狀</dt><dd>建置失敗（Makefile 會擋），或只載入一半的 kernel</dd><dt>後果</dt><dd>Stage 1 只讀 <code>KERNEL_SECTORS</code> 個磁區</dd><dt>正解</dt><dd>Makefile 與 boot.S 一起改（這一步 32 → 48）</dd></dl></div>
 </div>
 
 <h2 id="next"><span class="no">12.10</span>小結與下一步</h2>
 <ul>
-<li>中斷只存 scancode，shell 在主迴圈裡讀字、編輯、執行；指令跑多久都不會掉按鍵（<a href="#loop">12.3</a>）。</li>
+<li>中斷只存 scancode，shell 在主迴圈裡讀字、編輯、執行；指令執行中的按鍵先存在緩衝區（64 個 scancode，約 32 次按鍵，再多就掉）（<a href="#loop">12.3</a>）。</li>
 <li>行編輯的規則：緩衝區改一次，畫面就做同一件事；Backspace 是 <code>"\b \b"</code>，空行不退（<a href="#edit">12.4</a>）。</li>
 <li>一行最多 64 個字元，滿了不收不印；不限制就會寫超過 heap 裡的緩衝區（<a href="#limit">12.5</a>）。</li>
 <li>parse 就地把空白換成 0、記下每段的開頭，最多 8 個參數（<a href="#parse">12.6</a>）。</li>
 <li>指令表把名字、說明、函式放在同一列；reboot 請 8042 拉一下 RESET 線（<a href="#table">12.7</a>、<a href="#reboot">12.8</a>）。</li>
 </ul>
-<p><strong>ROADMAP 的目標達成了</strong>：從 BIOS 讀進第一個磁區開始，經過 real mode、protected mode、C、VGA、中斷、計時器、鍵盤、記憶體地圖、頁框、分頁、heap，到一台會回答你的終端機。<strong>目前限制</strong>：只有 kernel 一個程式、只有一個執行緒；沒有方向鍵與歷史紀錄；Stage 2 已經用到 17824 bytes，再長大要繼續加磁區，或改用 BIOS 的 LBA 讀取一次讀更多。ROADMAP 的階段五是選修：檔案系統（先做 RAM disk）、多工與排程（context switch、round-robin，也就是讓 PIT 的 tick 真的去切換工作）、system call（讓 user mode 的程式用 <code>int 0x80</code> 呼叫 kernel）。每一項都會用到這一章的 shell：新的指令就是新的一列。</p>
+<p><strong>ROADMAP 的目標達成了</strong>：從 BIOS 讀進第一個磁區開始，經過 real mode、protected mode、C、VGA、中斷、計時器、鍵盤、記憶體地圖、頁框、分頁、heap，到一台會回答你的終端機。<strong>目前限制</strong>：只有 kernel 一個程式、只有一個執行緒；沒有方向鍵與歷史紀錄；Stage 2 已經用到 17920 bytes，再長大要繼續加磁區，或改用 BIOS 的 LBA 讀取一次讀更多。ROADMAP 的階段五是選修：檔案系統（先做 RAM disk）、多工與排程（context switch、round-robin，也就是讓 PIT 的 tick 真的去切換工作）、system call（讓 user mode 的程式用 <code>int 0x80</code> 呼叫 kernel）。每一項都會用到這一章的 shell：新的指令就是新的一列。</p>
 
 <details class="quiz"><summary>自我測驗 1：在空行上連按三次 Backspace 再打 help，shell 會做什麼？</summary><p>三次 Backspace 都被第 217 行擋下（len 是 0），畫面與緩衝區都不動；接著 help 照常執行。</p></details>
 <details class="quiz"><summary>自我測驗 2：<code>   echo   a   </code>（前後都有空白）會被切成幾個參數？</summary><p>2 個：argv[0] = "echo"、argv[1] = "a"。開頭、中間、結尾的空白都只是分隔。</p></details>

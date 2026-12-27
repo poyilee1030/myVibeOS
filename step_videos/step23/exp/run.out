@@ -1,0 +1,36 @@
+== 原本的順序，斷在目錄項之前：新檔案
+B.TXT: 0 bytes, 0 cluster, ""
+沒有人用的 cluster：1 個
+== 同上：500 bytes 的檔案再寫 100
+A.TXT: 500 bytes, 2 cluster, "AAAAAAAAAAAAAAAAAAAAAA"
+沒有人用的 cluster：0 個
+== 同上：蓋掉檔案開頭的 7 個 byte
+A.TXT: 12 bytes, 1 cluster, "CUT new old!"
+沒有人用的 cluster：0 個
+== 反過來，先改目錄項：刪掉 a.txt 之後寫 b.txt
+B.TXT: 12 bytes, 1 cluster, "my secret pa"
+沒有人用的 cluster：0 個
+== FAT 項目不保留隔壁的 4 位
+[test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same
+[test] fat write: the two FAT copies on the disk agree
+[test] fat unlink: BIG.TXT is gone, free clusters back to 120
+[test] PASS: fat write
+[test] PASS: wfile
+沒有人用的 cluster：0 個
+== 同上，兩個檔案輪流變長
+two: 512 512 512 -5 512 -5
+B.TXT: 512 bytes, 1 cluster, "BBBBBBBBBBBBBBBBBBBBBB"
+A.TXT: 1536 bytes, 3 cluster, "AAAAAAAAAAAAAAAAAAAAAA"
+沒有人用的 cluster：8 個
+== 原本的程式，兩個檔案輪流變長
+two: 512 512 512 512 512 512
+B.TXT: 1536 bytes, 3 cluster, "BBBBBBBBBBBBBBBBBBBBBB"
+A.TXT: 1536 bytes, 3 cluster, "AAAAAAAAAAAAAAAAAAAAAA"
+沒有人用的 cluster：0 個
+== 忘了把舊的最後一個接上
+[test] fat write: BIG.TXT 1300 bytes in 4 clusters, read back: DIFFERENT
+[test] fat write: the two FAT copies on the disk agree
+[test] fat unlink: BIG.TXT is gone, free clusters back to 117 (leaked)
+[test] FAIL: fat write
+[test] PASS: wfile
+沒有人用的 cluster：3 個

@@ -527,7 +527,7 @@ IDT=     00008fe0 000007ff  <span class="mk">③</span>
 <text class="s-lbl" x="450" y="284.5" text-anchor="middle">jmp isr_common：同一個形狀</text>
 <text class="s-sm" x="640" y="284">高位址在上，往下 push</text>
 </svg>
-<figcaption>圖 6.5 — Intel 規定 8、10–14、17 號會多推一個 error code。沒有的 stub 自己補一個 0，<code>isr_common</code> 和 C 就只要認一種框架。</figcaption>
+<figcaption>圖 6.5 — Intel 規定 8、10–14、17 號會多推一個 error code（開了 CET 的新 CPU 還有 21 號）。沒有的 stub 自己補一個 0，<code>isr_common</code> 和 C 就只要認一種框架。</figcaption>
 </figure>
 <!--/gen:f-shapes-->
 <figure class="listing" data-src="kernel/isr_stubs.S" data-rev="338e072" data-lines="36-49"><figcaption>kernel/isr_stubs.S@338e072:36–49 — 兩個巨集：沒有 error code 的補 0，再推向量編號，跳到共同流程</figcaption><pre><span class="ln" data-n="36"><span class="t-kw">.macro</span> ISR_NOERR n</span><span class="ln" data-n="37">    <span class="t-kw">.global</span> isr\n</span><span class="ln" data-n="38">isr\n:</span><span class="ln hot" data-n="39">    pushl   <span class="t-num">$0</span>                  <span class="t-cmt">/* 補一個假 error code，讓堆疊框架統一 */</span></span><span class="ln hot" data-n="40">    pushl   $\n                 <span class="t-cmt">/* 向量編號 */</span></span><span class="ln hot" data-n="41">    jmp     isr_common</span><span class="ln" data-n="42"><span class="t-kw">.endm</span></span><span class="ln" data-n="43"></span><span class="ln" data-n="44"><span class="t-kw">.macro</span> ISR_ERR n</span><span class="ln" data-n="45">    <span class="t-kw">.global</span> isr\n</span><span class="ln" data-n="46">isr\n:                          <span class="t-cmt">/* CPU 已經替我們推了 error code */</span></span><span class="ln hot" data-n="47">    pushl   $\n                 <span class="t-cmt">/* 向量編號 */</span></span><span class="ln" data-n="48">    jmp     isr_common</span><span class="ln" data-n="49"><span class="t-kw">.endm</span></span></pre></figure>
@@ -778,9 +778,9 @@ Updated 1 path from the index</pre></div>
 <ol class="marks">
 <li><b>①</b>QEMU 結束碼 124：是 <code>timeout</code> 把它停掉的，<strong>沒有 triple fault</strong>。</li>
 <li><b>②</b><code>int $3</code> 之後照樣回到 <code>kernel_main</code>，印出這一行。</li>
-<li><b>③</b>第二個實驗也照常進行、照常停機，和正確版本的輸出一模一樣。</li>
+<li><b>③</b>第二個實驗也照常進行、照常停機。唯一的差別藏在沒印出來的暫存器 dump：<code>esp</code> 是 0x0008FFD8，正確版本是 0x0008FFE0，剛好少 8。</li>
 </ol>
-<p>為什麼沒事：<code>ret</code> 從堆疊彈出的第一個 dword 剛好就是 EIP（0x7F94），所以跳回的位置是對的；CS 本來就是 0x08，沒換也一樣；剩下的 CS 和 EFLAGS 兩個 dword（8 bytes）留在堆疊上沒人收。<code>kernel_main</code> 用 EBP 存取自己的東西，結尾的 <code>leave</code> 從 EBP 還原 ESP，多出來的 8 bytes 就被蓋過去了：</p>
+<p>為什麼沒事：<code>ret</code> 從堆疊彈出的第一個 dword 剛好就是 EIP（0x7F94），所以跳回的位置是對的；CS 本來就是 0x08，沒換也一樣；剩下的 CS 和 EFLAGS 兩個 dword（8 bytes）留在堆疊上沒人收。<code>kernel_main</code> 用 EBP 存取自己的東西，所以 ESP 少了 8 也不影響。看反組譯：</p>
 <div class="cmdblock" data-run="step06/frame"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">i686-elf-objdump -d build/stage2.elf | grep -A3 '&lt;kernel_main&gt;:'
 i686-elf-objdump -d build/stage2.elf | awk '/&lt;kernel_main&gt;:/,/^$/' | grep -E 'leave|ret'</pre></div>
 <div class="outblock" data-run="step06/frame" data-lines="1-6"><div class="tag">實際輸出（2026-11-18）</div><pre class="out">00007f20 &lt;kernel_main&gt;:
@@ -792,11 +792,11 @@ i686-elf-objdump -d build/stage2.elf | awk '/&lt;kernel_main&gt;:/,/^$/' | grep 
 <ol class="marks">
 <li><b>①</b><code>kernel_main</code> 一開始把 ESP 存進 EBP，</li>
 <li><b>②</b>之後的區域變數用 EBP 或往下長的 ESP 存取，堆疊多了 8 bytes 不影響，</li>
-<li><b>③</b>結尾的 <code>leave</code>（= <code>mov %ebp,%esp; pop %ebp</code>）把 ESP 還原成進來時的值，錯位就消失了。</li>
+<li><b>③</b>結尾的 <code>leave</code>（= <code>mov %ebp,%esp; pop %ebp</code>）會把 ESP 還原成進來時的值，但這次沒有執行到它：追蹤執行過的位址，0x7FDC 一次都沒出現（第二個實驗就停機了）。錯位其實一直都在，只是沒有人用到。</li>
 </ol>
 <!--gen:f-iret-->
 <figure class="fig" id="f-iret">
-<svg viewBox="0 0 900 300" role="img" aria-label="左：iret 從堆疊彈出 EIP、CS、EFLAGS 三個 dword，ESP 回到被打斷之前的位置，EFLAGS 裡的 IF 也被還原。右：ret 只彈 EIP 0x7F94，跳回的位置剛好是對的，但 CS 和 EFLAGS 兩個 dword 留在堆疊上，ESP 少了 8；kernel_main 用 EBP 存取自己的東西，結尾的 leave 把 ESP 還原成 EBP，錯位就消失了；EFLAGS 沒被還原，Step 7 開中斷之後就會出事">
+<svg viewBox="0 0 900 300" role="img" aria-label="左：iret 從堆疊彈出 EIP、CS、EFLAGS 三個 dword，ESP 回到被打斷之前的位置，EFLAGS 裡的 IF 也被還原。右：ret 只彈 EIP 0x7F94，跳回的位置剛好是對的，但 CS 和 EFLAGS 兩個 dword 留在堆疊上，ESP 少了 8；kernel_main 不靠 ESP 的絕對值，而且停機之前沒有返回，所以錯位一直留著卻沒有後果；EFLAGS 沒被還原，Step 7 開中斷之後就會出事">
 <defs><marker id="f-iret-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <text class="s-head" x="20" y="24">iret（正確）</text>
 <rect class="s-box r-cpu" x="20" y="36" width="180" height="34" rx="6"/>
@@ -823,11 +823,11 @@ i686-elf-objdump -d build/stage2.elf | awk '/&lt;kernel_main&gt;:/,/^$/' | grep 
 <text class="s-sm" x="470" y="176">跳回 0x7F94：位置剛好對</text>
 <text class="s-sm" x="470" y="196">ESP 少了 8 bytes、IF 沒還原</text>
 <rect class="s-box r-c" x="470" y="214" width="410" height="40" rx="6"/>
-<text class="s-mono" x="675" y="231" text-anchor="middle">kernel_main 結尾 leave：mov %ebp,%esp；pop %ebp</text>
-<text class="s-sm" x="675" y="248" text-anchor="middle">ESP 從 EBP 還原，多出的 8 bytes 一起丟掉</text>
+<text class="s-key" x="675" y="231" text-anchor="middle">錯位一直留到停機：dump 的 esp 少 8</text>
+<text class="s-sm" x="675" y="248" text-anchor="middle">kernel_main 用 EBP 存取自己的東西，而且沒有返回</text>
 <text class="s-sm" x="20" y="290">這一章 IF 一直是 0，看不出 EFLAGS 沒還原的後果；QEMU 結束碼 124 是 timeout 停的，沒有 triple fault。</text>
 </svg>
-<figcaption>圖 6.9 — <code>ret</code> 代替 <code>iret</code> 在這一章沒出事，是因為兩個巧合：EIP 剛好在最上面、呼叫者剛好用 <code>leave</code> 收尾。規則不能靠「跑起來沒事」來驗證。</figcaption>
+<figcaption>圖 6.9 — <code>ret</code> 代替 <code>iret</code> 在這一章沒出事，是因為兩個巧合：EIP 剛好在最上面、呼叫者在停機之前沒有用到 ESP 的絕對值。規則不能靠「跑起來沒事」來驗證。</figcaption>
 </figure>
 <!--/gen:f-iret-->
 <p>所以註解說的「堆疊立刻歪掉」是對的，只是這一次剛好沒有後果。<a href="step07.html">Step 7</a> 開了中斷之後，用 <code>ret</code> 返回的第一個中斷就會讓 IF 永遠停在 0（interrupt gate 進門時清了它，只有 <code>iret</code> 會恢復），之後再也收不到任何中斷。</p>
@@ -848,7 +848,7 @@ i686-elf-objdump -d build/stage2.elf | awk '/&lt;kernel_main&gt;:/,/^$/' | grep 
 <div class="pit"><h3>struct regs 的欄位順序和 push 相反錯了</h3><dl><dt>症狀</dt><dd>印出的暫存器張冠李戴，例如 eax 的值出現在 edi</dd><dt>後果</dt><dd>C 讀的位置和組語寫的位置對不上</dd><dt>正解</dt><dd>欄位由「最後 push」排到「最先 push」；<code>pusha</code> 的順序要反過來寫</dd></dl></div>
 <div class="pit"><h3>用 ret 而不是 iret</h3><dl><dt>症狀</dt><dd>這一章看起來正常；開了中斷之後，第一個中斷之後就再也沒有中斷</dd><dt>後果</dt><dd>EFLAGS 沒被還原，IF 停在 0；堆疊也多留了 8 bytes</dd><dt>正解</dt><dd>stub 一律 <code>iret</code>（<a href="#handler">6.6</a> 的實驗）</dd></dl></div>
 <div class="pit"><h3>fault 處理完直接返回</h3><dl><dt>症狀</dt><dd>畫面被同一個例外的訊息洗滿</dd><dt>後果</dt><dd>返回重新執行出事的指令，又觸發一次，無限迴圈</dd><dt>正解</dt><dd>修好原因才返回；修不好就停機</dd></dl></div>
-<div class="pit"><h3>gate 結構沒有 packed</h3><dl><dt>症狀</dt><dd>第一個例外就 triple fault</dd><dt>後果</dt><dd>編譯器補了 padding，CPU 讀到的位址與選擇子錯位</dd><dt>正解</dt><dd><code>__attribute__((packed))</code>，並用 QEMU monitor 看 IDT 的 bytes（<a href="#idt">6.3</a>）</dd></dl></div>
+<div class="pit"><h3>idt_ptr 沒有 packed</h3><dl><dt>症狀</dt><dd>第一個例外就 triple fault</dd><dt>後果</dt><dd>2 bytes 的 limit 後面被補了 2 bytes，<code>lidt</code> 讀到錯的表位址。gate 本身（2、2、1、1、2 bytes）剛好不需要補，實測拿掉它的 packed 照樣正常</dd><dt>正解</dt><dd><code>__attribute__((packed))</code>，並用 QEMU monitor 看 IDT 的 bytes（<a href="#idt">6.3</a>）</dd></dl></div>
 <div class="pit"><h3>呼叫 C 前沒有 cld</h3><dl><dt>症狀</dt><dd>極少數時候某塊記憶體被反向覆寫，很難重現</dd><dt>後果</dt><dd>中斷剛好打斷一段 DF = 1 的程式，C 裡的 <code>rep movs</code> 往低位址寫</dd><dt>正解</dt><dd><code>isr_common</code> 在 <code>call</code> 之前 <code>cld</code></dd></dl></div>
 </div>
 
@@ -864,7 +864,7 @@ i686-elf-objdump -d build/stage2.elf | awk '/&lt;kernel_main&gt;:/,/^$/' | grep 
 <details class="quiz"><summary>自我測驗 1：為什麼 <code>int $3</code> 之後 handler 可以直接返回，除以零之後卻不行？</summary><p><code>int $3</code> 是 trap，CPU 推的是下一條指令的位址，返回就繼續往下跑。除以零是 fault，推的是 <code>div</code> 本身，返回會再除一次零，無限循環。</p></details>
 <details class="quiz"><summary>自我測驗 2：IDTR 的上限是 0x7FF，這個數字怎麼來的？</summary><p>256 格 × 8 bytes = 2048 bytes，上限是最後一個 byte 的位移，2048 − 1 = 2047 = 0x7FF。</p></details>
 <details class="quiz"><summary>自我測驗 3：<code>isr_handler</code> 印 esp 時為什麼要 <code>r-&gt;esp + 20</code>？</summary><p><code>pusha</code> 存的 ESP 是執行 <code>pusha</code> 前的值，指向 <code>int_no</code>。被打斷時的 ESP 在 <code>int_no</code>、<code>err_code</code>、<code>eip</code>、<code>cs</code>、<code>eflags</code> 這五個 dword 之上，5 × 4 = 20。</p></details>
-<details class="quiz"><summary>自我測驗 4：把 <code>iret</code> 換成 <code>ret</code>，為什麼這一章的程式還能正常跑完？</summary><p><code>ret</code> 彈出的剛好是 EIP，跳回的位置對；CS 本來就是 0x08；多留在堆疊的 8 bytes 被 <code>kernel_main</code> 結尾的 <code>leave</code> 用 EBP 還原掉。沒還原的 EFLAGS 在這一章也看不出差別，因為 IF 一直是 0。</p></details>
+<details class="quiz"><summary>自我測驗 4：把 <code>iret</code> 換成 <code>ret</code>，為什麼這一章的程式還能正常跑完？</summary><p><code>ret</code> 彈出的剛好是 EIP，跳回的位置對；CS 本來就是 0x08；多留在堆疊的 8 bytes 一直都在，只是 <code>kernel_main</code> 用 EBP 存取自己的東西，停機之前也沒有返回，所以沒有人發現。沒還原的 EFLAGS 在這一章也看不出差別，因為 IF 一直是 0。</p></details>
 
 <nav class="chapnav bottom">
   <a href="index.html">↑ 目錄</a>

@@ -385,7 +385,7 @@ still here  <span class="mk">⑬</span></pre></div><p class="outnote">節錄：�
 <text class="s-sm" x="20" y="144">寫奇數項 n：w = (w &amp; 0x000F) | (v &lt;&lt; 4)</text>
 <text class="s-sm" x="20" y="180">w 是從 byte n + n/2 起讀的 16 位元字（小端序）</text>
 <text class="s-sm" x="20" y="216">忘了 &amp; 0xF000 或 &amp; 0x000F：隔壁那一項的 4 位被清成 0，它的鏈從中間斷掉</text>
-<text class="s-sm" x="20" y="240">隔壁剛好是空的 cluster 時看不出來（這一章的映像裡就是這樣）</text>
+<text class="s-sm" x="20" y="240">一次只寫一個檔案時看不出來（開機測試照過）；兩個檔案輪流變長才會壞</text>
 </svg>
 <figcaption>圖 23.3 — 讀 FAT12 要拆、寫 FAT12 要拼：中間那個 byte 一半是別人的。</figcaption>
 </figure>
@@ -450,17 +450,17 @@ still here  <span class="mk">⑬</span></pre></div><p class="outnote">節錄：�
 <text class="s-lbl" x="750" y="53" text-anchor="middle">③ 目錄項</text>
 <text class="s-sm" x="750" y="70" text-anchor="middle">大小、第一個 cluster</text>
 <line x1="586" y1="56" x2="614" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
-<text class="s-sm" x="20" y="124">斷在 ① 之後：目錄項與 FAT 都還是舊的 → 檔案和寫之前一樣</text>
-<text class="s-sm" x="20" y="148">斷在 ② 之後：FAT 裡多了幾個標成「用了」的 cluster，沒有目錄項指到 → 漏掉空間</text>
+<text class="s-sm" x="20" y="124">斷在 ① 之後：目錄項與 FAT 都還是舊的 → 檔案和寫之前一樣（蓋掉舊內容的除外）</text>
+<text class="s-sm" x="20" y="148">斷在 ② 之後：FAT 裡多了幾個標成「用了」的 cluster，新檔案沒有目錄項指到 → 漏掉；舊檔案接在自己的鏈上 → 不漏</text>
 <text class="s-sm" x="20" y="172">斷在 ③ 之後：寫完了</text>
 <text class="s-sm" x="20" y="216">反過來（先改目錄項）：斷電時檔案的大小說有 1300 bytes，</text>
 <text class="s-sm" x="20" y="240">cluster 卻還是空的、或屬於別的檔案 → 讀出垃圾，甚至兩個檔案共用 cluster</text>
 <text class="s-sm" x="20" y="284">刪檔反過來：先標目錄項 0xE5，再把 cluster 還回去</text>
 </svg>
-<figcaption>圖 23.5 — 寫入的順序是為了讓「做到一半」的結果仍然安全：最壞只是漏掉空間。</figcaption>
+<figcaption>圖 23.5 — 對新檔案與變長的檔案，寫入的順序讓「做到一半」仍然安全。蓋掉舊內容時沒有這個保證：資料直接寫在原地。</figcaption>
 </figure>
 <!--/gen:f-order-->
-<p><code>fat_write</code> 先在記憶體裡的 FAT 配好 cluster、接好鏈，但不寫回去；資料一個磁區一個磁區寫到硬碟（只寫半個磁區也要先讀出原本的內容）。全部資料寫完，才把 FAT 寫回兩份，最後改目錄項的大小。斷電時最壞的情況是 FAT 裡多了幾個標成「用了」、卻沒有任何目錄項指到的 cluster：空間漏掉了，但沒有任何檔案的內容是錯的。修復工具找得到這種漏掉的鏈。</p>
+<p><code>fat_write</code> 先在記憶體裡的 FAT 配好 cluster、接好鏈，但不寫回去；資料一個磁區一個磁區寫到硬碟（只寫半個磁區也要先讀出原本的內容）。全部資料寫完，才把 FAT 寫回兩份，最後改目錄項的大小。我讓 kernel 停在「FAT 寫完、目錄項還沒改」的地方，再從主機讀映像，看三種情況。新檔案：看起來是空的，漏掉 1 個 cluster，修復工具找得到。已經有 500 bytes 的檔案再加長：內容和大小都沒變，新的 cluster 接在自己的鏈後面，不算漏，刪檔時會一起還。蓋掉舊內容：資料直接寫在原地，檔案變成一半新、一半舊（<code>CUT new old!</code>）。最後這一種，順序保護不了，要靠日誌或 copy-on-write。</p>
 <p>刪檔的順序反過來：先把目錄項的第一個 byte 寫成 0xE5（從此沒有人指著那條鏈），再把鏈上的 cluster 還成 0、寫回 FAT。斷在中間，同樣只是漏掉空間。如果先還 cluster 再刪目錄項，斷在中間就會有一個目錄項指著「空的」cluster，下一次配 cluster 時兩個檔案會共用同一塊。</p>
 <figure class="listing" data-src="kernel/fat.c" data-rev="9bda72a" data-lines="443-453"><figcaption>kernel/fat.c@9bda72a:443–453 — fat_unlink：目錄項先、cluster 後</figcaption><pre><span class="ln" data-n="443"><span class="t-kw">int</span> fat_unlink(<span class="t-kw">const</span> <span class="t-kw">char</span> *name) {</span><span class="ln" data-n="444">    <span class="t-kw">struct</span> fat_file f;</span><span class="ln hot" data-n="445">    <span class="t-kw">if</span> (!mounted || fat_open(name, &amp;f) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">1</span>;</span><span class="ln" data-n="446">    <span class="t-kw">uint32_t</span> lba = root_start + f.entry / (SECTOR_SIZE / <span class="t-num">32</span>);</span><span class="ln" data-n="447">    <span class="t-kw">uint8_t</span> *s = sector_for_update(lba);</span><span class="ln" data-n="448">    <span class="t-kw">if</span> (!s) <span class="t-kw">return</span> -<span class="t-num">2</span>;</span><span class="ln hot" data-n="449">    s[(f.entry % (SECTOR_SIZE / <span class="t-num">32</span>)) * <span class="t-num">32</span>] = <span class="t-num">0xE5</span>;     <span class="t-cmt">/* ① 目錄項標成刪除 */</span></span><span class="ln hot" data-n="450">    <span class="t-kw">if</span> (sector_write_back(lba) != <span class="t-num">0</span>) <span class="t-kw">return</span> -<span class="t-num">2</span>;</span><span class="ln hot" data-n="451">    free_chain(f.cluster);                             <span class="t-cmt">/* ② cluster 還回去 */</span></span><span class="ln hot" data-n="452">    <span class="t-kw">return</span> fat_flush() == <span class="t-num">0</span> ? <span class="t-num">0</span> : -<span class="t-num">2</span>;</span><span class="ln" data-n="453">}</span></pre></figure>
 <div class="ask"><p class="q">現代的檔案系統怎麼處理「寫到一半斷電」？</p>
@@ -655,9 +655,9 @@ git checkout kernel/fat.c</pre></div>
 <h2 id="pitfalls"><span class="no">23.8</span>常見錯誤</h2>
 <div class="pitfalls">
 <div class="pit"><h3>只寫第一份 FAT</h3><dl><dt>症狀</dt><dd>自己讀得到，別的工具看到舊的</dd><dt>後果</dt><dd>兩份不一致（<a href="#copies">23.5</a> 的實驗）</dd><dt>正解</dt><dd>照 BPB 的份數每一份都寫</dd></dl></div>
-<div class="pit"><h3>寫 12 位元的項目蓋掉隔壁</h3><dl><dt>症狀</dt><dd>別的檔案的鏈從中間斷掉</dd><dt>後果</dt><dd>隔壁是空的就看不出來（推論）</dd><dt>正解</dt><dd>偶數項保留高 4 位、奇數項保留低 4 位</dd></dl></div>
-<div class="pit"><h3>檔案長大時沒把舊的最後一個接上</h3><dl><dt>症狀</dt><dd>讀到一半就說鏈斷了</dd><dt>後果</dt><dd>後面的資料不在鏈上（推論）</dd><dt>正解</dt><dd>配新的 cluster 時 <code>fat_set(舊的, 新的)</code></dd></dl></div>
-<div class="pit"><h3>先改目錄項再寫資料</h3><dl><dt>症狀</dt><dd>斷電後檔案內容是垃圾</dd><dt>後果</dt><dd>目錄項指著沒寫好的 cluster（推論）</dd><dt>正解</dt><dd>資料 → FAT → 目錄項；刪檔反過來</dd></dl></div>
+<div class="pit"><h3>寫 12 位元的項目蓋掉隔壁</h3><dl><dt>症狀</dt><dd>別的檔案的鏈從中間斷掉</dd><dt>後果</dt><dd>實測開機測試照過；兩個檔案輪流變長，其中一個就只剩 1 個 cluster、write 回 -5</dd><dt>正解</dt><dd>偶數項保留高 4 位、奇數項保留低 4 位</dd></dl></div>
+<div class="pit"><h3>檔案長大時沒把舊的最後一個接上</h3><dl><dt>症狀</dt><dd>寫的時候沒有錯誤，讀回來內容不一樣</dd><dt>後果</dt><dd>後面的資料不在鏈上，刪檔也還不到（實測漏掉 3 個 cluster）</dd><dt>正解</dt><dd>配新的 cluster 時 <code>fat_set(舊的, 新的)</code></dd></dl></div>
+<div class="pit"><h3>先改目錄項再寫資料</h3><dl><dt>症狀</dt><dd>斷電後打開新檔案，看到剛刪掉的那個檔案的內容（實測）</dd><dt>後果</dt><dd>目錄項指著沒寫好的 cluster，而刪檔不會清掉資料</dd><dt>正解</dt><dd>資料 → FAT → 目錄項；刪檔反過來</dd></dl></div>
 <div class="pit"><h3>刪檔沒還 cluster</h3><dl><dt>症狀</dt><dd>空間越來越少</dd><dt>後果</dt><dd>FAT 裡的鏈沒人用（推論）</dd><dt>正解</dt><dd>free_chain 整條還成 0</dd></dl></div>
 <div class="pit"><h3>每個 fd 自己一份大小</h3><dl><dt>症狀</dt><dd>兩個 fd 寫同一檔，前一個的資料不見</dd><dt>後果</dt><dd>cluster 漏掉（<a href="#fds">23.4</a> 的實驗）</dd><dt>正解</dt><dd>讀寫前從目錄項更新；開著不准刪</dd></dl></div>
 </div>
@@ -665,17 +665,17 @@ git checkout kernel/fat.c</pre></div>
 <h2 id="next"><span class="no">23.9</span>小結：階段六做完了</h2>
 <ul>
 <li>寫一個檔案要改資料、FAT（每一份）、目錄項三個地方；FAT12 的項目寫回時要保留隔壁的 4 位（<a href="#layout">23.2</a>）。</li>
-<li>順序：資料 → FAT → 目錄項；刪檔是目錄項 → FAT。做到一半最壞是漏掉空間（<a href="#write">23.3</a>）。</li>
+<li>順序：資料 → FAT → 目錄項；刪檔是目錄項 → FAT。新檔案做到一半最多漏掉空間，蓋掉舊內容則可能一半新一半舊（<a href="#write">23.3</a>）。</li>
 <li>同一個檔案的多個 fd 以目錄項為準；開著的檔案不准刪或清空（<a href="#fds">23.4</a>）。</li>
 <li>名字要合 8.3，建檔時直接比對 11 個 byte，連卷標也算（<a href="#names">23.6</a>）。</li>
 <li>測試每次從乾淨的映像開始，再接著開同一顆硬碟證明持久（<a href="#reboot">23.7</a>）。</li>
 </ul>
 <p>回頭看階段六的六步：kernel 先學會安全地碰使用者的記憶體（Step 18），再開出檔案、行程、鍵盤這幾扇門（Step 19、20），shell 走出 kernel、只用這些門（Step 21），kernel 自己讀寫硬碟（Step 22），最後檔案寫得進去、關機之後還在（Step 23）。現在的 myVibeOS 有一個在 ring 3 的 shell、一個會重啟它的 init、一顆能讀能寫的硬碟。</p>
-<p><strong>目前限制</strong>：只有根目錄（64 項）、沒有子目錄與長檔名；寫入沒有快取，每一次 write 都寫穿到硬碟；等硬碟時中斷是關的；沒有 fsck，漏掉的 cluster 不會被找回來；任何程式都能刪任何檔案。往下走的方向很多：用 IRQ14 讓等硬碟的行程睡著、加上 page cache、子目錄與 <code>cd</code>、管線（<code>|</code>）與重導向（<code>&lt;</code>）、給程式傳參數（argv）。</p>
+<p><strong>目前限制</strong>：只有根目錄（64 項）、沒有子目錄與長檔名；寫入沒有快取，每一次 write 都寫穿到硬碟；等硬碟時中斷是關的；沒有 fsck，漏掉的 cluster 不會被找回來；任何程式都能刪任何檔案。往下走的方向很多：用 IRQ14 讓等硬碟的行程睡著、加上 page cache、子目錄與 <code>cd</code>、管線（<code>|</code>）與重導向（<code>&lt;</code>）、給程式傳參數（argv）。其中參數、管線與 <code>&gt;</code>，還有讓等待的行程睡著，<a href="step24.html">Step 24</a> 到 <a href="step27.html">Step 27</a> 會做。</p>
 
-<details class="quiz"><summary>自我測驗 1：一個 512 bytes 的空檔案寫入 512 bytes 之後，再寫 1 byte，會發生什麼？</summary><p>第一次寫配了 1 個 cluster、剛好寫滿，大小 512。第二次從 off = 512 寫：<code>skip = 512 / 512 = 1</code>，走一步時發現 <code>fat_next</code> 是 0xFFF（最後一個），於是配一個新的 cluster、把舊的接到它，寫進新 cluster 的第一個 byte，大小變成 513。</p></details>
+<details class="quiz"><summary>自我測驗 1：一個空檔案，寫入 512 bytes 之後，再寫 1 byte，會發生什麼？</summary><p>第一次寫配了 1 個 cluster、剛好寫滿，大小 512。第二次從 off = 512 寫：<code>skip = 512 / 512 = 1</code>，走一步時發現 <code>fat_next</code> 是 0xFFF（最後一個），於是配一個新的 cluster、把舊的接到它，寫進新 cluster 的第一個 byte，大小變成 513。</p></details>
 <details class="quiz"><summary>自我測驗 2：cluster 5 的 FAT 項目要從 0 改成 0xFFF，該改哪幾個 byte 的哪幾位？</summary><p>5 是奇數，從 byte 5 + 5/2 = 7 起讀 16 位元字 w（byte 7 是低位、byte 8 是高位），奇數項用高 12 位：<code>w = (w &amp; 0x000F) | (0xFFF &lt;&lt; 4)</code>。byte 7 的低 4 位是 cluster 4 的，不能動。</p></details>
-<details class="quiz"><summary>自我測驗 3：fat_write 寫完資料、寫完 FAT，正要改目錄項時斷電。重開機後會看到什麼？</summary><p>目錄項還是舊的大小與第一個 cluster，所以檔案看起來和寫之前一樣（新寫的資料不在）。FAT 裡新配的 cluster 被標成「用了」，卻沒有目錄項指到：這幾個 cluster 漏掉了，空的 cluster 數比應該的少。沒有檔案的內容是錯的。</p></details>
+<details class="quiz"><summary>自我測驗 3：fat_write 寫完資料、寫完 FAT，正要改目錄項時斷電。重開機後會看到什麼？</summary><p>看寫的是哪一種。空檔案第一次寫：目錄項還是 0 bytes，新配的 cluster 沒有人指到，漏掉了。檔案變長：大小還是舊的，新的 cluster 接在自己的鏈後面，沒有漏。蓋掉舊的內容：資料已經寫在原地，讀到的就是新的那一段，順序救不了這一種。</p></details>
 <details class="quiz"><summary>自我測驗 4：為什麼測試不直接開 build/os.img？</summary><p>kernel 會寫硬碟：第一次測試寫的 KEEP.TXT 會留在 os.img 裡，make 又不會重建它（原始檔沒變），下一次測試的 ls 就多一行、檔案數也不對。每次複製一份 disk.img，測試永遠從 make 做出來的樣子開始；只有要測「重開機之後還在」的時候，才用 <code>-r</code> 接著開同一份。</p></details>
 
 <nav class="chapnav bottom">

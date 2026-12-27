@@ -17,6 +17,7 @@
   6. 收尾：常見錯誤（格網）→ 小結與下一步 → 自我測驗 3–5 題；面試框 3–5 個
   7. 有程式節錄的小節，第一段節錄之前要有「先跑一次」小標（<!--norun: 理由--> 可豁免）
   8. 正文中文字數 ≥ 3000（不含程式、輸出、SVG）
+  9. claims.py 列的、已經查證推翻的說法沒有再出現
 """
 import html
 import re
@@ -27,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from book import BY_KEY, CHAPTERS, DOCS, REPO, RUNS  # noqa: E402
+from claims import GONE, squeeze  # noqa: E402
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 MIN_CJK = 3000
@@ -246,6 +248,12 @@ def check_chapter(chap):
     cjk = len(re.findall(r"[一-鿿]", strip_tags(body)))
     if cjk < MIN_CJK:
         errs.append(f"正文中文字數 {cjk} < {MIN_CJK}")
+
+    # 9) 推翻過的說法：內文、SVG 的字、aria-label 都查
+    text = squeeze(strip_tags(page) + " " + html.unescape(" ".join(re.findall(r'aria-label="([^"]*)"', page))))
+    for phrase in GONE.get(chap["key"], []):
+        if squeeze(phrase) in text:
+            errs.append(f"推翻過的說法又出現了：{phrase}")
     return errs, cjk
 
 

@@ -443,8 +443,8 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 <div class="pit"><h3>使用者寫超過，蓋掉下一塊的標頭</h3><dl><dt>症狀</dt><dd>下一次 kfree 或 kmalloc 才出事，位置和寫錯的地方無關</dd><dt>後果</dt><dd>標頭就在資料旁邊（@@S:overflow@@ 的實驗）</dd><dt>正解</dt><dd>magic 檢查、走一遍確認結構；除錯時用守護頁</dd></dl></div>
 <div class="pit"><h3>釋放時不合併</h3><dl><dt>症狀</dt><dd>空間明明夠，大一點的配置卻失敗，或 heap 一直長大</dd><dt>後果</dt><dd>外部碎片（@@S:free@@ 的實驗：4016 bytes 空著放不下 4000）</dd><dt>正解</dt><dd>每次 kfree 都和前後的空塊合併</dd></dl></div>
 <div class="pit"><h3>相信標頭裡的 size</h3><dl><dt>症狀</dt><dd>kmalloc 卡在無限迴圈，或 heap 一路長到上限</dd><dt>後果</dt><dd>壞掉的 size 讓「下一塊」繞回自己或跳出 heap（@@S:layout@@ 說的自審實驗）</dd><dt>正解</dt><dd>跟著 size 走之前先檢查標頭（<code>block_ok</code>）</dd></dl></div>
-<div class="pit"><h3>切開之後沒更新後一塊的 prev</h3><dl><dt>症狀</dt><dd>合併時接錯區塊，heap 的串列斷掉</dd><dt>後果</dt><dd>往前的鏈接只存在 prev 裡（推論，這一章沒有實測；<code>heap_walk</code> 會抓到）</dd><dt>正解</dt><dd>split 與 merge 之後都修正下一塊的 prev</dd></dl></div>
-<div class="pit"><h3>heap 長大時沒有映射新頁</h3><dl><dt>症狀</dt><dd>寫到 heap 尾端之後就 #PF</dd><dt>後果</dt><dd>只推了 heap_end，頁表裡沒有那幾頁（推論）</dd><dt>正解</dt><dd>每一頁都 <code>pmm_alloc_frame</code> + <code>map_page</code>，成功才推 heap_end</dd></dl></div>
+<div class="pit"><h3>切開之後沒更新後一塊的 prev</h3><dl><dt>症狀</dt><dd>該合併的沒有合併：全部還完還剩 2 塊（實測）</dd><dt>後果</dt><dd>往前的鄰居只能靠 prev 找，找錯了就併不起來；自我測試會 FAIL</dd><dt>正解</dt><dd>split 與 merge 之後都修正下一塊的 prev</dd></dl></div>
+<div class="pit"><h3>heap 長大時沒有映射新頁</h3><dl><dt>症狀</dt><dd>寫到 heap 尾端之後就 #PF</dd><dt>後果</dt><dd>只推了 heap_end，頁表裡沒有那幾頁。實測：<code>kmalloc(10000)</code> 切開時寫 0xE0002720 的標頭就 #PF</dd><dt>正解</dt><dd>每一頁都 <code>pmm_alloc_frame</code> + <code>map_page</code>，成功才推 heap_end</dd></dl></div>
 <div class="pit"><h3>以為 kfree 會清掉資料</h3><dl><dt>症狀</dt><dd>還掉之後還讀得到舊資料（use-after-free 看起來「正常」）</dd><dt>後果</dt><dd>kfree 只改標頭（@@S:layout@@ 的 0xE0000020）</dd><dt>正解</dt><dd>還了就不再用那個指標；敏感資料自己先清</dd></dl></div>
 </div>
 
@@ -460,6 +460,6 @@ tests/boot.keys | 回顯模式打一行，確認鍵盤沒壞 | run
 
 <details class="quiz"><summary>自我測驗 1：在這個 heap 裡 kmalloc(33)，實際用掉多少 bytes？內部碎片多大？</summary><p>33 湊成 48，加上 16 bytes 標頭，共用掉 64 bytes。內部碎片是 48 − 33 = 15 bytes（不算標頭）。</p></details>
 <details class="quiz"><summary>自我測驗 2：heap 是一塊 4080 的空塊時，連續 kmalloc(16) 三次，第三次拿到的位址是多少？</summary><p>每塊 16 + 16 = 32 bytes：0xe0000010、0xe0000030、0xe0000050。</p></details>
-<details class="quiz"><summary>自我測驗 3：一個 112 bytes 的空塊，kmalloc(80) 會切開嗎？kmalloc(64) 呢？</summary><p>都會。切開的條件是空塊 ≥ 要的 + 標頭 16 + 最小資料 16：112 ≥ 80 + 32 剛好成立，切成 80 與一個 16 bytes 的空塊；112 ≥ 64 + 32，切成 64 與 32，@@S:run@@ 的 ② 就是這個。kmalloc(81) 湊成 96，112 &lt; 128，整塊給出去，多出來的 16 bytes 是內部碎片。</p></details>
+<details class="quiz"><summary>自我測驗 3：一個 112 bytes 的空塊，kmalloc(80) 會切開嗎？kmalloc(64) 呢？</summary><p>都會。切開的條件是空塊 ≥ 要的 + 標頭 16 + 最小資料 16：112 ≥ 80 + 32 剛好成立，切成 80 與一個 16 bytes 的空塊；112 ≥ 64 + 32，切成 64 與 32，@@S:run@@ 的 ② 就是這個。kmalloc(81) 湊成 96，112 &lt; 128，整塊給出去。內部碎片是 112 − 81 = 31 bytes：湊整多的 15，加上切不開多給的 16。</p></details>
 <details class="quiz"><summary>自我測驗 4：為什麼 kfree 只要看前後兩個鄰居，就能保證 heap 裡沒有相鄰的空塊？</summary><p>因為每一次 kfree 都會合併：在這次釋放之前，heap 已經沒有相鄰的空塊，所以新空出來的這塊兩邊最多各一個空塊，併掉就恢復原狀。只要有一次漏合併（例如拿掉合併的實驗），這個保證就不成立了。</p></details>
 <details class="quiz"><summary>自我測驗 5：heap 的頁可以在 4 MB 以外，為什麼 Step 10 的頁表不行？</summary><p>heap 只透過自己的虛擬位址（0xE0000000 起）讀寫頁框，映射在頁表裡，頁框在哪都行。頁表的內容存的是實體位址，kernel 要改頁表時，手上只有它的實體位址，只能靠一對一映射把實體位址當指標用，所以頁表必須在 4 MB 裡。</p></details>

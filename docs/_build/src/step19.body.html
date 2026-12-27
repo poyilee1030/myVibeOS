@@ -308,7 +308,7 @@ kernel/kernel.c | <code>files_selftest</code>：結束碼與 heap 前後比較 |
 <text class="s-sm" x="650" y="56">0–2：主控台，不在表裡</text>
 <text class="s-sm" x="650" y="176">8 格都滿了：-EMFILE</text>
 <text class="s-sm" x="650" y="256">3 空出來：再給 3</text>
-<text class="s-sm" x="20" y="290">「最小的空號」是 POSIX 的規定：shell 先 close(1) 再 open 一個檔案，新的 fd 就是 1，輸出就導進檔案了。</text>
+<text class="s-sm" x="20" y="290">「最小的空號」是 POSIX 的規定：shell 先 close(1) 再 open 一個檔案，新的 fd 就是 1，輸出就導進檔案了（Step 27 用的是 dup2）。</text>
 </svg>
 <figcaption>@@FIG:f-lowest@@ — open 從 3 起找第一個空格。規則簡單到可以預測，這正是 I/O 重導向依賴的性質。</figcaption>
 </figure>
@@ -496,7 +496,7 @@ kernel/kernel.c | <code>files_selftest</code>：結束碼與 heap 前後比較 |
 @@C run=step19/twice@@
 @@O run=step19/twice lines=2-15 marks=3,4,5,8,9,10,15@@
 <ol class="marks">
-<li>第一次 <code>close(3)</code> 印出 0 之前，第二次 <code>close(3)</code> 已經在 kernel 裡：表格還指著那塊記憶體，於是 <code>kfree</code> 第二次。Step 11 的 heap 認出來了，印警告、忽略。</li>
+<li>第一次 <code>close(3)</code> 的 0 已經印出來，接著第二次 <code>close(3)</code> 進了 kernel，警告就夾在這一行的中間（C 先算完參數裡的 <code>close(fd)</code>，才印「, close(3) again = 」）。表格還指著那塊記憶體，於是 <code>kfree</code> 第二次。Step 11 的 heap 認出來了，印警告、忽略。</li>
 <li>第二次 close 回 0：它以為成功了。</li>
 <li>open 回 -24：3 這一格永遠「有東西」，表滿了，再也開不了新檔案。</li>
 <li><code>read(3, kernel address, 0)</code> 回 -14 而不是 -9：它查表查到的是一個已經釋放的物件，還照樣往下走。這是 use after free，這裡只是剛好在檢查指標時就停下。</li>
@@ -597,11 +597,11 @@ kernel/kernel.c | <code>files_selftest</code>：結束碼與 heap 前後比較 |
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
 <div class="pit"><h3>直接用使用者的檔名指標</h3><dl><dt>症狀</dt><dd>指到 kernel 的檔名回 -2 而不是 -14；很長的名字也接受</dd><dt>後果</dt><dd>kernel 替使用者讀自己的記憶體，沒有長度上限（@@S:name@@ 的實驗）</dd><dt>正解</dt><dd><code>copy_str_from_user</code> 抄進 kernel，最多 13 個 byte</dd></dl></div>
-<div class="pit"><h3>fd 沒檢查範圍就當索引</h3><dl><dt>症狀</dt><dd><code>read(-1, …)</code> 讓 kernel 讀到奇怪的「開檔物件」</dd><dt>後果</dt><dd><code>files[-1]</code> 是 PCB 的別的欄位（推論）</dd><dt>正解</dt><dd>轉成無號數再比較上下限</dd></dl></div>
+<div class="pit"><h3>fd 沒檢查範圍就當索引</h3><dl><dt>症狀</dt><dd><code>read(-1, …)</code> 讓 kernel 讀到奇怪的「開檔物件」</dd><dt>後果</dt><dd><code>files[-1]</code> 是 PCB 的別的欄位。實測 <code>close(-1)</code> 拿程式的進入點去 <code>kfree</code>；<code>close(8)</code> 更糟，那一格是 PCB 的 <code>next</code>，排程的環被剪斷，整台停機</dd><dt>正解</dt><dd>轉成無號數再比較上下限</dd></dl></div>
 <div class="pit"><h3>close 不清表格</h3><dl><dt>症狀</dt><dd>關兩次回 0、表永遠是滿的、heap 印出 double free</dd><dt>後果</dt><dd>dangling pointer、use after free（@@S:close@@ 的實驗）</dd><dt>正解</dt><dd>先把格子設成 0，再 <code>kfree</code></dd></dl></div>
 <div class="pit"><h3>行程結束沒關檔</h3><dl><dt>症狀</dt><dd>程式跑起來都正常，heap 卻越用越少</dd><dt>後果</dt><dd>開檔物件沒有人指著，也沒有人會還（@@S:life@@ 的實驗）</dd><dt>正解</dt><dd><code>task_exit</code> 與 <code>reap</code> 都呼叫 <code>file_close_all</code></dd></dl></div>
-<div class="pit"><h3>讓 fat_read 直接寫使用者的位址</h3><dl><dt>症狀</dt><dd>給一個唯讀或沒映射的緩衝區，kernel #PF 停機</dd><dt>後果</dt><dd><code>fat_read</code> 不知道那是使用者的指標（推論；Step 18 的 copy_to_user 實驗是同一件事）</dd><dt>正解</dt><dd>讀進 kernel 的緩衝區，再 <code>copy_to_user</code></dd></dl></div>
-<div class="pit"><h3>新 PCB 的 fd 表沒清</h3><dl><dt>症狀</dt><dd>第一次 close 或結束時 <code>kfree</code> 一個怪位址</dd><dt>後果</dt><dd><code>kmalloc</code> 的記憶體裡是上一個使用者的資料（推論）</dd><dt>正解</dt><dd><code>task_spawn_in</code> 把 <code>files[]</code> 全部設成 0</dd></dl></div>
+<div class="pit"><h3>讓 fat_read 直接寫使用者的位址</h3><dl><dt>症狀</dt><dd>給一個唯讀或沒映射的緩衝區，kernel #PF 停機</dd><dt>後果</dt><dd><code>fat_read</code> 不知道那是使用者的指標（實測：讀進唯讀的 text 頁，#PF、停機）</dd><dt>正解</dt><dd>讀進 kernel 的緩衝區，再 <code>copy_to_user</code></dd></dl></div>
+<div class="pit"><h3>新 PCB 的 fd 表沒清</h3><dl><dt>症狀</dt><dd>第一次 close 或結束時 <code>kfree</code> 一個怪位址</dd><dt>後果</dt><dd><code>kmalloc</code> 的記憶體裡是上一個使用者的資料。實測印出一串怪位址，其中 0x453e3730 是 Step 11 自我測試留下的</dd><dt>正解</dt><dd><code>task_spawn_in</code> 把 <code>files[]</code> 全部設成 0</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>

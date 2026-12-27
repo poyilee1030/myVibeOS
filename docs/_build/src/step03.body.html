@@ -4,7 +4,7 @@
 <!--BRIEF-->
 <dt>一句話</dt><dd>Stage 2 開 A20、<code>lgdt</code> 一張三格的 GDT（null、code 0x08、data 0x10，每格 8 bytes、共 24 bytes）、設 CR0.PE、<code>ljmp $0x08</code>；QEMU 顯示切換後 CS = 0008、段基底 0、上限 0xFFFFFFFF、CR0 = 0x11，serial 印出 <code>[PM] 32-bit protected mode active!</code>。拿掉 far jump，CPU 依序發生 #GP、#DF，最後 triple fault，5 秒內重開機 23 次。</dd>
 <dt>誰和誰互動</dt><dd>我們的組語透過 port 0x92 打開 A20 閘；CPU 執行 <code>lgdt</code> 記下 GDT 的位置，在 far jump 時查 GDT 把 CS 換成 32-bit 的程式碼段。進入 protected mode 後，程式直接寫 VGA 文字記憶體（0xB8000）與 COM1 的資料 port（0x3F8）。BIOS 只在切換前印出最後一則 real-mode 訊息。</dd>
-<dt>這一章不講</dt><dd>不建 IDT（Step 6），所以切換期間關中斷、進去之後也不打開；不呼叫 C（Step 4）；不開 paging（Step 10）；不初始化 UART，直接寫資料 port（Step 5 才正式設定 16550）；ring 3、TSS 這些特權層級的東西這本書目前用不到。</dd>
+<dt>這一章不講</dt><dd>不建 IDT（Step 6），所以切換期間關中斷、進去之後也不打開；不呼叫 C（Step 4）；不開 paging（Step 10）；不初始化 UART，直接寫資料 port（Step 5 才正式設定 16550）；ring 3 與 TSS（Step 14 才用到）。</dd>
 <!--FILES-->
 boot/stage2.S | 開 A20、GDT、<code>lgdt</code>、CR0.PE、far jump，進 32-bit 後寫 VGA 與 serial
 <!--BODY-->
@@ -140,7 +140,7 @@ boot/stage2.S | 開 A20、GDT、<code>lgdt</code>、CR0.PE、far jump，進 32-b
 <ol class="marks">
 <li>兩個位址各自獨立：A20 是開的，並且切換照常進行。行尾的 <code>n</code> 和換行一樣沒送到 serial。</li>
 </ol>
-<div class="note"><span class="label">probe 要自己寫 .code16</span>probe 插在 <code>msg_rm:</code> 之前，那裡已經在檔案後半的 <code>.code32</code> 底下。第一次寫的時候漏了 <code>.code16</code>，結果 probe 被編成 32-bit 的指令，在 real mode 裡執行就整個錯位，連 <code>[PM]</code> 都沒印出來，正是 <a href="pa.html">預備 A</a> @@S:pa#first@@ 的那個陷阱。</div>
+<div class="note"><span class="label">probe 要自己寫 .code16</span>probe 插在 <code>msg_rm:</code> 之前，那裡已經在檔案後半的 <code>.code32</code> 底下。第一次寫的時候漏了 <code>.code16</code>，結果 probe 被編成 32-bit 的指令，在 real mode 裡執行就整個錯位，連 <code>[PM]</code> 都沒印出來，正是 @@S:pa#first@@ 的那個陷阱。</div>
 <h3>再跑一次：先把 A20 關掉</h3>
 <p>接續上一段，在 probe 之前插三行，把 port 0x92 的 bit 1 清成 0（最後一行把檔案還原）：</p>
 @@C run=step03/a20off@@
@@ -405,7 +405,7 @@ boot/stage2.S | 開 A20、GDT、<code>lgdt</code>、CR0.PE、far jump，進 32-b
 <div class="ask"><p class="q">GDT 是什麼？為什麼很多 OS 的 GDT 都是 base 0、limit 4 GB？</p>
 <p><strong>GDT 是 protected mode 描述「段」的表，</strong>每格 8 bytes，記錄段的基底、上限、權限與型態。段暫存器放的是選擇子（格子的 byte 位移），CPU 載入段暫存器時去查這張表。第 0 格規定是 null。</p>
 <p>myVibeOS 的 GDT 三格：null、code（0x08，可執行可讀）、data（0x10，可讀寫），兩個都是 base 0、limit 0xFFFFF 加上 G = 1（以 4 KB 為單位）= 4 GB。這叫 flat model：段的基底是 0，位址就等於偏移，分段等於沒用。我在 QEMU 裡看過切換後的 CS：選擇子 0008、基底 0、上限 0xFFFFFFFF。</p>
-<p>理由是記憶體保護交給 paging 做比較好用（以頁為單位、每個行程一套），x86-64 的 long mode 甚至大多忽略段的基底與上限。但 GDT 不能省：protected mode 一定要有 code 與 data 描述符，之後要支援 user mode 還得加 ring 3 的描述符與 TSS。</p></div>
+<p>理由是記憶體保護交給 paging 做比較好用（以頁為單位、每個行程一套），x86-64 的 long mode 甚至大多忽略段的基底與上限。但 GDT 不能省：protected mode 一定要有 code 與 data 描述符，之後要支援 user mode（<a href="step14.html">Step 14</a>）還得加 ring 3 的描述符與 TSS。</p></div>
 
 <h2 id="farjump">CR0.PE 與 far jump</h2>
 <h3>先跑一次：切換之後，CPU 的暫存器長什麼樣</h3>
@@ -548,12 +548,12 @@ boot/stage2.S | 開 A20、GDT、<code>lgdt</code>、CR0.PE、far jump，進 32-b
 <text class="s-sm" x="450" y="156" text-anchor="middle">又從 Stage 1 開始，又在同一個地方出錯</text>
 <text class="s-head" x="20" y="30">-d int,cpu_reset 記下的例外（-no-reboot 那一次）</text>
 <text class="s-sm" x="20" y="196">為什麼一路錯下去：IDT 還沒建（Step 6），IDTR 還指著 real mode 的中斷向量表，CPU 讀到的都不是合法的門。</text>
-<text class="s-sm" x="20" y="214">例外編號與順序是實測的；中間的原因是從程式推的。</text>
+<text class="s-sm" x="20" y="214">例外編號與順序是實測的；ret 跳錯位址也追蹤過。</text>
 </svg>
 <figcaption>@@FIG:f-triple@@ — 沒有 IDT 的 CPU 遇到任何例外，都會這樣一路錯到 triple fault，表現出來就是「不停重開機」。Step 6 的 IDT 就是為了接住它們。</figcaption>
 </figure>
 <!--/gen:f-triple-->
-<p>例外的編號與順序是實測的；「<code>ret</code> 彈出了錯的位址」與「IDTR 還指著中斷向量表」是從程式與這串例外推出來的，沒有逐條追蹤指令。在 <a href="step06.html">Step 6</a> 建好 IDT 之前，任何一個例外都會這樣一路錯到 triple fault；Step 6 的 IDT 就是為了接住它們，<a href="step07.html">Step 7</a> 則會看到 PIC 沒搬家時，計時器中斷被誤認成 8 號 double fault。</p>
+<p>例外的編號與順序是實測的。我另外用 <code>-d exec</code> 逐條追過一次：<code>ret</code> 彈出 0x7C00 開頭的兩個 byte（<code>fa 31</code>），跳到 0x31FA，一路亂跑到 0x6792 才 #GP。「IDTR 還指著中斷向量表」則是從程式推的。在 <a href="step06.html">Step 6</a> 建好 IDT 之前，任何一個例外都會這樣一路錯到 triple fault；Step 6 的 IDT 就是為了接住它們，<a href="step07.html">Step 7</a> 則會看到 PIC 沒搬家時，計時器中斷被誤認成 8 號 double fault。</p>
 <div class="ask"><p class="q">設定 CR0.PE 之後為什麼一定要 far jump？</p>
 <p><strong>因為 CS 要重新載入，CPU 才會用 GDT 的 32-bit 程式碼段。</strong>設 PE 只改變 CPU 的模式，CS 內部快取的基底與屬性還是 real mode 的；段暫存器只有在被載入時才查 GDT，而 CS 只能用跨段跳躍（或 <code>iret</code> 之類）載入。far jump 同時讓 CPU 丟掉用舊模式預先解碼的指令。</p>
 <p>我把 far jump 拿掉試過：CPU 繼續執行後面的 16-bit 程式碼，跳到錯的位址觸發 #GP；IDT 還沒建，處理例外又出錯變成 #DF，最後 triple fault，QEMU 5 秒內重開了 23 次。</p>

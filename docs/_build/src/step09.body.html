@@ -140,7 +140,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <ol class="marks">
 <li>筆數 7：Stage 2 的 <code>movl %eax, E820_COUNT_ADDR</code> 寫的。</li>
 <li>第 0 筆：base 的低、高 32 bits 都是 0，length 的低 32 bits 是 0x9FC00（639 KB）、高 32 bits 是 0。</li>
-<li>type = 1（usable），acpi = 1（有效）。</li>
+<li>type = 1（usable），acpi = 1（有效）。這個 1 是 Stage 2 呼叫之前先填的：SeaBIOS 每筆只寫 20 bytes，不碰最後這一欄。</li>
 <li>第 4 筆：base 0x07FE0000、length 0x20000（128 KB），</li>
 <li>type = 2（reserved）。</li>
 </ol>
@@ -344,7 +344,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <ol class="marks">
 <li>空頁框多了 159 個：0–0x9EFFF 這 159 頁現在也算「可以配」。</li>
 <li>第一次配到的是 <strong class="bad">0x00000000</strong>：實體位址 0，IVT 所在的那一頁；而且 0 正好是 <code>pmm_alloc_frame</code> 用來表示「沒有空頁」的值，呼叫的人分不出來。再配下去，第 7 頁（0x7000）起就是 kernel 自己的程式碼，0x80000 以上是堆疊。</li>
-<li>配頁和還頁問的是同一個函式，所以還了再配、重複釋放這兩項照樣正確：規則改了，兩邊一起改。</li>
+<li>建表和還頁問的是同一個函式，配頁只看建好的表，所以還了再配、重複釋放這兩項照樣正確：規則改了，兩邊一起改。</li>
 <li>自我測試抓到了：第一頁是 0，FAIL。</li>
 </ol>
 <figure class="fig" id="f-init">
@@ -542,10 +542,10 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 </svg>
 <figcaption>@@FIG:f-align@@ — 「整頁都在裡面」等於頭往上對齊、尾往下對齊。頁的位址用 <code>f &lt;&lt; 12</code> 算，對 64-bit 的值也不用呼叫乘除法函式。</figcaption>
 </figure>
-<p>第 126–127 行的註解交代了另一個限制：地圖的值是 64-bit，這裡只用加法、比較和位移。64-bit 的除法在 32-bit CPU 上要呼叫 libgcc 的 <code>__udivdi3</code>，而 Makefile 沒有連 libgcc，寫了 <code>/ 4096</code> 就會連結失敗（<a href="step00.html">Step 0</a> 留下的伏筆）。這一句是推論：這一章沒有實際寫一個 64-bit 除法去看連結錯誤。</p>
+<p>第 126–127 行的註解交代了另一個限制：地圖的值是 64-bit，這裡只用加法、比較和位移。64-bit 的除法在 32-bit CPU 上要呼叫 libgcc 的 <code>__udivdi3</code>，而 Makefile 沒有連 libgcc，除以一個變數就會連結失敗（<a href="step00.html">Step 0</a> 留下的伏筆）。除以 4096 反而沒事：它是 2 的次方，gcc 直接編成位移。兩種我都試編過。</p>
 <div class="ask"><p class="q">為什麼你的 PMM 把第一個 1 MB 整塊保留，即使 E820 說 0–0x9FBFF 可以用？</p>
 <p><strong>因為「BIOS 沒有在用」不等於「我沒有在用」。</strong>E820 描述的是開機那一刻的硬體與韌體；kernel 自己的程式（0x7E00 起）、堆疊（0x90000 往下）、bitmap（0xB000）、E820 地圖本身（0x500）全都在那塊 usable 裡，配出去就會被覆寫。</p>
-<p>我試過拿掉這個保留：第一次就配到實體位址 0，也就是 IVT 那一頁，而且 0 剛好是我用來表示「沒有空頁」的值；再配下去會配到 kernel 自己。保留 1 MB 之後，第一頁是 0x100000，可用的從 32639 頁變成 32480 頁，損失不到 1 MB。這條規則和「整頁在 usable 裡」「不碰保留區」寫在同一個函式裡，配頁和還頁都問它。</p>
+<p>我試過拿掉這個保留：第一次就配到實體位址 0，也就是 IVT 那一頁，而且 0 剛好是我用來表示「沒有空頁」的值；再配下去會配到 kernel 自己。保留 1 MB 之後，第一頁是 0x100000，可用的從 32639 頁變成 32480 頁，損失不到 1 MB。這條規則和「整頁在 usable 裡」「不碰保留區」寫在同一個函式裡，建表和還頁都問它。</p>
 <p>邊界：更精細的做法是只保留 kernel 的 <code>__kernel_end</code> 以下、堆疊、bitmap 這幾段；低記憶體在真硬體上還有 DMA 的用途（ISA DMA 只能定址 16 MB 以下），Linux 會另外分出 DMA zone。</p></div>
 
 <h2 id="alloc">配頁、還頁與自我測試</h2>
@@ -584,7 +584,7 @@ tests/boot.keys | 只剩回顯模式打一行，確認鍵盤沒壞 | run
 <div class="pit"><h3>沒有對齊就把 usable 切成頁</h3><dl><dt>症狀</dt><dd>配出去的頁有一部分落在保留區</dd><dt>後果</dt><dd>0x9F000 那一頁的後 1 KB 是 EBDA</dd><dt>正解</dt><dd>起點往上、終點往下對齊 4 KB</dd></dl></div>
 <div class="pit"><h3>重疊時讓 usable 蓋掉 reserved</h3><dl><dt>症狀</dt><dd>配出 BIOS 或 ACPI 正在用的頁</dd><dt>後果</dt><dd>先處理 reserved、後處理 usable 的寫法，重疊的部分被清成可用（自審時用假地圖重現過）</dd><dt>正解</dt><dd>逐頁判斷：碰到任何一筆不能用的就不要</dd></dl></div>
 <div class="pit"><h3>先把 bitmap 清成 0，再標保留區</h3><dl><dt>症狀</dt><dd>配到地圖上沒寫的位址（VGA、裝置）</dd><dt>後果</dt><dd>洞不在任何一筆裡，沒人去標它（推論，這一章沒有實測）</dd><dt>正解</dt><dd>先全部填 1，只挖 usable</dd></dl></div>
-<div class="pit"><h3>自己把 EBX 加一</h3><dl><dt>症狀</dt><dd>地圖少了幾筆或重複</dd><dt>後果</dt><dd>EBX 是 BIOS 自己定義的接續值，不一定是索引（推論）</dd><dt>正解</dt><dd>原樣傳回 BIOS 上一次給的值，0 就停</dd></dl></div>
+<div class="pit"><h3>自己把 EBX 加一</h3><dl><dt>症狀</dt><dd>地圖少了幾筆或重複</dd><dt>後果</dt><dd>EBX 是 BIOS 自己定義的接續值，不一定是索引；SeaBIOS 剛好用索引（<code>regs-&gt;ebx++</code>），規格沒有保證</dd><dt>正解</dt><dd>原樣傳回 BIOS 上一次給的值，0 就停</dd></dl></div>
 <div class="pit"><h3>kernel 變大卻沒改磁區數</h3><dl><dt>症狀</dt><dd>建置失敗，或（沒有檢查的話）只載入一半的 kernel</dd><dt>後果</dt><dd>Stage 1 只讀 <code>KERNEL_SECTORS</code> 個磁區（@@S:build@@）</dd><dt>正解</dt><dd>Makefile 與 boot.S 一起改</dd></dl></div>
 </div>
 

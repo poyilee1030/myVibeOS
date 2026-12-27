@@ -64,11 +64,12 @@
 python3 docs/_build/run.py step01            # 實跑這一章 runs/step01/*.sh，存 .txt/.raw/.json
 python3 docs/_build/run.py step01/boot       # 只跑一支
 python3 docs/_build/build.py                 # 產生 docs/*.html
-python3 docs/_build/check.py step01          # 逐章查驗（節錄 vs git show、輸出 vs 存檔、結構、字數）
+python3 docs/_build/check.py step01          # 逐章查驗（節錄 vs git show、輸出 vs 存檔、結構、字數、claims.py 的錯誤說法）
 python3 docs/_build/check_book.py docs       # 全書：死鏈、導覽鏈、SVG 契約（還沒寫的章會報死鏈）
 python3 docs/_build/tools/shot.py docs/pa.html <scratch>/shots 30000   # 截圖切片，看 SVG
 ```
 
+- `claims.py`：查證後推翻的說法。改掉一句錯的，就把舊句子加進去（先加、看 check.py 變紅，再改稿到綠）。
 - run.py 每次在 `$TMPDIR/myvibeos-book/` 開新 worktree、跑完移除；`# rev: WT` 的在 repo 根目錄跑（只給 docs/examples/）。
 - QEMU 一律 `timeout N qemu-system-x86_64 ... -nographic > 檔案 2>&1; cat 檔案` 的形式（ROADMAP 的「Headless 驗證」），stdin 是 /dev/null。
 - 跑 QEMU 的實驗**不會留下背景程序**（timeout 結束）。若改用 `-daemonize` 或 monitor socket，記得 kill。

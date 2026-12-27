@@ -1,0 +1,31 @@
+== CR3 是別人的時候睡著
+[test] PASS: files
+elf: SPAWN.ELF: entry 0x40000000, 2 PT_LOAD segments
+#PF at 0x40000000 (protection, write, kernel): not handled
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000003  eip=0x00012B19
+Unrecoverable fault. System halted.
+== 同上，關掉 CR0.WP
+elf: SPAWN.ELF: entry 0x40000000, 2 PT_LOAD segments
+elf: COUNTER.ELF: entry 0x40000000, 2 PT_LOAD segments
+#PF at 0x00000061 (protection, read, user): not handled
+ring 3 fault in pid 11: Page Fault (#PF), killed (eip 0x4000015C, err 0x00000005)
+#PF at 0xe0000023 (protection, read, user): not handled
+ring 3 fault in pid 12: Page Fault (#PF), killed (eip 0x40000000, err 0x00000005)
+[test] SPAWN.ELF (pid 11) exited with code -1; its orphan -1 is still in the process table (leaked)
+== 在 IRQ0 的 handler 裡睡
+init: started SHELL.ELF (pid 39)
+shell: type help for a list of commands.
+vibeOS> IRQ0: sleeping in the handler
+
+== 在 IRQ1 的 handler 裡睡一秒（按 z 的時候），打 abzcde、再打 fg
+vibeOS> ab[IRQ1: sleeping][IRQ1: awake]zcdefg
+
+== 原本
+vibeOS> abzcdefg
+
+== 殺掉睡著的，沒有從 queue 拿掉
+[test] producer: 4 items in 4 slots, then blocked; consumer: 10 items in order
+[test] killed the first sleeper, the second one NEVER woke up
+[test] FAIL: sync
+[test] pmm: another task allocates after every instruction of pmm_alloc_frame: always different frames
+vibeOS> 

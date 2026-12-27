@@ -43,7 +43,7 @@ kernel/keyboard.c | <code>keyboard_getchar</code> 整段關中斷 | readers
 <li>ECHOLINE 從 <code>read(0)</code> 拿到的字組成一行。</li>
 <li>結束碼 8 = 字數。</li>
 </ol>
-<p>期望是先寫的（紅：<code>FAIL: 期望第 57 行沒有出現…'[test] root directory: … SPAWN.ELF ECHOLINE.ELF'</code>）。實作之後紅了一次：SPAWN 的某一行印到一半，子行程的 <code>counter:</code> 插了進來。spawn.c 改成每一行先組好、一次 <code>write</code>，而且先把要印的結果都算完（wait 會讓子行程跑）再組字串。自審抓到兩個重要的問題，各先補一行期望、確認紅了再修：孤兒沒有人收（行程表的格子、頁、PCB 永遠漏掉；紅：<code>its orphan 15 is still in the process table (leaked)</code>），以及失敗的 wait 會先寫掉使用者的變數（紅：<code>code left as 0</code>）。另外，兩個 task 同時讀鍵盤時 <code>keyboard_getchar</code> 會互踩（@@S:readers@@），這個在 QEMU 裡測不出來，只修、沒有測試。</p>
+<p>期望是先寫的（紅：<code>FAIL: 期望第 57 行沒有出現…'[test] root directory: … SPAWN.ELF ECHOLINE.ELF'</code>）。實作之後紅了一次：SPAWN 的某一行印到一半，子行程的 <code>counter:</code> 插了進來。spawn.c 改成每一行先組好、一次 <code>write</code>，而且先把要印的結果都算完（wait 會讓子行程跑）再組字串。自審抓到兩個重要的問題，各先補一行期望、確認紅了再修：孤兒沒有人收（行程表的格子、頁、PCB 永遠漏掉；紅：<code>its orphan 15 is still in the process table (leaked)</code>），以及失敗的 wait 會先寫掉使用者的變數（紅：<code>code left as 0</code>）。另外，兩個 task 同時讀鍵盤時 <code>keyboard_getchar</code> 會互踩（@@S:readers@@），平常幾乎遇不到，所以當時只修、沒有測試；後來把中間那一段拉長，就重現出來了。</p>
 @@L path=tests/boot.expect lines=182-200 hot=184,185,186,188,190,192,194,197,198,199 cap="期望：SPAWN.ELF 的輸出與 kernel 的檢查"@@
 
 <h2 id="spawn">spawn：一次做完 fork 與 exec</h2>
@@ -434,7 +434,7 @@ kernel/keyboard.c | <code>keyboard_getchar</code> 整段關中斷 | readers
 <text class="s-sm" x="230" y="257.5" text-anchor="middle">shell：tail++（跳過一個）</text>
 <text class="s-head" x="470" y="140">沒保護的話：</text>
 <text class="s-sm" x="470" y="166">同一個字給了兩個人，</text>
-<text class="s-sm" x="470" y="190">下一個字誰都沒拿到；</text>
+<text class="s-sm" x="470" y="190">後面沒有字的話，tail 會超過 head：整圈舊的重播。</text>
 <text class="s-sm" x="470" y="214">Shift 的狀態也可能被改到一半。</text>
 <text class="s-sm" x="470" y="250">現在：keyboard_getchar 整段 irq_save。</text>
 <text class="s-sm" x="470" y="274">誰先進去誰拿，但不會拿重複。</text>
@@ -443,16 +443,16 @@ kernel/keyboard.c | <code>keyboard_getchar</code> 整段關中斷 | readers
 </figure>
 <!--/gen:f-readers-->
 @@L path=kernel/keyboard.c lines=175-185 hot=180,181,182,183 cap="keyboard_getchar：整段關中斷，一次一個讀者"@@
-<p>Step 8 的鍵盤緩衝區是單一生產者、單一消費者：IRQ1 只推 head、主迴圈只推 tail，各改各的，所以不用鎖。這一章多了第二個消費者：任何呼叫 <code>read(0)</code> 的使用者程式。kernel 的 shell 在 <code>process_run</code> 裡等子行程時不讀鍵盤，平常不會撞；可是孤兒可以在 shell 回到提示字元之後還在 <code>read(0)</code>，兩邊就同時在拿。<code>keyboard_getchar</code> 先讀 <code>buf[tail]</code>、再 <code>tail++</code>，中間被 IRQ0 換走，另一個讀者就會拿到同一個字；Shift 與 Caps Lock 的狀態也是兩邊共用的。單一 CPU 上最簡單的鎖就是關中斷：整個函式包在 <code>irq_save</code> / <code>irq_restore</code> 裡。字還是「誰先問誰拿到」，至少不會重複或錯亂；決定「誰有權讀鍵盤」（前景行程）是更大的設計，這本書不做。</p>
+<p>Step 8 的鍵盤緩衝區是單一生產者、單一消費者：IRQ1 只推 head、主迴圈只推 tail，各改各的，所以不用鎖。這一章多了第二個消費者：任何呼叫 <code>read(0)</code> 的使用者程式。kernel 的 shell 在 <code>process_run</code> 裡等子行程時不讀鍵盤，平常不會撞；可是孤兒可以在 shell 回到提示字元之後還在 <code>read(0)</code>，兩邊就同時在拿。<code>keyboard_getchar</code> 先讀 <code>buf[tail]</code>、再 <code>tail++</code>，中間被 IRQ0 換走，另一個讀者就會拿到同一個字，而且 <code>tail</code> 被推了兩次。緩衝區裡通常只有一個字，推兩次就超過 <code>head</code>：<code>tail != head</code> 一直成立，整圈 64 格的舊按鍵全部重播，IRQ1 又以為滿了，新按的鍵全丟。我在兩步中間塞一段空迴圈，實測就是這樣：打一個 a，之前打過的 <code>run echoline</code> 又跑出來一次；同樣塞著空迴圈、但關中斷，每個字剛好一次。Shift 與 Caps Lock 的狀態也是兩邊共用的。單一 CPU 上最簡單的鎖就是關中斷：整個函式包在 <code>irq_save</code> / <code>irq_restore</code> 裡。字還是「誰先問誰拿到」，至少不會重複或錯亂；決定「誰有權讀鍵盤」（前景行程）是更大的設計，這本書不做；<a href="step28.html">Step 28</a> 會有「前景」，但只決定 Ctrl+C 送給誰。</p>
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
 <div class="pit"><h3>關著中斷空轉等按鍵</h3><dl><dt>症狀</dt><dd>程式一呼叫 read(0)，整台機器就不動了</dd><dt>後果</dt><dd>IRQ1、IRQ0 都進不來（@@S:read0@@ 的實驗）</dd><dt>正解</dt><dd><code>sti; hlt</code> 睡到下一個中斷，醒來 <code>cli</code> 再問</dd></dl></div>
 <div class="pit"><h3>wait 不檢查父子關係</h3><dl><dt>症狀</dt><dd>wait 自己就永遠不回來；搶走別人的結束碼</dd><dt>後果</dt><dd>死鎖（@@S:wait@@ 的實驗）</dd><dt>正解</dt><dd>只找 parent 是呼叫者的那一格</dd></dl></div>
 <div class="pit"><h3>孤兒沒人收</h3><dl><dt>症狀</dt><dd>跑過幾次之後 spawn 回 -12、<code>mem</code> 越來越少</dd><dt>後果</dt><dd>zombie 佔著行程表與頁（@@S:orphan@@ 的實驗）</dd><dt>正解</dt><dd>父行程結束時交給 pid 0，pid 0 定期收</dd></dl></div>
-<div class="pit"><h3>等完才檢查結束碼的指標</h3><dl><dt>症狀</dt><dd>wait 回 -14，但子行程已經不見了</dd><dt>後果</dt><dd>結束碼交不出去也收不回來（推論）</dd><dt>正解</dt><dd>先查那 4 bytes 可寫（只查、不寫），再等</dd></dl></div>
+<div class="pit"><h3>等完才檢查結束碼的指標</h3><dl><dt>症狀</dt><dd>wait 回 -14，但子行程已經不見了</dd><dt>後果</dt><dd>結束碼交不出去也收不回來（實測：-14 之後再 wait 是 -10）</dd><dt>正解</dt><dd>先查那 4 bytes 可寫（只查、不寫），再等</dd></dl></div>
 <div class="pit"><h3>在中斷裡回收行程的頁</h3><dl><dt>症狀</dt><dd>偶爾 PMM 的空頁框數算錯、頁表串列壞掉</dd><dt>後果</dt><dd>被打斷的程式正在改同一份資料（推論）</dd><dt>正解</dt><dd>在一般的 task（pid 0）裡收</dd></dl></div>
-<div class="pit"><h3>從鍵盤拿了字才發現交不出去</h3><dl><dt>症狀</dt><dd>read 回 -14，剛打的字不見了</dd><dt>後果</dt><dd>字從緩衝區拿出來就放不回去（推論）</dd><dt>正解</dt><dd>先確定整段緩衝區可寫，再拿字</dd></dl></div>
+<div class="pit"><h3>從鍵盤拿了字才發現交不出去</h3><dl><dt>症狀</dt><dd>read 回 -14，剛打的字不見了</dd><dt>後果</dt><dd>字從緩衝區拿出來就放不回去（實測：打 hi there，程式只讀到 i there）</dd><dt>正解</dt><dd>先確定整段緩衝區可寫，再拿字</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>

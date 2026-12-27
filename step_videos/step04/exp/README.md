@@ -1,0 +1,2 @@
+- `run.sh`：`/DISCARD/`、`-std=c99`、`caller` 的堆疊帳。
+- SeaBIOS 清低位記憶體：rel-1.16.3 `src/post.c` 第 183–192 行 `startBoot()`：「Clear low-memory allocations (required by PMM spec)」，`memset(BUILD_STACK_ADDR, 0, BUILD_EBDA_MINIMUM - BUILD_STACK_ADDR)`，`src/config.h`：0x7000 到 0x90000。

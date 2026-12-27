@@ -3,7 +3,7 @@
 <!--BRIEF-->
 <dt>一句話</dt><dd>開機印出 <code>CR0.WP = 1</code>；開機測試讓 kernel 直接寫一頁唯讀的使用者頁，得到 <code>#PF (protection, write, kernel)</code>；<code>copy_to_user</code> 寫唯讀頁、<code>copy_from_user</code> 讀 kernel 的頁、跨進沒映射的頁都回 -14，寫可寫的頁成功；ELF loader 改成先可寫、讀完再收回，hello、counter、<code>run hello</code> 照舊。</dd>
 <dt>誰和誰互動</dt><dd><code>paging_init</code> 設 CR0 的 bit 16 → 之後 ring 0 寫唯讀頁一律 #PF。system call 要讀寫使用者的記憶體時呼叫 <code>copy_from_user</code> / <code>copy_to_user</code>（<code>uaccess.c</code>）→ 它們用 <code>user_range_ok(addr, len, write)</code> 逐頁查目前 CR3 底下的 PDE 與 PTE → 合格才複製。<code>elf_load</code> 第一趟映射成可寫、第二趟讀完用 <code>pd_map</code> 拿掉 text 頁的 W。</dd>
-<dt>這一章不講</dt><dd>copy-on-write 與 fork（WP 是它的前提，但這本書不做 fork）；SMAP / SMEP（禁止 kernel 碰或執行使用者的頁）；用 exception table 修正 #PF 的 <code>copy_from_user</code>；新的 system call（下一章才有 <code>read</code>）。</dd>
+<dt>這一章不講</dt><dd>copy-on-write 與 fork（WP 是它的前提，<a href="step26.html">Step 26</a> 才做）；SMAP / SMEP（禁止 kernel 碰或執行使用者的頁）；用 exception table 修正 #PF 的 <code>copy_from_user</code>；新的 system call（下一章才有 <code>read</code>）。</dd>
 <!--FILES-->
 tests/boot.expect | 新增 CR0.WP 那一行與 uaccess 的開機測試 | run
 Makefile | 多編 <code>uaccess.o</code> | run
@@ -144,7 +144,7 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <p>設定的寫法和 Step 10 的 PG 一樣：先讀出 CR0、OR 上那一位、寫回去。不能直接寫一個常數進 CR0，那會把 PE、PG 和其他 CPU 設好的位元一起蓋掉。最後再讀一次確認：如果 CPU 不支援（386）或寫入被忽略，讀回來就會是 0，開機訊息會說實話。</p>
 <div class="ask"><p class="q">CR0.WP 是做什麼的？為什麼 copy-on-write 需要它？</p>
 <p><strong>CR0.WP 控制 supervisor 模式（ring 0–2）寫入時是否遵守頁的唯讀屬性。WP = 0 時 kernel 可以寫任何存在的頁；WP = 1 時 kernel 寫唯讀頁一樣 page fault。copy-on-write 把共用的頁標成唯讀，靠「寫入時 fault」來觸發複製；如果 kernel 替使用者寫（例如 read() 把資料放進使用者的緩衝區）時不 fault，kernel 就會直接寫進共用的頁，另一個行程的資料也被改掉。</strong></p>
-<p>myVibeOS 沒有 copy-on-write，WP 的效果是：kernel 的 bug（直接寫使用者唯讀的頁）在 CPU 這一層就變成 #PF（@@S:loader@@ 和 @@S:uaccess@@ 的實驗都是例子），而不是默默改掉不該改的頁。</p>
+<p>myVibeOS 這一步還沒有 copy-on-write（<a href="step26.html">Step 26</a> 才做），WP 目前的效果是：kernel 的 bug（直接寫使用者唯讀的頁）在 CPU 這一層就變成 #PF（@@S:loader@@ 和 @@S:uaccess@@ 的實驗都是例子），而不是默默改掉不該改的頁。</p>
 <p>延伸：x86 後來又加了 CR4.SMEP（kernel 不准執行使用者的頁）與 CR4.SMAP（kernel 平常不准讀寫使用者的頁，只有在 <code>stac</code>/<code>clac</code> 之間准），把「kernel 不小心碰使用者記憶體」的漏洞再收緊一層。</p></div>
 
 <h2 id="loader">開了 WP，第一個倒下的是 ELF loader</h2>
@@ -228,7 +228,7 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <ol class="marks">
 <li>測試的第 ② 步：<code>copy_to_user</code> 寫唯讀的 0x40000000。軟體的檢查放行，複製迴圈開始寫，CPU 擋下：WP = 1。</li>
 <li>eip 0xFE05 是 <code>copy_to_user</code> 的 <code>mov %bl,-0x1(%eax)</code>：逐 byte 寫入的那一條。</li>
-<li>eax 是 0x40000001：剛寫完第一個 byte、指標往前推了一格，ebx 的低 8 位 0x18 是 0xC0FFEE18 的第一個 byte。</li>
+<li>eax 是 0x40000001：gcc 先把指標加一，才寫 <code>-1(%eax)</code>，所以出事的就是寫第一個 byte，一個都沒寫成；ebx 的低 8 位 0x18 是 0xC0FFEE18 的第一個 byte。</li>
 <li>於是 kernel 停機。如果這是一個 system call，一個使用者程式只要給一個指向自己 text 的指標，就能讓整台機器停下來。</li>
 </ol>
 <!--gen:f-layers-->
@@ -486,8 +486,8 @@ kernel/kernel.c | <code>uaccess_selftest</code> 與暫時接住 #PF 的 <code>wp
 <div class="pit"><h3>開了 WP 卻沒改 loader</h3><dl><dt>症狀</dt><dd>載入第一個 ELF 就 #PF（protection, write, kernel），整台停下</dd><dt>後果</dt><dd>loader 寫自己剛映射成唯讀的頁（@@S:loader@@ 的實驗）</dd><dt>正解</dt><dd>先映射成可寫，讀完再拿掉 W、invlpg</dd></dl></div>
 <div class="pit"><h3>copy_to_user 只查 P 和 U</h3><dl><dt>症狀</dt><dd>使用者給一個指向自己 text 的指標，kernel 停機</dd><dt>後果</dt><dd>軟體放行、硬體在 ring 0 擋下（@@S:uaccess@@ 的實驗）</dd><dt>正解</dt><dd>寫的那一邊多查 R/W；PDE 與 PTE 都查</dd></dl></div>
 <div class="pit"><h3>只檢查起點那一頁</h3><dl><dt>症狀</dt><dd>跨頁的緩衝區偶爾讓 kernel #PF</dd><dt>後果</dt><dd>範圍的後半段可能沒映射或唯讀</dd><dt>正解</dt><dd>從起點的頁查到終點的頁；先擋加法溢位</dd></dl></div>
-<div class="pit"><h3>直接寫常數進 CR0</h3><dl><dt>症狀</dt><dd>設完 WP 下一條指令就當機</dd><dt>後果</dt><dd>PE、PG 被一起清掉（推論）</dd><dt>正解</dt><dd>讀出來、OR 上 bit 16、寫回去，再讀一次確認</dd></dl></div>
-<div class="pit"><h3>改了 PTE 沒 invlpg</h3><dl><dt>症狀</dt><dd>拿掉 W 之後，同一個位址還寫得進去</dd><dt>後果</dt><dd>TLB 裡還留著可寫的翻譯（推論；Step 10 的 unmap 實驗是同一件事）</dd><dt>正解</dt><dd>改目前 CR3 底下的 PTE 一律 invlpg（<code>pd_map</code> 會做）</dd></dl></div>
+<div class="pit"><h3>直接寫常數進 CR0</h3><dl><dt>症狀</dt><dd>還會往下跑一段，連「CR0.WP = 1」都印得出來，到映射測試才失敗（實測）</dd><dt>後果</dt><dd>PE、PG 被一起清掉。kernel 在一對一映射裡，CPU 又還記著原本的段，所以沒有馬上當機</dd><dt>正解</dt><dd>讀出來、OR 上 bit 16、寫回去，再讀一次確認</dd></dl></div>
+<div class="pit"><h3>改了 PTE 沒 invlpg</h3><dl><dt>症狀</dt><dd>拿掉 W 之後，同一個位址還寫得進去</dd><dt>後果</dt><dd>TLB 裡還留著可寫的翻譯。實測拿掉 <code>pd_map</code> 的 invlpg，收回 W 之後照樣寫得進去，自我測試也還是 PASS</dd><dt>正解</dt><dd>改目前 CR3 底下的 PTE 一律 invlpg（<code>pd_map</code> 會做）</dd></dl></div>
 <div class="pit"><h3>system call 裡直接解參考使用者指標</h3><dl><dt>症狀</dt><dd>某個新的 system call 讓 kernel 讀到 kernel 的資料，或 #PF</dd><dt>後果</dt><dd>忘了檢查、或檢查的和用的不是同一段</dd><dt>正解</dt><dd>只走 <code>copy_from_user</code> / <code>copy_to_user</code></dd></dl></div>
 </div>
 

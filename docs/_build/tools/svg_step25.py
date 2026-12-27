@@ -295,7 +295,7 @@ def f_layer():
     f.labeled(480, 238, 180, 34, "新程式", role="asm")
     f.labeled(30, 306, 400, 48, "✗ 在這裡才拿鎖，拿不到而睡著", role="bios")
     f.line(230, 280, 230, 304, dashed=True)
-    f.labeled(480, 306, 400, 48, "醒來：schedule 換回 task->cr3 = 呼叫者", sub="接著寫的 0x40000000 是呼叫者的程式碼", role="bios")
+    f.labeled(480, 306, 400, 48, "醒來：schedule 換回 task->cr3 = 呼叫者", sub="接著寫 0x40000000：呼叫者的 text，唯讀 → #PF 停機", role="bios")
     f.line(430, 330, 478, 330)
     return figure(f, "會睡的東西要在「狀態都正常」的地方拿。elf_load 中途借用了別人的 CR3，那一段裡不能睡。")
 

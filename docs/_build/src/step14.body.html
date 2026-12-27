@@ -374,7 +374,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 48 → 62：讀到第一條磁軌的�
 <rect class="s-box r-bios" x="420" y="36" width="260" height="30" rx="0"/>
 <text class="s-mono" x="550" y="56" text-anchor="middle">ss = 0x23</text>
 <rect class="s-box r-bios" x="420" y="66" width="260" height="30" rx="0"/>
-<text class="s-mono" x="550" y="86" text-anchor="middle">useresp = 0x40002ffc</text>
+<text class="s-mono" x="550" y="86" text-anchor="middle">useresp = 0x40003000</text>
 <rect class="s-box r-bios" x="420" y="96" width="260" height="30" rx="0"/>
 <text class="s-mono" x="550" y="116" text-anchor="middle">eflags</text>
 <rect class="s-box r-bios" x="420" y="126" width="260" height="30" rx="0"/>
@@ -484,7 +484,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 48 → 62：讀到第一條磁軌的�
 <!--/gen:f-iret-->
 @@L path=kernel/gdt.c lines=86-110 hot=95,96,97,102,103,104,105,106,107,108 cap="enter_user：手動排出 ring 3 的中斷框架，iret"@@
 @@L path=kernel/kernel.c lines=393-395 hot=394 cap="使用者 task 的進入函式：一行 enter_user"@@
-<p>x86 沒有「跳到 ring 3」的指令。<code>iret</code> 從堆疊彈出 eip、cs、eflags 時，如果發現新的 CS 的 RPL 比目前的 CPL 權限低，就知道「這是從 ring 3 進來的中斷要返回了」，會再多彈出 esp 與 ss。所以 <code>enter_user</code> 假造一份這樣的框架（第 102 到 107 行）：ss、esp 是使用者的資料段與堆疊，eflags 打開 IF（第 105 行；不開的話 ring 3 的程式收不到計時器，又回到 Step 13 不讓出就搶不走的問題），cs、eip 是使用者的程式碼。資料段暫存器 <code>iret</code> 不管，先自己換成 0x23（第 97 到 101 行）。</p>
+<p>x86 沒有「跳到 ring 3」的指令。<code>iret</code> 從堆疊彈出 eip、cs、eflags 時，如果發現新的 CS 的 RPL 比目前的 CPL 權限低，就知道「這是從 ring 3 進來的中斷要返回了」，會再多彈出 esp 與 ss。所以 <code>enter_user</code> 假造一份這樣的框架（第 102 到 107 行）：ss、esp 是使用者的資料段與堆疊，eflags 打開 IF（第 105 行。前面的 trampoline 已經 <code>sti</code>，拿掉這一行目前照樣正常，它是保險；真的關著的話 ring 3 的程式收不到計時器，又回到 Step 13 不讓出就搶不走的問題），cs、eip 是使用者的程式碼。資料段暫存器 <code>iret</code> 不管，先自己換成 0x23（第 97 到 101 行）。</p>
 <p>使用者 task 本身是 Step 13 的普通 task：<code>task_create</code> 給它 PCB 與 kernel 堆疊，它的進入函式只呼叫 <code>enter_user</code>。進 ring 3 之後，那塊 kernel 堆疊上 trampoline 留下的框架就沒用了：之後每次從 ring 3 進 kernel，CPU 都從堆疊頂（esp0）重新開始推。</p>
 
 <h2 id="program">第一個 ring 3 程式</h2>
@@ -609,7 +609,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 48 → 62：讀到第一條磁軌的�
 @@L path=kernel/isr.h lines=20-26 hot=25 cap="struct regs 多兩格：只有從 ring 3 進來時才有效"@@
 @@L path=kernel/isr.c lines=96-117 hot=104,105,106,110,116 cap="isr_handler：例外來自 ring 3、而且是程式的錯，就只結束這個 task"@@
 <p>例外的 handler 怎麼知道出事的是誰？看被打斷時的 CS：CPU 推上堆疊的 cs 低 2 位是 3，就是 ring 3 的程式。這時候錯的是它，不是 kernel：印一行、呼叫 Step 13 的 <code>task_exit</code>。<code>task_exit</code> 不會返回，這個中斷框架連同那塊 kernel 堆疊，之後由 <code>reap</code> 回收。ring 0 的例外照舊印出暫存器、停機：kernel 自己出錯，沒有人可以怪。</p>
-<p>第 105 行排除了幾種例外：除錯（#DB）、NMI、trap（#BP、#OF）、double fault、machine check。它們剛好發生在 ring 3 時，不是程式做錯了什麼（NMI 與 machine check 是硬體的事），不該結束程式。這是自審時改的：原本只看 CS，任何例外都會結束 ring 3 的 task。</p>
+<p>第 105 行排除了幾種例外：除錯（#DB）、NMI、trap（#BP、#OF）、double fault、machine check。它們剛好發生在 ring 3 時，不是程式做錯了什麼（NMI 與 machine check 是硬體的事），不該結束程式。<strong>這裡留了一個洞</strong>：#DB 其實是 ring 3 自己就能觸發的。程式用 <code>popfl</code> 把 EFLAGS 的 TF（bit 8）打開，下一條指令就 #DB，走到最後的停機，整台機器停住（實測：<code>EXC 0x00000001: Debug (#DB)</code>、<code>System halted</code>）。所以「ring 3 出錯只結束它自己」有這個例外；到 Step 28 為止都還沒有補。這一段是自審時改的：原本只看 CS，任何例外都會結束 ring 3 的 task。</p>
 <div class="ask"><p class="q">使用者程式存取了不該碰的記憶體，從硬體到作業系統發生了什麼事？</p>
 <p><strong>MMU 查頁表時發現權限不符（例如頁沒有 U/S 位），CPU 產生 page fault：把出事的位址放進 CR2、error code 推上堆疊（記錄是讀是寫、是不是 user），從 TSS 換到 kernel 堆疊，跳進 #PF handler。handler 判斷這不是可以修好的情況（不是 demand paging、不是 copy-on-write），就對那個行程送 SIGSEGV（或直接結束它）。</strong></p>
 <p>在 myVibeOS 裡：讀 0x100000 → #PF，CR2 = 0x100000、error code 0x5；Step 10 的 handler 印出 <code>(protection, read, user)</code> 並回 0，<code>isr_handler</code> 看到 CS 是 ring 3，結束那個 task。</p>
@@ -619,9 +619,9 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 48 → 62：讀到第一條磁軌的�
 <div class="pitfalls">
 <div class="pit"><h3>只在 PTE 設 PG_USER</h3><dl><dt>症狀</dt><dd>一進 ring 3 就 #PF，eip 是程式的第一個 byte</dd><dt>後果</dt><dd>CPU 兩層都看，PDE 擋下了（@@S:pages@@ 的實驗）</dd><dt>正解</dt><dd>PDE 也開 <code>PG_USER</code></dd></dl></div>
 <div class="pit"><h3>esp0 沒有跟著 task 換</h3><dl><dt>症狀</dt><dd>過一陣子 kernel 在莫名其妙的地方出例外</dd><dt>後果</dt><dd>ring 3 的中斷框架推到別的 task 的堆疊上（@@S:tss@@ 的實驗）</dd><dt>正解</dt><dd><code>schedule</code> 裡 <code>tss_set_kernel_stack(next-&gt;kstack_top)</code></dd></dl></div>
-<div class="pit"><h3>忘了 ltr</h3><dl><dt>症狀</dt><dd>ring 3 第一次被中斷就重開機</dd><dt>後果</dt><dd>TR 沒有有效的 TSS，CPU 拿不到 esp0（推論，這一章沒有實測）</dd><dt>正解</dt><dd><code>gdt_init</code> 最後 <code>ltr $0x28</code></dd></dl></div>
+<div class="pit"><h3>忘了 ltr</h3><dl><dt>症狀</dt><dd>ring 3 第一次被中斷就出事。QEMU 8.2.2 是自己中止：<code>qemu: fatal: invalid tss type</code>（實測）；真的 CPU 沒有測</dd><dt>後果</dt><dd>TR 沒有有效的 TSS，CPU 拿不到 esp0</dd><dt>正解</dt><dd><code>gdt_init</code> 最後 <code>ltr $0x28</code></dd></dl></div>
 <div class="pit"><h3>selector 的 RPL 不是 3</h3><dl><dt>症狀</dt><dd><code>iret</code> 那一行 #GP，error code 是那個 selector</dd><dt>後果</dt><dd>RPL 0 表示返回 ring 0，但段的 DPL 是 3（@@S:iret@@ 的實驗）</dd><dt>正解</dt><dd>0x1B、0x23，不是 0x18、0x20</dd></dl></div>
-<div class="pit"><h3>iret 的 eflags 沒開 IF</h3><dl><dt>症狀</dt><dd>不讓出的使用者程式霸佔 CPU</dd><dt>後果</dt><dd>ring 3 收不到 IRQ0，也不能自己 <code>sti</code>（推論）</dd><dt>正解</dt><dd>推 eflags 時 OR 0x200（@@S:iret@@）</dd></dl></div>
+<div class="pit"><h3>iret 的 eflags 沒開 IF</h3><dl><dt>症狀</dt><dd>不讓出的使用者程式霸佔 CPU</dd><dt>後果</dt><dd>ring 3 收不到 IRQ0，也不能自己 <code>sti</code>（實測：把 IF 清成 0 就卡住）</dd><dt>正解</dt><dd>推 eflags 時 OR 0x200（@@S:iret@@）</dd></dl></div>
 <div class="pit"><h3>ring 3 的錯讓 kernel 停機</h3><dl><dt>症狀</dt><dd>一個程式出錯，整台機器停了</dd><dt>後果</dt><dd>例外 handler 沒分是誰的錯</dd><dt>正解</dt><dd>看 <code>regs-&gt;cs &amp; 3</code>，只結束那個 task（@@S:fault@@）</dd></dl></div>
 </div>
 

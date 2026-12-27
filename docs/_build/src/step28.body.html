@@ -346,7 +346,7 @@ Makefile | 兩個新程式；連結加 <code>-n</code> | run
 @@L path=kernel/signal.c lines=159-169 hot=159,160,161,162,165,167 cap="signal_deliver 的後半：擺好框架，換掉 eip"@@
 <p>框架放得下嗎？<code>copy_to_user</code> 會檢查。使用者的 esp 可以是任何數字，甚至指著 kernel；放不下就結束它，因為連一個能用的堆疊都沒有的程式，也沒有地方可以收錯誤碼。</p>
 @@L path=user/ulib.h lines=50-52 hot=51 cap="sig_return：處理函式 ret 之後到這裡"@@
-<p>處理的時候，同一個 signal 先擋著（<code>blocked</code>），等處理函式做完才送下一次。不然一直按 Ctrl+C，處理函式會一層疊一層，把 4 KB 的堆疊用完。</p>
+<p>處理的時候，同一個 signal 先擋著（<code>blocked</code>），等處理函式做完才送下一次。不然一直按 Ctrl+C，處理函式會一層疊一層，把 4 KB 的堆疊用完（實測：不擋的話被結束，擋著的話連收 500 次都沒事）。</p>
 <div class="ask"><p class="q">system call 為什麼會回 EINTR？程式該怎麼辦？</p>
 <p><strong>行程睡在 system call 裡的時候收到 signal，kernel 得先讓它回到使用者模式才能跑處理函式，所以那個 system call 提早結束、回 EINTR，表示「事情沒做完，不是壞了」。一般的作法是再呼叫一次；如果收到 signal 就是該停下來，就照著停。</strong></p>
 <p>myVibeOS：shell 的 <code>wait</code> 遇到 -4 就再等一次；讀鍵盤遇到 -4 則是把這一行丟掉、換行重來。</p>
@@ -515,7 +515,7 @@ Makefile | 兩個新程式；連結加 <code>-n</code> | run
 <li>放在使用者手上的現場，拿回來時權限欄位一律自己填（@@S:forge@@）。</li>
 <li>Ctrl+C 送給前景那一組，前景由 shell 換來換去（@@S:group@@）。</li>
 </ul>
-<p><strong>目前限制</strong>：只有四個 signal；被打斷的 system call 不會自動重做；沒有 Ctrl+Z 與背景執行；任何程式都能停掉別的程式。</p>
+<p><strong>目前限制</strong>：只有四個 signal；被打斷的 system call 不會自動重做；沒有 Ctrl+Z 與背景執行；任何程式都能停掉別的程式。還有一個從 <a href="step14.html">Step 14</a> 留到現在的洞：使用者程式用 <code>popfl</code> 打開 TF，下一條指令就 #DB，<code>isr_handler</code> 把 1 號例外當成「不是程式的錯」，整台停機（在這個 commit 上實測過）。<code>sigreturn</code> 有濾掉 TF，<code>popfl</code> 這條路沒有。</p>
 <p>階段七到這裡結束。從 Step 24 開始，程式拿得到參數與記憶體，睡得著也叫得醒，能複製自己、換成別人、用 pipe 接起來，現在也停得掉。一個 shell 該有的基本功都在了。</p>
 
 <details class="quiz"><summary>自我測驗 1：<code>loop</code> 從來不呼叫 kernel，為什麼 Ctrl+C 之後馬上就停，不用等下一個 tick？</summary><p>Ctrl+C 本身就是一個中斷。IRQ1 打斷的如果正好是 <code>loop</code>，<code>irq_handler</code> 結尾就會看到剛設好的 pending。打斷的是別人的話，才要等輪到 <code>loop</code> 的時候。</p></details>

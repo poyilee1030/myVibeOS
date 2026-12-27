@@ -116,7 +116,7 @@ def f_shapes():
     f.path("M565,216 V246 H460", arrow=False)
     f.labeled(300, 264, 300, 32, "jmp isr_common：同一個形狀", role="asm")
     f.text(640, 284, "高位址在上，往下 push", "s-sm")
-    return figure(f, "Intel 規定 8、10–14、17 號會多推一個 error code。沒有的 stub 自己補一個 0，<code>isr_common</code> 和 C 就只要認一種框架。")
+    return figure(f, "Intel 規定 8、10–14、17 號會多推一個 error code（開了 CET 的新 CPU 還有 21 號）。沒有的 stub 自己補一個 0，<code>isr_common</code> 和 C 就只要認一種框架。")
 
 
 # ---------------------------------------------------------------- isr_common
@@ -178,7 +178,7 @@ def f_errcode():
 def f_iret():
     f = Fig("f-iret", 300, "左：iret 從堆疊彈出 EIP、CS、EFLAGS 三個 dword，ESP 回到被打斷之前的位置，EFLAGS 裡的 IF 也被還原。"
             "右：ret 只彈 EIP 0x7F94，跳回的位置剛好是對的，但 CS 和 EFLAGS 兩個 dword 留在堆疊上，ESP 少了 8；"
-            "kernel_main 用 EBP 存取自己的東西，結尾的 leave 把 ESP 還原成 EBP，錯位就消失了；EFLAGS 沒被還原，Step 7 開中斷之後就會出事")
+            "kernel_main 不靠 ESP 的絕對值，而且停機之前沒有返回，所以錯位一直留著卻沒有後果；EFLAGS 沒被還原，Step 7 開中斷之後就會出事")
     def stack(x, title, popped, left):
         f.text(x, 24, title, "s-head")
         items = ["EFLAGS", "CS 0x08", "EIP 0x7F94"]
@@ -192,10 +192,10 @@ def f_iret():
     stack(20, "iret（正確）", ["EFLAGS", "CS 0x08", "EIP 0x7F94"],
           ("ESP 回到被打斷之前", "EFLAGS（含 IF）也還原了"))
     stack(470, "ret（實驗）", ["EIP 0x7F94"], ("跳回 0x7F94：位置剛好對", "ESP 少了 8 bytes、IF 沒還原"))
-    f.labeled(470, 214, 410, 40, "kernel_main 結尾 leave：mov %ebp,%esp；pop %ebp", "ESP 從 EBP 還原，多出的 8 bytes 一起丟掉",
-              role="c", title_cls="s-mono")
+    f.labeled(470, 214, 410, 40, "錯位一直留到停機：dump 的 esp 少 8", "kernel_main 用 EBP 存取自己的東西，而且沒有返回",
+              role="c", title_cls="s-key")
     f.text(20, 290, "這一章 IF 一直是 0，看不出 EFLAGS 沒還原的後果；QEMU 結束碼 124 是 timeout 停的，沒有 triple fault。", "s-sm")
-    return figure(f, "<code>ret</code> 代替 <code>iret</code> 在這一章沒出事，是因為兩個巧合：EIP 剛好在最上面、呼叫者剛好用 <code>leave</code> 收尾。規則不能靠「跑起來沒事」來驗證。")
+    return figure(f, "<code>ret</code> 代替 <code>iret</code> 在這一章沒出事，是因為兩個巧合：EIP 剛好在最上面、呼叫者在停機之前沒有用到 ESP 的絕對值。規則不能靠「跑起來沒事」來驗證。")
 
 
 FIGS = {"f-trapfault": f_trapfault, "f-kinds": f_kinds, "f-gate": f_gate, "f-shapes": f_shapes, "f-common": f_common,

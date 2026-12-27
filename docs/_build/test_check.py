@@ -42,6 +42,11 @@ CASES.append(("沒有存檔的輸出塊",
               "沒有對應的實跑存檔"))
 
 
+CASES.append(("把推翻過的說法寫回去",
+              lambda t: first_sub(r"(<h2 id=\"why\">)", r"<p>剩下的空間連切換到 <strong>protected mode</strong> 的程式都放不下</p>\1", t),
+              "推翻過的說法"))
+
+
 def main():
     page = DOCS / CHAP["file"]
     if not page.exists():

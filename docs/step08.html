@@ -843,7 +843,7 @@ Updated 1 path from the index</pre></div>
 <tr><td><code>shift != capslock</code>（第 145 行）</td><td>兩個都開會互相抵銷，和一般鍵盤一樣；數字與符號只看 Shift（第 148 行）</td></tr>
 <tr><td>延伸鍵整個略過（第 120–123 行）</td><td>↑ 的 <code>e0 48</code> 若不略過，0x48 會被當成一般鍵去查表（完整的 set 1 表裡那一格是小鍵盤的 8）；這一步還用不到方向鍵</td></tr>
 </table></div>
-<p>Caps Lock 長按這一條，QEMU 的 <code>sendkey</code> 測不到：它按下、停一下、放開，不會模擬 typematic 的重複 make。這裡的寫法是照鍵盤規格推論的，沒有在 QEMU 裡重現過那個錯誤。</p>
+<p>Caps Lock 長按這一條，QEMU 的 <code>sendkey</code> 測不到：它按下、停一下、放開，不會模擬 typematic 的重複 make。改用 QMP 的 <code>input-send-event</code> 連送 4 次按下，就重現得出來：repo 的寫法接著打 a 印 <code>A</code>，拿掉 <code>capslock_down</code> 印 <code>a</code>（翻了偶數次，等於沒翻）。</p>
 <div class="ask"><p class="q">鍵盤驅動怎麼把 scancode 變成字元？Shift 和 Caps Lock 怎麼處理？</p>
 <p><strong>scancode 只代表鍵的位置，驅動用它查對照表，查哪一張表由驅動記住的修飾鍵狀態決定。</strong>myVibeOS 有兩張 128 格的表：一般與按著 Shift；Shift 的按下與放開碼更新狀態，本身不產生字元。</p>
 <p>字母的大小寫是 Shift 與 Caps Lock 的 XOR，數字和符號只看 Shift。Caps Lock 是切換鍵，只在從放開變成按下的那一刻翻轉一次。我實測 Caps 開著時 Shift+A 得到 a、單按 A 得到 A。</p>
@@ -992,7 +992,7 @@ tmux send-keys -t vibeos quit Enter</pre></div>
 <li>翻譯在主迴圈做：左右 Shift 分開記、Caps Lock 只在按下的那一刻翻轉、字母的大小寫是 Shift XOR Caps（<a href="#translate">8.7</a>）。</li>
 <li><code>make run</code> 的按鍵進的是序列埠；要打字給 kernel 用 <code>make run-curses</code>（<a href="#curses">8.9</a>）。</li>
 </ul>
-<p><strong>目前限制</strong>：kernel 只會回顯，沒有退格、沒有指令；記憶體也還是 Step 4 的樣子：kernel 在 0x7E00、堆疊在 0x90000，沒有人知道機器到底有多少 RAM、哪些可以用。ROADMAP 的 Step 9 回到 real mode，用 BIOS 的 <code>int 0x15, E820</code> 取得記憶體地圖，做出以 4 KB 為單位的實體記憶體配置器。映像也只剩 555 bytes 的空間，那一步要先把磁區數加大。8042 的完整命令見 OSDev Wiki 的「&quot;8042&quot; PS/2 Controller」，scancode 表見「PS/2 Keyboard」。</p>
+<p><strong>目前限制</strong>：kernel 只會回顯，沒有退格、沒有指令；記憶體也還是 Step 4 的樣子：kernel 在 0x7E00、堆疊在 0x90000，沒有人知道機器到底有多少 RAM、哪些可以用。ROADMAP 的 Step 9 回到 real mode，用 BIOS 的 <code>int 0x15, E820</code> 取得記憶體地圖，做出以 4 KB 為單位的實體記憶體配置器。映像也只剩 395 bytes 的空間，那一步要先把磁區數加大。8042 的完整命令見 OSDev Wiki 的「&quot;8042&quot; PS/2 Controller」，scancode 表見「PS/2 Keyboard」。</p>
 <details class="quiz"><summary>自我測驗 1：按住左 Shift、按 1、放 1、放左 Shift，控制器依序送出哪四個 byte？kernel 印出什麼？</summary><p><code>2a 02 82 aa</code>。0x02 是 1 鍵的 make，按著 Shift 查 <code>keymap_shift</code> 得到 <code>!</code>；0x82 是它的 break、0xAA 是左 Shift 的 break，都不產生字元。</p></details>
 <details class="quiz"><summary>自我測驗 2：為什麼 head 和 tail 要一直往上加，而不是到 64 就歸零？</summary><p>一直加的話 <code>head - tail</code> 就是個數，滿是 64、空是 0。兩個都在 0–63 之間繞的話，滿和空都是 <code>head == tail</code>，分不出來，只能少用一格或另外記個數。</p></details>
 <details class="quiz"><summary>自我測驗 3：Caps Lock 開著，按 Shift+5 印出什麼？按 Shift+Q 呢？</summary><p>Shift+5 印 <code>%</code>：數字只看 Shift。Shift+Q 印小寫 <code>q</code>：字母的大小寫是 Shift XOR Caps，兩個都開會抵銷。</p></details>

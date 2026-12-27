@@ -150,7 +150,7 @@ PHYS = [  # 放大的 0 ~ 4 MB（由上而下）
     ("0x100000", "page directory（CR3 指這裡）", "c"),
     ("0x0B8000", "VGA 文字畫面", "r"),
     ("0x090000", "堆疊頂（往下長）", "a"),
-    ("0x00B000", "PMM 的 bitmap", "a"),
+    ("0x00C000", "PMM 的 bitmap", "a"),
     ("0x007E00", "kernel（程式碼與資料）", "a"),
     ("0x000500", "E820 地圖", "a"),
 ]
@@ -214,7 +214,7 @@ def space():
     vy, vh = rows["0xc0000000"]
     out.append(f'<path d="M410,{vy + vh / 2:.0f} H470" fill="none" stroke="var(--bad)" stroke-width="1.6" stroke-dasharray="5 3"/>')
     out.append(f'<text class="s-key" x="476" y="{vy + vh / 2 + 5:.0f}">✕</text>')
-    out.append(f'<text class="s-sm" x="20" y="{vbot + 22}">只有畫出來的四塊有映射；碰到其他任何位址都會 #PF。</text>')
+    out.append(f'<text class="s-sm" x="20" y="{vbot + 22}">有映射的只有三段（0xC0000000 那一頁已經解除）；碰到其他任何位址都會 #PF。</text>')
     out.append(f'<text class="s-sm" x="20" y="{vbot + 40}">頁表本身也在一對一映射裡，所以 kernel 可以直接用實體位址改它們。</text>')
     out.append("</svg>")
     return "\n".join(out)

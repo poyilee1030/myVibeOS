@@ -1,0 +1,2 @@
+- `pm512.S`、`run.sh`：切到 protected mode 要幾個 byte。
+- serial 少最後幾個字：SeaBIOS rel-1.16.3 `src/sercon.c` 第 55 行起的註解「We have a small output buffer here, for lazy output」；`sercon_check_event()`（第 621 行）裡的 `sercon_lazy_flush()` 送出緩衝，由 `src/clock.c` 第 298 行（計時器中斷）呼叫。

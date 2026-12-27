@@ -191,7 +191,7 @@ Makefile | 四個新的 ELF；HEAP.ELF 多連 malloc.o | malloc
 <figcaption>@@FIG:f-twocr3@@ — kernel heap 是中繼站：它在兩份 page directory 裡都看得到，所以抄兩次，中間換一次 CR3。</figcaption>
 </figure>
 <!--/gen:f-twocr3-->
-<p>呼叫者的 argv 在「呼叫者的」<code>0x4…</code> 位址，新程式的堆疊在「新程式的」<code>0x4…</code> 位址。同一個數字，查的是不同的 page directory（Step 17），而 CPU 同一時間只看得到 CR3 指著的那一份。如果先換了 CR3 才去讀 argv，讀到的是新程式的頁：不會出錯，只會拿到別的東西。</p>
+<p>呼叫者的 argv 在「呼叫者的」<code>0x4…</code> 位址，新程式的堆疊在「新程式的」<code>0x4…</code> 位址。同一個數字，查的是不同的 page directory（Step 17），而 CPU 同一時間只看得到 CR3 指著的那一份。如果先換了 CR3 才去讀 argv，查到的是新程式的頁。實測兩種寫法：整個 argv 都晚讀，新的堆疊全是 0，拿到 0 個參數，沒有任何錯誤；指標先讀好、只有字串晚讀，那個位址在新程式裡沒有映射，kernel 自己 #PF，整台停機。</p>
 @@L path=kernel/elf.h lines=47-55 hot=50,52,53,54 cap="elf.h：中繼站的長相"@@
 @@L path=kernel/syscall.c lines=132-156 hot=139,140,142,145,146,148,150,152,153 cap="args_from_user：一次讀一個指標，每一個都檢查"@@
 <div class="tablewrap"><table>
@@ -470,9 +470,10 @@ Makefile | 四個新的 ELF；HEAP.ELF 多連 malloc.o | malloc
 <text class="s-mono" x="740" y="246" text-anchor="middle">sbrk(4 MB) = -12</text>
 <text class="s-sm" x="740" y="263" text-anchor="middle">會超過 0x403fe000：什麼都不做</text>
 </svg>
-<figcaption>@@FIG:f-space@@ — heap 從左往右、堆疊從右往左，中間那一頁故意空著：堆疊長過頭會撞到 #PF，不會悄悄蓋掉 heap。</figcaption>
+<figcaption>@@FIG:f-space@@ — heap 從左往右、堆疊從右往左，中間那一頁故意空著：堆疊一點一點長過頭會撞到 #PF；一次宣告很大的陣列則可能整個跳過去。</figcaption>
 </figure>
 <!--/gen:f-space-->
+<p>空的那一頁只擋得住一步一步長的堆疊。實測把 heap 推到上限再試：每層用 1000 bytes 的遞迴會撞到 #PF；一次宣告 9000 bytes 的陣列，直接跳過那一頁，heap 被蓋掉 500 bytes，沒有任何錯誤。這種攻擊叫 Stack Clash，GCC 的 <code>-fstack-clash-protection</code> 會讓大陣列一頁一頁碰過去。</p>
 <p>每個行程的使用者區只有一張 page table、4 MB。程式段在最低處，堆疊在最高處，中間全部空著。<strong class="k">program break</strong> 是 heap 的結尾，一個記在 PCB 裡的位址；<code>sbrk(n)</code> 把它往右推 n bytes，途中碰到的新頁由 kernel 配好。</p>
 @@L path=user/ulib.h lines=33-38 hot=34,36,37 cap="ulib.h：spawnv 與 sbrk 是 system call，malloc 不是"@@
 <div class="ask"><p class="q">malloc 是 system call 嗎？它和 sbrk、mmap 是什麼關係？</p>
@@ -700,9 +701,9 @@ Makefile | 四個新的 ELF；HEAP.ELF 多連 malloc.o | malloc
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
-<div class="pit"><h3>換了 CR3 才讀呼叫者的 argv</h3><dl><dt>症狀</dt><dd>參數是空的或亂碼，沒有任何錯誤</dd><dt>後果</dt><dd>同一個位址，讀到新程式的頁（推論）</dd><dt>正解</dt><dd>先全部抄進 kernel heap，再換 CR3</dd></dl></div>
+<div class="pit"><h3>換了 CR3 才讀呼叫者的 argv</h3><dl><dt>症狀</dt><dd>參數是空的；或 kernel 自己 #PF、整台停機（兩種都實測過）</dd><dt>後果</dt><dd>同一個位址，查的是新程式的頁表</dd><dt>正解</dt><dd>先全部抄進 kernel heap，再換 CR3</dd></dl></div>
 <div class="pit"><h3>argv[i] 填 kernel 緩衝區的位址</h3><dl><dt>症狀</dt><dd>程式一碰 argv 就 #PF</dd><dt>後果</dt><dd>ring 3 讀不到 0xE…（@@S:stack@@ 的實驗）</dd><dt>正解</dt><dd>填字串在新堆疊上的位址</dd></dl></div>
-<div class="pit"><h3>只檢查 argv 陣列，沒檢查每一個指標</h3><dl><dt>症狀</dt><dd>程式印得出 kernel 的記憶體</dd><dt>後果</dt><dd>kernel 替使用者讀了它不准讀的東西（推論）</dd><dt>正解</dt><dd>陣列的每一格、每個字串都走 copy_from_user</dd></dl></div>
+<div class="pit"><h3>只檢查 argv 陣列，沒檢查每一個指標</h3><dl><dt>症狀</dt><dd>程式印得出 kernel 的記憶體</dd><dt>後果</dt><dd>kernel 替使用者讀了它不准讀的東西（實測：程式印出 kernel 裡的字串）</dd><dt>正解</dt><dd>陣列的每一格、每個字串都走 copy_from_user</dd></dl></div>
 <div class="pit"><h3>sbrk 給的頁沒清 0</h3><dl><dt>症狀</dt><dd>第一次跑正常，第二次有別人的資料</dd><dt>後果</dt><dd>行程之間洩漏資料（@@S:sbrk@@ 的實驗）</dd><dt>正解</dt><dd>映射之後、交出去之前整頁清 0</dd></dl></div>
 <div class="pit"><h3>配到一半失敗就直接返回</h3><dl><dt>症狀</dt><dd>回了 -12，空頁框卻變少</dd><dt>後果</dt><dd>break 以上多了程式不知道的頁</dd><dt>正解</dt><dd>已經配的拿掉映射、還頁框，再回 -12</dd></dl></div>
 <div class="pit"><h3>使用者的頁和 page table 搶低處</h3><dl><dt>症狀</dt><dd>記憶體還很多，spawn 卻回 -12</dd><dt>後果</dt><dd>一個程式讓全部的人都啟動不了（@@S:zones@@ 的實驗）</dd><dt>正解</dt><dd>不挑位置的先用高處，低處留一些</dd></dl></div>

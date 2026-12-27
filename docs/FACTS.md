@@ -132,7 +132,7 @@
 - dump：esp=0x8FFE0（與 QEMU -d int 的 SP 相同 → +20 正確）、ebp=0x8FFF8、edi=0x97E0（rep stosb 留下的 __bss_end）、eflags=0x46。
 - isr0 0x892C、isr3 0x8947、isr8 0x8974；idt 0x8FE0（.bss，b）；IDTR=8fe0/7ff；gate0 bytes `2c 89 08 00 00 8e 00 00`。
 - ISR_NOERR 0 → ISR_ERR 0：err=0x7FCB（eip）、eip=0x8（cs）、cs=0x46（eflags）、eflags=0x8C68、esp 差 4。
-- iret → ret：**沒有 triple fault**（timeout 124），兩個測試輸出與正確版相同；kernel_main 有 frame pointer（push ebp / leave），leave 還原 ESP。EFLAGS 沒還原（IF 本來就是 0 所以看不出）→ Step 7 驗證「ret 讓 IF 停在 0、tick 只跳一次」。
+- iret → ret：**沒有 triple fault**（timeout 124），兩個測試輸出與正確版相同；kernel_main 有 frame pointer（push ebp / leave），~~leave 還原 ESP~~（2026-12-27 更正：leave @0x7FDC 沒有執行到，dump 的 esp 少 8；沒人用到而已）。EFLAGS 沒還原（IF 本來就是 0 所以看不出）→ Step 7 驗證「ret 讓 IF 停在 0、tick 只跳一次」。
 
 ## Step 7 查證（a1a3f28，2026-11-18）
 
@@ -141,14 +141,14 @@
 - 前處理後 `pushl $(32 + \n)`；irq0 = push $0x0、push $0x20、jmp irq_common；pic.o 的 out 用立即數（$0x20、$0x80、$0xa0）。
 - 拿掉 EOI：4 秒後 ticks=1（註解預測成立）。
 - 不 remap：sti 後 `EXC 0x8 Double Fault err=0x80E1 eip=0x8`（IRQ 不推 error code，isr8 是 ISR_ERR → 錯一格）。
-- 拿掉 volatile：照常運作（主迴圈 call pit_ticks @0x80e1，跨檔函式呼叫迫使重讀）→ 註解的預測在這組條件下不成立，但 inline/LTO 時會。
+- 拿掉 volatile：照常運作（主迴圈 call pit_ticks @0x80e1，跨檔函式呼叫迫使重讀）→ 註解的預測在這組條件下不成立，但 inline/LTO 時會（2026-12-27 更正：只 inline 不會，迴圈裡 basic asm 的 hlt 逼 gcc 重讀；hlt 也改成 extended asm 才卡住）。
 - stub 用 ret：ticks=1、EIP=0x80e1 HLT=1、EFL=0x93（IF=0）→ Step 6 預告成立。
 - 除數 11931 → 100.0069 Hz；除數 0 = 65536 → 18.2065 Hz。
 - Step 3 原本寫「Step 6 會再看到 triple fault（建 IDT 前開中斷）」→ Step 6 沒有這個實驗，已改成指向 Step 6 的目的與 Step 7 的 noremap 實驗。
 
 ## Step 8（2026-12-19，替身工具鏈）
 
-- payload 7637 bytes（自審修正後；16 磁區 = 8192，只剩 555 bytes）→ Step 9 要加大 STAGE2_SECTORS / KERNEL_SECTORS。
+- payload 7637 bytes（自審修正後；16 磁區 = 8192，只剩 555 bytes；定稿後是 7797，剩 395）→ Step 9 要加大 STAGE2_SECTORS / KERNEL_SECTORS。
 - `sendkey shift-h` → `2a 23 a3 aa`（按下依序、放開反向）；按住約 100 ms。
 - 打完 Hello, World! + Enter：33 scancodes（17 make、16 break）——統計只算取出過的；read_line 取到 Enter 的 make
   就返回，Enter 的 break 還沒被取出（自審指出：原本寫成「break 還沒到」的時間問題，不對）。
@@ -214,7 +214,7 @@
 - 序列埠上 Backspace 是原始的 08 20 08；run.py 存檔時照終端機規矩處理，boot.txt 顯示 echo abcd。
 - Backspace 只印 \b：VGA 第 22 列是 vibeOS> echo abdx（多一個 x），執行結果 abd；照常是 echo abd。
 - 不限行長、打 100 個 a：mem 報 1 block、0 bytes free（heap corrupted!）；照常只收 64 個。
-- reboot（-no-reboot -d cpu_reset）：QEMU 結束碼 0，CPU Reset 2 次，最後一行 rebooting...。
+- reboot（-no-reboot -d cpu_reset）：QEMU 結束碼 0，CPU Reset 2 次（兩次都是開機時的；不打 reboot 也是 2），最後一行 rebooting...。
 
 ## 文件與程式不一致（repo 不改，寫進章）
 
@@ -321,7 +321,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 51108 bytes（替身）。SHELL.ELF 13264 bytes，text 0x203c 超過 2 頁（mem 的頁框數因此不比對）；WFILE.ELF 5884 bytes。
 - pid：WFILE 16、SHELL 17、run hello 18、run echoline 19、exit 後的新 shell 20。開機測試 228 行、重開機 8 行；本地 `-t 100`。
 - 刪掉 BIG.TXT 之後空 cluster 121（替身；依 ELF 大小而不同）。ls 13 個檔案、62506 bytes。
-- 實驗：noopencheck（不更新、不檢查開著）→ abcde、unlink 0、creat 6、leaked；onefat → DIFFER（讀回仍然一樣）。寫 12 位元項目蓋掉隔壁的實驗在這個映像看不出來（隔壁剛好是空的），沒有放進章。
+- 實驗：noopencheck（不更新、不檢查開著）→ abcde、unlink 0、creat 6、leaked；onefat → DIFFER（讀回仍然一樣）。寫 12 位元項目蓋掉隔壁：開機測試照過，兩個檔案輪流變長才會壞（2026-12-27 實測）。
 
 
 ## Step 24（2026-12-22，替身工具鏈）
@@ -362,3 +362,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - heap：PCB 變大，32512 bytes 空著（17 頁、4 塊不變）。
 - 不叫醒的實驗要用 `sleep` 看：讀鍵盤的會被「放開 C」的 scancode 叫醒。
 - `putd` 把數字排在堆疊上再 write；在 ring 0 印不出來（esp 是 kernel 的），所以 SIGNAL.ELF 的假框架測試只印現成的字串。
+
+## 2026-12-27：做教學影片時重查的結果
+
+全書逐章重讀，把標「推論」的說法盡量實測（真的 i686-elf-gcc 15.2.0、QEMU 8.2.2）。
+- 逐條的原句、更正與根據：`step_videos/errata.md`；實驗指令與輸出：`step_videos/stepNN/exp/run.sh`、`run.out`。
+- 推翻的說法收進 `docs/_build/claims.py`，`check.py` 會擋，免得改稿時又寫回去。
+- **還沒修的 kernel 洞**：ring 3 用 `popfl` 開 TF → #DB → 整台停機（`kernel/isr.c` 第 110 行，n == 1 不算程式的錯；Step 14 起一直都在）。教材已寫明，程式沒有改。
+- 建議補進開機測試的兩項（目前抓不到）：兩個檔案輪流變長（FAT12 項目蓋掉隔壁）；fork 之後兩邊都 close 時有沒有 `kfree: double free` 警告。

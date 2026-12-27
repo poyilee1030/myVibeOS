@@ -362,11 +362,11 @@ stat -c '%s bytes  %n' build/hello.bin</pre></div>
 <span class="gap">...</span>
 40000090:	42                   	inc    %edx
 40000091:	80 ba ff 01 00 40 00 	cmpb   $0x0,0x400001ff(%edx)
-40000098:	75 f6                	jne    40000090 &lt;main+0x10&gt;  <span class="mk">④</span>
-4000009a:	b8 01 00 00 00       	mov    $0x1,%eax  <span class="mk">⑤</span>
-4000009f:	b9 ff 01 00 40       	mov    $0x400001ff,%ecx  <span class="mk">⑥</span>
-400000a4:	89 c3                	mov    %eax,%ebx  <span class="mk">⑦</span>
-400000a6:	cd 80                	int    $0x80</pre></div><p class="outnote">節錄：只列出第 1–6,8–14 行，完整輸出共 15 行（存檔 docs/_build/runs/step15/abi.txt）。</p>
+40000098:	75 f6                	jne    40000090 &lt;main+0x10&gt;
+4000009a:	b8 01 00 00 00       	mov    $0x1,%eax  <span class="mk">④</span>
+4000009f:	b9 ff 01 00 40       	mov    $0x400001ff,%ecx  <span class="mk">⑤</span>
+400000a4:	89 c3                	mov    %eax,%ebx  <span class="mk">⑥</span>
+400000a6:	cd 80                	int    $0x80  <span class="mk">⑦</span></pre></div><p class="outnote">節錄：只列出第 1–6,8–14 行，完整輸出共 15 行（存檔 docs/_build/runs/step15/abi.txt）。</p>
 <ol class="marks">
 <li><b>①</b><code>_start</code> 在 0x40000000：先呼叫 <code>main</code>（在 0x40000080）。</li>
 <li><b>②</b><code>main</code> 回來，eax 是回傳值，搬到 ebx 當 <code>exit</code> 的參數；eax 放 0（SYS_EXIT）。</li>
@@ -514,7 +514,7 @@ write(2, "x", 1) = 1
 <li><b>①</b><code>getpid</code> 拿到 2：那是它自己放進 eax 的號碼（SYS_GETPID）。kernel 做了事，答案卻沒送回去。</li>
 <li><b>②</b><code>write</code> 拿到 1（SYS_WRITE），看起來像「寫了 1 個 byte」，而且 kernel 位址那一次也沒被擋下的跡象。</li>
 <li><b>③</b>99 號回 99：連「沒有這個號碼」都沒說。</li>
-<li><b>④</b>結束碼還是 7：<code>exit</code> 用的是 ebx，不靠回傳值。</li>
+<li><b>④</b>結束碼還是 7：<code>exit</code> 用的是 ebx，不靠回傳值。kernel 的自我測試只看結束碼，所以照樣印 PASS；抓到這個錯的是比對輸出的 <code>tests/boot.expect</code>。</li>
 </ol>
 <!--gen:f-ret-->
 <figure class="fig" id="f-ret">
@@ -641,7 +641,7 @@ EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x0000CF20  <span class="m
 <text class="s-key" x="670" y="226">-14 EFAULT</text>
 <text class="s-sm" x="30" y="270">和 CPU 的規則一樣（Step 14）：兩層都要 U/S。kernel 用的是「查頁表」，不是「試試看」：</text>
 <text class="s-sm" x="30" y="292">kernel 在 ring 0，直接讀這些位址不會被 CPU 擋：擋不住的事，只能自己先檢查。</text>
-<text class="s-sm" x="30" y="314">（第 4 列是推論，hello 沒有測。）</text>
+<text class="s-sm" x="30" y="314">（第 4 列不在 hello 的測試裡，另外實測過：-14。）</text>
 </svg>
 <figcaption>圖 15.6 — CPU 只保護 ring 3 不碰 kernel；kernel 替使用者讀東西時是 ring 0，CPU 不會擋。所以 kernel 要自己代替 CPU 做一次同樣的檢查。</figcaption>
 </figure>
@@ -738,7 +738,7 @@ EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x0000CF20  <span class="m
 <div class="pit"><h3>門的 DPL 沒設 3</h3><dl><dt>症狀</dt><dd>第一個 <code>int 0x80</code> 就 #GP，error code 0x402</dd><dt>後果</dt><dd>軟體中斷要 CPL ≤ 門的 DPL（<a href="#gate">15.4</a> 的實驗）</dd><dt>正解</dt><dd>type_attr 0xEE；其他門維持 DPL 0</dd></dl></div>
 <div class="pit"><h3>直接解參考使用者的指標</h3><dl><dt>症狀</dt><dd>洩漏 kernel 的資料；kernel 自己 #PF 停機</dd><dt>後果</dt><dd>kernel 在 ring 0，CPU 不會擋（<a href="#trust">15.6</a> 的實驗）</dd><dt>正解</dt><dd>先 <code>user_range_ok</code>，不合格回 -EFAULT</dd></dl></div>
 <div class="pit"><h3>回傳值沒寫回 regs-&gt;eax</h3><dl><dt>症狀</dt><dd>每個呼叫都「回傳」自己的號碼</dd><dt>後果</dt><dd>popa 還原的是進來時的 eax（<a href="#dispatch">15.5</a> 的實驗）</dd><dt>正解</dt><dd><code>r-&gt;eax = table[n](r)</code></dd></dl></div>
-<div class="pit"><h3>號碼沒檢查範圍</h3><dl><dt>症狀</dt><dd>不存在的號碼讓 kernel 跳到亂七八糟的地方</dd><dt>後果</dt><dd><code>table[n]</code> 讀到陣列外面（推論）</dd><dt>正解</dt><dd><code>n &lt; SYS_COUNT &amp;&amp; table[n]</code>，否則 -ENOSYS</dd></dl></div>
+<div class="pit"><h3>號碼沒檢查範圍</h3><dl><dt>症狀</dt><dd>不存在的號碼讓 kernel 跳到亂七八糟的地方</dd><dt>後果</dt><dd><code>table[n]</code> 讀到陣列外面。實測呼叫 99 號：kernel 把一段文字當成函式指標、跳到 0x2030206C，#PF 停機</dd><dt>正解</dt><dd><code>n &lt; SYS_COUNT &amp;&amp; table[n]</code>，否則 -ENOSYS</dd></dl></div>
 <div class="pit"><h3>exit 之後還回到使用者程式</h3><dl><dt>症狀</dt><dd>main 回來之後執行到程式碼後面的資料</dd><dt>後果</dt><dd>沒有 crt0、或 <code>sys_exit</code> 會返回（推論）</dd><dt>正解</dt><dd>crt0 呼叫 exit；<code>task_exit_with</code> 不返回</dd></dl></div>
 <div class="pit"><h3>先上環、後設 joinable</h3><dl><dt>症狀</dt><dd>偶爾印出亂七八糟的結束碼</dd><dt>後果</dt><dd>task 在設旗標之前就跑完、被回收（自審抓到，推論）</dd><dt>正解</dt><dd><code>task_spawn(..., 1)</code> 在上環之前設好（<a href="#process">15.7</a>）</dd></dl></div>
 </div>

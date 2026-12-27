@@ -77,7 +77,7 @@ def f_lowest():
     f.text(650, 56, "0–2：主控台，不在表裡", "s-sm")
     f.text(650, 176, "8 格都滿了：-EMFILE", "s-sm")
     f.text(650, 256, "3 空出來：再給 3", "s-sm")
-    f.text(20, 290, "「最小的空號」是 POSIX 的規定：shell 先 close(1) 再 open 一個檔案，新的 fd 就是 1，輸出就導進檔案了。", "s-sm")
+    f.text(20, 290, "「最小的空號」是 POSIX 的規定：shell 先 close(1) 再 open 一個檔案，新的 fd 就是 1，輸出就導進檔案了（Step 27 用的是 dup2）。", "s-sm")
     return figure(f, "open 從 3 起找第一個空格。規則簡單到可以預測，這正是 I/O 重導向依賴的性質。")
 
 

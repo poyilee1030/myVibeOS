@@ -47,7 +47,7 @@ def f_serial():
         f.ctext(x0 + i * cw + (cw - 4) / 2, 217, c, "s-key")
     f.text(x0 + 12 * cw + 10, 210, "計時器中斷一來，", "s-sm")
     f.text(x0 + 12 * cw + 10, 226, "剩下的字元送出", "s-sm")
-    f.text(20, 244, "虛線格：已經交給 BIOS、還沒出現在 serial 的字元（從兩次實跑的差別推得，沒讀 SeaBIOS 原始碼）", "s-sm")
+    f.text(20, 244, "虛線格：已經交給 BIOS、還沒出現在 serial 的字元（SeaBIOS 的輸出緩衝，由計時器中斷送出）", "s-sm")
     return figure(f, "字其實都印了：VGA 是完整的一行。少掉的三個字元卡在 SeaBIOS 往 serial 鏡像的路上，要等一個中斷，而 <code>cli</code> 之後的 <code>hlt</code> 不會再有中斷。")
 
 

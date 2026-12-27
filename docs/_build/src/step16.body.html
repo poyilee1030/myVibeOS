@@ -98,7 +98,7 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <figcaption>@@FIG:f-disk@@ — 磁碟上連續的三段，讀進記憶體後分在兩個地方：kernel 照舊在 0x7E00，檔案系統整塊放在 0x60000，當成 RAM disk。</figcaption>
 </figure>
 <!--/gen:f-disk-->
-<p>一次讀多少？<code>read_lba</code> 每次最多讀 32 個磁區（16 KB），目的地用 段:偏移 表示，偏移固定 0、只推段：一次讀完，段加上「磁區數 × 32」（512 bytes = 32 個 16-byte 的段）。如果改推偏移，第 4 次就超過 0xFFFF 繞回 0，把前面讀的蓋掉。</p>
+<p>一次讀多少？<code>read_lba</code> 每次最多讀 32 個磁區（16 KB），目的地用 段:偏移 表示，偏移固定 0、只推段：一次讀完，段加上「磁區數 × 32」（512 bytes = 32 個 16-byte 的段）。如果改推偏移，四次剛好讀滿 64 KB，第 5 次就繞回 0，把前面讀的蓋掉（實測：剛好 64 KB 的 kernel 沒事，128 KB 的 RAM disk 壞掉，開機印 <code>fat: no boot sector signature</code>）。</p>
 <!--gen:f-chunks-->
 <figure class="fig" id="f-chunks">
 <svg viewBox="0 0 900 330" role="img" aria-label="kernel 的 128 個磁區分五次讀：0x7E00 起 32 個、0xBE00 起 32 個、0xFE00 起只讀 1 個（到 0x10000 為止）、0x10000 起 32 個、0x14000 起剩下的 31 個。每次讀完，段加上 磁區數 × 32。RAM disk 從 0x60000 起，八次各 32 個">
@@ -133,7 +133,7 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <rect class="s-box r-asm" x="674" y="204" width="204" height="44" rx="6"/>
 <text class="s-sm" x="776" y="230.5" text-anchor="middle">LBA += BX；段 += BX × 32</text>
 <line x1="662" y1="226" x2="672" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-chunks-ar)"/>
-<text class="s-sm" x="20" y="282">段:偏移 的偏移固定是 0，只動段：一次讀 16 KB，偏移若跟著加，第 4 次就會繞回 0。</text>
+<text class="s-sm" x="20" y="282">段:偏移 的偏移固定是 0，只動段：一次讀 16 KB，偏移若跟著加，第 5 次就會繞回 0。</text>
 <text class="s-sm" x="20" y="304">RAM disk 從段 0x6000 起，0x60000 本身就對齊 64 KB：八次各 32 個，不會碰到邊界。</text>
 </svg>
 <figcaption>@@FIG:f-chunks@@ — 一次讀不完就分批讀；每批的目的地用段來推，而且不讓一次傳輸跨過 64 KB 邊界（有些 BIOS 用 ISA DMA 搬資料，跨不過去）。</figcaption>
@@ -184,7 +184,9 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <p>為什麼放在 0x60000？第一個 1 MB 本來就整塊不給 PMM 配（Step 9），放在這裡不用另外保留；kernel 從 0x7E00 起、含 .bss 到 0x124A0，bitmap 緊接在後面；堆疊從 0x90000 往下長。把 RAM disk 放在 0x60000 到 0x7FFFF，剛好夾在中間，PMM 的 <code>PMM_LOW_LIMIT</code>（bitmap 不准超過的線）預設值改成 <code>RAMDISK_ADDR</code>。ROADMAP 原本寫「stage2 讀」，實作時改成 Stage 1 一起讀：同一段 <code>read_lba</code> 用兩次，stage2 完全不用改。</p>
 
 <div class="ask"><p class="q">BIOS 的 int 0x13 AH=02h（CHS）和 AH=42h（LBA）差在哪裡？為什麼現代的開機程式都用 LBA？</p>
-<p>可以順便問：64 KB 的 DMA 邊界是怎麼來的？UEFI 開機的時候還需要 int 0x13 嗎？</p></div>
+<p><strong>CHS 用磁柱、磁頭、磁區三個數字指定位置，呼叫的人要先知道這顆硬碟的幾何，一次也最好不要跨過一條磁軌；欄位又窄，最多只到約 8 GB。LBA 只給一個從 0 起的磁區號，放在記憶體裡的一個小結構（DAP）傳進去，號碼是 64 位元。現在的硬碟早就沒有固定的幾何，CHS 只是 BIOS 換算出來的假數字，所以都用 LBA。</strong></p>
+<p>在 myVibeOS 裡：Step 2 到 15 用 AH=02h 讀前面幾個磁區；這一章要讀的東西變多，改用 AH=42h 的 <code>read_lba</code>，迴圈只要推磁區號與段。</p>
+<p>延伸：AH=42h 是擴充功能，很舊的 BIOS 與軟碟不一定支援，嚴謹的程式會先用 AH=41h 問。可以順便問：64 KB 的 DMA 邊界是怎麼來的？UEFI 開機的時候還需要 int 0x13 嗎？</p></div>
 
 <h2 id="fatmap">FAT12 映像長什麼樣子</h2>
 <h3>先跑一次：用 file 與 od 看 fs.img</h3>
@@ -198,7 +200,7 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <li>根目錄從 byte 1536 起（磁區 3）。第 0 項是卷標 VIBEOS，屬性 <code>\b</code>（0x08）。</li>
 <li>第 1 項第一個 byte 是 <code>345</code>（八進位 = 0xE5）：刪除了的檔案（@@S:dir@@）。</li>
 <li>NOTES.TXT 的名稱：<code>NOTES</code> 加三個空白再加 <code>TXT</code>，沒有「.」。</li>
-<li>同一項的後半：日期 <code>224 ]</code>（0x5DE0）、第一個 cluster <code>002 \0</code> = 2、大小 <code>@ 006 \0 \0</code> = 0x640 = 1600。</li>
+<li>同一項的後半：日期 <code>224 ]</code>（od 印的是八進位：0x94、0x5D，合起來 0x5D94，也就是 2026-12-20）、第一個 cluster <code>002 \0</code> = 2、大小 <code>@ 006 \0 \0</code> = 0x640 = 1600。</li>
 </ol>
 <!--gen:f-fatmap-->
 <figure class="fig" id="f-fatmap">
@@ -243,7 +245,7 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <!--/gen:f-fatmap-->
 <!--gen:f-dirent-->
 <figure class="fig" id="f-dirent">
-<svg viewBox="0 0 900 250" role="img" aria-label="NOTES.TXT 的目錄項 32 bytes：0–10 是名稱 NOTES 加三個空白再加 TXT，11 是屬性 0x20，12–21 保留，22–23 時間 0，24–25 日期 0x5DE0（2026-12-20），26–27 第一個 cluster 2，28–31 大小 0x640 = 1600">
+<svg viewBox="0 0 900 250" role="img" aria-label="NOTES.TXT 的目錄項 32 bytes：0–10 是名稱 NOTES 加三個空白再加 TXT，11 是屬性 0x20，12–21 保留，22–23 時間 0，24–25 日期 0x5D94（2026-12-20），26–27 第一個 cluster 2，28–31 大小 0x640 = 1600">
 <defs><marker id="f-dirent-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <text class="s-head" x="20" y="26">根目錄的第 3 項（從 0 算起；位址 1632，就是上面 od 的那一行）</text>
 <rect class="s-box r-dev" x="20" y="40" width="292.625" height="50" rx="3"/>
@@ -262,7 +264,7 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <text class="s-sm" x="636.625" y="112" text-anchor="middle">時間</text>
 <text class="s-mono" x="636.625" y="132" text-anchor="middle">22–23</text>
 <rect class="s-box" x="665" y="40" width="50.75" height="50" rx="3" fill-opacity="0.35"/>
-<text class="s-mono" x="690.375" y="70" text-anchor="middle">5DE0</text>
+<text class="s-mono" x="690.375" y="70" text-anchor="middle">5D94</text>
 <text class="s-sm" x="690.375" y="112" text-anchor="middle">日期</text>
 <text class="s-mono" x="690.375" y="132" text-anchor="middle">24–25</text>
 <rect class="s-box r-c" x="718.75" y="40" width="50.75" height="50" rx="3"/>
@@ -286,7 +288,9 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 @@L path=kernel/fat.c lines=53-81 hot=57,59,60,61,62,63,64,65,73,74,76,77,78,80 cap="fat_mount：數字都從 BPB 來，算出四塊的位置"@@
 
 <div class="ask"><p class="q">FAT12、FAT16、FAT32 差在哪裡？為什麼 cluster 數決定了它是哪一種？</p>
-<p>可以順便問：USB 隨身碟與 SD 卡為什麼到現在還常用 FAT？exFAT 又改了什麼？</p></div>
+<p><strong>差在 FAT 每一項的寬度：12、16、32 位元（FAT32 實際用 28），寬度決定最多能編號幾個 cluster。規格規定只看 cluster 的數量來判斷：少於 4085 個是 FAT12，少於 65525 個是 FAT16，其他是 FAT32。開機磁區裡的「FAT12」字樣只是給人看的，不能拿來判斷。FAT32 的根目錄也不再是固定的一塊，而是一條普通的 cluster 鏈。</strong></p>
+<p>在 myVibeOS 裡：<code>fat_mount</code> 從 BPB 算出 249 個 cluster；算出來是 4085 個以上就拒絕，因為 <code>fat_next</code> 只會拆 12 位元的項目。</p>
+<p>延伸：可以順便問：USB 隨身碟與 SD 卡為什麼到現在還常用 FAT？exFAT 又改了什麼？</p></div>
 
 <h2 id="chain">照 FAT 走：cluster 鏈</h2>
 <h3>先跑一次：不看 FAT，以為檔案是連續的</h3>
@@ -376,7 +380,9 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 @@L path=kernel/fat.c lines=155-185 hot=157,158,161,163,165,170,171,173,174,178,179,180 cap="fat_read：截到檔案大小、走到起點、一個 cluster 讀完就問 FAT"@@
 
 <div class="ask"><p class="q">FAT 檔案系統的「碎片化」是什麼？磁碟重組在做什麼？為什麼 SSD 不太需要重組？</p>
-<p>可以順便問：ext4 用的 extent 和 FAT 的 cluster 鏈比起來有什麼好處？</p></div>
+<p><strong>檔案刪刪寫寫之後，空的 cluster 東一個西一個，新檔案只好拆開放，讀的時候要跳來跳去。傳統硬碟每跳一次就要移動磁頭、等碟片轉過來，要好幾毫秒，所以把每個檔案搬成連續的一段（重組）會快很多。SSD 沒有會動的零件，跳著讀幾乎不變慢，重組反而多寫一輪，消耗寫入壽命。</strong></p>
+<p>在 myVibeOS 裡：<code>mkfat.py</code> 故意把 NOTES.TXT 放成 2 → 9 → 16 → 23，不照 FAT 走的實驗才會露出來。資料在記憶體裡，跳著讀沒有代價。</p>
+<p>延伸：可以順便問：ext4 用的 extent 和 FAT 的 cluster 鏈比起來有什麼好處？</p></div>
 
 <h2 id="fat12">12 位元的 FAT 項目</h2>
 <h3>先跑一次：奇數項也取低 12 位</h3>
@@ -385,7 +391,7 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <ol class="marks">
 <li>cluster 2 是偶數，第一步對（2 → 9）；第 9 項是奇數，讀成 256，超出 2 到 250 的範圍。</li>
 <li><code>fat_read</code> 走到 256 就發現鏈斷了，回 -1。</li>
-<li>FAT 的自我測試失敗。shell 的 <code>cat</code> 也會在讀到第 9 項的下一個時停下、印出 broken FAT chain（推論，這次沒跑 shell）。</li>
+<li>FAT 的自我測試失敗。shell 的 <code>cat</code> 也會在讀到第 9 項的下一個時停下、印出 broken FAT chain（另外跑過，確實如此）。</li>
 </ol>
 <!--gen:f-fat12-->
 <figure class="fig" id="f-fat12">
@@ -478,7 +484,9 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 @@L path=kernel/fat.c lines=111-153 hot=114,115,116,118,121,122,132,133,134,135,149,150 cap="fat_dir 與 fat_open：跳過不是檔案的項目，名稱不分大小寫"@@
 
 <div class="ask"><p class="q">FAT 刪除一個檔案時，磁碟上實際改了哪些地方？為什麼資料救得回來？</p>
-<p>可以順便問：長檔名（VFAT）是怎麼塞進 8.3 的目錄項裡、又讓舊的 DOS 看不見的？</p></div>
+<p><strong>只改兩個地方：目錄項的第一個 byte 改成 0xE5，表示這一項刪掉了；FAT 裡那條鏈的每一項清成 0，表示空的。檔案的內容一個 byte 都沒動，目錄項裡的大小與第一個 cluster 也還在，所以只要還沒被新的檔案蓋掉，就有機會救回來。</strong>難的是鏈已經清掉了：檔案原本連續的話可以照大小往後拿，原本就是碎片的就只能猜；檔名的第一個字也不見了。</p>
+<p>在 myVibeOS 裡：這一章是唯讀的，只會跳過 0xE5 的項目；<a href="step23.html">Step 23</a> 才會真的刪檔，順序就是先改目錄項、再還 cluster。</p>
+<p>延伸：SSD 收到 TRIM 之後可能真的把內容清掉，救回來的機會小很多。可以順便問：長檔名（VFAT）是怎麼塞進 8.3 的目錄項裡、又讓舊的 DOS 看不見的？</p></div>
 
 <h2 id="layers">block device 與 shell</h2>
 <!--norun: 實跑結果是 16.1 的 ls 與 cat-->
@@ -518,9 +526,9 @@ kernel/shell.c | 新指令 <code>ls</code>、<code>cat</code> | layers
 <div class="pit"><h3>kernel 長大了，磁區數沒跟著改</h3><dl><dt>症狀</dt><dd>開機到一半跳進沒載入的地方</dd><dt>後果</dt><dd>Makefile 有檢查才在建置時擋下（@@S:load@@ 的實驗）</dd><dt>正解</dt><dd>數字只寫在 <code>layout.h</code>，Makefile 用它檢查</dd></dl></div>
 <div class="pit"><h3>以為檔案是連續的</h3><dl><dt>症狀</dt><dd>第一個 cluster 之後讀到 0 或別的檔案</dd><dt>後果</dt><dd>只有剛做好、沒刪過檔的磁碟碰巧對（@@S:chain@@ 的實驗）</dd><dt>正解</dt><dd>每個 cluster 讀完都問 FAT</dd></dl></div>
 <div class="pit"><h3>奇數項與偶數項取法一樣</h3><dl><dt>症狀</dt><dd>鏈走到 256 之類的值</dd><dt>後果</dt><dd>FAT12 兩項共用 3 bytes（@@S:fat12@@ 的實驗）</dd><dt>正解</dt><dd>偶數 <code>w &amp; 0xFFF</code>，奇數 <code>w &gt;&gt; 4</code></dd></dl></div>
-<div class="pit"><h3>cluster 從 0 算起</h3><dl><dt>症狀</dt><dd>每個檔案都讀到後面第二個 cluster</dd><dt>後果</dt><dd>cluster 2 才是資料區的第一個（推論）</dd><dt>正解</dt><dd>磁區 = data_start + (n − 2) × spc</dd></dl></div>
+<div class="pit"><h3>cluster 從 0 算起</h3><dl><dt>症狀</dt><dd>每個檔案都讀到後面第二個 cluster</dd><dt>後果</dt><dd>cluster 2 才是資料區的第一個（實測）</dd><dt>正解</dt><dd>磁區 = data_start + (n − 2) × spc</dd></dl></div>
 <div class="pit"><h3>沒跳過 0xE5 與卷標</h3><dl><dt>症狀</dt><dd>ls 多出刪除了的檔案與磁碟的名字</dd><dt>後果</dt><dd>目錄項還在，只是做了記號（@@S:dir@@ 的實驗）</dd><dt>正解</dt><dd>看第一個 byte 與屬性</dd></dl></div>
-<div class="pit"><h3>讀超過檔案大小</h3><dl><dt>症狀</dt><dd>cat 的最後多印一堆 0</dd><dt>後果</dt><dd>最後一個 cluster 只用一部分（推論）</dd><dt>正解</dt><dd>len 截到 size − off</dd></dl></div>
+<div class="pit"><h3>讀超過檔案大小</h3><dl><dt>症狀</dt><dd>cat 的最後多印一堆 0</dd><dt>後果</dt><dd>最後一個 cluster 只用一部分（實測）</dd><dt>正解</dt><dd>len 截到 size − off</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>

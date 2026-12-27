@@ -1,0 +1,36 @@
+== 原本：處理函式裡再送同一個 signal
+vibeOS> run hello
+handler ran 500 times, back in main
+hello exited with code 7
+vibeOS> 
+== 處理的時候沒有擋著
+vibeOS> run hello
+signal: pid 70 has no usable stack, killed
+hello exited with code -1
+vibeOS> 
+== 處理函式指到 kernel
+vibeOS> run hello
+handler = 0x00100000
+#PF at 0x00100000 (protection, read, user): not handled
+ring 3 fault in pid 70: Page Fault (#PF), killed (eip 0x00100000, err 0x00000005)
+hello exited with code -1
+vibeOS> echo ok
+ok
+vibeOS> 
+== 後面沒有人讀；單獨的 wc
+vibeOS> cat notes.txt | foo
+foo: unknown command (try help)
+vibeOS> cat notes.txt | echo hi
+hi
+vibeOS> wc
+
+vibeOS> echo ok
+ok
+vibeOS> 
+== 使用者程式用 popf 打開 TF
+popf with TF = 1
+EXC 0x00000001: Debug (#DB)  err=0x00000000  eip=0x4000008A
+  eax=0x00000011  ebx=0x403FFFE0  ecx=0x4000009B  edx=0x00000011
+  esi=0x00000000  edi=0x00000000  ebp=0x403FFFC8  esp=0xE00090E8
+  cs =0x0000001B  eflags=0x00000346
+Unrecoverable fault. System halted.

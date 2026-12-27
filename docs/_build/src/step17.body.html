@@ -189,7 +189,9 @@ kernel/shell.c | <code>run</code> 從檔案系統找，沒有副檔名就補 .EL
 <p><code>zeros</code> 沒有加 <code>static</code>：加了的話，gcc 看得出整個程式沒有人寫它，「檢查是不是全 0」的迴圈會被最佳化成什麼都不做，.bss 也就不存在了。</p>
 
 <div class="ask"><p class="q">ELF 的 section 和 segment 有什麼不同？為什麼 loader 只看 program header？</p>
-<p>可以順便問：Linux 的 <code>execve</code> 載入一個 ELF 時，除了 PT_LOAD 還會看哪些 program header（例如 PT_INTERP）？</p></div>
+<p><strong>section 是給連結器看的：<code>.text</code>、<code>.data</code>、符號表、重定位資訊，分得很細，方便把很多目的檔拼起來。segment（program header）是給載入的人看的：檔案的哪一段、放到哪個位址、多大、可不可寫、可不可執行。一個 segment 通常裝好幾個權限相同的 section。載入時只需要知道「搬什麼、搬去哪、什麼權限」，所以只看 program header；把 section 表整個拿掉，程式照樣能跑。</strong></p>
+<p>在 myVibeOS 裡：<code>user/elf.ld</code> 把 section 排成 text 與 data 兩個 PT_LOAD，<code>elf_load</code> 從頭到尾沒有讀過 section 表。</p>
+<p>延伸：可以順便問：Linux 的 <code>execve</code> 載入一個 ELF 時，除了 PT_LOAD 還會看哪些 program header（例如 PT_INTERP）？</p></div>
 
 <h2 id="addr">每個行程自己的位址空間</h2>
 <h3>先跑一次：兩份 COUNTER 共用一份 page directory</h3>
@@ -277,7 +279,9 @@ kernel/shell.c | <code>run</code> 從檔案系統找，沒有副檔名就補 .EL
 @@L path=kernel/paging.c lines=212-254 hot=213,214,216,220,221,222,238,245,249,252 cap="pd_map 只准使用者區；pd_destroy 還頁、頁表、目錄"@@
 
 <div class="ask"><p class="q">為什麼每個行程的 page directory 裡都要有 kernel 的映射？Meltdown 之後，Linux 的 KPTI 又改了什麼？</p>
-<p>可以順便問：x86 的 PCID 是做什麼的？為什麼有了它，換 CR3 就不必清掉整個 TLB？</p></div>
+<p><strong>中斷與 system call 發生的時候，CPU 不會換 CR3。它馬上要用 IDT、GDT、TSS、kernel 堆疊與 handler 的程式碼，這些在目前這份 page directory 裡都得查得到，否則一進 kernel 就 #PF。使用者碰不到它們，靠的是 U/S 位元是 0。Meltdown 發現，有些 CPU 在預測執行時會先讀出來、事後才檢查權限，留下的快取痕跡可以把內容推回來。KPTI 的做法是每個行程兩份頁表：在使用者模式用的那一份只留進出 kernel 必要的一小塊，進了 kernel 才換成完整的那一份。</strong></p>
+<p>在 myVibeOS 裡：<code>pd_create</code> 把 kernel 的 PDE 全部抄進新的 page directory，每個行程都看得到同一個 kernel；沒有做 KPTI。</p>
+<p>延伸：代價是每次進出 kernel 都要換 CR3。可以順便問：x86 的 PCID 是做什麼的？為什麼有了它，換 CR3 就不必清掉整個 TLB？</p></div>
 
 <h2 id="switch">換 task 就換 CR3</h2>
 <h3>先跑一次：schedule 不換 CR3</h3>
@@ -404,7 +408,9 @@ kernel/shell.c | <code>run</code> 從檔案系統找，沒有副檔名就補 .EL
 @@L path=kernel/elf.c lines=68-104 hot=74,75,78,79,80,84,91,92,94,95,97,100,104 cap="驗證：標頭、program header、每一段、進入點"@@
 
 <div class="ask"><p class="q">loader 讀進一個惡意的 ELF 可能造成哪些問題？真實的 kernel（例如 Linux 的 binfmt_elf）檢查哪些欄位？</p>
-<p>可以順便問：什麼是 ASLR？如果每次都把程式放在 0x40000000，攻擊者可以利用什麼？</p></div>
+<p><strong>位址指到 kernel，loader 就會替攻擊者改寫 kernel；位址加長度溢位，檢查看起來過了、實際寫到別處；檔案裡的大小比記憶體裡的還大，會寫出配好的範圍；位移指到檔案外面，會讀到別的資料。所以每一個會拿來算位址或長度的欄位都要先驗。Linux 的 binfmt_elf 會查 magic、檔案型別與機器、program header 的大小與總長、filesz 不能大於 memsz，以及整段要落在使用者的位址範圍裡。</strong></p>
+<p>在 myVibeOS 裡：<code>elf_load</code> 查同樣幾項，EVIL.ELF 就是「段放在 kernel 的位址」那一種。</p>
+<p>延伸：可以順便問：什麼是 ASLR？如果每次都把程式放在 0x40000000，攻擊者可以利用什麼？</p></div>
 
 <h2 id="life">行程的一生</h2>
 <!--norun: 實跑結果是 17.1 的 free frames 與 mem-->
@@ -456,12 +462,12 @@ kernel/shell.c | <code>run</code> 從檔案系統找，沒有副檔名就補 .EL
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
-<div class="pit"><h3>只複製 filesz，忘了清 .bss</h3><dl><dt>症狀</dt><dd>全域變數一開始不是 0，程式偶爾行為怪異</dd><dt>後果</dt><dd>頁框裡是上一個行程的資料（推論）</dd><dt>正解</dt><dd>新配的頁先整頁清 0，再讀 filesz</dd></dl></div>
+<div class="pit"><h3>只複製 filesz，忘了清 .bss</h3><dl><dt>症狀</dt><dd>全域變數一開始不是 0，程式偶爾行為怪異</dd><dt>後果</dt><dd>頁框裡是上一個行程的資料。測試不一定抓得到：實測拿掉清 0 照樣 PASS（配到的頁剛好是 0），讓還回來的頁先填 0xAA 才印出 <code>.bss is not zero</code></dd><dt>正解</dt><dd>新配的頁先整頁清 0，再讀 filesz</dd></dl></div>
 <div class="pit"><h3>載入時寫的是目前的位址空間</h3><dl><dt>症狀</dt><dd>程式一跑就 #PF，或蓋到別的行程</dd><dt>後果</dt><dd>0x40000000 在目前的 CR3 底下不是新行程的頁</dd><dt>正解</dt><dd>關中斷、切到新的 CR3 再寫（@@S:load@@）</dd></dl></div>
 <div class="pit"><h3>換 task 沒換 CR3</h3><dl><dt>症狀</dt><dd>第一條指令就 #PF，error code 4</dd><dt>後果</dt><dd>程式跑在別人的位址空間（@@S:switch@@ 的實驗）</dd><dt>正解</dt><dd><code>schedule</code> 裡 <code>paging_switch(next-&gt;cr3)</code></dd></dl></div>
 <div class="pit"><h3>所有行程共用一份頁表</h3><dl><dt>症狀</dt><dd>兩份程式的全域變數互相蓋掉</dd><dt>後果</dt><dd>同一個虛擬位址對到同一個頁框（@@S:addr@@ 的實驗）</dd><dt>正解</dt><dd>每個行程一份 page directory，只共用 kernel 的 PDE</dd></dl></div>
 <div class="pit"><h3>相信 p_vaddr</h3><dl><dt>症狀</dt><dd>載入一個檔案就改到 kernel 的頁表</dd><dt>後果</dt><dd>段放在 kernel 的位址（@@S:checks@@）</dd><dt>正解</dt><dd>段整個在使用者區才載；pd_map 也只准使用者區</dd></dl></div>
-<div class="pit"><h3>行程結束沒收回頁框</h3><dl><dt>症狀</dt><dd><code>mem</code> 越用越少</dd><dt>後果</dt><dd>頁、page table、page directory 都要還（推論）</dd><dt>正解</dt><dd><code>process_wait</code> 最後 <code>pd_destroy</code>；測試比較前後的空頁框數</dd></dl></div>
+<div class="pit"><h3>行程結束沒收回頁框</h3><dl><dt>症狀</dt><dd><code>mem</code> 越用越少</dd><dt>後果</dt><dd>頁、page table、page directory 都要還。實測拿掉 <code>pd_destroy</code>，兩份 COUNTER 少了 10 個頁框</dd><dt>正解</dt><dd><code>process_wait</code> 最後 <code>pd_destroy</code>；測試比較前後的空頁框數</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>

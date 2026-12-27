@@ -1,0 +1,3 @@
+- Stage 1（cc48004 的 boot.S）程式＋資料＋三個字串共 0xD9 = 217 bytes（`nm`：msg_err 在 0xBF，字串 26 bytes 含結尾 0）；Step 1 的實驗量到「開 A20＋GDT＋切換」86 bytes，合計 303 < 510。
+- int 13h AH=00h 的作用：Ralf Brown's Interrupt List，<https://www.ctyme.com/intr/rb-0605.htm>：「Forces controller to recalibrate drive heads (seek to track 0)」。
+- 為什麼要重試：同上 <https://www.ctyme.com/intr/rb-0607.htm>：「Errors on a floppy may be due to the motor failing to spin up quickly enough; the read should be retried at least three times, resetting the disk with AH=00h between attempts」。

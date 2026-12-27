@@ -1,0 +1,17 @@
+const R0='docs/_build/runs/step27/',DOCV='docs/step27.html@b24e4f1',CM='@83afb12',XP='step_videos/step27/exp/run.out';
+const SPEC={
+plan:{t:'table',title:'Step 27：pipe 與重導向',y:240,ty:160,rh:120,cols:[[160,'小節'],[480,'內容'],[1200,'關鍵字']],rows:[{cue:'r1',cells:['27.1','成果','cat notes.txt | wc']},{cue:'r2',cells:['27.2、27.5','換掉輸出','fd 表、dup2']},{cue:'r3',cells:['27.3','管子','512 bytes 的環']},{cue:'r4',cells:['27.4','什麼時候結束','入口全部關掉']},{cue:'r5',cells:['27.6–27.7','shell 接起來','fork、fork、wait']}]},
+run:{t:'listing',title:'shell 的管線與重導向（2026-12-22）',src:R0+'boot.txt',fs:28,lh:62,w:1080,lines:['vibeOS> cat notes.txt | wc','30 335 1600','vibeOS> cat notes.txt|cat|wc','30 335 1600','vibeOS> cat notes.txt > copy.txt','30 335 1600 copy.txt','vibeOS> cat nosuch.txt | wc','cat: nosuch.txt: no such file','0 0 0'],marks:[{cue:'a',r:[[1,2]],n:'和 wc notes.txt 一樣'},{cue:'b',r:[[3,4]],n:'接兩段'},{cue:'c',r:[[5,6]],n:'重導向'},{cue:'d',r:[[7,9]],n:'錯誤走 fd 2'}]},
+duperr:{t:'errata',where:'27.8 節（標推論）',src:DOCV,wrong:['下一次用那個 fd 就讀到壞掉的物件'],right:'會讀到別的檔案的內容，而且沒有任何錯誤',why:'實測：被釋放的那塊記憶體，下一次 open 剛好拿去用'},
+duprun:{t:'listing',title:'dup2(fd, fd) 之後，再開 notes.txt（實測，2026-12-27）',src:XP,fs:26,lh:100,w:1120,lines:['== 原本：dup2(fd, fd)，再開另一個檔案','read(readme fd) = "vibeOS RAM disk (FAT12)"','== dup2 沒有先看兩個一不一樣','read(readme fd) = "01 how a file is found "'],marks:[{cue:'a',r:[[1,2]],n:'README 的內容'},{cue:'b',r:[[3,3]],n:'先關，再抄'},{cue:'c',r:[],n:'同一塊記憶體'},{cue:'d',r:[[4,4]],n:'NOTES 的內容'}]},
+leak:{t:'listing',title:'shell 忘了關自己那一份入口（2026-12-22）',src:R0+'leak.txt',fs:30,lh:200,w:1080,lines:['vibeOS> cat notes.txt | wc'],marks:[{cue:'a',r:[],n:'少了 close(p[1])'},{cue:'b',r:[[1,1]],n:'沒有下文'},{cue:'c',r:[],n:'wc 等 shell，shell 等 wc'},{cue:'d',r:[],n:'不是 kernel 的錯'}]},
+nowake:{t:'listing',title:'關掉一端，沒有叫醒另一端（2026-12-22）',src:R0+'nowake.txt',fs:22,lh:120,w:1290,lines:["FAIL: 期望第 1 行沒有出現（或順序不對）：'[test] PASS: pipe'",'pipe: read end closed: write = -32','pipe: a child wrote 1600 bytes, the parent read 1600 in order, then 0; exit code 0'],marks:[{cue:'a',r:[],n:'寫的人在等空位'},{cue:'b',r:[[1,1]],n:'拿掉 wake_all'},{cue:'c',r:[[3,3]],n:'最後一行'}]},
+waitfirst:{t:'listing',title:'啟動一個就等一個（2026-12-22）',src:R0+'waitfirst.txt',fs:30,lh:200,w:1080,lines:['vibeOS> cat notes.txt | wc'],marks:[{cue:'a',r:[],n:'fork 完馬上 wait'},{cue:'b',r:[[1,1]],n:'沒有下文'},{cue:'c',r:[],n:'沒有人來拿'},{cue:'d',r:[],n:'不超過 512 就會過'}]},
+fullrun:{t:'listing',title:'一直存，存到磁碟滿（實測，2026-12-27）',src:XP,fs:30,lh:100,w:1040,lines:['vibeOS> cat shell.elf > a.txt','cat: shell.elf: write error','  A.TXT        11776','  SHELL.ELF    16164'],marks:[{cue:'a',r:[[1,1]],n:'16 KB 的檔案'},{cue:'b',r:[[2,2]],n:'印到 fd 2'},{cue:'c',r:[[3,4]],n:'大約七成'},{cue:'d',r:[],n:'要檢查 write 的回傳值'}]},
+qa1:{t:'qa',n:1,of:3,q:'pipe 的 read 和 write\n什麼時候會阻塞？',c:'讀：空的、而且寫端還開著。寫：滿了，直到全部寫完。',r:'讀：有資料就先給，不等湊滿；空的而且寫端全關，回 0。\n寫：讀端全關就失敗，EPIPE。',b:'Linux 預設還會先收到 SIGPIPE。'},
+qa2:{t:'qa',n:2,of:3,q:'寫的人明明結束了，\nread 為什麼還不回來？',c:'還有別的行程開著寫端。',r:'通常是 fork 之後忘了關的那一份：\n可能在父行程，也可能就在讀的人自己手上。',b:'Linux 可以用 lsof 找；或開檔時加 O_CLOEXEC。'},
+qa3:{t:'qa',n:3,of:3,q:'在 shell 裡打 ls | wc，\n背後有哪些 system call？',c:'pipe → fork、fork → wait、wait。',r:'小孩：dup2 換掉 fd 1 或 fd 0，close 多餘的，再 exec。\nshell：關掉自己手上的兩端，才 wait。',b:'這裡的 ls 是內建指令，所以不 exec，跑完就 exit。'},
+q1:{t:'quiz',n:1,of:2,q:'cat notes.txt | wc 跑到一半，\n三個行程手上各有哪些端？',a:[['ans','shell：沒有；cat：寫端；wc：讀端','多一個或少一個，都會出問題']]},
+q2:{t:'quiz',n:2,of:2,q:'PIPE_SIZE 改成 4096，\n「啟動一個等一個」還會卡住嗎？',a:[['ans','1600 bytes 的不會；更大的還是會','實測：cat shell.elf | wc（16164 bytes）又停住']]}
+};
+hlfix();

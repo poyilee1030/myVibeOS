@@ -575,7 +575,7 @@ vibeOS&gt; ls
 <rect class="s-box r-asm" x="20" y="36" width="152" height="36" rx="6"/>
 <text class="s-sm" x="96" y="58.5" text-anchor="middle">size 1600</text>
 <rect class="s-box r-c" x="172" y="36" width="380" height="36" rx="6"/>
-<text class="s-sm" x="362" y="58.5" text-anchor="middle">NOTES.TXT\0</text>
+<text class="s-sm" x="362" y="58.5" text-anchor="middle">NOTES.TXT（沒有結尾的 \0）</text>
 <rect class="s-box r-bios" x="552" y="36" width="228" height="36" rx="6"/>
 <text class="s-sm" x="666" y="58.5" text-anchor="middle">舊資料：kernel 的位址？</text>
 <text class="s-head" x="20" y="112">先清成 0：</text>
@@ -585,14 +585,14 @@ vibeOS&gt; ls
 <text class="s-sm" x="362" y="142.5" text-anchor="middle">NOTES.TXT\0</text>
 <rect class="s-box r-dev" x="552" y="120" width="228" height="36" rx="6"/>
 <text class="s-sm" x="666" y="142.5" text-anchor="middle">0 0 0 0 0 0</text>
-<text class="s-sm" x="20" y="200">使用者印名字時停在 \0，看不出差別；但那幾個 byte 已經在使用者的記憶體裡了。</text>
+<text class="s-sm" x="20" y="200">名字結尾的 \0 也是清出來的：沒清，名字後面直接接著亂碼，還連舊資料一起給了使用者。</text>
 <text class="s-sm" x="20" y="224">kernel 堆疊上的舊資料可能是指標、別的行程的資料：這叫資訊洩漏。</text>
 <text class="s-sm" x="20" y="248">sys_readdir、sys_sysinfo、sys_ps 都先 zero() 再填。</text>
 </svg>
 <figcaption>圖 21.6 — 抄給使用者的每一個 byte 都要是 kernel 有意給的：結構先清成 0。</figcaption>
 </figure>
 <!--/gen:f-zero-->
-<p>三個 system call 寫法一樣：在 kernel 堆疊上宣告結構、先整個清成 0、一欄一欄填、最後 <code>copy_to_user</code> 整塊抄出去。清 0 那一步看不出效果（名字印到 0 就停），卻是最重要的一步：沒填到的 byte 是 kernel 堆疊上前一個函式留下的資料，可能是 kernel 的位址、別的行程的內容。Linux 有過好幾個這樣的漏洞，修法都一樣：抄給使用者之前 memset 成 0。</p>
+<p>三個 system call 寫法一樣：在 kernel 堆疊上宣告結構、先整個清成 0、一欄一欄填、最後 <code>copy_to_user</code> 整塊抄出去。清 0 那一步最容易被當成多餘的，卻是最重要的一步。<code>copy_name</code> 只抄字、不補結尾的 0，名字的結尾就是靠它來的：實測拿掉，<code>ps</code> 的名字後面馬上接著亂碼，<code>readdir</code> 多出來的 byte 裡還有一個 kernel heap 的位址 0xE0001034。沒填到的 byte 是 kernel 堆疊上前一個函式留下的資料，可能是 kernel 的位址、別的行程的內容。Linux 有過好幾個這樣的漏洞，修法都一樣：抄給使用者之前 memset 成 0。</p>
 <figure class="listing" data-src="kernel/syscall.c" data-rev="0fde07f" data-lines="210-233"><figcaption>kernel/syscall.c@0fde07f:210–233 — sys_ps：負的個數、先查整段、名字抄成陣列</figcaption><pre><span class="ln" data-n="210"><span class="t-kw">#define</span> PS_MAX <span class="t-num">16</span></span><span class="ln" data-n="211"><span class="t-kw">static</span> int32_t sys_ps(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="212">    <span class="t-kw">uint32_t</span> ubuf = r-&gt;ebx, max = r-&gt;ecx;</span><span class="ln hot" data-n="213">    <span class="t-kw">if</span> ((int32_t)max &lt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="214">        <span class="t-kw">return</span> -EINVAL;                <span class="t-cmt">/* 負的個數：不要當成很大的無號數、再被夾成 16 */</span></span><span class="ln" data-n="215">    }</span><span class="ln" data-n="216">    <span class="t-kw">if</span> (max &gt; PS_MAX) {</span><span class="ln" data-n="217">        max = PS_MAX;</span><span class="ln" data-n="218">    }</span><span class="ln hot" data-n="219">    <span class="t-kw">if</span> (!user_range_ok(ubuf, max * <span class="t-kw">sizeof</span>(<span class="t-kw">struct</span> psent), <span class="t-num">1</span>)) {</span><span class="ln hot" data-n="220">        <span class="t-kw">return</span> -EFAULT;                <span class="t-cmt">/* 先確定整段放得下，不要抄到一半才失敗 */</span></span><span class="ln" data-n="221">    }</span><span class="ln" data-n="222">    <span class="t-kw">struct</span> task_info info[PS_MAX];</span><span class="ln hot" data-n="223">    <span class="t-kw">uint32_t</span> n = task_snapshot(info, max);</span><span class="ln" data-n="224">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln" data-n="225">        <span class="t-kw">struct</span> psent e;</span><span class="ln hot" data-n="226">        zero(&amp;e, <span class="t-kw">sizeof</span> e);</span><span class="ln" data-n="227">        e.pid = info[i].pid;</span><span class="ln hot" data-n="228">        copy_name(e.state, task_state_name(info[i].state), <span class="t-kw">sizeof</span> e.state);</span><span class="ln hot" data-n="229">        copy_name(e.name, info[i].name, <span class="t-kw">sizeof</span> e.name);</span><span class="ln hot" data-n="230">        copy_to_user(ubuf + i * <span class="t-kw">sizeof</span> e, &amp;e, <span class="t-kw">sizeof</span> e);   <span class="t-cmt">/* 上面檢查過整段：不會失敗 */</span></span><span class="ln" data-n="231">    }</span><span class="ln" data-n="232">    <span class="t-kw">return</span> (int32_t)n;</span><span class="ln" data-n="233">}</span></pre></figure>
 <p><code>ps</code> 多兩個要注意的地方。個數從暫存器來，是使用者給的：-1 當成無號數是 4294967295，夾成 16 之後 kernel 會寫 16 筆，而使用者可能只準備了 1 筆的空間，所以負的直接回 -22（自審時補的）。名字從 PCB 抄成固定長度的陣列，不給 kernel 字串的位址：使用者拿到 kernel 的位址也讀不到（Step 14 的頁表不准），但那個數字本身就透露了 kernel 的配置。</p>
 <div class="ask"><p class="q">什麼是 ABI？為什麼 kernel 的 system call 介面一旦公開就很難改？</p>
@@ -691,11 +691,11 @@ elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments  <span class="mk">⑤</span
 <li><b>②</b>kernel 結束 pid 16，結束碼 -1；kernel 本身沒事。</li>
 <li><b>③</b>init 收到 -1，照規矩再啟動一個。</li>
 <li><b>④</b>新的 shell（pid 17）拿到下一個按鍵 s，同樣的錯。</li>
-<li><b>⑤</b>這個迴圈會一直持續下去。shell 每次活不到一秒，init 每次重啟前等一秒；沒有這一秒，它會以 CPU 的速度重複，畫面立刻被洗掉（自審時補的）。</li>
+<li><b>⑤</b>每按一個鍵就死一個。沒有按鍵的時候，新的 shell 會停在提示字元好好等著：另外實測，打 l、s、Enter 三個鍵再等 15 秒，一共只啟動 4 次。要看到停不下來的重啟，得讓 shell 一啟動就壞：每次先等一秒是 15 秒 14 次；拿掉那一秒是 258 次，畫面立刻被洗掉（所以自審時補上了這一秒）。</li>
 </ol>
 <!--gen:f-rodata-->
 <figure class="fig" id="f-rodata">
-<svg viewBox="0 0 900 300" role="img" aria-label="實驗：把 shell 的行緩衝區放進 .rodata。loader 把 text 段（含 .rodata）收成唯讀，shell 打第一個字就寫進唯讀頁，ring 3 的 #PF，kernel 結束它、結束碼 -1；init 收它、啟動新的 shell，新的 shell 收到下一個按鍵又出錯。因為活不到一秒，init 每次重啟之間等一秒">
+<svg viewBox="0 0 900 300" role="img" aria-label="實驗：把 shell 的行緩衝區放進 .rodata。loader 把 text 段（含 .rodata）收成唯讀，shell 打第一個字就寫進唯讀頁，ring 3 的 #PF，kernel 結束它、結束碼 -1；init 收它、啟動新的 shell，新的 shell 收到下一個按鍵又出錯。沒有按鍵的時候它好好地等著，所以三個按鍵只重啟三次">
 <defs><marker id="f-rodata-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <rect class="s-box r-bios" x="20" y="30" width="260" height="52" rx="6"/>
 <text class="s-lbl" x="150" y="53" text-anchor="middle">text 段（唯讀）</text>
@@ -714,22 +714,22 @@ elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments  <span class="mk">⑤</span
 <rect class="s-box r-c" x="20" y="190" width="134" height="36" rx="6"/>
 <text class="s-sm" x="87" y="212.5" text-anchor="middle">started 16</text>
 <rect class="s-box r-bios" x="166" y="190" width="134" height="36" rx="6"/>
-<text class="s-sm" x="233" y="212.5" text-anchor="middle">-1</text>
+<text class="s-sm" x="233" y="212.5" text-anchor="middle">按 l：-1</text>
 <line x1="154" y1="208" x2="164" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
-<rect class="s-box r-asm" x="312" y="190" width="134" height="36" rx="6"/>
-<text class="s-sm" x="379" y="212.5" text-anchor="middle">等 1 秒</text>
+<rect class="s-box r-c" x="312" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="379" y="212.5" text-anchor="middle">started 17</text>
 <line x1="300" y1="208" x2="310" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
-<rect class="s-box r-c" x="458" y="190" width="134" height="36" rx="6"/>
-<text class="s-sm" x="525" y="212.5" text-anchor="middle">started 17</text>
+<rect class="s-box r-bios" x="458" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="525" y="212.5" text-anchor="middle">按 s：-1</text>
 <line x1="446" y1="208" x2="456" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
-<rect class="s-box r-bios" x="604" y="190" width="134" height="36" rx="6"/>
-<text class="s-sm" x="671" y="212.5" text-anchor="middle">-1</text>
+<rect class="s-box r-c" x="604" y="190" width="134" height="36" rx="6"/>
+<text class="s-sm" x="671" y="212.5" text-anchor="middle">started 18</text>
 <line x1="592" y1="208" x2="602" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
 <rect class="s-box r-asm" x="750" y="190" width="134" height="36" rx="6"/>
-<text class="s-sm" x="817" y="212.5" text-anchor="middle">等 1 秒</text>
+<text class="s-sm" x="817" y="212.5" text-anchor="middle">等按鍵…</text>
 <line x1="738" y1="208" x2="748" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rodata-ar)"/>
 <text class="s-head" x="20" y="176">init 的時間軸</text>
-<text class="s-sm" x="20" y="260">沒有「活不到一秒就先等」的話，這個迴圈會以 CPU 的速度重複，畫面立刻被洗掉。</text>
+<text class="s-sm" x="20" y="260">換成一啟動就壞的 shell 才會停不下來：15 秒重啟 14 次（每次等一秒）、258 次（不等）。</text>
 </svg>
 <figcaption>圖 21.8 — init 一定會重啟 shell；壞掉的 shell 也會一直被重啟。所以重啟之間要有間隔。</figcaption>
 </figure>
@@ -744,9 +744,9 @@ elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments  <span class="mk">⑤</span
 <div class="pitfalls">
 <div class="pit"><h3>shell 結束之後沒人讀鍵盤</h3><dl><dt>症狀</dt><dd>打 exit 之後機器沒有反應</dd><dt>後果</dt><dd>按鍵進緩衝區、沒人拿（<a href="#init">21.3</a> 的實驗）</dd><dt>正解</dt><dd>init 收完結束碼就再啟動一個</dd></dl></div>
 <div class="pit"><h3>把 kernel 的 struct 直接抄出去</h3><dl><dt>症狀</dt><dd>名字少了開頭、大小是天文數字</dd><dt>後果</dt><dd>內部長相變成 ABI，還寫出界（<a href="#abi">21.4</a> 的實驗）</dd><dt>正解</dt><dd>另外定義給使用者的結構，一欄一欄填</dd></dl></div>
-<div class="pit"><h3>結構沒清成 0 就抄給使用者</h3><dl><dt>症狀</dt><dd>看起來一切正常</dd><dt>後果</dt><dd>kernel 堆疊上的舊資料洩漏給使用者（推論）</dd><dt>正解</dt><dd>先 zero()，再填，再 copy_to_user</dd></dl></div>
+<div class="pit"><h3>結構沒清成 0 就抄給使用者</h3><dl><dt>症狀</dt><dd>名字後面接著亂碼；有時剛好是 0，看不出來</dd><dt>後果</dt><dd>kernel 堆疊上的舊資料洩漏給使用者（實測拿到一個 kernel heap 的位址）</dd><dt>正解</dt><dd>先 zero()，再填，再 copy_to_user</dd></dl></div>
 <div class="pit"><h3>init 失敗就放棄或結束</h3><dl><dt>症狀</dt><dd>一時記憶體不夠，之後再也沒有 shell</dd><dt>後果</dt><dd>機器活著卻無法使用（推論）</dd><dt>正解</dt><dd>暫時的錯誤等一下再試；init 永不返回</dd></dl></div>
-<div class="pit"><h3>壞掉的 shell 無限快速重啟</h3><dl><dt>症狀</dt><dd>畫面被 init 的訊息洗掉</dd><dt>後果</dt><dd>CPU 全花在重啟上（<a href="#rodata">21.6</a> 的實驗加上推論）</dd><dt>正解</dt><dd>活不到一秒就先等一秒</dd></dl></div>
+<div class="pit"><h3>壞掉的 shell 無限快速重啟</h3><dl><dt>症狀</dt><dd>畫面被 init 的訊息洗掉</dd><dt>後果</dt><dd>CPU 全花在重啟上（<a href="#rodata">21.6</a> ；實測一啟動就壞的 shell，15 秒重啟 258 次）</dd><dt>正解</dt><dd>活不到一秒就先等一秒</dd></dl></div>
 <div class="pit"><h3>read 把下一個程式的字也拿走</h3><dl><dt>症狀</dt><dd>打字快時子程式等不到輸入；測試時好時壞</dd><dt>後果</dt><dd>按鍵給錯人（<a href="#line">21.5</a>）</dd><dt>正解</dt><dd>read 拿到 Enter 就返回</dd></dl></div>
 </div>
 
@@ -758,7 +758,7 @@ elf: SHELL.ELF: entry 0x40000000, 2 PT_LOAD segments  <span class="mk">⑤</span
 <li>鍵盤會在程式之間交棒，所以 read 拿到 Enter 就停（<a href="#line">21.5</a>）。</li>
 <li>壞掉的 shell 也會被重啟，重啟之間要有間隔（<a href="#rodata">21.6</a>）。</li>
 </ul>
-<p><strong>目前限制</strong>：檔案系統還是開機時讀進記憶體的唯讀 RAM disk，關機什麼都留不下；任何程式都能 reboot；shell 不能把參數傳給程式；clear 靠換頁字元。下一章寫 ATA 硬碟驅動：kernel 直接用 I/O port 讀寫硬碟的磁區，FAT 改從硬碟讀，為最後一章「寫進去的檔案重開機之後還在」做準備。</p>
+<p><strong>目前限制</strong>：檔案系統還是開機時讀進記憶體的唯讀 RAM disk，關機什麼都留不下；任何程式都能 reboot；shell 不能把參數傳給程式；clear 靠換頁字元。下一章寫 ATA 硬碟驅動：kernel 直接用 I/O port 讀寫硬碟的磁區，FAT 改從硬碟讀，為再下一章（<a href="step23.html">Step 23</a>）「寫進去的檔案重開機之後還在」做準備。</p>
 
 <details class="quiz"><summary>自我測驗 1：shell 在 ring 3 執行 run hello 時，hello 的父行程是誰？hello 結束後誰收它？</summary><p>父行程是 shell（pid 16）：spawn 時 <code>task_current()</code> 是 shell。shell 的 <code>cmd_run</code> 呼叫 <code>wait</code> 收它的結束碼 7。init 不碰它：它不是孤兒。</p></details>
 <details class="quiz"><summary>自我測驗 2：ps 的輸出裡 pid 0 是 ready 而不是 running，為什麼？</summary><p>呼叫 ps 的是 shell：<code>task_snapshot</code> 執行的那一刻，CPU 在 shell 的 kernel 堆疊上，current 是 shell，所以 shell 是 running。pid 0 在 init 的迴圈裡 <code>hlt</code>，被 IRQ0 換下來，排在環上等，所以是 ready。</p></details>

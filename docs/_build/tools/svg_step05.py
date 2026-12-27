@@ -58,7 +58,7 @@ def f_scroll():
                            ("第 24 列：空白（目前顏色）", "c", False), ("游標停在第 24 列", None, True)])
     f.text(20, 200, "24 列 × 80 格 = 1920 次 16-bit 的複製（第 88–92 行），再把最後一列填空白（第 94–96 行）。", "s-sm")
     f.text(20, 220, "空白用目前的顏色：最後設的是綠色，所以畫面截圖裡的游標列是綠的。", "s-sm")
-    f.text(20, 246, "kernel 印了 47 列：前 22 列被擠掉了，畫面最上面是 line 22。捲出去的內容沒有保留。", "s-sm")
+    f.text(20, 246, "kernel 印了 47 列：前 23 列被擠掉了（banner 2 列加 line 1–21），畫面最上面是 line 22。捲出去的內容沒有保留。", "s-sm")
     return figure(f, "捲動就是記憶體搬移：第 1–24 列往上搬一格，最後一列清空。之前的內容沒有地方存，捲出去就沒了。")
 
 
@@ -148,7 +148,7 @@ def f_asm():
     f.path(f"M{pos[chr(34) + 'Nd' + chr(34) + '(port)']},70 V160")
     f.labeled(pos['"Nd"(port)'] - 20, 162, 230, 46, "port → 立即數或 DX", "N：0–255 的常數；d：EDX 家族", role="cpu", title_cls="s-key")
     f.path(f"M{pos['__asm__ volatile (']},70 V100")
-    f.labeled(20, 102, 240, 46, "volatile", "沒有輸出也不能刪、不能搬動", role="c", title_cls="s-key")
+    f.labeled(20, 102, 240, 46, "volatile", "沒有輸出的 asm 本來就算 volatile", role="c", title_cls="s-key")
     f.text(20, 236, "objdump 看到的（vga.c 呼叫 outb(0x3D4, …)）：", "s-sm")
     f.text(20, 256, "mov $0x3d4,%edx　out %al,(%dx)　── static inline 直接展開，沒有 call", "s-key")
     f.text(720, 120, "inb 反過來：", "s-sm")
