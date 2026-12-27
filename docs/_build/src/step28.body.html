@@ -515,7 +515,7 @@ Makefile | 兩個新程式；連結加 <code>-n</code> | run
 <li>放在使用者手上的現場，拿回來時權限欄位一律自己填（@@S:forge@@）。</li>
 <li>Ctrl+C 送給前景那一組，前景由 shell 換來換去（@@S:group@@）。</li>
 </ul>
-<p><strong>目前限制</strong>：只有四個 signal；被打斷的 system call 不會自動重做；沒有 Ctrl+Z 與背景執行；任何程式都能停掉別的程式。還有一個從 <a href="step14.html">Step 14</a> 留到現在的洞：使用者程式用 <code>popfl</code> 打開 TF，下一條指令就 #DB，<code>isr_handler</code> 把 1 號例外當成「不是程式的錯」，整台停機（在這個 commit 上實測過）。<code>sigreturn</code> 有濾掉 TF，<code>popfl</code> 這條路沒有。</p>
+<p><strong>目前限制</strong>：只有四個 signal；被打斷的 system call 不會自動重做；沒有 Ctrl+Z 與背景執行；任何程式都能停掉別的程式。這個 commit 還有一個從 <a href="step14.html">Step 14</a> 留下來的洞：使用者程式用 <code>popfl</code> 打開 TF，下一條指令就 #DB，<code>isr_handler</code> 把 1 號例外當成「不是程式的錯」，整台停機（實測過）。<code>sigreturn</code> 有濾掉 TF，<code>popfl</code> 這條路沒有。下一個 PR 補上了：#DB 來自 ring 3 時，和除以 0 一樣只結束那個程式。</p>
 <p>階段七到這裡結束。從 Step 24 開始，程式拿得到參數與記憶體，睡得著也叫得醒，能複製自己、換成別人、用 pipe 接起來，現在也停得掉。一個 shell 該有的基本功都在了。</p>
 
 <details class="quiz"><summary>自我測驗 1：<code>loop</code> 從來不呼叫 kernel，為什麼 Ctrl+C 之後馬上就停，不用等下一個 tick？</summary><p>Ctrl+C 本身就是一個中斷。IRQ1 打斷的如果正好是 <code>loop</code>，<code>irq_handler</code> 結尾就會看到剛設好的 pending。打斷的是別人的話，才要等輪到 <code>loop</code> 的時候。</p></details>

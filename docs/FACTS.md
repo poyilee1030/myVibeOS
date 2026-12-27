@@ -368,5 +368,5 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 全書逐章重讀，把標「推論」的說法盡量實測（真的 i686-elf-gcc 15.2.0、QEMU 8.2.2）。
 - 逐條的原句、更正與根據：`step_videos/errata.md`；實驗指令與輸出：`step_videos/stepNN/exp/run.sh`、`run.out`。
 - 推翻的說法收進 `docs/_build/claims.py`，`check.py` 會擋，免得改稿時又寫回去。
-- **還沒修的 kernel 洞**：ring 3 用 `popfl` 開 TF → #DB → 整台停機（`kernel/isr.c` 第 110 行，n == 1 不算程式的錯；Step 14 起一直都在）。教材已寫明，程式沒有改。
+- **Step 28 之後修掉的 kernel 洞**（分支 `fix-ring3-debug-trap`；測試在 `user/signal.c` 的 `step`、`step_syscall`）：ring 3 用 `popfl` 開 TF → #DB → 整台停機（`kernel/isr.c` 第 110 行，n == 1 不算程式的錯；Step 14 起一直都在）。修法：1 號例外不再排除，來自 ring 3 就只結束那個程式。QEMU 8.2.2 把 `int1`（0xF1）當成 #UD，那條指令測不到 #DB。
 - 建議補進開機測試的兩項（目前抓不到）：兩個檔案輪流變長（FAT12 項目蓋掉隔壁）；fork 之後兩邊都 close 時有沒有 `kfree: double free` 警告。
