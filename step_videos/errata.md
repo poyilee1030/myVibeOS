@@ -165,3 +165,8 @@
 - 24.3「如果先換了 CR3 才去讀 argv…不會出錯，只會拿到別的東西」、24.9 第一條（推論）：對一半。整個 argv 都晚讀：拿到空的（argc = 0），沒有錯誤。指標先讀好、只有字串晚讀：位址在新程式裡沒有映射，kernel 自己 #PF，整台停機。【影片 lateerr、laterun】
 - 24.9「只檢查 argv 陣列，沒檢查每一個指標（推論）」：實測證實：程式把 kernel 裡的字串印了出來。【影片 leakrun】
 - 24.5 面試框「五次 malloc 只有第一次進 kernel」：實測確認（第 6 次的 10000 bytes 才再進一次）。【影片 mallocrun】
+
+## Step 25（實驗都在 `step25/exp/`，真的 i686-elf-gcc 15.2.0）
+- 25.11「在借用別人 CR3 的時候拿鎖：呼叫者自己的程式碼被改掉（推論）」、圖 25.12：這個 kernel 裡不是這樣。呼叫者的 text 是唯讀，Step 18 開了 CR0.WP，kernel 一寫就 #PF（protection, write, kernel），整台停機（實測）。把 CR0.WP 關掉，才會真的蓋掉：父、子兩個行程都壞掉（實測）。【影片 cr3err、cr3run】
+- 25.11「在中斷 handler 裡睡：按鍵或時鐘從此停住（推論）」：看是哪一個中斷。IRQ0 裡睡：EOI 沒送，計時器不再來，它等的時間永遠不到，整台停住（實測）。IRQ1 裡睡一秒：IRQ0 優先權比較高，照樣進得來，一秒後醒來，字晚到但一個都沒少（實測）。【影片 irqrun】
+- 25.11「殺掉睡著的 task，沒從 queue 拿掉」：實測證實（the second one NEVER woke up）。【影片 killrun】
