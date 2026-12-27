@@ -159,3 +159,9 @@
 - 23.8「沒把舊的最後一個接上（推論：讀到一半就說鏈斷了）」：實測 BIG.TXT 讀回 DIFFERENT、漏掉 3 個 cluster。【影片 linko】
 - 自我測驗 1「一個 512 bytes 的空檔案寫入 512 bytes」：語句矛盾，改成「一個空檔案，寫入 512 bytes 之後…」。【影片 q1】
 - 23.9「往下走的方向很多：用 IRQ14…管線、重導向、argv」：Step 24–28 已經做了 argv、等硬碟時睡著、管線與重導向，補一句指過去。
+
+## Step 24（實驗都在 `step24/exp/`，真的 i686-elf-gcc 15.2.0）
+- 圖 24.7「堆疊長過頭會撞到 #PF，不會悄悄蓋掉 heap」：只對「一點一點往下長」成立。一次宣告一個 9000 bytes 的陣列，會直接跳過空的那一頁，寫進 heap，沒有任何錯誤（實測：heap 被蓋掉 500 bytes；每層 1000 bytes 的遞迴則會撞到 #PF）。這就是 Stack Clash。GCC 用 `-fstack-clash-protection` 讓大陣列一頁一頁碰。process.c 第 176 行註解也只說「超過一頁時」。【影片 guarderr、guardrun】
+- 24.3「如果先換了 CR3 才去讀 argv…不會出錯，只會拿到別的東西」、24.9 第一條（推論）：對一半。整個 argv 都晚讀：拿到空的（argc = 0），沒有錯誤。指標先讀好、只有字串晚讀：位址在新程式裡沒有映射，kernel 自己 #PF，整台停機。【影片 lateerr、laterun】
+- 24.9「只檢查 argv 陣列，沒檢查每一個指標（推論）」：實測證實：程式把 kernel 裡的字串印了出來。【影片 leakrun】
+- 24.5 面試框「五次 malloc 只有第一次進 kernel」：實測確認（第 6 次的 10000 bytes 才再進一次）。【影片 mallocrun】

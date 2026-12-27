@@ -1,0 +1,31 @@
+== argv 換了 CR3 才讀
+vibeOS> args one
+args: argc = 0:
+vibeOS> 
+== 指標先讀、字串換了 CR3 才讀
+vibeOS> args one
+#PF at 0x40002220 (not-present, read, kernel): not handled
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x00012DF0
+Unrecoverable fault. System halted.
+== 原本：argv[1] 指到 kernel
+vibeOS> hello
+spawnv = -14
+vibeOS> 
+== 不檢查 argv 裡的指標
+vibeOS> hello
+args: argc = 2: [args] [task_exit: PANIC: no task left to run
+]
+== malloc 什麼時候進 kernel
+[sbrk] heap: malloc 10, 100, 32 -> +16 +48 +176
+heap: free the middle one, malloc 50 -> +48 (reused)
+heap: free all, malloc 3000 -> +16 (coalesced)
+[sbrk] heap: malloc 10000 -> +3040, the break is now +16384
+heap: malloc 8 MB -> 0
+== 堆疊和 heap 之間空的那一頁
+vibeOS> hello
+one 9000-byte array: 500 bytes of the heap overwritten
+vibeOS> hello x
+recursion: 1000 bytes each
+#PF at 0x403fef98 (not-present, write, user): not handled
+ring 3 fault in pid 28: Page Fault (#PF), killed (eip 0x40000029, err 0x00000006)
+vibeOS> 
