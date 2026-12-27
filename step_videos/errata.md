@@ -86,7 +86,7 @@
 - 13.2「payload 約 22 KB（22564）」等大小是替身工具鏈的數字。
 
 ## Step 14（實驗都在 `step14/exp/`，真的 i686-elf-gcc 15.2.0）
-- **kernel 的漏洞（main 上還在，kernel/isr.c 第 110 行）**：14.8「除錯（#DB）…剛好發生在 ring 3 時，不是程式做錯了什麼…不該結束程式」。結果是走到最後的停機：ring 3 用 `popfl` 把 TF 打開，觸發 #DB，整台機器停住（`Unrecoverable fault. System halted.`）。教材與「兩次都只有它被結束，kernel 繼續」的保證有這個例外。文件要寫明；程式要不要改，由使用者決定。【影片 dbe、dbrun】
+- **kernel 的漏洞（kernel/isr.c 第 110 行；影片做完之後已修正，見 ROADMAP「待辦」）**：14.8「除錯（#DB）…剛好發生在 ring 3 時，不是程式做錯了什麼…不該結束程式」。結果是走到最後的停機：ring 3 用 `popfl` 把 TF 打開，觸發 #DB，整台機器停住（`Unrecoverable fault. System halted.`）。教材與「兩次都只有它被結束，kernel 繼續」的保證有這個例外。文件已寫明。【影片 dbe、dbrun】
 - 14.9「忘了 ltr…ring 3 第一次被中斷就重開機（推論）」：QEMU 8.2.2 實測不是重開機，是 QEMU 自己中止：`qemu: fatal: invalid tss type`（TR = 0000）。真機上會怎樣沒有實測。【影片 ltrrun】
 - 14.5「第 105 行；不開的話 ring 3 的程式收不到計時器」、14.9「iret 的 eflags 沒開 IF（推論）」：把 IF 清成 0 確實卡住（EFL=00000093）。但第 105 行的 `orl $0x200` 拿掉照樣 PASS：trampoline 已經 sti，pushfl 推的本來就是 IF=1。那一行是保險，可以補一句。【影片 ifrun】
 - 圖 14.5「useresp = 0x40002ffc」：實測 0x40003000（ring3.S 從來不 push，useresp 就是 enter_user 給的堆疊頂）。【影片沒講】
@@ -185,6 +185,6 @@
 - 27.6「exit | wc 結束的只是那個子行程」、27.7「echo echo hi | shell」：實測都對。
 
 ## Step 28（實驗都在 `step28/exp/`，真的 i686-elf-gcc 15.2.0）
-- 28.9「目前限制」漏了一條最嚴重的：任何使用者程式用 `pushfl; orl $0x100; popfl` 打開 TF，下一條指令就 #DB，isr.c 第 110 行把 1 號例外當成「不是程式的錯」，整台停機（實測，這個 commit 與 main 都還在；和 Step 14 是同一個洞）。28.6 的 sigreturn 有把 TF 濾掉，popf 這條路沒有人擋。教材至少要在「目前限制」寫明；要不要改 kernel 由使用者決定。【影片 holeerr、holerun】
+- 28.9「目前限制」漏了一條最嚴重的：任何使用者程式用 `pushfl; orl $0x100; popfl` 打開 TF，下一條指令就 #DB，isr.c 第 110 行把 1 號例外當成「不是程式的錯」，整台停機（實測，和 Step 14 是同一個洞；影片做完之後已修正）。28.6 的 sigreturn 有把 TF 濾掉，popf 這條路沒有人擋。教材在「目前限制」寫明。【影片 holeerr、holerun】
 - 28.5「不然…把 4 KB 的堆疊用完」：實測證實：不擋著的話，處理函式一層疊一層，被結束（no usable stack）；擋著的話跑 500 次都沒事。【影片 nestrun】
 - 自我測驗 4：實測一樣：cat 什麼都沒印。signal.c 註解「處理函式位址指錯，只害到自己」：實測也對。

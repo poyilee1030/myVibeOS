@@ -92,6 +92,16 @@ static void no_stack(void) {                /* esp 指著 kernel：框架不能�
     __asm__ volatile ("mov $0x20000, %esp; 1: jmp 1b");
 }
 
+/* 單步：EFLAGS 的 TF 任何程式都能自己打開（popf 不用特權），之後每做完一條指令就 #DB。
+ * 沒有除錯器在接，所以和除以 0 一樣：只結束這個程式，不能讓整台停下來 */
+static void step(void) {
+    __asm__ volatile ("pushfl; orl $0x100, (%%esp); popfl; nop" : : : "cc", "memory");
+}
+
+static void step_syscall(void) {            /* TF 開著進 kernel：在 ring 3 才 #DB，不是在 kernel 裡 */
+    __asm__ volatile ("pushfl; orl $0x100, (%%esp); popfl; int $0x80" : : "a"(SYS_GETPID) : "cc", "memory");
+}
+
 int main(int argc, char **argv) {
     (void)argv;
     int code, p[2];
@@ -156,5 +166,9 @@ int main(int argc, char **argv) {
     int f1 = victim(forge, 0), f2 = victim(no_frame, 0), f3 = victim(no_stack, SIGINT);
     puts("signal: forged frame "); putd(f1); puts(", no frame "); putd(f2); puts(", no stack for the handler "); putd(f3); puts("\n");
     check(f1 == 0 && f2 == -1 && f3 == -1);
+
+    int t1 = victim(step, 0), t2 = victim(step_syscall, 0);
+    puts("signal: single-stepping itself "); putd(t1); puts(", and into a system call "); putd(t2); puts("\n");
+    check(t1 == -1 && t2 == -1);
     return ok ? 0 : 1;
 }

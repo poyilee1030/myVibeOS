@@ -189,6 +189,9 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 - [x] **硬碟慢的時候寫檔會失敗**（PR #24 的 CI 偶發失敗時記下，Step 22 起就有）：`ata.c` 輪詢硬碟的上限是固定次數（`SPIN_LIMIT` 100 萬次，約 1 秒）。主機的硬碟一忙，寫入或 CACHE FLUSH 超過這個時間就被當成失敗：CI 有一次 `[test] ata: wrote LBA 385 failed`，shell 的 `echo … > 檔名` 也回 -5。重現：QEMU 的 `-drive` 加 `throttling.iops-write=2`，`[test] FAIL: fat write`。上限要放寬到真的壞掉才會碰到（ATA 規格允許 flush 超過 30 秒），並用這個變慢的硬碟當會紅的測試。
   - **修正**：`SPIN_LIMIT` 100 萬 → 3000 萬次（約 30 秒）。`scripts/qemu-check.sh` 加 `-d`（給 `-drive` 的選項），CI 多一步用一秒只准寫 2 次的硬碟開機、比對 `tests/slow-disk.expect`。**驗收**：修正前 `[test] ata: wrote LBA 385 failed` 或 `[test] FAIL: fat write`，修正後 ata、fat write 都 PASS。沒做的：system call 裡等硬碟時中斷是關的，等的這段時間計時器照樣停著（要用 IRQ14 才能睡著等）。
 
+- [x] **ring 3 打開 TF 就整台停機**（做教學影片時查到，Step 14 起就有）：`isr_handler` 把 #DB（1）和 NMI、#MC 一起排除在「程式的錯」之外，但 ring 3 自己就能觸發它：`popfl` 打開 EFLAGS 的 TF 不用特權，下一條指令就 #DB，走到最後的 `Unrecoverable fault. System halted.`。
+  - **修正**：排除的名單拿掉 1 號：#DB 來自 ring 3 時只結束那個程式（結束碼 -1）。kernel 自己在 ring 0 用的單步（Step 25 的測試）走 `isr_set_handler`，不受影響。**驗收**：SIGNAL.ELF 多兩個子行程，一個打開 TF 後接 `nop`，一個直接接 `int 0x80`；兩個都印 `ring 3 fault in pid N: Debug (#DB), killed`，開機測試照常跑完（修正前停在這裡）。沒做的：送 SIGTRAP 給程式、讓除錯器接手。
+
 ## 階段五（選修：多工、user mode、檔案系統、ELF）
 
 > 2026-12-20 重排：原本的順序是檔案系統 → 多工 → system call。改成先做多工（面試最常問、也是後面每一步的地基），
