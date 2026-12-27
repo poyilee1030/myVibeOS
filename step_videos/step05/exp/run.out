@@ -1,0 +1,28 @@
+原本：vga.o 的 out 12 條，serial.o 的 out 9 條、in 2 條
+outb 沒有 volatile：vga.o 的 out 12 條，serial.o 的 out 9 條、in 2 條
+inb 沒有 volatile：vga.o 的 out 12 條，serial.o 的 out 9 條、in 2 條
+== inb 沒有 volatile 時的等待迴圈（serial_putchar 的開頭）
+00000050 <serial_putchar>:
+  50:	push   %ebp
+  51:	mov    %esp,%ebp
+  53:	mov    0x8(%ebp),%ecx
+  56:	cmp    $0xa,%cl
+  59:	je     80 <serial_putchar+0x30>
+  5b:	mov    $0x3fd,%edx
+  60:	in     (%dx),%al
+  61:	test   $0x20,%al
+  63:	jne    70 <serial_putchar+0x20>
+  65:	jmp    65 <serial_putchar+0x15>
+  67:	nop
+  68:	lea    %cs:0x0(%esi,%eiz,1),%esi
+  70:	mov    $0x3f8,%edx
+  75:	mov    %ecx,%eax
+  77:	out    %al,(%dx)
+  78:	pop    %ebp
+  79:	ret
+  7a:	lea    0x0(%esi),%esi
+  80:	mov    $0x3fd,%edx
+  85:	in     (%dx),%al
+  86:	test   $0x20,%al
+  88:	jne    90 <serial_putchar+0x40>
+  8a:	jmp    8a <serial_putchar+0x3a>

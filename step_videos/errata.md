@@ -32,3 +32,8 @@
 - 4.4：「/DISCARD/ …不丟掉的話 objcopy -O binary 會把它們也放進映像」。實測拿掉 `/DISCARD/`，stage2.bin 一樣是 408 bytes；`.comment` 沒有 ALLOC 屬性，objcopy -O binary 本來就不放；kernel.o 也沒有 `.eh_frame`。【影片 disce】
 - 4.8：「-std=gnu99 是 C99 加 GNU 擴充，inline asm 要用」。repo 寫的是 `__asm__`，`-std=c99` 也編得過；只有寫成 `asm` 才需要 gnu99。【影片 mk 口頭帶過】
 - 4.5、圖 4.6：「SeaBIOS 清低位記憶體」標為「從結果推得」，現在有出處（`post.c` 的 `startBoot()`，清 0x7000–0x8FFFF）。
+
+## Step 5
+- 5.6 面試框、5.9「outb 少了 volatile」、圖 5.7：說 `outb` 沒有輸出、少了 volatile 會被刪掉。相反：GCC 文件「asm statements that have no output operands … are implicitly volatile」，實測拿掉 `outb` 的 volatile，`out` 一條都沒少；真正需要的是有輸出的 `inb`，拿掉後 `while ((inb(LSR) & 0x20) == 0)` 被編成讀一次、`jmp` 自己的死迴圈（`step05/exp/`）。【影片 vole、volrun】
+- 圖 5.5：「kernel 印了 47 列：前 22 列被擠掉了」應為 23 列（banner 2 列＋line 1–21）；章首「畫面只留最後 25 列」也沒算游標所在的空白列（5.1 節的說明是對的：47＋1＝48 列）。【影片 counte】
+- Step 4 的 4.7／圖 4.8 若有「outb 要 volatile 才不會被刪」的同樣說法一併改（圖 4.8：「volatile：有副作用，不能刪、不能合併」對 outb 而言是自動的）。
