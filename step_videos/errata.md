@@ -37,3 +37,9 @@
 - 5.6 面試框、5.9「outb 少了 volatile」、圖 5.7：說 `outb` 沒有輸出、少了 volatile 會被刪掉。相反：GCC 文件「asm statements that have no output operands … are implicitly volatile」，實測拿掉 `outb` 的 volatile，`out` 一條都沒少；真正需要的是有輸出的 `inb`，拿掉後 `while ((inb(LSR) & 0x20) == 0)` 被編成讀一次、`jmp` 自己的死迴圈（`step05/exp/`）。【影片 vole、volrun】
 - 圖 5.5：「kernel 印了 47 列：前 22 列被擠掉了」應為 23 列（banner 2 列＋line 1–21）；章首「畫面只留最後 25 列」也沒算游標所在的空白列（5.1 節的說明是對的：47＋1＝48 列）。【影片 counte】
 - Step 4 的 4.7／圖 4.8 若有「outb 要 volatile 才不會被刪」的同樣說法一併改（圖 4.8：「volatile：有副作用，不能刪、不能合併」對 outb 而言是自動的）。
+
+## Step 6
+- 6.6、圖 6.9、測驗 4：說 `ret` 代替 `iret` 沒出事，是因為 `kernel_main` 結尾的 `leave` 還原了 ESP。實測 `leave`（0x7FDC）一次都沒執行到：第二個實驗的 fault handler 就停機了。沒出事是因為之後的程式不靠 ESP 的絕對值，而且永遠沒有返回。【影片 rete】
+- 6.6 ③：「和正確版本的輸出一模一樣」。實測暫存器 dump 的 `esp` 是 0x0008FFD8，正確版本是 0x0008FFE0，剛好少 8（指令的 grep 沒把那一行印出來）。【影片 rete、retrun】
+- 6.8「gate 結構沒有 packed：第一個例外就 triple fault」：`struct idt_entry` 的欄位（2,2,1,1,2）本來就沒有 padding，實測拿掉它的 packed 一切正常；會出事的是 `struct idt_ptr`（2＋4，中間補 2 bytes）。6.3 本文是對的。【影片 packe】
+- 6.4、圖 6.5「Intel 規定 8、10–14、17 號會多推」：開了 CET 的 CPU，21 號（#CP）也有（repo 的註解有寫）。
