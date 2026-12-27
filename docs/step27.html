@@ -802,8 +802,8 @@ git checkout user/shell.c</pre></div>
 <div class="pit"><h3>父行程沒關寫端</h3><dl><dt>症狀</dt><dd>資料都到了，最後一個程式就是不結束</dd><dt>後果</dt><dd>shell 跟著卡住（<a href="#eof">27.4</a> 的實驗）</dd><dt>正解</dt><dd>fork 完馬上關掉自己不用的端</dd></dl></div>
 <div class="pit"><h3>先等第一段，再啟動第二段</h3><dl><dt>症狀</dt><dd>小檔案正常，大檔案卡死</dd><dt>後果</dt><dd>寫的人等讀的人，讀的人還沒出生（<a href="#shell">27.6</a> 的實驗）</dd><dt>正解</dt><dd>全部啟動之後才 wait</dd></dl></div>
 <div class="pit"><h3>關掉一端，沒叫醒另一端</h3><dl><dt>症狀</dt><dd>讀的人提早離開，寫的人永遠睡著</dd><dt>後果</dt><dd>行程表裡留著叫不醒的行程（<a href="#eof">27.4</a> 的實驗）</dd><dt>正解</dt><dd>改完狀態就 <code>wake_all</code> 兩邊</dd></dl></div>
-<div class="pit"><h3>dup2 沒處理兩個一樣</h3><dl><dt>症狀</dt><dd>下一次用那個 fd 就讀到壞掉的物件</dd><dt>後果</dt><dd>物件先被釋放、又放回表裡（推論）</dd><dt>正解</dt><dd><code>from == to</code> 就直接回傳</dd></dl></div>
-<div class="pit"><h3>寫檔或寫 pipe 失敗不說</h3><dl><dt>症狀</dt><dd>磁碟滿了，檔案少一截，沒有任何訊息</dd><dt>後果</dt><dd>以為存好了（自審讀程式碼發現的，推論）</dd><dt>正解</dt><dd>檢查 <code>write</code> 的回傳值，印到 fd 2</dd></dl></div>
+<div class="pit"><h3>dup2 沒處理兩個一樣</h3><dl><dt>症狀</dt><dd>讀出來的是另一個檔案的內容，沒有任何錯誤（實測：讀 README 拿到 NOTES）</dd><dt>後果</dt><dd>物件先被釋放、又放回表裡；下一個 <code>open</code> 拿到同一塊記憶體</dd><dt>正解</dt><dd><code>from == to</code> 就直接回傳</dd></dl></div>
+<div class="pit"><h3>寫檔或寫 pipe 失敗不說</h3><dl><dt>症狀</dt><dd>磁碟滿了，檔案少一截，沒有任何訊息</dd><dt>後果</dt><dd>以為存好了（自審讀程式碼發現的）。現在會印 write error，不過少了一截的檔案還留在磁碟上</dd><dt>正解</dt><dd>檢查 <code>write</code> 的回傳值，印到 fd 2</dd></dl></div>
 </div>
 
 <h2 id="next"><span class="no">27.9</span>小結與下一步</h2>

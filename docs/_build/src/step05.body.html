@@ -2,7 +2,7 @@
 <p>Step 4 的 <code>kernel_main</code> 直接把字寫到 0xB8000 的固定位置，不會換行，也不知道畫面寫到哪裡。這一章寫一個真正的 <strong class="k">VGA 文字模式驅動</strong>：<code>vga_putchar</code> 記住游標位置、處理 <code>\n</code> <code>\r</code> <code>\b</code> <code>\t</code>、寫到第 80 欄自動換行、寫滿 25 列就把整個畫面往上捲，並且移動閃爍的硬體游標。
 同時把 <code>outb</code> / <code>inb</code> 搬進共用的 <code>io.h</code>，加一個 16550 序列埠驅動：VGA 印的每個字都同步送到 COM1，<code>-nographic</code> 的 QEMU 才看得到 kernel 的輸出。</p>
 <!--BRIEF-->
-<dt>一句話</dt><dd><code>vga.c</code> 把 0xB8000 當成 80 × 25、每格 2 bytes（低 byte 字元、高 byte 顏色）的陣列；kernel 印了 47 列文字，畫面只留最後 25 列，最上面是 <code>line 22</code>。記憶體 0xB8000 起是 <code>6c 07 69 07 6e 07 65 07</code>，也就是淺灰色的 <code>line</code>。每個字同時送到設成 38400 bps 的 COM1，serial 上是完整的 47 行。</dd>
+<dt>一句話</dt><dd><code>vga.c</code> 把 0xB8000 當成 80 × 25、每格 2 bytes（低 byte 字元、高 byte 顏色）的陣列；kernel 印了 47 列文字，畫面只留最後 25 列（含游標所在的空白列），最上面是 <code>line 22</code>。記憶體 0xB8000 起是 <code>6c 07 69 07 6e 07 65 07</code>，也就是淺灰色的 <code>line</code>。每個字同時送到設成 38400 bps 的 COM1，serial 上是完整的 47 行。</dd>
 <dt>誰和誰互動</dt><dd><code>kernel_main</code> 只呼叫 <code>vga_write</code> / <code>vga_putchar</code>；VGA 驅動寫顯示記憶體（memory-mapped I/O）、寫 CRTC 的 0x3D4 / 0x3D5 移動游標（port I/O），每個字再交給 serial 驅動寫 16550 UART 的暫存器。<code>io.h</code> 的 inline asm 提供 <code>inb</code> / <code>outb</code> 給所有驅動用。</dd>
 <dt>這一章不講</dt><dd>不讀鍵盤（Step 8）；沒有 <code>printf</code>，只有一個 <code>print_dec</code>；不切換顯示模式、沒有圖形；UART 只送不收、不用中斷。</dd>
 <!--FILES-->
@@ -323,7 +323,7 @@ Makefile | pattern rule 編所有 <code>kernel/*.c</code>、標頭相依、關�
 <text class="s-sm" x="578" y="174">游標停在第 24 列</text>
 <text class="s-sm" x="20" y="200">24 列 × 80 格 = 1920 次 16-bit 的複製（第 88–92 行），再把最後一列填空白（第 94–96 行）。</text>
 <text class="s-sm" x="20" y="220">空白用目前的顏色：最後設的是綠色，所以畫面截圖裡的游標列是綠的。</text>
-<text class="s-sm" x="20" y="246">kernel 印了 47 列：前 22 列被擠掉了，畫面最上面是 line 22。捲出去的內容沒有保留。</text>
+<text class="s-sm" x="20" y="246">kernel 印了 47 列：前 23 列被擠掉了（banner 2 列加 line 1–21），畫面最上面是 line 22。捲出去的內容沒有保留。</text>
 </svg>
 <figcaption>@@FIG:f-scroll@@ — 捲動就是記憶體搬移：第 1–24 列往上搬一格，最後一列清空。之前的內容沒有地方存，捲出去就沒了。</figcaption>
 </figure>
@@ -445,7 +445,7 @@ Makefile | pattern rule 編所有 <code>kernel/*.c</code>、標頭相依、關�
 <path d="M90.0,70 V100" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-asm-ar)"/>
 <rect class="s-box r-c" x="20" y="102" width="240" height="46" rx="6"/>
 <text class="s-key" x="140" y="122" text-anchor="middle">volatile</text>
-<text class="s-sm" x="140" y="139" text-anchor="middle">沒有輸出也不能刪、不能搬動</text>
+<text class="s-sm" x="140" y="139" text-anchor="middle">沒有輸出的 asm 本來就算 volatile</text>
 <text class="s-sm" x="20" y="236">objdump 看到的（vga.c 呼叫 outb(0x3D4, …)）：</text>
 <text class="s-key" x="20" y="256">mov $0x3d4,%edx　out %al,(%dx)　── static inline 直接展開，沒有 call</text>
 <text class="s-sm" x="720" y="120">inb 反過來：</text>
@@ -457,7 +457,7 @@ Makefile | pattern rule 編所有 <code>kernel/*.c</code>、標頭相依、關�
 <!--/gen:f-asm-->
 <div class="ask"><p class="q">C 程式怎麼存取 x86 的 I/O port？<code>volatile</code> 在這裡做什麼？</p>
 <p><strong>C 沒有 I/O 指令，要用 inline asm 包成 <code>inb</code> / <code>outb</code>。</strong>gcc 的寫法是 <code>__asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port))</code>：<code>"a"</code> 把資料放進 AL，<code>"Nd"</code> 讓 port 是小常數時直接編成立即數、否則放進 DX，這正好是 <code>out</code> 指令的兩種格式。</p>
-<p><code>volatile</code> 是必要的：<code>outb</code> 沒有輸出值，編譯器會以為它沒效果而刪掉或搬動。我用 <code>objdump</code> 看過，<code>static inline</code> 的 <code>outb</code> 直接展開成 <code>mov $0x3d4,%edx; out %al,(%dx)</code>，沒有函式呼叫的成本。</p>
+<p><code>volatile</code> 對有輸出的 <code>inb</code> 才是必要的。GCC 文件寫明，沒有輸出運算元的 asm 本來就當成 <code>volatile</code>，所以 <code>outb</code> 拿掉也不會被刪（實測一條 <code>out</code> 都沒少）；<code>inb</code> 拿掉之後，<code>while ((inb(LSR) &amp; 0x20) == 0)</code> 被編成只讀一次、然後永遠跳自己。兩個都寫上最省事。我用 <code>objdump</code> 看過，<code>static inline</code> 的 <code>outb</code> 直接展開成 <code>mov $0x3d4,%edx; out %al,(%dx)</code>，沒有函式呼叫的成本。</p>
 <p>邊界：<code>volatile</code> 只保證這段 asm 不被刪、和其他 <code>volatile</code> 操作的順序不變，不是記憶體屏障；要阻止編譯器把一般的記憶體存取搬過它，還要加 <code>"memory"</code> clobber。</p></div>
 
 <h2 id="serial">serial.c：16550 UART 與鏡像</h2>
@@ -606,7 +606,7 @@ Makefile | pattern rule 編所有 <code>kernel/*.c</code>、標頭相依、關�
 <div class="pit"><h3>寫超出畫面</h3><dl><dt>症狀</dt><dd>印多了以後，別的資料或程式莫名被改掉</dd><dt>後果</dt><dd>0xB8FA0 之後寫到顯示記憶體的其他頁或別的地方</dd><dt>正解</dt><dd>換行後立刻檢查 row，滿了就捲動（@@S:putchar@@ 的 ③④）</dd></dl></div>
 <div class="pit"><h3>游標停在原地</h3><dl><dt>症狀</dt><dd>字照常出現，閃爍的游標卻停在左上角或 BIOS 留下的位置</dd><dt>後果</dt><dd>只寫了顯示記憶體，沒寫 CRTC</dd><dt>正解</dt><dd>每次移動後寫暫存器 14、15（@@S:cursor@@）</dd></dl></div>
 <div class="pit"><h3>VGA 驅動不再寫 serial</h3><dl><dt>症狀</dt><dd><code>-nographic</code> 或自動測試看不到任何 kernel 輸出</dd><dt>後果</dt><dd>repo 的 Step 5 第一版就發生過，review 才發現</dd><dt>正解</dt><dd>在最底層的 <code>vga_putchar</code> 鏡像到 serial（@@S:serial@@）</dd></dl></div>
-<div class="pit"><h3>outb 少了 volatile</h3><dl><dt>症狀</dt><dd><code>-O2</code> 下硬體沒反應，<code>-O0</code> 卻正常</dd><dt>後果</dt><dd>沒有輸出的 asm 被編譯器刪掉或合併</dd><dt>正解</dt><dd><code>__asm__ volatile</code>（@@S:inline@@）</dd></dl></div>
+<div class="pit"><h3>inb 少了 volatile</h3><dl><dt>症狀</dt><dd><code>-O2</code> 下等硬體的迴圈卡死，<code>-O0</code> 卻正常</dd><dt>後果</dt><dd>狀態暫存器只讀了一次，迴圈一直看同一個舊值（實測）；<code>outb</code> 沒有輸出，不受影響</dd><dt>正解</dt><dd><code>__asm__ volatile</code>（@@S:inline@@）</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>
@@ -614,7 +614,7 @@ Makefile | pattern rule 編所有 <code>kernel/*.c</code>、標頭相依、關�
 <li>VGA 文字模式是 0xB8000 起 80 × 25 格、每格 2 bytes 的陣列：字元在偶數位址、顏色在奇數位址（@@S:cells@@）。</li>
 <li><code>vga_putchar</code> 處理四種控制字元、在第 80 欄換行、滿 25 列就捲動；47 列文字之後畫面最上面是 <code>line 22</code>（@@S:run@@、@@S:putchar@@）。</li>
 <li>硬體游標由 CRTC 畫，經 0x3D4 / 0x3D5 寫暫存器 14、15（@@S:cursor@@）。</li>
-<li><code>io.h</code> 用 extended asm 包出 <code>inb</code> / <code>outb</code>，<code>"Nd"</code> 決定 port 用立即數還是 DX，<code>volatile</code> 不讓它被刪（@@S:inline@@）。</li>
+<li><code>io.h</code> 用 extended asm 包出 <code>inb</code> / <code>outb</code>，<code>"Nd"</code> 決定 port 用立即數還是 DX，<code>volatile</code> 讓 <code>inb</code> 每次都真的去讀（@@S:inline@@）。</li>
 <li>16550 UART 設成 38400 8N1，送之前等 THR 空；VGA 印的每個字都鏡像到 COM1（@@S:serial@@）。</li>
 </ul>
 <p><strong>目前限制</strong>：kernel 出錯時沒有任何反應：除以零、存取不存在的記憶體，CPU 會發出例外，但沒有人接，結果就是 @@S:step03#farjump@@ 看過的 triple fault、重開機。<a href="step06.html">Step 6</a> 建 IDT 與 32 個例外的處理程式，讓 kernel 能在出錯時印出暫存器並停下來。VGA 暫存器的完整說明見 OSDev Wiki 的「Text Mode Cursor」與「VGA Hardware」，16550 的暫存器見 OSDev Wiki 的「Serial Ports」。</p>

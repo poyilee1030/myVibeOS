@@ -264,7 +264,7 @@ Updated 1 path from the index</pre></div>
 <li><b>①</b>第 98 行改成 <code>sti</code>，其他都沒動。</li>
 <li><b>②</b>這次 serial 上是完整的 <code>Hello, OS!</code>。</li>
 </ol>
-<p>所以字其實印出去了：VGA 畫面上是完整的一行（下面的截圖）。卡住的是 SeaBIOS「把螢幕輸出鏡像到 serial」的那一段，最後幾個字元要等一個中斷才送出，而 repo 的 <code>halt</code> 先 <code>cli</code> 再 <code>hlt</code>，中斷不會再來：</p>
+<p>所以字其實印出去了：VGA 畫面上是完整的一行（下面的截圖）。卡住的是 SeaBIOS「把螢幕輸出鏡像到 serial」的那一段，最後幾個字元要等一個中斷才送出，而 repo 的 <code>halt</code> 先 <code>cli</code> 再 <code>hlt</code>，中斷不會再來。SeaBIOS 的原始碼對得上（rel-1.16.3）：<code>src/sercon.c</code> 把要送的字先放進緩衝區，由計時器中斷（<code>src/clock.c</code> 呼叫 <code>sercon_check_event()</code>）慢慢送出去：</p>
 <!--gen:f-serial-->
 <figure class="fig" id="f-serial">
 <svg viewBox="0 0 900 250" role="img" aria-label="上排：程式依序對 Hello, OS! 和 \r\n 的每個字元呼叫 int 0x10，最後 cli、hlt。VGA 那一列每個字當場出現。serial 那一列在 cli 加 hlt 時停在 Hello, OS，最後的驚嘆號和換行留在 SeaBIOS 手上；改成 sti 加 hlt，計時器中斷進來之後剩下的字元才送出，serial 也完整">
@@ -376,7 +376,7 @@ Updated 1 path from the index</pre></div>
 <text class="s-key" x="658" y="217" text-anchor="middle">\n</text>
 <text class="s-sm" x="690" y="210">計時器中斷一來，</text>
 <text class="s-sm" x="690" y="226">剩下的字元送出</text>
-<text class="s-sm" x="20" y="244">虛線格：已經交給 BIOS、還沒出現在 serial 的字元（從兩次實跑的差別推得，沒讀 SeaBIOS 原始碼）</text>
+<text class="s-sm" x="20" y="244">虛線格：已經交給 BIOS、還沒出現在 serial 的字元（SeaBIOS 的輸出緩衝，由計時器中斷送出）</text>
 </svg>
 <figcaption>圖 1.1 — 字其實都印了：VGA 是完整的一行。少掉的三個字元卡在 SeaBIOS 往 serial 鏡像的路上，要等一個中斷，而 <code>cli</code> 之後的 <code>hlt</code> 不會再有中斷。</figcaption>
 </figure>
@@ -1044,7 +1044,7 @@ Built build/boot.bin (512 bytes)
 <li>linker script 把程式放在 0x7C00，字串的絕對位址才會對；改成 0 會讀到中斷向量表，什麼都沒印（<a href="#linker">1.6</a>）。</li>
 <li>Step 1 的 Makefile 用系統的 <code>as --32</code>、<code>ld -m elf_i386</code>、<code>objcopy</code>，並在建置時檢查剛好 512 bytes（<a href="#make">1.7</a>）。</li>
 </ul>
-<p><strong>目前限制</strong>：所有東西都得擠在 510 bytes 裡，扣掉這一章的 47 bytes，剩下的空間連切換到 protected mode 的程式都放不下。<a href="step02.html">Step 2</a> 讓這 512 bytes 只做一件事：用 BIOS 的 <code>int 0x13</code> 把後面幾個磁區讀進 0x7E00，再跳過去。BIOS 的開機流程可以對照 SeaBIOS 原始碼的 <code>src/boot.c</code>，int 0x10 的各個功能見 Ralf Brown's Interrupt List。</p>
+<p><strong>目前限制</strong>：所有東西都得擠在 510 bytes 裡，扣掉這一章的 47 bytes 還剩 463。切換到 protected mode 其實放得下（開 A20、GDT 加切換，實測 86 bytes），放不下的是之後用 C 寫的 kernel。<a href="step02.html">Step 2</a> 讓這 512 bytes 只做一件事：用 BIOS 的 <code>int 0x13</code> 把後面幾個磁區讀進 0x7E00，再跳過去。BIOS 的開機流程可以對照 SeaBIOS 原始碼的 <code>src/boot.c</code>，int 0x10 的各個功能見 Ralf Brown's Interrupt List。</p>
 <details class="quiz"><summary>自我測驗 1：BIOS 交棒時，CS:IP 一定是 <code>0000:7C00</code> 嗎？boot.S 有沒有依賴它？</summary><p>不一定，有的 BIOS 用 <code>07C0:0000</code>，兩者都指到實體位址 0x7C00。boot.S 只用相對跳躍，資料則經過自己設成 0 的 DS，所以不依賴 CS 的值。</p></details>
 <details class="quiz"><summary>自我測驗 2：為什麼 <code>.word 0xAA55</code> 會在檔案裡變成 <code>55 AA</code>？</summary><p>x86 是 little-endian，多 byte 的數字低位元組放在低位址。0xAA55 的低位元組是 0x55，所以先存 55、再存 AA。</p></details>
 <details class="quiz"><summary>自我測驗 3：把 linker script 的位址改成 0，程式為什麼沒當機、卻什麼都沒印？</summary><p>BIOS 照樣把程式載到 0x7C00 執行；迴圈的 <code>jz</code>、<code>jmp</code> 是相對跳躍，不受連結位址影響。只有 <code>movw $msg, %si</code> 裡寫死的絕對位址錯了，變成讀 0x0022：那裡是中斷向量表，第一個 byte 是 0，迴圈立刻結束。</p></details>

@@ -171,7 +171,7 @@ def f_trust():
         f.text(xs[3], y + 26, res, "s-key" if role == "bios" else "s-lbl")
     f.text(x, 270, "和 CPU 的規則一樣（Step 14）：兩層都要 U/S。kernel 用的是「查頁表」，不是「試試看」：", "s-sm")
     f.text(x, 292, "kernel 在 ring 0，直接讀這些位址不會被 CPU 擋：擋不住的事，只能自己先檢查。", "s-sm")
-    f.text(x, 314, "（第 4 列是推論，hello 沒有測。）", "s-sm")
+    f.text(x, 314, "（第 4 列不在 hello 的測試裡，另外實測過：-14。）", "s-sm")
     return figure(f, "CPU 只保護 ring 3 不碰 kernel；kernel 替使用者讀東西時是 ring 0，CPU 不會擋。所以 kernel 要自己代替 CPU 做一次同樣的檢查。")
 
 

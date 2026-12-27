@@ -275,7 +275,7 @@ paging ok  <span class="mk">⑫</span></pre></div><p class="outnote">節錄：�
 <p>代價是每一次存取都多了一個查表的步驟。CPU 用專門的硬體（MMU）做這件事，再用 TLB 把查過的結果記起來（<a href="#tlb">10.8</a>），所以實際上不慢。這一章只有一份表、只有 kernel，所以前兩列的好處還看不到；它們是 Step 11 的 heap、以及更後面多工的地基。</p>
 <div class="ask"><p class="q">虛擬記憶體（分頁）解決了什麼問題？代價是什麼？</p>
 <p><strong>它在「程式用的位址」和「實體記憶體的位置」之間加一層可以由作業系統改寫的對照表，以 4 KB 為單位。</strong>於是每個行程可以有自己的位址空間、不連續的頁框可以拼成連續的虛擬範圍、沒映射的位址一碰就由 CPU 報錯（page fault），作業系統也可以等到第一次碰到才真的配記憶體。</p>
-<p>代價是每次存取要查表；x86 32-bit 是兩層，最壞多讀兩次記憶體，靠 TLB 快取查過的翻譯來抵銷，改表之後要自己清 TLB。在 myVibeOS 裡，開分頁只多了一個 166 行的 <code>paging.c</code>，表本身用掉 16 KB（一個 page directory 加三張 page table）。</p>
+<p>代價是每次存取要查表；x86 32-bit 是兩層，最壞多讀兩次記憶體，靠 TLB 快取查過的翻譯來抵銷，改表之後要自己清 TLB。在 myVibeOS 裡，開分頁只多了一個 188 行的 <code>paging.c</code>，表本身用掉 16 KB（一個 page directory 加三張 page table）。</p>
 <p>延伸：Linux 在 x86-64 用四層（或五層）表；行程切換時換 CR3，這也是 fork 的 copy-on-write 與 mmap 的基礎。</p></div>
 
 <h2 id="journey"><span class="no">10.3</span>全景：從建表到需求分頁</h2>
@@ -870,7 +870,7 @@ Triple fault  <span class="mk">⑤</span></pre></div><p class="outnote">節錄�
 <text class="s-mono" x="648" y="287">0x090000</text>
 <text class="s-sm" x="790" y="287" text-anchor="middle">堆疊頂（往下長）</text>
 <rect class="s-box r-asm" x="640" y="300" width="240" height="26" rx="3"/>
-<text class="s-mono" x="648" y="317">0x00B000</text>
+<text class="s-mono" x="648" y="317">0x00C000</text>
 <text class="s-sm" x="790" y="317" text-anchor="middle">PMM 的 bitmap</text>
 <rect class="s-box r-asm" x="640" y="330" width="240" height="26" rx="3"/>
 <text class="s-mono" x="648" y="347">0x007E00</text>
@@ -886,7 +886,7 @@ Triple fault  <span class="mk">⑤</span></pre></div><p class="outnote">節錄�
 <path d="M410,189 C500,189 540,163 634,163" fill="none" stroke="var(--amber)" stroke-width="1.6" marker-end="url(#s10-ar-space)"/>
 <path d="M410,215 H470" fill="none" stroke="var(--bad)" stroke-width="1.6" stroke-dasharray="5 3"/>
 <text class="s-key" x="476" y="220">✕</text>
-<text class="s-sm" x="20" y="414">只有畫出來的四塊有映射；碰到其他任何位址都會 #PF。</text>
+<text class="s-sm" x="20" y="414">有映射的只有三段（0xC0000000 那一頁已經解除）；碰到其他任何位址都會 #PF。</text>
 <text class="s-sm" x="20" y="432">頁表本身也在一對一映射裡，所以 kernel 可以直接用實體位址改它們。</text>
 </svg>
 <figcaption>圖 10.7 — 自我測試做完時的映射。頁表本身（綠色）也住在一對一映射的範圍裡，這是 kernel 能直接改它們的原因。</figcaption>
@@ -1085,7 +1085,7 @@ EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x000083A5  <span class="m
 <h2 id="pitfalls"><span class="no">10.10</span>常見錯誤</h2>
 <div class="pitfalls">
 <div class="pit"><h3>開分頁前沒有一對一映射</h3><dl><dt>症狀</dt><dd>設 CR0.PG 之後立刻重開機，什麼都沒印</dd><dt>後果</dt><dd>取下一條指令就 #PF，handler 也沒映射，triple fault（<a href="#identity">10.6</a> 的實驗）</dd><dt>正解</dt><dd>先映射正在跑的程式碼、堆疊、IDT、handler，最後才設 PG</dd></dl></div>
-<div class="pit"><h3>新的 page table 沒清 0</h3><dl><dt>症狀</dt><dd>從沒映射過的位址讀到奇怪的值，或 #PF 指向莫名的位址</dd><dt>後果</dt><dd>殘留的 bit 0 被當成 present，指向隨機頁框（推論，這一章沒有實測）</dd><dt>正解</dt><dd>配到的頁先清成 0 再掛進目錄</dd></dl></div>
+<div class="pit"><h3>新的 page table 沒清 0</h3><dl><dt>症狀</dt><dd>從沒映射過的位址讀到奇怪的值，或 #PF 指向莫名的位址</dd><dt>後果</dt><dd>殘留的 bit 0 被當成 present，指向隨機頁框。實測：那一頁裡留著 0x00102003，讀從沒映射過的 0xC0005000 就讀到 0xcafebabe，沒有 #PF</dd><dt>正解</dt><dd>配到的頁先清成 0 再掛進目錄</dd></dl></div>
 <div class="pit"><h3>改了映射沒有 invlpg</h3><dl><dt>症狀</dt><dd>解除的頁照樣讀得到，或改指向之後讀到舊的頁</dd><dt>後果</dt><dd>TLB 用舊翻譯，沒有任何錯誤（<a href="#tlb">10.8</a> 的實驗）</dd><dt>正解</dt><dd>改或拆一個有效的 PTE 之後立刻 <code>invlpg</code> 那一頁</dd></dl></div>
 <div class="pit"><h3>以為 R/W = 0 就擋得住 kernel</h3><dl><dt>症狀</dt><dd>唯讀頁被 kernel 寫壞，沒有 #PF</dd><dt>後果</dt><dd>CR0.WP = 0 時 ring 0 不看 R/W（<a href="#entries">10.5</a> 的實驗）</dd><dt>正解</dt><dd>要保護 kernel 自己的頁就打開 CR0.WP</dd></dl></div>
 <div class="pit"><h3>把旗標和位址混在一起</h3><dl><dt>症狀</dt><dd>查表得到的位址多了 0x23 之類的尾巴</dd><dt>後果</dt><dd>表項的低 12 bits 是旗標，CPU 還會自己設 A、D（<a href="#translate">10.4</a> 的 <code>xp</code>）</dd><dt>正解</dt><dd>取位址一律 <code>&amp; 0xFFFFF000</code>（<code>FRAME()</code>）</dd></dl></div>

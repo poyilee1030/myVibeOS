@@ -142,7 +142,7 @@ def f_bss():
             "SeaBIOS 在 POST 時把低位記憶體清掉，兩秒後同一個位址是 0；Stage 1 只讀到 0x8DFF，.bss 從 0x7FC0 到 0x17FC0；"
             "拿掉 rep stosb 之後 big[60000] 照樣是 0，印出 Z。所以在 QEMU 上測不出不清 .bss 的錯")
     steps = [("開機前", "loader 填 0xFF", "0x10000 起 64 KB", "host"), ("重置當下（-S）", "xp 0x16A20", "0xff 0xff 0xff 0xff", "cpu"),
-             ("SeaBIOS POST", "清低位記憶體", "（從結果推得）", "bios"), ("開機兩秒後", "xp 0x16A20", "0x00 0x00 0x00 0x00", "cpu"),
+             ("SeaBIOS POST", "清低位記憶體", "（post.c 的 startBoot）", "bios"), ("開機兩秒後", "xp 0x16A20", "0x00 0x00 0x00 0x00", "cpu"),
              ("kernel 讀 big[60000]", "沒清 .bss", "印出 Z（= 0）", "c")]
     for i, (t, a, b, r) in enumerate(steps):
         x = 20 + i * 176
@@ -193,7 +193,7 @@ def f_kernelio():
     f.text(x, 24, "outb：C 沒有 I/O 指令，用 inline asm（第 28–30 行）", "s-head")
     f.labeled(x, 38, 440, 40, '__asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));', role="c", title_cls="s-mono")
     parts = [('"a"(val)', "val 放進 AL（outb 規定來源是 AL）"), ('"Nd"(port)', "port 放 DX，或是 0–255 的立即數"),
-             ("volatile", "有副作用，不能刪、不能合併"), ("%0、%1", "依序代換成 AL 與 DX（或立即數）")]
+             ("volatile", "有副作用；沒有輸出的 asm 本來就不會被刪"), ("%0、%1", "依序代換成 AL 與 DX（或立即數）")]
     for i, (k, v) in enumerate(parts):
         y = 98 + i * 40
         f.labeled(x, y, 130, 32, k, role="c", title_cls="s-key")

@@ -203,7 +203,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 從 2 改成 8（必須和 Makefile �
 <figcaption>@@FIG:f-sections@@ — linker script 決定誰排第一、哪些 section 被丟掉。少了 <code>.text.boot</code> 這條規則，0x7E00 放的是不是 <code>_stage2</code> 就只能靠指令列的順序碰運氣。</figcaption>
 </figure>
 <!--/gen:f-sections-->
-<p><code>/DISCARD/</code> 丟掉的 <code>.comment</code>（gcc 版本字串）、<code>.eh_frame</code>（例外處理表）開機用不到；不丟掉的話 <code>objcopy -O binary</code> 會把它們也放進映像。</p>
+<p><code>/DISCARD/</code> 丟掉的 <code>.comment</code>（gcc 版本字串）、<code>.eh_frame</code>（例外處理表）開機用不到；丟掉只是讓 ELF 乾淨：實測拿掉這一行，<code>stage2.bin</code> 一樣是 408 bytes，因為 <code>.comment</code> 不是要載入的 section，<code>objcopy -O binary</code> 本來就不放；這一步的 <code>kernel.o</code> 也沒有 <code>.eh_frame</code>。</p>
 <div class="note warn"><span class="label">讀 code 不盡信文件</span>ROADMAP 的 Step 4 寫「linker script 把 kernel 放到固定位址（如 <code>0x100000</code>）」，常見錯誤還列了「忘了 Multiboot header」。repo 實際上把 kernel 和 Stage 2 連在一起、放在 0x7E00 之後，沒有 Multiboot header（那是給 GRUB 這類 bootloader 看的，自己寫 bootloader 用不到）。到 Step 7 都是這樣。</div>
 <h3>為什麼放在 0x7E00，不放 0x100000</h3>
 <p>repo 沒有記錄理由。下面是事後對照：</p>
@@ -330,7 +330,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 從 2 改成 8（必須和 Makefile �
 <rect class="s-box r-bios" x="372" y="40" width="160" height="46" rx="6"/>
 <text class="s-lbl" x="452" y="60" text-anchor="middle">SeaBIOS POST</text>
 <text class="s-sm" x="452" y="77" text-anchor="middle">清低位記憶體</text>
-<text class="s-sm" x="452" y="106" text-anchor="middle">（從結果推得）</text>
+<text class="s-sm" x="452" y="106" text-anchor="middle">（post.c 的 startBoot）</text>
 <line x1="532" y1="63" x2="546" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-bss-ar)"/>
 <rect class="s-box r-cpu" x="548" y="40" width="160" height="46" rx="6"/>
 <text class="s-lbl" x="628" y="60" text-anchor="middle">開機兩秒後</text>
@@ -375,7 +375,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 從 2 改成 8（必須和 Makefile �
 <li>最後 push 第一個參數 1：<strong class="k">參數從右到左 push</strong>，所以第一個參數離返回位址最近。</li>
 <li><code>call</code> 的目標在目的檔裡還是空的，</li>
 <li>這一行是 relocation：「這裡要填 <code>add3</code> 的相對位址」，由 linker 處理。上面 <code>call kernel_main</code> 的 0x9A 就是這樣填出來的。</li>
-<li>呼叫回來後，<strong>呼叫的一方</strong>把堆疊指標加回去（3 個參數 12 bytes，加上前面為了對齊多減的 12 bytes，共 0x10）。</li>
+<li>呼叫回來後，<strong>呼叫的一方</strong>把堆疊指標加回去（3 個參數 12 bytes，再加前面為了對齊多減的 12 bytes 裡的 4 個，共 0x10；剩下 8 個由下一條 <code>leave</code> 一起還原）。</li>
 <li>回傳值在 EAX：<code>add3</code> 的結果直接加 10 回傳。</li>
 </ol>
 <figure class="fig" id="f-cdecl">
@@ -448,7 +448,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 從 2 改成 8（必須和 Makefile �
 <text class="s-sm" x="582" y="159">port 放 DX，或是 0–255 的立即數</text>
 <rect class="s-box r-c" x="440" y="178" width="130" height="32" rx="6"/>
 <text class="s-key" x="505" y="198.5" text-anchor="middle">volatile</text>
-<text class="s-sm" x="582" y="199">有副作用，不能刪、不能合併</text>
+<text class="s-sm" x="582" y="199">有副作用；沒有輸出的 asm 本來就不會被刪</text>
 <rect class="s-box r-c" x="440" y="218" width="130" height="32" rx="6"/>
 <text class="s-key" x="505" y="238.5" text-anchor="middle">%0、%1</text>
 <text class="s-sm" x="582" y="239">依序代換成 AL 與 DX（或立即數）</text>
@@ -462,7 +462,7 @@ boot/boot.S | <code>KERNEL_SECTORS</code> 從 2 改成 8（必須和 Makefile �
 
 <h2 id="make">Makefile：換工具鏈、補零到固定磁區數</h2>
 <!--norun: 建置輸出在 4.1-->
-<p>建置的輸出在 @@S:run@@。和 Step 3 比，變了三件事：工具鏈換成 cross 版本並加上 <code>CFLAGS</code>（<code>-std=gnu99</code> 是 C99 加 GNU 擴充，inline asm 要用；<code>-ffreestanding</code>；<code>-O2 -Wall -Wextra</code>），映像補零到固定的磁區數，以及同一個數字要寫在兩個地方：</p>
+<p>建置的輸出在 @@S:run@@。和 Step 3 比，變了三件事：工具鏈換成 cross 版本並加上 <code>CFLAGS</code>（<code>-std=gnu99</code> 是 C99 加 GNU 擴充，寫成 <code>asm</code> 才需要它，repo 寫的是 <code>__asm__</code>，用 <code>-std=c99</code> 也編得過；<code>-ffreestanding</code>；<code>-O2 -Wall -Wextra</code>），映像補零到固定的磁區數，以及同一個數字要寫在兩個地方：</p>
 @@L path=Makefile lines=23-33 hot=24,25,26,27,33 cap="工具鏈換成 i686-elf-*；C 的編譯旗標"@@
 @@L path=Makefile lines=49-51 hot=51 cap="第二階段映像的磁區數，必須和 boot.S 的 KERNEL_SECTORS 一致"@@
 @@L path=Makefile lines=86-98 hot=87,93,94,97 cap="連結兩個目的檔；超過 STAGE2_SECTORS 就報錯，否則補零到剛好這麼多磁區"@@

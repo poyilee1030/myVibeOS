@@ -120,7 +120,7 @@ def f_switch():
     f.text(540, 320, "回到 next 當初呼叫 task_switch 的下一行", "s-sm")
     f.text(540, 340, "（新 task 則是 task_trampoline）", "s-sm")
     f.text(540, 372, "eax、ecx、edx 不用存：cdecl 規定呼叫者自己負責", "s-sm")
-    return figure(f, "context switch 的核心只有一行：<code>movl %ecx, %esp</code>。前面三行把舊 task 的狀態留在它自己的堆疊上，後面五行從新 task 的堆疊上拿回它的狀態。")
+    return figure(f, "context switch 的核心只有一行：<code>movl %ecx, %esp</code>。前面七條把舊 task 的狀態留在它自己的堆疊上（讀參數、四個 push、存 esp），後面五行從新 task 的堆疊上拿回它的狀態。")
 
 
 # ---------------------------------------------------------------- 新 task 的假堆疊

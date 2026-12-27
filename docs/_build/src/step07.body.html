@@ -403,7 +403,7 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 </ol>
 <!--gen:f-volatile-->
 <figure class="fig" id="f-volatile">
-<svg viewBox="0 0 900 280" role="img" aria-label="左：目前的寫法，主迴圈每一圈 call pit_ticks，pit_ticks 定義在 pit.c，編譯 kernel.c 時 gcc 看不到它的內容，只能每一圈都呼叫、真的去讀記憶體，所以拿掉 volatile 也照樣 PASS。右：如果 pit_ticks 被 inline，gcc 看得到迴圈裡沒人改 ticks，可能把讀取搬到迴圈外，只讀一次，迴圈就永遠等不到新值；volatile 禁止這件事">
+<svg viewBox="0 0 900 280" role="img" aria-label="左：目前的寫法，主迴圈每一圈 call pit_ticks，pit_ticks 定義在 pit.c，編譯 kernel.c 時 gcc 看不到它的內容，只能每一圈都呼叫、真的去讀記憶體，所以拿掉 volatile 也照樣 PASS。右：如果 pit_ticks 被 inline，gcc 看得到迴圈裡沒人改 ticks，可能把讀取搬到迴圈外，只讀一次，迴圈就永遠等不到新值；目前迴圈裡的 hlt 是 basic asm，gcc 當成可能改到記憶體，擋住了這件事；volatile 才是保證">
 <defs><marker id="f-volatile-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <text class="s-head" x="20" y="24">現在：pit_ticks 在另一個 .c 檔</text>
 <rect class="s-box r-c" x="20" y="36" width="380" height="46" rx="6"/>
@@ -429,15 +429,15 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <rect class="s-box r-dev" x="480" y="188" width="400" height="40" rx="6" stroke-dasharray="5 4"/>
 <text class="s-lbl" x="680" y="212.5" text-anchor="middle">handler 改了記憶體，迴圈永遠看不到</text>
 <text class="s-sm" x="480" y="254">volatile：每次讀都要真的去讀記憶體</text>
-<text class="s-sm" x="20" y="274">右邊是註解預測的情況，沒有實跑；volatile 讓程式不依賴「剛好跨了檔案」。</text>
+<text class="s-sm" x="20" y="274">實測：只改成 inline 還是 PASS，因為 basic asm 的 hlt 逼 gcc 重讀；hlt 再改成 extended asm 才卡住。</text>
 </svg>
-<figcaption>@@FIG:f-volatile@@ — <code>volatile</code> 現在不是讓程式能動的原因，跨檔的函式呼叫才是。但寫法一變（inline），沒有它的程式就會卡住，所以它仍然要加。</figcaption>
+<figcaption>@@FIG:f-volatile@@ — 現在讓程式能動的是兩層巧合：跨檔的函式呼叫，以及迴圈裡 basic asm 的 <code>hlt</code>。兩個都變了（實測）程式就卡住，所以 <code>volatile</code> 仍然要加。</figcaption>
 </figure>
 <!--/gen:f-volatile-->
 <p>這裡的實驗只證明了「在這組條件下拿掉它沒有差別」，不是註解錯了。</p>
 <div class="ask"><p class="q">中斷處理程式和主程式共用的變數，為什麼要宣告成 <code>volatile</code>？</p>
 <p><strong>因為編譯器只看得到自己這條執行流程，不知道中斷會在任何時候改這個變數。</strong>沒有 <code>volatile</code>，它可以把讀到的值留在暫存器裡重複使用，迴圈就永遠看不到 handler 寫進去的新值。<code>volatile</code> 要求每次存取都真的去讀寫記憶體。</p>
-<p>我在 myVibeOS 上試過拿掉它，結果照常運作：主迴圈是透過另一個檔案裡的 <code>pit_ticks()</code> 讀值，跨檔的函式呼叫本身就讓編譯器每次重讀。所以這個 bug 會在函式被 inline 或開了 LTO 之後才出現，屬於「改了不相關的地方才壞」的那一類，正因如此更該一開始就寫對。</p>
+<p>我在 myVibeOS 上試過拿掉它，結果照常運作：主迴圈是透過另一個檔案裡的 <code>pit_ticks()</code> 讀值，跨檔的函式呼叫本身就讓編譯器每次重讀。就算把 <code>pit.c</code> 併進來，迴圈裡的 <code>__asm__ volatile ("hlt")</code> 是 basic asm，gcc 當成可能改到記憶體，還是會重讀；要連它也改成 extended asm，迴圈才真的卡住（實測，編成 <code>hlt; jmp</code>）。這種 bug 屬於「改了不相關的地方才壞」的那一類，正因如此更該一開始就寫對。</p>
 <p>邊界：<code>volatile</code> 不等於原子性或鎖。32-bit 的計數器在 i386 上讀寫是一條指令，沒問題；64-bit 的計數器在 32-bit CPU 上要分兩次讀，中間可能被中斷改掉一半，要另外關中斷或重讀比對。</p></div>
 
 <h2 id="stubs">IRQ stub 與 irq_handler：同一套框架，兩個世界</h2>
@@ -557,8 +557,8 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <div class="pit"><h3>忘了送 EOI</h3><dl><dt>症狀</dt><dd>計時器只跳一次</dd><dt>後果</dt><dd>PIC 以為 IRQ0 一直在服務中（@@S:eoi@@ 的實驗：ticks 停在 1）</dd><dt>正解</dt><dd>在共同的 <code>irq_handler</code> 最後送，裝置 handler 不必記得</dd></dl></div>
 <div class="pit"><h3>IRQ 8–15 只對從 PIC 送 EOI</h3><dl><dt>症狀</dt><dd>從 PIC 的裝置（例如之後的滑鼠、硬碟）收到一次就停，主 PIC 上更低優先權的中斷也停</dd><dt>後果</dt><dd>主 PIC 的 IRQ2 一直在服務中</dd><dt>正解</dt><dd>主從各送一次（<code>pic_send_eoi</code> 第 74–77 行）</dd></dl></div>
 <div class="pit"><h3>stub 用 ret 返回</h3><dl><dt>症狀</dt><dd>第一個中斷之後再也沒有中斷，機器停在 hlt</dd><dt>後果</dt><dd>EFLAGS 沒還原，IF 停在 0（@@S:stubs@@ 的實驗）</dd><dt>正解</dt><dd><code>iret</code></dd></dl></div>
-<div class="pit"><h3>除數的低高 byte 寫反</h3><dl><dt>症狀</dt><dd>tick 的速度完全不對，例如快了幾百倍</dd><dt>後果</dt><dd>PIT 照「先低後高」解讀；11931 = 0x2E9B 寫反就變成 0x9B2E</dd><dt>正解</dt><dd>命令 0x34 之後先寫 <code>divisor &amp; 0xFF</code>，再寫 <code>divisor &gt;&gt; 8</code></dd></dl></div>
-<div class="pit"><h3>共用變數沒有 volatile</h3><dl><dt>症狀</dt><dd>現在正常，改成 inline 或開 LTO 之後主迴圈卡住</dd><dt>後果</dt><dd>編譯器把讀取移出迴圈（@@S:pit@@ 的實驗說明了為什麼現在看不出來）</dd><dt>正解</dt><dd>handler 改、主程式讀的變數一律 <code>volatile</code></dd></dl></div>
+<div class="pit"><h3>除數的低高 byte 寫反</h3><dl><dt>症狀</dt><dd>tick 的速度完全不對，寫反時約慢 3.3 倍</dd><dt>後果</dt><dd>PIT 照「先低後高」解讀；11931 = 0x2E9B 寫反就變成 0x9B2E = 39726，每秒只剩約 30 次（實測 9 秒只數到 tick=200）</dd><dt>正解</dt><dd>命令 0x34 之後先寫 <code>divisor &amp; 0xFF</code>，再寫 <code>divisor &gt;&gt; 8</code></dd></dl></div>
+<div class="pit"><h3>共用變數沒有 volatile</h3><dl><dt>症狀</dt><dd>現在正常；函式被 inline、迴圈裡又沒有別的東西逼編譯器重讀時，主迴圈卡住</dd><dt>後果</dt><dd>編譯器把讀取移出迴圈（@@S:pit@@ 說明了為什麼現在看不出來）</dd><dt>正解</dt><dd>handler 改、主程式讀的變數一律 <code>volatile</code></dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>
@@ -573,5 +573,5 @@ Makefile | 加三個目的檔；<code>.S</code> 也相依標頭 | stubs
 <details class="quiz"><summary>自我測驗 1：remap 之後，IRQ1（鍵盤）會走哪個向量？IRQ12（滑鼠）呢？</summary><p>IRQ1 → 32 + 1 = 33（0x21）。IRQ12 在從 PIC 上，40 + (12 − 8) = 44（0x2C），而且要連主 PIC 的 IRQ2 一起打開遮罩。</p></details>
 <details class="quiz"><summary>自我測驗 2：拿掉 EOI 之後，為什麼 ticks 是 1 而不是 0？</summary><p>第一個 IRQ0 照常送進來，handler 讓 ticks 加 1；但沒有 EOI，PIC 的 ISR 暫存器一直標著 IRQ0 在服務中，之後的 IRQ0 都被擋住。</p></details>
 <details class="quiz"><summary>自我測驗 3：要讓 PIT 每秒 1000 次，除數是多少？實際頻率是多少？</summary><p>1193182 / 1000 = 1193（整數除法），實際約 1193182 / 1193 ≈ 1000.15 Hz。</p></details>
-<details class="quiz"><summary>自我測驗 4：拿掉 <code>volatile</code> 為什麼現在不會出錯？什麼樣的修改會讓它出錯？</summary><p>主迴圈透過 <code>pit_ticks()</code> 讀值，那是另一個 <code>.c</code> 檔的函式，編譯器看不到內容，每次呼叫都得重讀。把 <code>pit_ticks</code> 改成標頭裡的 <code>static inline</code>、直接在迴圈裡讀全域變數，或開 LTO，編譯器就可能把讀取移出迴圈，迴圈永遠看不到新值。</p></details>
+<details class="quiz"><summary>自我測驗 4：拿掉 <code>volatile</code> 為什麼現在不會出錯？什麼樣的修改會讓它出錯？</summary><p>主迴圈透過 <code>pit_ticks()</code> 讀值，那是另一個 <code>.c</code> 檔的函式，編譯器看不到內容，每次呼叫都得重讀。把 <code>pit_ticks</code> 改成標頭裡的 <code>static inline</code>、或直接在迴圈裡讀全域變數，第一層保護就沒了；現在還有第二層：迴圈裡的 <code>hlt</code> 是 basic asm，gcc 會重讀。等它也改成 extended asm，讀取就被移出迴圈，永遠看不到新值（實測）。</p></details>
 <details class="quiz"><summary>自我測驗 5：為什麼 <code>sti</code> 一定要放在 <code>irq_install</code> 與 <code>pit_init</code> 之後？</summary><p><code>sti</code> 之後中斷隨時會來。IDT 沒有 32–47 的 gate、PIC 沒搬家、或 handler 沒註冊，第一個中斷就會進到錯的向量或沒有處理程式的格子，變成例外甚至 triple fault。</p></details>

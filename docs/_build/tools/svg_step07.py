@@ -148,7 +148,7 @@ def f_pit():
 def f_volatile():
     f = Fig("f-volatile", 280, "左：目前的寫法，主迴圈每一圈 call pit_ticks，pit_ticks 定義在 pit.c，編譯 kernel.c 時 gcc 看不到它的內容，"
             "只能每一圈都呼叫、真的去讀記憶體，所以拿掉 volatile 也照樣 PASS。右：如果 pit_ticks 被 inline，gcc 看得到迴圈裡沒人改 ticks，"
-            "可能把讀取搬到迴圈外，只讀一次，迴圈就永遠等不到新值；volatile 禁止這件事")
+            "可能把讀取搬到迴圈外，只讀一次，迴圈就永遠等不到新值；目前迴圈裡的 hlt 是 basic asm，gcc 當成可能改到記憶體，擋住了這件事；volatile 才是保證")
     f.text(20, 24, "現在：pit_ticks 在另一個 .c 檔", "s-head")
     f.labeled(20, 36, 380, 46, "kernel.c 主迴圈：hlt；t = pit_ticks();", "編譯 kernel.c 時看不到 pit_ticks 的內容", role="c", title_cls="s-mono")
     f.line(210, 82, 210, 110)
@@ -164,8 +164,8 @@ def f_volatile():
     f.line(x + 200, 158, x + 200, 186)
     f.labeled(x, 188, 400, 40, "handler 改了記憶體，迴圈永遠看不到", role="dev", dashed=True)
     f.text(x, 254, "volatile：每次讀都要真的去讀記憶體", "s-sm")
-    f.text(20, 274, "右邊是註解預測的情況，沒有實跑；volatile 讓程式不依賴「剛好跨了檔案」。", "s-sm")
-    return figure(f, "<code>volatile</code> 現在不是讓程式能動的原因，跨檔的函式呼叫才是。但寫法一變（inline），沒有它的程式就會卡住，所以它仍然要加。")
+    f.text(20, 274, "實測：只改成 inline 還是 PASS，因為 basic asm 的 hlt 逼 gcc 重讀；hlt 再改成 extended asm 才卡住。", "s-sm")
+    return figure(f, "現在讓程式能動的是兩層巧合：跨檔的函式呼叫，以及迴圈裡 basic asm 的 <code>hlt</code>。兩個都變了（實測）程式就卡住，所以 <code>volatile</code> 仍然要加。")
 
 
 # ---------------------------------------------------------------- IRQ 用 ret 返回

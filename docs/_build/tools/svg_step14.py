@@ -158,7 +158,7 @@ def f_esp0bug():
     # 疊上去的框架
     bx = 420
     f.text(bx, 24, "ring 3 被 IRQ0 打斷（esp0 還是 0x90000）", "s-head")
-    frame = ["ss = 0x23", "useresp = 0x40002ffc", "eflags", "cs = 0x1b", "eip = 0x400000xx", "…pusha、ds…"]
+    frame = ["ss = 0x23", "useresp = 0x40003000", "eflags", "cs = 0x1b", "eip = 0x400000xx", "…pusha、ds…"]
     for i, t in enumerate(frame):
         y = 36 + i * 30
         f.box(bx, y, 260, 30, role="bios", rx=0)

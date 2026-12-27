@@ -646,7 +646,7 @@ kernel/kernel.c | <code>wait_selftest</code>、<code>sync_selftest</code>、兩�
 <line x1="230" y1="280" x2="230" y2="304" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-layer-ar)"/>
 <rect class="s-box r-bios" x="480" y="306" width="400" height="48" rx="6"/>
 <text class="s-lbl" x="680" y="327" text-anchor="middle">醒來：schedule 換回 task-&gt;cr3 = 呼叫者</text>
-<text class="s-sm" x="680" y="344" text-anchor="middle">接著寫的 0x40000000 是呼叫者的程式碼</text>
+<text class="s-sm" x="680" y="344" text-anchor="middle">接著寫 0x40000000：呼叫者的 text，唯讀 → #PF 停機</text>
 <line x1="430" y1="330" x2="478" y2="330" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layer-ar)"/>
 </svg>
 <figcaption>@@FIG:f-layer@@ — 會睡的東西要在「狀態都正常」的地方拿。elf_load 中途借用了別人的 CR3，那一段裡不能睡。</figcaption>
@@ -759,8 +759,8 @@ kernel/kernel.c | <code>wait_selftest</code>、<code>sync_selftest</code>、兩�
 <div class="pit"><h3>檢查完、開了中斷才睡</h3><dl><dt>症狀</dt><dd>偶爾整個系統安靜下來，再也不動</dd><dt>後果</dt><dd>叫醒落在空隙裡，沒有人會再叫（@@S:lost@@ 的實驗）</dd><dt>正解</dt><dd>檢查與 <code>sleep_on</code> 放在同一段關中斷裡</dd></dl></div>
 <div class="pit"><h3>醒來用 if，沒有再看一次</h3><dl><dt>症狀</dt><dd>有鎖還是少算</dd><dt>後果</dt><dd>兩個人都以為鎖是自己的（@@S:mutex@@ 的實驗）</dd><dt>正解</dt><dd>一律 <code>while</code></dd></dl></div>
 <div class="pit"><h3>殺掉睡著的 task，沒從 queue 拿掉</h3><dl><dt>症狀</dt><dd>後面排隊的人永遠醒不來</dd><dt>後果</dt><dd>queue 指到還掉的 PCB，叫醒的是一塊舊記憶體</dd><dt>正解</dt><dd><code>task_kill</code> 先 <code>wait_remove</code></dd></dl></div>
-<div class="pit"><h3>在中斷 handler 裡睡</h3><dl><dt>症狀</dt><dd>按鍵或時鐘從此停住</dd><dt>後果</dt><dd>EOI 還沒送就換走了（推論）</dd><dt>正解</dt><dd>handler 只叫醒別人：可以 <code>sem_up</code>，不能 <code>sem_down</code></dd></dl></div>
-<div class="pit"><h3>在借用別人 CR3 的時候拿鎖</h3><dl><dt>症狀</dt><dd>呼叫者自己的程式碼被改掉</dd><dt>後果</dt><dd>醒來時 CR3 換回呼叫者的（推論）</dd><dt>正解</dt><dd>在換 CR3 之前、最外面一層就拿好</dd></dl></div>
+<div class="pit"><h3>在中斷 handler 裡睡</h3><dl><dt>症狀</dt><dd>在 IRQ0 裡睡：整台停住。在 IRQ1 裡睡一秒：按鍵晚到，但會醒（兩種都實測過）</dd><dt>後果</dt><dd>EOI 還沒送就換走，同級與更低的中斷都進不來；IRQ0 自己被擋住，時間就不走了</dd><dt>正解</dt><dd>handler 只叫醒別人：可以 <code>sem_up</code>，不能 <code>sem_down</code></dd></dl></div>
+<div class="pit"><h3>在借用別人 CR3 的時候拿鎖</h3><dl><dt>症狀</dt><dd>kernel 自己 #PF，整台停機（實測）</dd><dt>後果</dt><dd>醒來時 CR3 換回呼叫者的，接著寫到它唯讀的 text。關掉 CR0.WP 再試，父子兩個行程的程式碼真的被蓋掉</dd><dt>正解</dt><dd>在換 CR3 之前、最外面一層就拿好</dd></dl></div>
 <div class="pit"><h3>毫秒換 tick 沒有進位</h3><dl><dt>症狀</dt><dd><code>sleep(5)</code> 立刻就回來</dd><dt>後果</dt><dd>睡得比要求的短，等硬體的程式會出錯</dd><dt>正解</dt><dd>無條件進位，再加 1 個 tick</dd></dl></div>
 </div>
 

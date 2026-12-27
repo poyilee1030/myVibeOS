@@ -158,9 +158,9 @@ def f_zero():
         for w, t, role in cells:
             f.labeled(x, y, w * unit, 36, t, role=role, title_cls="s-sm")
             x += w * unit
-    strip(36, "不清：", [(4, "size 1600", "asm"), (10, "NOTES.TXT\\0", "c"), (6, "舊資料：kernel 的位址？", "bios")])
+    strip(36, "不清：", [(4, "size 1600", "asm"), (10, "NOTES.TXT（沒有結尾的 \\0）", "c"), (6, "舊資料：kernel 的位址？", "bios")])
     strip(120, "先清成 0：", [(4, "size 1600", "asm"), (10, "NOTES.TXT\\0", "c"), (6, "0 0 0 0 0 0", "dev")])
-    f.text(20, 200, "使用者印名字時停在 \\0，看不出差別；但那幾個 byte 已經在使用者的記憶體裡了。", "s-sm")
+    f.text(20, 200, "名字結尾的 \\0 也是清出來的：沒清，名字後面直接接著亂碼，還連舊資料一起給了使用者。", "s-sm")
     f.text(20, 224, "kernel 堆疊上的舊資料可能是指標、別的行程的資料：這叫資訊洩漏。", "s-sm")
     f.text(20, 248, "sys_readdir、sys_sysinfo、sys_ps 都先 zero() 再填。", "s-sm")
     return figure(f, "抄給使用者的每一個 byte 都要是 kernel 有意給的：結構先清成 0。")
@@ -194,20 +194,20 @@ def f_line():
 def f_rodata():
     f = Fig("f-rodata", 300, "實驗：把 shell 的行緩衝區放進 .rodata。loader 把 text 段（含 .rodata）收成唯讀，"
             "shell 打第一個字就寫進唯讀頁，ring 3 的 #PF，kernel 結束它、結束碼 -1；init 收它、啟動新的 shell，"
-            "新的 shell 收到下一個按鍵又出錯。因為活不到一秒，init 每次重啟之間等一秒")
+            "新的 shell 收到下一個按鍵又出錯。沒有按鍵的時候它好好地等著，所以三個按鍵只重啟三次")
     f.labeled(20, 30, 260, 52, "text 段（唯讀）", sub=".text、.rodata、line[65]", role="bios")
     f.labeled(20, 100, 260, 52, "data 段（可寫）", sub=".data、.bss、keys[16]", role="dev")
     f.labeled(360, 30, 240, 52, "line[0] = 'l'", sub="寫唯讀頁：ring 3 的 #PF", role="bios")
     f.line(284, 56, 356, 56)
     f.labeled(660, 30, 220, 52, "kernel 結束 pid 16", sub="結束碼 -1", role="cpu")
     f.line(604, 56, 656, 56)
-    seq = [("started 16", "c"), ("-1", "bios"), ("等 1 秒", "asm"), ("started 17", "c"), ("-1", "bios"), ("等 1 秒", "asm")]
+    seq = [("started 16", "c"), ("按 l：-1", "bios"), ("started 17", "c"), ("按 s：-1", "bios"), ("started 18", "c"), ("等按鍵…", "asm")]
     for i, (t, role) in enumerate(seq):
         f.labeled(20 + i * 146, 190, 134, 36, t, role=role, title_cls="s-sm")
         if i:
             f.line(20 + i * 146 - 12, 208, 20 + i * 146 - 2, 208)
     f.text(20, 176, "init 的時間軸", "s-head")
-    f.text(20, 260, "沒有「活不到一秒就先等」的話，這個迴圈會以 CPU 的速度重複，畫面立刻被洗掉。", "s-sm")
+    f.text(20, 260, "換成一啟動就壞的 shell 才會停不下來：15 秒重啟 14 次（每次等一秒）、258 次（不等）。", "s-sm")
     return figure(f, "init 一定會重啟 shell；壞掉的 shell 也會一直被重啟。所以重啟之間要有間隔。")
 
 

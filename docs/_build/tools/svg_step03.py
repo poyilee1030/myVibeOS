@@ -223,7 +223,7 @@ def f_triple():
     f.text(450, 156, "又從 Stage 1 開始，又在同一個地方出錯", "s-sm", anchor="middle")
     f.text(20, 30, "-d int,cpu_reset 記下的例外（-no-reboot 那一次）", "s-head")
     f.text(20, 196, "為什麼一路錯下去：IDT 還沒建（Step 6），IDTR 還指著 real mode 的中斷向量表，CPU 讀到的都不是合法的門。", "s-sm")
-    f.text(20, 214, "例外編號與順序是實測的；中間的原因是從程式推的。", "s-sm")
+    f.text(20, 214, "例外編號與順序是實測的；ret 跳錯位址也追蹤過。", "s-sm")
     return figure(f, "沒有 IDT 的 CPU 遇到任何例外，都會這樣一路錯到 triple fault，表現出來就是「不停重開機」。Step 6 的 IDT 就是為了接住它們。")
 
 

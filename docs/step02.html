@@ -308,7 +308,7 @@ Stage2: this text lives in the 2nd sector -&gt; multi-sector read OKqemu-system-
 </figure>
 <!--/gen:f-stages-->
 <div class="ask"><p class="q">bootloader 為什麼常分成兩段（two-stage）？</p>
-<p><strong>因為 BIOS 只載入一個 512 bytes 的磁區，</strong>扣掉簽名只剩 510 bytes，放不下切換模式、載入 kernel 的程式。第一段只做「從磁碟讀第二段、跳過去」，第二段就沒有大小限制。</p>
+<p><strong>因為 BIOS 只載入一個 512 bytes 的磁區，</strong>扣掉簽名只剩 510 bytes。切換模式的程式還擠得進去（Stage 1 現在用 217 bytes，切換約 86 bytes），kernel 本身就放不下了，而且它會一直長大。第一段只做「從磁碟讀第二段、跳過去」，第二段就沒有大小限制。</p>
 <p>myVibeOS 的做法：Stage 1 用 BIOS 的 <code>int 0x13</code> 把第 2 個磁區起的 N 個磁區讀到 0x7E00（緊接在 0x7C00 的 Stage 1 之後），再 <code>ljmp 0:0x7E00</code>。我驗證過記憶體 0x7E00 的 bytes 和磁碟上 <code>stage2.bin</code> 的開頭一樣。</p>
 <p>代價：Stage 1 要知道 Stage 2 在哪裡、有多大。myVibeOS 把它寫死在常數裡（<code>KERNEL_SECTORS</code>），Stage 2 變大時要記得一起改；GRUB 這類 bootloader 則讓第二段懂檔案系統，自己去找 kernel。</p></div>
 
@@ -556,7 +556,7 @@ Stage1: DISK READ ERRORqemu-system-x86_64: terminating on signal 15 from pid 346
 <figcaption>圖 2.5 — 最多讀三次。每次重試都從 <code>read_retry</code> 重新填全部參數，因為 <code>int 0x13</code> 會改掉 AX，連 BX 也重設一次保險。映像只有 512 bytes 時，實跑走的就是右下那條路。</figcaption>
 </figure>
 <!--/gen:f-retry-->
-<p>第 98 行的 <code>ljmp $0, $0x7E00</code> 同時設定 CS 與 IP（預備 A 的 <a href="pa.html#att">預備 A 的 A.3</a> 規則表最後一列）。真的軟碟機常需要 AH = 00h 的重置讓馬達轉起來，這是重試前先重置的原因。這一節開頭那次實跑（映像只有 512 bytes），走的就是三次都失敗、印出錯誤訊息的那條路。</p>
+<p>第 98 行的 <code>ljmp $0, $0x7E00</code> 同時設定 CS 與 IP（<a href="pa.html#att">預備 A 的 A.3</a> 規則表最後一列）。真的軟碟機第一次讀常常失敗，因為馬達還沒轉到正常的轉速，所以要重試；重試之前用 AH = 00h 重置，是讓磁頭回到第 0 軌，從已知的位置重來。這一節開頭那次實跑（映像只有 512 bytes），走的就是三次都失敗、印出錯誤訊息的那條路。</p>
 <h3>為什麼用 CHS 的 AH = 02h，不用 LBA 的 AH = 42h</h3>
 <p>repo 沒有記錄這個選擇的理由。下面是事後對照：用 Step 2 到 Step 7 實際的需求，回頭檢查 AH = 02h 合不合適。</p>
 <!--gen:f-lba-->

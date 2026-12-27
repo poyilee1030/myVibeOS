@@ -225,7 +225,7 @@ def f_space():
     f.labeled(20, 224, 270, 50, "第一次 sbrk(4096) = 0x40002000", sub="回傳原本的 break：新空間從那裡開始", role="c", title_cls="s-mono")
     f.labeled(310, 224, 270, 50, "sbrk(0) = 0x40006000", sub="只問現在在哪裡", role="c", title_cls="s-mono")
     f.labeled(600, 224, 280, 50, "sbrk(4 MB) = -12", sub="會超過 0x403fe000：什麼都不做", role="bios", title_cls="s-mono")
-    return figure(f, "heap 從左往右、堆疊從右往左，中間那一頁故意空著：堆疊長過頭會撞到 #PF，不會悄悄蓋掉 heap。")
+    return figure(f, "heap 從左往右、堆疊從右往左，中間那一頁故意空著：堆疊一點一點長過頭會撞到 #PF；一次宣告很大的陣列則可能整個跳過去。")
 
 
 # ---------------------------------------------------------------- malloc 的五個時刻
