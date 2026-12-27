@@ -51,3 +51,10 @@
 ## Step 8
 - 8.11「映像也只剩 555 bytes 的空間」：8192 − 7797 = 395，8.1 ② 寫的 395 才對。【影片 lefte】
 - 8.7「Caps Lock 長按…照鍵盤規格推論的，沒有在 QEMU 裡重現過」：用 QMP 的 `input-send-event` 連送 4 次按下，重現了（`step08/exp/`）：repo 的寫法印 `A`，拿掉 `capslock_down` 印 `a`。可以把推論改成實測。【影片 capsrun】
+
+## Step 9
+- 9.9「64-bit 的除法…寫了 / 4096 就會連結失敗」：實測不會。4096 是 2 的次方，gcc 直接編成位移，沒有 `__udivdi3`；除以變數才會連結失敗（`step09/exp/`）。同一段的「這一句是推論」可以改成實測結果。pmm.c 註解的「64-bit 除法要呼叫 __udivdi3」指一般除法，不算錯。【影片 dive、divrun】
+- 9.5 ③「acpi = 1（有效）」：這個 1 不是 BIOS 回的，是 stage2 第 79 行預先填的。SeaBIOS 1.16.3 `src/system.c` 的 `handle_15e820` 只寫 20 bytes（`sizeof(e820_list[0])`）；預先填 5，記憶體裡就是 5；填 0，空頁框變成 0 個。值得補一句。【影片 acpi】
+- 9.12「EBX…不一定是索引（推論）」：可補 SeaBIOS 出處：它剛好就是索引（`e820_list[regs->bx]`、`regs->ebx++`），規格沒有保證。
+- 9.12「先把 bitmap 清成 0…配到 VGA」：在這個 kernel 裡，第一個 1 MB 另有規則 1 擋著，QEMU 的洞又都在 bitmap 管的範圍之外或 1 MB 以下，所以不會真的發生；屬於一般性的提醒，可以註明。
+- 9.9 實驗 ③「配頁和還頁問的是同一個函式」、面試框「配頁和還頁都問它」：pmm_alloc_frame 不呼叫 frame_allocatable；問它的是 pmm_init（建表）和 pmm_free_frame（還頁）。9.9 後段「初始化與還頁都呼叫」才對。
