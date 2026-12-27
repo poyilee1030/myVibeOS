@@ -176,3 +176,10 @@
 - 26.5「Step 18 開了 CR0.WP…如果沒開，kernel 會不聲不響地寫進共用的頁」：在這個 kernel 裡還要再加一個條件。只關 WP、user_range_ok 照樣查可不可寫，read 還是回 -14（實測）。要連 user_range_ok 都放行 COW 的頁，才會安靜地寫進去（實測：父行程的頁變成 `01 how a f`）。反過來，WP 開著、user_range_ok 放行，結果是對的：kernel 的寫入會 #PF，cow_break 照樣分開。【影片 wperr、wprun】
 - 自我測驗 2（抄 3 頁、父行程 100 次 page fault）：實測一樣：子行程抄 3 頁，父行程抄 0 頁、改回可寫 100 頁。【影片 q2】
 - 26.7「refs 忘了加…kfree 一塊已經還掉的記憶體」：實測，double free 警告出現了，但 FORK 的測試還是 PASS（heap 的檢查擋掉了）。可以建議測試也檢查這件事。【影片 refsrun】
+
+## Step 27（實驗都在 `step27/exp/`，真的 i686-elf-gcc 15.2.0）
+- 27.8「dup2 沒處理兩個一樣：下一次用那個 fd 就讀到壞掉的物件（推論）」：實際更難發現。物件被釋放之後，下一次 open 拿到同一塊記憶體，舊的 fd 就變成新的檔案：README 的 fd 讀出 NOTES 的內容，沒有任何錯誤（實測）。【影片 duperr、duprun】
+- 27.8「寫檔失敗不說（推論）」：實測現在的程式：磁碟滿了，每次都印 write error；但半個檔案（11776／16164 bytes）留在磁碟上，沒有刪。可以補一句。【影片 fullrun】
+- 自我測驗 2（PIPE_SIZE 改 4096）：實測一樣：1600 bytes 的過了；換成 16 KB 的 SHELL.ELF 又卡住。【影片 q2】
+- 27.3「兩個行程輪流睡、輪流叫醒」：實測 cat notes.txt | wc，讀的人睡 3 次、寫的人睡 3 次。【影片 ring】
+- 27.6「exit | wc 結束的只是那個子行程」、27.7「echo echo hi | shell」：實測都對。

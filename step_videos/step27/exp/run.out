@@ -1,0 +1,50 @@
+== 原本：dup2(fd, fd)，再開另一個檔案
+vibeOS> hello
+fd 3, dup2 = 3, then open notes.txt = 4
+read(readme fd) = "vibeOS RAM disk (FAT12)"
+vibeOS> 
+== dup2 沒有先看兩個一不一樣
+vibeOS> hello
+fd 3, dup2 = 3, then open notes.txt = 4
+read(readme fd) = "01 how a file is found "
+vibeOS> 
+== 後一段不讀、shell 從 pipe 讀、exit 在管線裡
+vibeOS> cat notes.txt | echo hi
+hi
+cat: notes.txt: write error
+vibeOS> echo echo hi | shell
+shell: type help for a list of commands.
+vibeOS> echo hi
+hi
+vibeOS> vibeOS> exit | wc
+0 0 0
+vibeOS> ps
+  PID  STATE    NAME
+    0  ready    kernel
+   56  running  SHELL.ELF
+vibeOS> 
+== 啟動一段就等一段，緩衝區改成 4096
+#define PIPE_SIZE 4096
+vibeOS> cat notes.txt | wc
+30 335 1600
+vibeOS> cat shell.elf | wc
+
+== 兩邊各睡了幾次
+vibeOS> cat notes.txt | wc
+30 335 1600
+[pipe: reader slept 3, writer slept 3]
+vibeOS> 
+== 一直存，存到磁碟滿
+vibeOS> cat shell.elf > a.txt
+cat: shell.elf: write error
+vibeOS> cat shell.elf > b.txt
+cat: shell.elf: write error
+vibeOS> cat shell.elf > c.txt
+cat: shell.elf: write error
+vibeOS> cat shell.elf > d.txt
+cat: shell.elf: write error
+  A.TXT        11776
+  SHELL.ELF    16164
+  B.TXT            0
+  C.TXT            0
+  D.TXT            0
