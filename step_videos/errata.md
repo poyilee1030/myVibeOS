@@ -47,3 +47,7 @@
 ## Step 7
 - 7.9「除數的低高 byte 寫反：…例如快了幾百倍」：11931 = 0x2E9B 寫反是 0x9B2E = 39726，除數變大，是變慢：30.04 Hz，約慢 3.3 倍。實測 9 秒只印到 tick=200（`step07/exp/`）。【影片 swape】
 - 7.6、圖 7.8、測驗 4、7.9「共用變數沒有 volatile」：說改成 inline／LTO 就會卡住（圖上註明沒有實跑）。實測把 pit.c 併進 kernel.c、拿掉 volatile，照樣 PASS：主迴圈的 `__asm__ volatile ("hlt")` 是 basic asm，GCC 15.2 把它當成可能改到記憶體，每圈重讀。再把它改成 extended asm（`("hlt" : : )`）才真的卡住，迴圈編成 `hlt; jmp`。結論（要加 volatile）不變，理由要補：現在有兩層巧合。【影片 volx、volrun】
+
+## Step 8
+- 8.11「映像也只剩 555 bytes 的空間」：8192 − 7797 = 395，8.1 ② 寫的 395 才對。【影片 lefte】
+- 8.7「Caps Lock 長按…照鍵盤規格推論的，沒有在 QEMU 裡重現過」：用 QMP 的 `input-send-event` 連送 4 次按下，重現了（`step08/exp/`）：repo 的寫法印 `A`，拿掉 `capslock_down` 印 `a`。可以把推論改成實測。【影片 capsrun】
