@@ -23,3 +23,12 @@
 - 3.6：「ret 彈出了錯的位址」原本標為推論。實際追蹤（`step03/exp/`）證實：`ret` 彈出 0x7C00 的兩個 byte `fa 31`，跳到 0x31FA，亂跑到 0x6792 才 #GP。可以把「沒有逐條追蹤」改成追蹤結果。【影片 stray】
 - 章首「這一章不講」：「ring 3、TSS 這些特權層級的東西這本書目前用不到」已過期，Step 14 就用到了；3.5 面試框「之後要支援 user mode 還得加…」可以指到 Step 14。【影片 flat 口頭帶過】
 - 3.4：「正是 預備 A 預備 A 的 A.1 的那個陷阱」重複。
+
+## Step 1（補）
+- 1.1：serial 少字的原因原本沒有給出處；SeaBIOS rel-1.16.3 `sercon.c` 有輸出緩衝，由計時器中斷（`clock.c` → `sercon_check_event()`）送出。可以補上依據（圖 1.1 也寫了「從兩次實跑的差別推得，沒讀 SeaBIOS 原始碼」）。
+
+## Step 4
+- 4.6 ⑧：「3 個參數 12 bytes，加上前面為了對齊多減的 12 bytes，共 0x10」。12＋12 是 24（0x18）；`add $0x10` 只加回 16，剩下 8 由下一條 `leave` 一起還原。【影片 adde】
+- 4.4：「/DISCARD/ …不丟掉的話 objcopy -O binary 會把它們也放進映像」。實測拿掉 `/DISCARD/`，stage2.bin 一樣是 408 bytes；`.comment` 沒有 ALLOC 屬性，objcopy -O binary 本來就不放；kernel.o 也沒有 `.eh_frame`。【影片 disce】
+- 4.8：「-std=gnu99 是 C99 加 GNU 擴充，inline asm 要用」。repo 寫的是 `__asm__`，`-std=c99` 也編得過；只有寫成 `asm` 才需要 gnu99。【影片 mk 口頭帶過】
+- 4.5、圖 4.6：「SeaBIOS 清低位記憶體」標為「從結果推得」，現在有出處（`post.c` 的 `startBoot()`，清 0x7000–0x8FFFF）。
