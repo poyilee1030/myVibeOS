@@ -43,3 +43,7 @@
 - 6.6 ③：「和正確版本的輸出一模一樣」。實測暫存器 dump 的 `esp` 是 0x0008FFD8，正確版本是 0x0008FFE0，剛好少 8（指令的 grep 沒把那一行印出來）。【影片 rete、retrun】
 - 6.8「gate 結構沒有 packed：第一個例外就 triple fault」：`struct idt_entry` 的欄位（2,2,1,1,2）本來就沒有 padding，實測拿掉它的 packed 一切正常；會出事的是 `struct idt_ptr`（2＋4，中間補 2 bytes）。6.3 本文是對的。【影片 packe】
 - 6.4、圖 6.5「Intel 規定 8、10–14、17 號會多推」：開了 CET 的 CPU，21 號（#CP）也有（repo 的註解有寫）。
+
+## Step 7
+- 7.9「除數的低高 byte 寫反：…例如快了幾百倍」：11931 = 0x2E9B 寫反是 0x9B2E = 39726，除數變大，是變慢：30.04 Hz，約慢 3.3 倍。實測 9 秒只印到 tick=200（`step07/exp/`）。【影片 swape】
+- 7.6、圖 7.8、測驗 4、7.9「共用變數沒有 volatile」：說改成 inline／LTO 就會卡住（圖上註明沒有實跑）。實測把 pit.c 併進 kernel.c、拿掉 volatile，照樣 PASS：主迴圈的 `__asm__ volatile ("hlt")` 是 basic asm，GCC 15.2 把它當成可能改到記憶體，每圈重讀。再把它改成 extended asm（`("hlt" : : )`）才真的卡住，迴圈編成 `hlt; jmp`。結論（要加 volatile）不變，理由要補：現在有兩層巧合。【影片 volx、volrun】

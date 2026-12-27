@@ -1,0 +1,64 @@
+== ① 高低 byte 寫反：0x2E9B → 0x9B2E
+除數 39726 ，實際 30.04 Hz
+9 秒內印出的整秒：
+  tick=100  uptime=1s
+  tick=200  uptime=2s
+== ② 同一個編譯單元、沒有 volatile：7 秒內
+[test] counting ticks for 5 seconds (100 Hz => 100 ticks/s):
+  tick=100  uptime=1s
+  tick=200  uptime=2s
+  tick=300  uptime=3s
+  tick=400  uptime=4s
+  tick=500  uptime=5s
+[test] PASS: PIC remap + EOI + PIT verified -- interrupt chain is alive!
+== 主迴圈（kernel_main 裡 hlt 附近）
+ 1ee:	call   10 <print_dec>
+ 1f3:	movl   $0x41,(%esp)
+ 1fa:	call   1fb <kernel_main+0xfb>
+ 1ff:	add    $0x10,%esp
+ 202:	hlt
+ 203:	mov    0x0,%ebx
+ 209:	add    $0x1,%edi
+ 20c:	cmp    %esi,%ebx
+ 20e:	jae    21b <kernel_main+0x11b>
+ 210:	hlt
+ 211:	mov    0x0,%ebx
+ 217:	cmp    %esi,%ebx
+ 219:	jb     210 <kernel_main+0x110>
+ 21b:	sub    $0xc,%esp
+ 21e:	add    $0x64,%esi
+ 221:	push   $0x4d
+ 226:	call   227 <kernel_main+0x127>
+ 22b:	mov    %ebx,%eax
+--
+ 28f:	call   290 <kernel_main+0x190>
+== ③ 同一個編譯單元、有 volatile：7 秒內
+  tick=100  uptime=1s
+  tick=200  uptime=2s
+  tick=300  uptime=3s
+  tick=400  uptime=4s
+  tick=500  uptime=5s
+[test] PASS: PIC remap + EOI + PIT verified -- interrupt chain is alive!
+== ④ 同 ②，但 hlt 寫成 extended asm：("hlt" : : )，7 秒內
+[test] counting ticks for 5 seconds (100 Hz => 100 ticks/s):
+== 主迴圈
+ 1ee:	call   10 <print_dec>
+ 1f3:	movl   $0x41,(%esp)
+ 1fa:	call   1fb <kernel_main+0xfb>
+ 1ff:	add    $0x10,%esp
+ 202:	hlt
+ 203:	mov    0x0,%edi
+ 209:	cmp    %esi,%edi
+ 20b:	jae    213 <kernel_main+0x113>
+ 20d:	lea    0x0(%esi),%esi
+ 210:	hlt
+ 211:	jmp    210 <kernel_main+0x110>
+ 213:	sub    $0xc,%esp
+ 216:	add    $0x1,%ebx
+ 219:	add    $0x64,%esi
+ 21c:	push   $0x4d
+ 221:	call   222 <kernel_main+0x122>
+ 226:	mov    %edi,%eax
+ 228:	call   10 <print_dec>
+--
+ 28a:	call   28b <kernel_main+0x18b>
