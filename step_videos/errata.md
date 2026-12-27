@@ -91,3 +91,10 @@
 - 14.5「第 105 行；不開的話 ring 3 的程式收不到計時器」、14.9「iret 的 eflags 沒開 IF（推論）」：把 IF 清成 0 確實卡住（EFL=00000093）。但第 105 行的 `orl $0x200` 拿掉照樣 PASS：trampoline 已經 sti，pushfl 推的本來就是 IF=1。那一行是保險，可以補一句。【影片 ifrun】
 - 圖 14.5「useresp = 0x40002ffc」：實測 0x40003000（ring3.S 從來不 push，useresp 就是 enter_user 給的堆疊頂）。【影片沒講】
 - 14.4 esp0 實驗的 #GP eip=0x0008FF2D 是替身工具鏈；真工具鏈是 #PF at 0xffb40000、eip=0x0008FFAD。結論一樣，症狀會隨編譯器變。【影片 esp0run】
+
+## Step 15（實驗都在 `step15/exp/`，真的 i686-elf-gcc 15.2.0）
+- 15.3 反組譯輸出的 ④–⑦ 標錯一行：原稿 `marks=2,4,5,10,11,12,13` 應該是 `2,4,5,11,12,13,14`。現在 ④「eax = 1」標在 `jne`、⑤「ecx = 0x400001ff」標在 `mov $0x1,%eax`、⑥「ebx = 1」標在 `mov …,%ecx`、⑦「進 kernel」標在 `mov %eax,%ebx`。【影片 abie、abic】
+- 15.5 noret 實驗：回傳值全錯，但自我測試照樣 `[test] PASS: syscall`（它只檢查結束碼），抓到的是 tests/boot.expect。值得補一句。【影片 noret】
+- 15.8「號碼沒檢查範圍…（推論）」：實測證實：呼叫 99 號，kernel 跳到 0x2030206C（一段文字「l 0 」被當成函式指標），#PF 停機。可改成實測。【影片 nrrun】
+- 圖 15.6「第 4 列是推論，hello 沒有測」：實測 write(1, 0xFFFFFFF0, 32) 回 -14。可改成實測。【影片 check】
+- 自我測驗 1（int 0x0E → #GP）：實測符合，error code 0x72 ＝ 0x0E × 8 ＋ 2。【影片 q1】
