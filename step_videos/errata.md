@@ -58,3 +58,9 @@
 - 9.12「EBX…不一定是索引（推論）」：可補 SeaBIOS 出處：它剛好就是索引（`e820_list[regs->bx]`、`regs->ebx++`），規格沒有保證。
 - 9.12「先把 bitmap 清成 0…配到 VGA」：在這個 kernel 裡，第一個 1 MB 另有規則 1 擋著，QEMU 的洞又都在 bitmap 管的範圍之外或 1 MB 以下，所以不會真的發生；屬於一般性的提醒，可以註明。
 - 9.9 實驗 ③「配頁和還頁問的是同一個函式」、面試框「配頁和還頁都問它」：pmm_alloc_frame 不呼叫 frame_allocatable；問它的是 pmm_init（建表）和 pmm_free_frame（還頁）。9.9 後段「初始化與還頁都呼叫」才對。
+
+## Step 10
+- 圖 10.7（f7）「0x00B000 PMM 的 bitmap」：Step 10 的 kernel 變大，`__kernel_end` 是 0xB89C，bitmap 在 0xC000（開機輸出 `pmm: bitmap 4092 bytes at 0x0000c000`）。0xB000 是 Step 9 的位置。paging.c 檔頭註解也寫 0xB000（程式碼不改，正文可註明）。【影片 mape】
+- 圖 10.7「只有畫出來的四塊有映射」：有映射的是三段（0–4 MB、0xC0001000、0xD0000000），第四塊 0xC0000000 是已解除的；和 10.4 的 info mem「只有這三段」一致。【影片 mape】
+- 10.2 面試框「166 行的 paging.c」：commit e4cfd88 的 paging.c 是 188 行（節錄自己就到第 188 行）。【影片 mape】
+- 10.10「新的 page table 沒清 0…（推論，這一章沒有實測）」：實測了（`step10/exp/`）：讓那一頁留著 0x00102003，不清 0 的話，讀從沒映射過的 0xC0005000 讀到 0xcafebabe，沒有 #PF；有清就 #PF。可改成實測。【影片 junk】
