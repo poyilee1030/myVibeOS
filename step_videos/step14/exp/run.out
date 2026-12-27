@@ -1,0 +1,31 @@
+== 不更新 esp0
+[test] user program at 0x40000000, stack page 0x40002000 (PG_USER)
+#PF at 0xffb40000 (not-present, read, kernel): not handled
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x0008FFAD
+  eax=0x0000002D  ebx=0x0008FFA8  ecx=0xE0000010  edx=0x0000C861
+  esi=0xE0000010  edi=0x00000023  ebp=0x00000006  esp=0x0008FF9C
+  cs =0x00000008  eflags=0x00000206
+Unrecoverable fault. System halted.
+== 拿掉 ltr
+[test] user program at 0x40000000, stack page 0x40002000 (PG_USER)
+qemu: fatal: invalid tss type
+EIP=40000032 EFL=00000297 [--S-APC] CPL=3 II=0 A20=1 SMM=0 HLT=0
+TR =0000 00000000 0000ffff 00008b00 DPL=0 TSS32-busy
+== enter_user 拿掉 orl $0x200
+[test] ring 3 loop was preempted: counter > 0, kernel got the CPU back
+[test] PASS: user mode
+== enter_user 把 IF 清成 0，5 秒後看 CPU
+EIP=40000022 EFL=00000093 [--S-A-C] CPL=3
+[test] user program at 0x40000000, stack page 0x40002000 (PG_USER)
+== ring 3 把 TF 打開（popfl），單步例外 #DB
+[test] user program at 0x40000000, stack page 0x40002000 (PG_USER)
+[test] ring 3 (pid 5): cs = 0x1b, ss = 0x23 (CPL 3)
+[test] ring 3 loop was preempted: counter > 0, kernel got the CPU back
+EXC 0x00000001: Debug (#DB)  err=0x00000000  eip=0x40000043
+  eax=0x00000001  ebx=0x00000000  ecx=0x40000000  edx=0x40003000
+  esi=0x00000000  edi=0x00000000  ebp=0xE000103C  esp=0xE0001048
+  cs =0x0000001B  eflags=0x00000346
+Unrecoverable fault. System halted.
+== ring 3 進來時 CPU 推的 useresp
+ring 3 fault in pid 5: General Protection (#GP), killed (eip 0x40000039, useresp 0x40003000, err 0x00000000)
+ring 3 fault in pid 6: Page Fault (#PF), killed (eip 0x4000003C, useresp 0x40003000, err 0x00000005)

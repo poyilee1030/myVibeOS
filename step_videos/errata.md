@@ -84,3 +84,10 @@
 - 圖 13.3 說明「前面三行把舊 task 的狀態留在它自己的堆疊上」：是前面 7 條（4 個 push、2 個讀參數、1 個存 esp）；「後面五行」對。【影片 swc 旁註】
 - 自我測驗 3「TASK_SLICE 改成 1…30 個 tick 會換 30 次」：實測 C、D 各 10 次（加 kernel 10 次），正確。
 - 13.2「payload 約 22 KB（22564）」等大小是替身工具鏈的數字。
+
+## Step 14（實驗都在 `step14/exp/`，真的 i686-elf-gcc 15.2.0）
+- **kernel 的漏洞（main 上還在，kernel/isr.c 第 110 行）**：14.8「除錯（#DB）…剛好發生在 ring 3 時，不是程式做錯了什麼…不該結束程式」。結果是走到最後的停機：ring 3 用 `popfl` 把 TF 打開，觸發 #DB，整台機器停住（`Unrecoverable fault. System halted.`）。教材與「兩次都只有它被結束，kernel 繼續」的保證有這個例外。文件要寫明；程式要不要改，由使用者決定。【影片 dbe、dbrun】
+- 14.9「忘了 ltr…ring 3 第一次被中斷就重開機（推論）」：QEMU 8.2.2 實測不是重開機，是 QEMU 自己中止：`qemu: fatal: invalid tss type`（TR = 0000）。真機上會怎樣沒有實測。【影片 ltrrun】
+- 14.5「第 105 行；不開的話 ring 3 的程式收不到計時器」、14.9「iret 的 eflags 沒開 IF（推論）」：把 IF 清成 0 確實卡住（EFL=00000093）。但第 105 行的 `orl $0x200` 拿掉照樣 PASS：trampoline 已經 sti，pushfl 推的本來就是 IF=1。那一行是保險，可以補一句。【影片 ifrun】
+- 圖 14.5「useresp = 0x40002ffc」：實測 0x40003000（ring3.S 從來不 push，useresp 就是 enter_user 給的堆疊頂）。【影片沒講】
+- 14.4 esp0 實驗的 #GP eip=0x0008FF2D 是替身工具鏈；真工具鏈是 #PF at 0xffb40000、eip=0x0008FFAD。結論一樣，症狀會隨編譯器變。【影片 esp0run】
