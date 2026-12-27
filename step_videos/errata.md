@@ -170,3 +170,9 @@
 - 25.11「在借用別人 CR3 的時候拿鎖：呼叫者自己的程式碼被改掉（推論）」、圖 25.12：這個 kernel 裡不是這樣。呼叫者的 text 是唯讀，Step 18 開了 CR0.WP，kernel 一寫就 #PF（protection, write, kernel），整台停機（實測）。把 CR0.WP 關掉，才會真的蓋掉：父、子兩個行程都壞掉（實測）。【影片 cr3err、cr3run】
 - 25.11「在中斷 handler 裡睡：按鍵或時鐘從此停住（推論）」：看是哪一個中斷。IRQ0 裡睡：EOI 沒送，計時器不再來，它等的時間永遠不到，整台停住（實測）。IRQ1 裡睡一秒：IRQ0 優先權比較高，照樣進得來，一秒後醒來，字晚到但一個都沒少（實測）。【影片 irqrun】
 - 25.11「殺掉睡著的 task，沒從 queue 拿掉」：實測證實（the second one NEVER woke up）。【影片 killrun】
+
+## Step 26（實驗都在 `step26/exp/`，真的 i686-elf-gcc 15.2.0）
+- 26.9「exec 先拆舊的位址空間：打錯檔名，整個程式就不見了…沒有地方可以回去回報錯誤（推論）」、圖 26.11：實際更隱蔽。頁框還回去，內容還在，所以 exec 照樣回 -2、程式還印得出 still here；等別的程式啟動、拿到同一批頁框，它才莫名其妙 #GP（實測：spawn COUNTER 之後死掉）。【影片 execerr、execrun】
+- 26.5「Step 18 開了 CR0.WP…如果沒開，kernel 會不聲不響地寫進共用的頁」：在這個 kernel 裡還要再加一個條件。只關 WP、user_range_ok 照樣查可不可寫，read 還是回 -14（實測）。要連 user_range_ok 都放行 COW 的頁，才會安靜地寫進去（實測：父行程的頁變成 `01 how a f`）。反過來，WP 開著、user_range_ok 放行，結果是對的：kernel 的寫入會 #PF，cow_break 照樣分開。【影片 wperr、wprun】
+- 自我測驗 2（抄 3 頁、父行程 100 次 page fault）：實測一樣：子行程抄 3 頁，父行程抄 0 頁、改回可寫 100 頁。【影片 q2】
+- 26.7「refs 忘了加…kfree 一塊已經還掉的記憶體」：實測，double free 警告出現了，但 FORK 的測試還是 PASS（heap 的檢查擋掉了）。可以建議測試也檢查這件事。【影片 refsrun】
