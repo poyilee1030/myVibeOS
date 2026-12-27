@@ -1,0 +1,19 @@
+== cr0 = CR0_WP（不是 |=）
+paging: CR3 = 0x00100000, CR0.PG = 1 -- paging is on
+paging: CR0.WP = 1 -- ring 0 obeys read-only pages too
+[test] map 0xc0000000 -> 0x00102000, write 0xcafebabe, read back via 0x00102000: 0x0000000
+[test] alias 0xc0001000 -> 0x00102000 reads 0x00000000
+[test] unmap 0xc0000000: lookup -> not mapped
+[test] write to unmapped 0xd0000000 ...
+[test] value at 0xd0000000 = 0x00000000
+
+6 秒後：CR0=00010010
+== 拿掉 W，有 invlpg（原本的程式）
+[tlb] write after removing W: #PF, then value 0x22222222
+[test] PASS: uaccess
+== 拿掉 W，沒有 invlpg
+[tlb] write after removing W: no #PF, value 0x22222222
+[test] PASS: uaccess
+== 不開 WP，也不查 W
+[test] copy_to_user(0x40000000, 4) = 0 (read-only page)
+[test] FAIL: uaccess

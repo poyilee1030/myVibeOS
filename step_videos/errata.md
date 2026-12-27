@@ -112,3 +112,9 @@
 - 17.6 ②「換一個把進入點也一起改掉的檔案，就會走到 pd_map…錯誤訊息變成 out of memory」：實測證實：`elf: EVIL.ELF: out of memory`，而且自我測試因為錯誤碼不對判成 NOT rejected。【影片 evilrun】
 - 17.8「行程結束沒收回頁框（推論）」：實測拿掉 pd_destroy，兩份 COUNTER 少了 10 個頁框，自我測試 FAIL。【影片 leakrun】
 - 自我測驗 1（5 個頁框）、測驗 2（data 放 0x40000F00）：實測都符合。【影片 q1、q2】
+
+## Step 18（實驗都在 `step18/exp/`，真的 i686-elf-gcc 15.2.0）
+- 18.8「直接寫常數進 CR0：設完 WP 下一條指令就當機…PE、PG 被一起清掉（推論）」：PE、PG 確實被清掉（6 秒後 CR0=00010010），但不是下一條就當機：kernel 在一對一映射裡，CS 的描述符又還快取著，照樣往下跑，連「CR0.WP = 1」都印得出來。直到 0xC0000000 的映射測試讀回 0、`[test] FAIL: paging`，之後才亂掉。【影片 conste、construn】
+- 「這一章不講」：「這本書不做 fork」過期：Step 26 做了 fork 與 copy-on-write，用的就是這一章的 WP。面試框「myVibeOS 沒有 copy-on-write」也要改成「這一步還沒有，Step 26 才做」。【影片 forke】
+- 18.4 ③「eax 是 0x40000001：剛寫完第一個 byte、指標往前推了一格」：第一個 byte 沒寫成功。gcc 先把指標加一，再執行 `mov %bl,-0x1(%eax)`，出事的就是寫第一個 byte。【影片 nowcheck 旁註】
+- 18.8「改了 PTE 沒 invlpg…（推論）」：實測證實：拿掉 pd_map 的 invlpg，收回 W 之後 kernel 照樣寫得進去（0x22222222），沒有 #PF；而且自我測試還是 PASS。【影片 tlbrun】
