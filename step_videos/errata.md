@@ -118,3 +118,10 @@
 - 「這一章不講」：「這本書不做 fork」過期：Step 26 做了 fork 與 copy-on-write，用的就是這一章的 WP。面試框「myVibeOS 沒有 copy-on-write」也要改成「這一步還沒有，Step 26 才做」。【影片 forke】
 - 18.4 ③「eax 是 0x40000001：剛寫完第一個 byte、指標往前推了一格」：第一個 byte 沒寫成功。gcc 先把指標加一，再執行 `mov %bl,-0x1(%eax)`，出事的就是寫第一個 byte。【影片 nowcheck 旁註】
 - 18.8「改了 PTE 沒 invlpg…（推論）」：實測證實：拿掉 pd_map 的 invlpg，收回 W 之後 kernel 照樣寫得進去（0x22222222），沒有 #PF；而且自我測試還是 PASS。【影片 tlbrun】
+
+## Step 19（實驗都在 `step19/exp/`，真的 i686-elf-gcc 15.2.0）
+- 19.5 ①「第一次 close(3) 印出 0 之前，第二次 close(3) 已經在 kernel 裡」：反了。輸出是 `close(3) = 0kfree: double free…`：0 先印出來，第二次 close 才進 kernel，警告印在「, close(3) again = 」這串字之前。原因在使用者程式：`more(", close(3) again = ", close(fd))`，C 先算完參數才呼叫 more。【影片 twicee】
+- 19.7「fd 沒檢查範圍就當索引（推論）」：實測 close(-1) 真的拿到 PCB 的 arg（0x40000000，程式的進入點）去 kfree。比教材說的更糟的是另一頭：files[8] 是 PCB 的 next，close(8) 把排程的環剪斷，整台停機。【影片 rangerun】
+- 19.7「新 PCB 的 fd 表沒清（推論）」：實測證實，kfree 一串怪位址；其中 0x453e3730 就是 Step 11 自我測試寫的 i × 7。【影片 clearrun】
+- 19.7「讓 fat_read 直接寫使用者的位址（推論）」：實測證實：讀進唯讀的 text 頁，#PF（protection, write, kernel），停機。【影片 directrun】
+- 圖 19.4、19.2「I/O 重導向依賴『最小的空號』」：說的是傳統 close(1) 再 open 的做法，沒錯；但這本書的 Step 27 用的是 dup2，可以補一句，免得讀者以為後面會照這個做。【影片 small 已改寫】
