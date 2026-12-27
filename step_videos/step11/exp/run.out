@@ -1,0 +1,35 @@
+== split 之後不更新後一塊的 prev
+[test] kmalloc 10, 100, 32 -> 0xe0000010 0xe0000030 0xe00000b0 (16-byte aligned)
+[test] free 0xe0000030, kmalloc 50 -> 0xe0000030 (reused, split)
+kfree: double free of 0xe0000010, ignored
+kfree: 0xe00000b8 is not a heap block, ignored
+[test] free all -> 2 blocks, 4064 bytes free (NOT coalesced)
+[test] kmalloc 10000 -> 0xe00000b0, heap grew to 3 pages
+[test] wrote and checked 10000 bytes
+[test] kfree -> 1 block, 12272 bytes free
+[test] kmalloc 8 MB -> 0x00000000 (over the 4 MB heap limit)
+[test] FAIL: heap
+== heap 長大時只推 heap_end，不映射
+[test] kmalloc 10, 100, 32 -> 0xe0000010 0xe0000030 0xe00000b0 (16-byte aligned)
+[test] free 0xe0000030, kmalloc 50 -> 0xe0000030 (reused, split)
+kfree: double free of 0xe0000010, ignored
+kfree: 0xe00000b8 is not a heap block, ignored
+[test] free all -> 1 block, 4080 bytes free (coalesced)
+#PF at 0xe0002720 (not-present, write, kernel): not handled
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000002  eip=0x0000AAA0
+  eax=0x000008D0  ebx=0xE0002720  ecx=0xE0003000  edx=0x000008E0
+  esi=0x00002710  edi=0xE0000000  ebp=0x0008FF98  esp=0x0008FF70
+  cs =0x00000008  eflags=0x00000202
+Unrecoverable fault. System halted.
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000002  eip=0x0000AAA0
+== HEAP_ALIGN 改成 4
+[test] kmalloc 10, 100, 32 -> 0xe0000010 0xe000002c 0xe00000a0 (NOT aligned)
+[test] free 0xe000002c, kmalloc 50 -> 0xe000002c (reused, split)
+kfree: double free of 0xe0000010, ignored
+kfree: 0xe00000a8 is not a heap block, ignored
+[test] free all -> 1 block, 4080 bytes free (coalesced)
+[test] kmalloc 10000 -> 0xe0000010, heap grew to 3 pages
+[test] wrote and checked 10000 bytes
+[test] kfree -> 1 block, 12272 bytes free
+[test] kmalloc 8 MB -> 0x00000000 (over the 4 MB heap limit)
+[test] FAIL: heap
