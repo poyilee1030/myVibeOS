@@ -1,0 +1,23 @@
+== 有鎖：兩個 task 搶著 kmalloc / kfree，3 秒
+[race] 1314580 rounds, data overwritten by the other task: 0, heap ok
+== 沒有鎖（kmalloc / kfree 不關中斷）
+第 1 次：
+#PF at 0x45454545 (not-present, read, kernel): not handled
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x0000B106
+第 2 次：
+#PF at 0x45454545 (not-present, read, kernel): not handled
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x0000B106
+第 3 次：
+kfree: 0xe00021c0 is not a heap block, ignored
+kmalloc: heap is corrupted, giving up
+kmalloc: heap is corrupted, giving up
+kmalloc: heap is corrupted, giving up
+== task_exit 自己先 kfree 自己的堆疊（中斷關著）
+[test] yield order: ABABAB
+[test] killed C and D; after reaping 1 task left
+[test] PASS: tasks
+== TASK_SLICE 改成 1
+[test] yield order: ABABAB
+[test] preempt: C (pid 3) and D (pid 4) never yield, both counted in 30 ticks
+[slice] C ran 10, D ran 10
+[test] PASS: tasks
