@@ -13,3 +13,8 @@
 
 ## Step 1
 - 1.9「目前限制」：「扣掉這一章的 47 bytes，剩下的空間連切換到 protected mode 的程式都放不下」。實測開 A20＋GDT＋切換共 86 bytes，放得進 463 bytes（`step01/exp/`）；真正放不下的是之後的 C kernel。【影片 spacee】
+
+## Step 2
+- 2.2 面試框：「只剩 510 bytes，放不下切換模式、載入 kernel 的程式」。和 Step 1 的 1.9 同一個說法：Stage 1 現在用 217 bytes，加上切換的 86 bytes 只有 303。真正的理由是 kernel 本身放不下，而且第二段以後可以一直長大。【影片 whye】
+- 2.4：「真的軟碟機常需要 AH = 00h 的重置讓馬達轉起來」。重置是讓磁頭回到第 0 軌；馬達來不及轉起來是「要重試」的理由（Ralf Brown's Interrupt List）。【影片 motore】
+- 2.4：「（預備 A 的 預備 A 的 A.3 規則表最後一列）」重複。
