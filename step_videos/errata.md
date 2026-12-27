@@ -70,3 +70,10 @@
 - 11.10「切開之後沒更新後一塊的 prev…串列斷掉（推論）」：實測（`step11/exp/`）：串列沒斷，是該合併的沒合併：free all 之後剩 2 塊、4064 bytes，自我測試 FAIL。可改成實測。【影片 prevrun】
 - 11.10「heap 長大時沒有映射新頁…（推論）」：實測證實：kmalloc(10000) 切開時寫 0xE0002720 的標頭就 #PF（not-present, write, kernel）。可改成實測。【影片 nomap】
 - 11.8 ②「heap 本身其實沒有壞，kfree 與合併照樣正確」：完整輸出證實了，沒問題。
+
+## Step 12（實驗都在 `step12/exp/`）
+- 12.8 ③「兩次 CPU Reset：一次是開機，一次是 reboot」：錯。QEMU 光是開機就記 2 次（沒打 reboot、直接 quit 也是 2）；加了 `-no-reboot`，打 reboot 還是 2 次（QEMU 直接結束，不做那次重設）；不加才變成 4 次。能證明 reboot 有效的是「QEMU 自己以 0 結束」和「rebooting... 之後沒有下一行」。【影片 resete、resetrun】
+- 12.4「少了 len > 0…下一個字會寫到 line[0xFFFFFFFF]…（推論）」、12.9「之後的字寫到緩衝區前面」：實測不是。len 變成 0xFFFFFFFF 之後，`len < SHELL_LINE_MAX` 不成立，後面打的字全部不收、不印；按 Enter 時 `line[len] = 0` 寫到前面 1 byte（那裡本來就是 0），然後重新執行上一行留下來的內容。提示字元被擦掉一格是對的。【影片 emptye、emptyrun】
+- 12.10「指令跑多久都不會掉按鍵」、圖 12.2「指令跑多久都沒關係」：緩衝區只有 64 個 scancode（32 次按鍵）。實測讓 echo 跑 10 秒、期間打 40 個 a，只剩 32 個。自我測驗 5 自己寫的才對。【影片 slowe、slow】
+- 「一句話」與 12.10「17824 bytes」：12.1 的建置輸出是 17920。【影片 slowe 一起講】
+- 12.9「parse 沒檢查參數個數…kernel 莫名壞掉（推論）」：實測拿掉檢查、打 25 個參數，這次沒有任何症狀（shell_run 永遠不返回，推測蓋到的都是用不到的東西）。越界是真的，但不一定看得到，可以改成這樣寫。【影片 argvrun】
