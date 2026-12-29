@@ -123,6 +123,21 @@ CHAPTERS = [
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
+    ("STEP 29", "Step 29", "PCI 掃描：讓 kernel 自己找到網卡"),
+    ("STEP 30", "Step 30", "e1000 網卡驅動：DMA 與中斷"),
+    ("STEP 31", "Step 31", "Ethernet 與 ARP"),
+    ("STEP 32", "Step 32", "IP、ICMP 與 ping"),
+    ("STEP 33", "Step 33", "UDP 與 DNS"),
+    ("STEP 34", "Step 34", "需求分頁：用到才配頁"),
+    ("STEP 35", "Step 35", "mmap：把檔案當記憶體"),
+    ("STEP 36", "Step 36", "swap：頁框不夠時搬到硬碟"),
+    ("STEP 37", "Step 37", "接在檔尾寫：lseek 與附加重導向"),
+    ("STEP 38", "Step 38", "子目錄與路徑"),
+    ("STEP 39", "Step 39", "日誌：寫到一半斷電也不壞"),
+    ("STEP 40", "Step 40", "叫醒第二顆 CPU"),
+    ("STEP 41", "Step 41", "spinlock 與一把大鎖"),
+    ("STEP 42", "Step 42", "兩顆 CPU 一起跑行程"),
+    ("STEP 43", "Step 43", "拆開大鎖"),
 ]
 
 BY_KEY = {c["key"]: c for c in CHAPTERS}
