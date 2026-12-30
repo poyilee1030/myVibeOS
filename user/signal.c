@@ -49,7 +49,7 @@ static int victim(void (*fn)(void), int sig) {
 static void spin(void)    { for (;;) { } }
 static void nap(void)     { sleep(60000); }
 static void refuse(void)  { signal(SIGTERM, SIG_IGN); kill(getpid(), SIGTERM); spin(); }
-static void again(void)   { char *argv[] = { "signal", "again", 0 }; signal(SIGINT, handler); execv("SIGNAL.ELF", argv); }
+static void again(void)   { char *argv[] = { "signal", "again", 0 }; signal(SIGINT, handler); execv("/SIGNAL.ELF", argv); }
 
 static void write_nobody(void) {
     int p[2];

@@ -84,9 +84,9 @@ int main(int argc, char **argv) {
     say("dirs: mkdir three levels ", m1); say(" ", m2); say(" ", m3); say("; /A has ", n); say(" entries, ", d); puts(" of them directories\n");
     check(m1 == 0 && m2 == 0 && m3 == 0 && n == 3 && d == 3 && count("a/b/c", &d) == 2);
 
-    int e1 = mkdir("a/b"), e2 = mkdir("notes.txt"), e3 = mkdir("nosuch/x"), e4 = mkdir("notes.txt/x"), e5 = mkdir(""), e6 = mkdir("a/b+c"), e7 = mkdir("a/averylongname");
-    say("dirs: mkdir on something that is there ", e1); say(" ", e2); say(", no parent ", e3); say(", under a file ", e4); say(", empty ", e5); say(", bad name ", e6); say(", long name ", e7); puts("\n");
-    check(e1 == -EEXIST && e2 == -EEXIST && e3 == -ENOENT && e4 == -ENOTDIR && e5 == -ENOENT && e6 == -EINVAL && e7 == -ENAMETOOLONG);
+    int e1 = mkdir("a/b"), e2 = mkdir("notes.txt"), e3 = mkdir("nosuch/x"), e4 = mkdir("notes.txt/x"), e5 = mkdir(""), e6 = mkdir("a/b+c"), e7 = mkdir("a/averylongname"), e8 = mkdir("vibeos");
+    say("dirs: mkdir on something that is there ", e1); say(" ", e2); say(", no parent ", e3); say(", under a file ", e4); say(", empty ", e5); say(", bad name ", e6); say(", long name ", e7); say(", the volume label ", e8); puts("\n");
+    check(e1 == -EEXIST && e2 == -EEXIST && e3 == -ENOENT && e4 == -ENOTDIR && e5 == -ENOENT && e6 == -EINVAL && e7 == -ENAMETOOLONG && e8 == -EINVAL);
 
     /* 走路：絕對、相對、.、..、多餘的斜線 */
     for (n = 0; n < 699; n++) out[n] = (char)('a' + n % 26);

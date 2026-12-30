@@ -209,10 +209,10 @@ static void the_root(struct fat_file *f) {
     f->entry = 0xFFFF;
 }
 
-/* 目錄 dir 裡叫 name（大寫）的那一項，卷標也算。有 0、沒有 -ENOENT、讀不出來 -EIO。
+/* 目錄 dir 裡叫 name（大寫）的那一項。有 0、沒有 -ENOENT、讀不出來 -EIO。volume = 1 是找卷標：它不是檔案，可以和檔案同名。
  * 「.」與「..」在硬碟上真的有這兩項，不用特別處理；只有根目錄沒有：都是它自己 */
-static int lookup(uint16_t dir, const char *name, struct fat_file *f) {
-    if (dir == 0 && (same_name(name, ".") || same_name(name, ".."))) {
+static int lookup(uint16_t dir, const char *name, struct fat_file *f, int volume) {
+    if (dir == 0 && !volume && (same_name(name, ".") || same_name(name, ".."))) {
         the_root(f);
         return 0;
     }
@@ -222,7 +222,7 @@ static int lookup(uint16_t dir, const char *name, struct fat_file *f) {
         entry_to_file(e, f);
         f->dir = dir;
         f->entry = (uint16_t)i;
-        if (!same_name(name, f->name)) continue;
+        if (!same_name(name, f->name) || !(f->attr & ATTR_VOLUME) != !volume) continue;
         if ((f->attr & FAT_ATTR_DIR) && f->cluster == 0) {
             if (!same_name(name, "..")) return -EIO;   /* 只有「..」可以寫 0（上一層是根目錄）*/
             the_root(f);
@@ -255,7 +255,7 @@ static int walk(uint16_t cwd, const char *path, uint16_t *dir, char last[NAME_MA
         while (*path == '/') path++;
         if (*path) {                                   /* 後面還有：這一段要是目錄，走進去 */
             struct fat_file d;
-            int r = lookup(*dir, last, &d);
+            int r = lookup(*dir, last, &d, 0);
             if (r != 0) return r;
             if (!(d.attr & FAT_ATTR_DIR)) return -ENOTDIR;
             *dir = d.cluster;
@@ -268,9 +268,8 @@ int fat_open(uint16_t cwd, const char *path, struct fat_file *f) {
     uint16_t dir;
     char last[NAME_MAX + 1];
     int slash, r = walk(cwd, path, &dir, last, &slash);
-    if (r == 0) r = lookup(dir, last, f);
+    if (r == 0) r = lookup(dir, last, f, 0);
     if (r != 0) return r;
-    if (f->attr & ATTR_VOLUME) return -ENOENT;
     return slash && !(f->attr & FAT_ATTR_DIR) ? -ENOTDIR : 0;
 }
 
@@ -479,6 +478,14 @@ static int clear_dir_cluster(uint16_t c, int dots, uint16_t parent) {
     return 0;
 }
 
+/* 目錄 dir 裡還沒有 name：可以建一個嗎？可以就把 11 個 byte 的名字放進 raw。和卷標同名的不建：別的工具會認錯 */
+static int new_name(uint16_t dir, const char *name, uint8_t raw[11]) {
+    struct fat_file label;
+    if (to_83(name, raw) != 0) return -EINVAL;
+    int r = lookup(dir, name, &label, 1);
+    return r == 0 ? -EINVAL : r == -ENOENT ? 0 : r;
+}
+
 /* 目錄 dir 裡加一項：找一格空的（0x00 沒用過、0xE5 刪掉的）；裝滿了就再接一個 cluster，根目錄不能變長 */
 static int add_entry(uint16_t dir, const uint8_t raw[11], uint8_t attr, uint16_t cluster, struct fat_file *f) {
     for (uint32_t i = 0; ; i++) {
@@ -520,10 +527,10 @@ int fat_create(uint16_t cwd, const char *path, struct fat_file *f) {
     uint8_t raw[11];
     int slash, r = walk(cwd, path, &dir, last, &slash);
     if (r != 0) return r;
-    r = lookup(dir, last, f);
+    r = lookup(dir, last, f, 0);
     if (r == 0) {
         if (f->attr & FAT_ATTR_DIR) return -EISDIR;
-        if (f->attr & (ATTR_VOLUME | 0x01)) return -EINVAL;   /* 卷標、唯讀：不能當成檔案清空，也不能再建一個同名的 */
+        if (f->attr & 0x01) return -EINVAL;            /* 唯讀：不能清空 */
         if (slash) return -ENOTDIR;
         uint16_t first = f->cluster;                   /* 已經有了：清成 0 bytes（像 creat）*/
         f->cluster = 0;
@@ -534,8 +541,8 @@ int fat_create(uint16_t cwd, const char *path, struct fat_file *f) {
     }
     if (r != -ENOENT) return r;                        /* 不知道有沒有同名的：不能再建一個 */
     if (slash) return -EISDIR;
-    if (to_83(last, raw) != 0) return -EINVAL;
-    return add_entry(dir, raw, 0x20, 0, f);            /* 0x20 archive：一般檔案 */
+    r = new_name(dir, last, raw);
+    return r != 0 ? r : add_entry(dir, raw, 0x20, 0, f);   /* 0x20 archive：一般檔案 */
 }
 
 int fat_mkdir(uint16_t cwd, const char *path) {
@@ -545,19 +552,21 @@ int fat_mkdir(uint16_t cwd, const char *path) {
     struct fat_file f;
     int slash, r = walk(cwd, path, &dir, last, &slash);
     if (r != 0) return r;                              /* 中間那幾段沒有，和最後一段沒有是兩回事 */
-    r = lookup(dir, last, &f);
+    r = lookup(dir, last, &f, 0);
     if (r == 0) return -EEXIST;
     if (r != -ENOENT) return r;
-    if (to_83(last, raw) != 0) return -EINVAL;
+    r = new_name(dir, last, raw);
+    if (r != 0) return r;
     uint16_t c = alloc_cluster();
     if (!c) return -ENOSPC;
     r = clear_dir_cluster(c, 1, dir);                  /* ① 新目錄自己 → ② FAT → ③ 上一層才看得到它 */
     if (r == 0 && fat_flush() != 0) r = -EIO;
-    if (r == 0) r = add_entry(dir, raw, FAT_ATTR_DIR, c, &f);
-    if (r != 0) {
-        fat_set(c, 0);                                 /* 上一層放不下：剛配的還回去 */
-        fat_flush();
+    if (r == 0) {
+        r = add_entry(dir, raw, FAT_ATTR_DIR, c, &f);
+        if (r != -ENOSPC) return r;                    /* 寫失敗（-EIO）：目錄項說不定已經在硬碟上，寧可漏掉這個 cluster */
     }
+    fat_set(c, 0);                                     /* 上一層放不下，或還沒讓它看得到：剛配的還回去 */
+    fat_flush();
     return r;
 }
 
@@ -654,7 +663,7 @@ int fat_path(uint16_t dir, char *out, uint32_t max) {
     while (dir) {
         struct fat_file up, f;
         const uint8_t *e;
-        int r = lookup(dir, "..", &up);
+        int r = lookup(dir, "..", &up, 0);
         if (r != 0) return -EIO;
         for (uint32_t i = 0; (r = next_entry(up.cluster, &i, &e)) > 0; i++) {
             if ((e[11] & FAT_ATTR_DIR) && rd16(e + 26) == dir) break;

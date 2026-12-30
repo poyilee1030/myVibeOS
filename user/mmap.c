@@ -53,11 +53,11 @@ static int load_cost(int *file_sectors) {
         if (d.name[0] == 'M' && d.name[1] == 'M') *file_sectors = (int)(d.size + 511) / 512;
     }
     mark();
-    close(open("mmap.elf"));
+    close(open("/mmap.elf"));
     frames();
     int find = sectors();
     mark();
-    int code = code_of(spawnv("mmap.elf", args));
+    int code = code_of(spawnv("/mmap.elf", args));
     frames();
     check(code == 5);
     return sectors() - find;
@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
 
     int more = 0;
     while (mmap(-1, PAGE, 0) > 0) more++;       /* 這些和 sh 都留給 kernel 收 */
-    int self = unlink("mmap.elf");
+    int self = unlink("/mmap.elf");
     u = munmap((int)m) | munmap((int)q) | munmap((int)q2);
     int gone = unlink("big.tmp");
     puts("mmap: "); putd(more); puts(" more, then no room in the table; unlink a running program = "); putd(self);
@@ -291,10 +291,10 @@ int main(int argc, char **argv) {
     check((codes[0] == 0 || codes[0] == ENOMEM) && codes[1] == 0);
 
     /* 執行中的程式檔不能改；行程一結束（還沒有人 wait）檔案就放開了 */
-    fd = open("mmap.elf");
+    fd = open("/mmap.elf");
     int text = write(fd, "x", 1);
     close(fd);
-    fd = open("hello.elf");                     /* 開機時跑過、早就結束了 */
+    fd = open("/hello.elf");                     /* 開機時跑過、早就結束了 */
     int idle = write(fd, "\177ELF", 4);         /* 一樣的內容 */
     close(fd);
     fd = creat("small.tmp");
@@ -306,7 +306,7 @@ int main(int argc, char **argv) {
     c = code_of(pid);
     puts("mmap: write to a running program = "); putd(text); puts(", to one that has ended = "); putd(idle); puts("; unlink after the child that mapped it ended = "); putd(gone); puts("\n");
     check(text == -EBUSY && idle == 4 && gone == 0 && c == 0);
-    int notes = open("notes.txt");
+    int notes = open("/notes.txt");
     mmap(notes, 1600, 0);                       /* 結束時還有檔案映射、fd 也開著 */
     return ok ? 0 : 1;
 }

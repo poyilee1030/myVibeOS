@@ -124,6 +124,7 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root ent
 [test] fat unlink: BIG.TXT is gone, free clusters back to 
 # Step 37：開檔的時候讀不出目錄，不能當成「沒有這個檔」去建一個、把原本的清空
 [test] fat: a read error while opening for append: -5, NOTES.TXT still has 1600 bytes; while emptying a file: 1 file of that name; in mkdir: -5
+[test] fat: a write error in mkdir: 0 directories on a free cluster, no cluster lost
 [test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
@@ -222,7 +223,7 @@ spawn: spawned 15 and exits without waiting for it
 [test] PASS: spawn
 # Step 21：新的 system call 給的是 kernel 自己填好的結構，經過 copy_to_user：指到 kernel 的位址 -14；
 # ps 的個數是負的 -22（不當成很大的無號數）
-[test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22
+[test] readdir, sysinfo, ps with a kernel address = -14 -14 -14; ps(max -1) = -22
 [test] PASS: abi
 # Step 23：WFILE.ELF（user/wfile.c）在 ring 3 建檔、兩個 fd 寫同一個檔、開著的時候刪不掉、名字不合不准建
 wfile: creat("t.txt") = 3, open("t.txt") = 4
@@ -238,7 +239,7 @@ wfile: creat("vibeos") = -22 (the volume label), creat("bad*.txt") = -22
 # 有空白的與空的參數都原樣送到；沒給 argv（舊的 spawn）就只有 argv[0] = 檔名
 args: argc = 4: [args] [one] [two words] []
 args: spawnv with 4 arguments = 18, exit code 4
-args: argc = 1: [ARGS.ELF]
+args: argc = 1: [/ARGS.ELF]
 args: spawn without argv = 19, exit code 1
 # 最多 8 個、字串（含結尾的 0）合計 256 bytes：剛好可以，多一個就 -7（E2BIG）
 args: argc = 8: [args] [1] [2] [3] [4] [5] [6] [7]

@@ -1036,7 +1036,7 @@ static int abi_selftest(void) {
     int32_t si = call3(SYS_SYSINFO, 0x00100000, 0);
     int32_t pl = call3(SYS_PS, 0x00100000, 4);
     int32_t neg = call3(SYS_PS, 0x00100000, (uint32_t)-1);
-    vga_write("[test] readdir, sysinfo, ps into a kernel address = ");
+    vga_write("[test] readdir, sysinfo, ps with a kernel address = ");
     print_code(rd);
     vga_putchar(' ');
     print_code(si);
@@ -1124,6 +1124,16 @@ static int fatw_selftest(void) {
     disk_fail_read(1);
     int lost = fat_mkdir(0, "docs");             /* Step 38：建目錄也一樣，讀不出來不能當成沒有 */
     disk_fail_read(0);
+    uint32_t before = fat_free_clusters();
+    int half = 0;                                /* mkdir 的第 4 次寫（新目錄、兩份 FAT、上一層）說失敗：上一層看得到它，它的 cluster 就不能還回去 */
+    disk_fail_write(4);
+    int failed = fat_mkdir(0, "half") == -EIO;
+    disk_fail_write(0);
+    if (fat_open(0, "half", &f) == 0) {
+        half = fat_next(f.cluster) == 0;
+        fat_rmdir(0, "half");
+    }
+    int leaked = fat_free_clusters() != before;
     vga_write("[test] fat: a read error while opening for append: ");
     vga_write(eio ? "-5" : "NO ERROR");
     vga_write(right == 4 ? ", NOTES.TXT still has " : ", NOTES.TXT is DAMAGED: ");
@@ -1133,8 +1143,12 @@ static int fatw_selftest(void) {
     vga_write(twins == 1 ? " file of that name" : " files of the SAME name");
     vga_write("; in mkdir: ");
     print_code(lost);
-    vga_putchar('\n');
-    return twins == 1 && lost == -EIO && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
+    vga_write("\n[test] fat: a write error in mkdir: ");
+    print_dec((uint32_t)half);
+    vga_write(half == 1 ? " directory" : " directories");
+    vga_write(" on a free cluster, ");
+    vga_write(leaked ? "clusters are LOST\n" : "no cluster lost\n");
+    return failed && half == 0 && !leaked && twins == 1 && lost == -EIO && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
 }
 
 /* wfile_selftest：Step 23 的 ring 3 那一半。WFILE.ELF（user/wfile.c）建檔、兩個 fd 寫同一個檔、

@@ -36,7 +36,7 @@ int main(void) {
     puts(", value is still "); putd(value); puts("\n");
     check(code == 7 && value == 1);
 
-    int fd = open("notes.txt");
+    int fd = open("/notes.txt");
     pid = fork();
     if (pid == 0) {
         int n = read(fd, page + 4096, 10);
@@ -63,22 +63,22 @@ int main(void) {
     check(code == -1);
 
     char *none[] = { "x", 0 };
-    int e1 = execv("nosuch.elf", none), e2 = execv("notes.txt", none), e3 = execv((const char *)0x00100000, none);
+    int e1 = execv("nosuch.elf", none), e2 = execv("/notes.txt", none), e3 = execv((const char *)0x00100000, none);
     puts("fork: exec(\"nosuch.elf\") = "); putd(e1);
     puts(", exec(\"notes.txt\") = "); putd(e2);
     puts(", exec(kernel address) = "); putd(e3); puts(", still here\n");
     check(e1 == -ENOENT && e2 == -ENOEXEC && e3 == -EFAULT);
 
     pid = fork();
-    if (pid == 0) return execv("COUNTER.ELF", 0);
+    if (pid == 0) return execv("/COUNTER.ELF", 0);
     report(pid, " became COUNTER.ELF, exit code ");
     char *args[] = { "args", "from", "exec", 0 };
     pid = fork();
-    if (pid == 0) return execv("ARGS.ELF", args);
+    if (pid == 0) return execv("/ARGS.ELF", args);
     report(pid, " became ARGS.ELF, exit code ");
     char *cat[] = { "cat", "readme.txt", 0 };
     pid = fork();
-    if (pid == 0) return execv("CAT.ELF", cat);
+    if (pid == 0) return execv("/CAT.ELF", cat);
     code = reap(pid);
     puts("fork: fork + exec cat readme.txt, exit code "); putd(code); puts("\n");
     check(code == 0);

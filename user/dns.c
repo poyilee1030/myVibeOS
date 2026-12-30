@@ -121,7 +121,7 @@ static int find_address(int size, int asked, const char *name, unsigned *ip) {
 /* DNS.TXT：「位址 port」。讀不到或看不懂就用預設的 */
 static void which_server(unsigned *ip, int *port) {
     char text[32], *p = text;
-    int fd = open("DNS.TXT"), n = fd < 0 ? 0 : read(fd, text, sizeof text - 1);
+    int fd = open("/DNS.TXT"), n = fd < 0 ? 0 : read(fd, text, sizeof text - 1);
     if (fd >= 0) close(fd);
     *ip = IP4(10, 0, 2, 3);
     *port = 53;
