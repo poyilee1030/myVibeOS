@@ -120,6 +120,9 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (!s->peer) {
         return -ENOTCONN;
     }
+    if (len > IP_MTU) {
+        len = IP_MTU;                  /* 一次最多就是一個封包。Step 34 起，檢查過的每一頁都會配好：不要替放不到東西的那些配 */
+    }
     if (!user_range_ok(ubuf, len, 1)) {
         return -EFAULT;                /* 先看過：不要等了很久、拿到了才發現沒地方放 */
     }

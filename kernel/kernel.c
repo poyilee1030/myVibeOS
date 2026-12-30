@@ -704,7 +704,7 @@ static uint32_t memory_left(void) {
 }
 
 static int elf_selftest(void) {
-    uint32_t before = memory_left();
+    uint32_t before = memory_left(), promised = pmm_promised();
     uint32_t pid[2];
     int32_t code[2];
     int ok = 1;
@@ -730,8 +730,8 @@ static int elf_selftest(void) {
         ok &= code[i] == (int32_t)pid[i];   /* 回傳自己的 pid = 沒被另一份蓋掉 */
     }
 
-    const char *bad[] = { "BAD.ELF", "EVIL.ELF" };
-    for (int i = 0; i < 2; i++) {
+    const char *bad[] = { "BAD.ELF", "EVIL.ELF", "SHARE.ELF" };
+    for (int i = 0; i < 3; i++) {
         uint32_t p;
         int32_t c;
         int r = process_run(bad[i], 0, &p, &c);
@@ -743,11 +743,13 @@ static int elf_selftest(void) {
 
     uint32_t after = memory_left();
     vga_write("[test] free frames after the two copies: ");
-    if (after == before) {
+    if (after == before && pmm_promised() == promised) {   /* Step 34：載到一半失敗的，答應過的也要還 */
         vga_write("all returned\n");
     } else {
         print_dec(before - after);
-        vga_write(" missing\n");
+        vga_write(" missing, still promised: ");
+        print_dec(pmm_promised() - promised);
+        vga_putchar('\n');
         ok = 0;
     }
     return ok;
@@ -840,7 +842,7 @@ static int uaccess_selftest(void) {
     if (!mapped_rw && rw) pmm_free_frame(rw);
     if (!mapped_ro || !mapped_rw) {
         vga_write("[test] cannot map the user pages\n");
-        if (pd) pd_destroy(pd, 0);
+        if (pd) pd_destroy(pd);
         return 0;
     }
     vga_write("[test] user pages: ");
@@ -919,7 +921,7 @@ static int uaccess_selftest(void) {
     vga_putchar('\n');
     ok &= w_part == 4 && w_zero == -EFAULT;
 
-    pd_destroy(pd, 0);
+    pd_destroy(pd);
     return ok && loaded_ok;
 }
 
@@ -1577,7 +1579,7 @@ static int cow_selftest(void) {
     if (!pb) {
         paging_switch(0);
         irq_restore(irq);
-        if (pa) pd_destroy(pa, 0);
+        if (pa) pd_destroy(pa);
         vga_write("[test] cow: cannot set up the test\n");
         return 0;
     }
@@ -1600,13 +1602,13 @@ static int cow_selftest(void) {
     uint32_t f2 = pmm_free_count();
     int apart = w1 == 0 && w2 == 0 && cow_word(pb) == 2 && cow_word(pa) == 1;
     paging_switch(pa);
-    pd_destroy(pb, 0);
+    pd_destroy(pb);
     uint32_t f3 = pmm_free_count();
     int alone = copy_to_user(COW_DATA, &two, 4) == 0 && pmm_free_count() == f3 && cow_word(pa) == 2 &&
                 (pd_lookup(pa, COW_DATA) & PG_BITS) == (PG_PRESENT | PG_USER | PG_WRITE);
     paging_switch(0);
     irq_restore(irq);
-    pd_destroy(pa, 0);
+    pd_destroy(pa);
     int back = pmm_free_count() == start;
 
     vga_write("[test] cow: forking a space with 3 user pages took ");

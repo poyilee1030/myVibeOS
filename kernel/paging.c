@@ -281,7 +281,7 @@ uint32_t pd_fork(uint32_t from) {
                 continue;
             }
             if (!dt || pmm_share_frame(FRAME(st[j])) != 0) {
-                pd_destroy(to, 0);                    /* 已經抄的都還回去；來源那邊標了 COW 也沒關係：寫的時候發現只剩自己，直接改回可寫 */
+                pd_destroy(to);                    /* 已經抄的都還回去；來源那邊標了 COW 也沒關係：寫的時候發現只剩自己，直接改回可寫 */
                 to = 0;
                 break;
             }
@@ -327,8 +327,8 @@ int cow_break(uint32_t virt) {
     return r;
 }
 
-uint32_t pd_destroy(uint32_t pd, uint32_t *writable) {
-    uint32_t *d = (uint32_t *)pd, freed = 0, back = 0;
+uint32_t pd_destroy(uint32_t pd) {
+    uint32_t *d = (uint32_t *)pd, freed = 0;
     for (uint32_t i = 0; i < MAX_PDS; i++) {
         if (live_pds[i] == pd) live_pds[i] = 0;
     }
@@ -339,7 +339,6 @@ uint32_t pd_destroy(uint32_t pd, uint32_t *writable) {
         uint32_t *t = (uint32_t *)FRAME(d[i]);
         for (uint32_t j = 0; j < 1024; j++) {
             if (t[j] & PG_PRESENT) {
-                back += (t[j] & (PG_WRITE | PG_COW)) && !pmm_frame_shared(FRAME(t[j]));
                 pmm_free_frame(FRAME(t[j]));   /* 程式的頁、堆疊頁 */
                 freed++;
             }
@@ -348,9 +347,6 @@ uint32_t pd_destroy(uint32_t pd, uint32_t *writable) {
         freed++;
     }
     pmm_free_frame(pd);                        /* page directory 本身 */
-    if (writable) {
-        *writable = back;
-    }
     return freed + 1;
 }
 

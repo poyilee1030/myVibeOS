@@ -127,11 +127,25 @@ struct vm *vm_fork(const struct vm *from) {
     return vm;
 }
 
+/* 可寫的頁裡，拆掉之後頁框真的會還回來的有幾頁：沒配過的不算，還有別的行程在用的也不算。
+ *  照 VMA 表數，不看 PTE 可不可寫：載入到一半失敗時，text 的頁還是可寫的，那幾頁沒有答應過 */
+static uint32_t frames_back(const struct vm *vm) {
+    uint32_t n = 0;
+    for (int i = 0; i < VM_AREAS; i++) {
+        const struct vm_area *a = &vm->area[i];
+        for (uint32_t v = a->start; (a->flags & VM_WRITE) && v < PAGE_UP(a->end); v += PAGE_SIZE) {
+            uint32_t pte = pd_lookup(vm->pd, v);
+            n += (pte & PG_PRESENT) && !pmm_frame_shared(PAGE_DOWN(pte));
+        }
+    }
+    return n;
+}
+
 void vm_destroy(struct vm *vm) {
-    uint32_t mine = writable_pages(vm), back;
-    uint32_t irq = irq_save();                     /* 還頁與改帳是同一件事：中間別的行程也可能放掉同一個共用的頁框 */
-    pd_destroy(vm->pd, &back);
-    pmm_unpromise(mine - back);
+    uint32_t irq = irq_save();                     /* 數頁、還頁、改帳是同一件事：中間別的行程也可能放掉同一個共用的頁框 */
+    uint32_t unused = writable_pages(vm) - frames_back(vm);
+    pd_destroy(vm->pd);
+    pmm_unpromise(unused);
     irq_restore(irq);
     kfree(vm);
 }

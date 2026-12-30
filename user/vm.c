@@ -83,6 +83,12 @@ int main(void) {
     puts("vm: read() across the break = "); putd(e); puts("\n");
     check(e == -EFAULT);
     close(fd);
+    struct sysinfo *fresh = (struct sysinfo *)(p + 700 * PAGE);   /* 放答案的那一頁現在才配：數字要連它一起算 */
+    sysinfo(fresh);
+    sysinfo(&now);
+    int same = fresh->free_frames == now.free_frames && fresh->promised == now.promised;
+    puts("vm: sysinfo() into a page never touched: the numbers "); puts(same ? "include that page\n" : "are ONE PAGE OLD\n");
+    check(same);
 
     mark();
     int d = deep(40);
@@ -108,7 +114,8 @@ int main(void) {
     while (sbrk(PAGE) > 0) { }
     char *top = (char *)sbrk(0) - 4 * PAGE;
     for (int i = 0; i < 4 * PAGE; i++) top[i] = 'h';
-    int b = big9000(), same = 1;
+    int b = big9000();
+    same = 1;
     for (int i = 0; i < 4 * PAGE; i++) same &= top[i] == 'h';
     puts("vm: a 9000-byte array on the stack, the heap as big as it gets: "); puts(b && same ? "both intact\n" : "the heap was OVERWRITTEN\n");
     check(b && same);

@@ -160,12 +160,15 @@ build/heap.elf: build/user_malloc.o
 # Step 33：會查名字的程式多連一個 dns.o
 build/host.elf build/ping.elf: build/user_dns.o
 
-# loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF（scripts/badelf.py）
+# loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF、兩段擠在同一頁的 SHARE.ELF（scripts/badelf.py）
 build/bad.elf: build/hello.elf scripts/badelf.py
 	python3 scripts/badelf.py magic $< $@
 
 build/evil.elf: build/hello.elf scripts/badelf.py
 	python3 scripts/badelf.py vaddr $< $@
+
+build/share.elf: build/counter.elf scripts/badelf.py
+	python3 scripts/badelf.py share $< $@
 
 build/user_blob.o: build/ring3.bin
 
@@ -187,7 +190,7 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 # 磁碟映像：Stage 1 ++ (Stage 2 + kernel) ++ FAT12 檔案系統（Step 16）
 # -----------------------------------------------------------------------------
 # 也依賴 fs 目錄本身：刪掉一個檔案時目錄的修改時間會變，映像才會重做
-$(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf
+$(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf build/share.elf
 	@mkdir -p build
 	python3 scripts/mkfat.py fs $@ $(FS_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
 		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
@@ -195,7 +198,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf \
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
-		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf
+		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

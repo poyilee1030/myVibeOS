@@ -239,6 +239,18 @@ static void datagrams(void) {
     puts(ok ? " bytes, in order" : " bytes, NOT what we sent");
     check(ok && r[0] == 5 && r[1] == 0 && r[2] == 1472);
 
+    /* Step 34：緩衝區給得很大、來的封包很小：只有放得到東西的那一頁才該配 */
+    static struct sysinfo was, now;
+    sbrk(-sbrk(0) & 4095);
+    char *p = (char *)sbrk(1 << 20);
+    write(a, "hello", 5);
+    sysinfo(&was);
+    int n = read(b, p, 1 << 20);
+    sysinfo(&now);
+    show("sock: UDP: read into a 1 MB buffer = ", n);
+    show(", frames taken: ", (int)(was.free_frames - now.free_frames));
+    check(n == 5 && was.free_frames - now.free_frames == 1);
+
     write(c, "psst", 4);               /* 到得了那個 port，但是 b 沒有在跟 c 說話 */
     int other = read(b, (char *)in, sizeof in);
     show("sock: UDP from a port we are not connected to: read = ", other);

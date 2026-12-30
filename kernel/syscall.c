@@ -212,6 +212,9 @@ static int32_t sys_sysinfo(struct regs *r) {
     struct kbd_stats ks;
     uint32_t free_blocks;
     zero(&info, sizeof info);
+    if (!user_range_ok(r->ebx, sizeof info, 1)) {
+        return -EFAULT;                /* Step 34：放答案的那一頁可能現在才配。先配好再數，數字才是最新的 */
+    }
     info.ticks = pit_ticks();
     info.hz = PIT_HZ;
     info.free_frames = pmm_free_count();
