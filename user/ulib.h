@@ -28,7 +28,7 @@ static inline int read(int fd, char *buf, int len)        { return syscall3(SYS_
 static inline int close(int fd)                           { return syscall3(SYS_CLOSE, fd, 0, 0); }
 static inline int spawn(const char *name)                 { return syscall3(SYS_SPAWN, (long)name, 0, 0); }   /* Step 20 */
 static inline int wait(int pid, int *code)                { return syscall3(SYS_WAIT, pid, (long)code, 0); }
-static inline int readdir(int i, struct dirent *d)        { return syscall3(SYS_READDIR, i, (long)d, 0); }   /* Step 21 */
+static inline int readdir(const char *path, int i, struct dirent *d) { return syscall3(SYS_READDIR, (long)path, i, (long)d); }   /* Step 21、38 */
 static inline int sysinfo(struct sysinfo *info)           { return syscall3(SYS_SYSINFO, (long)info, 0, 0); }
 static inline int ps(struct psent *list, int max)         { return syscall3(SYS_PS, (long)list, max, 0); }
 static inline int reboot(void)                            { return syscall3(SYS_REBOOT, 0, 0, 0); }
@@ -37,6 +37,11 @@ static inline int creat(const char *name)                 { return syscall3(SYS_
 static inline int append(const char *name)                { return syscall3(SYS_OPEN, (long)name, O_CREATE | O_APPEND, 0); }
 static inline int lseek(int fd, int off, int whence)      { return syscall3(SYS_LSEEK, fd, off, whence); }
 static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (long)name, 0, 0); }
+/* Step 38：目錄。每個收檔名的地方都可以給路徑：「/」開頭從根目錄走起，不然從目前的目錄 */
+static inline int mkdir(const char *path)                 { return syscall3(SYS_MKDIR, (long)path, 0, 0); }
+static inline int rmdir(const char *path)                 { return syscall3(SYS_RMDIR, (long)path, 0, 0); }
+static inline int chdir(const char *path)                 { return syscall3(SYS_CHDIR, (long)path, 0, 0); }
+static inline int getcwd(char *buf, int len)              { return syscall3(SYS_GETCWD, (long)buf, len, 0); }
 
 /* Step 24：argv 以 0 結尾；argv[0] 照慣例是程式的名字。上面的 spawn(name) 不給 argv，新程式只有 argv[0] = 檔名 */
 static inline int spawnv(const char *name, char *const argv[]) { return syscall3(SYS_SPAWN, (long)name, (long)argv, 0); }

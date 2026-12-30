@@ -3,10 +3,13 @@
 
   python3 scripts/mkfat.py fs build/fs.img 512 [名稱=路徑 ...]
 
-後面的「名稱=路徑」是額外放進根目錄的檔案（Step 17：建置出來的 ELF），排在 fs/ 的檔案之後：
+後面的「名稱=路徑」是額外放進根目錄的檔案（Step 17：建置出來的 ELF），排在 fs/ 的東西之後：
 fs/ 裡的檔案先配 cluster，所以它們的位置不會因為 ELF 的大小（依工具鏈而不同）而改變。
 
-只用 Python 標準函式庫。只做根目錄（不支援子目錄），檔名要是 8.3、全部大寫。
+fs/ 裡的子目錄（Step 38）照樣做進去：每個目錄自己一條 cluster 鏈，開頭兩項是 . 與 ..。
+配 cluster 的順序：fs/ 的檔案 → fs/ 的子目錄（與裡面的東西）→ ELF。fs/ 的檔案永遠最先。
+
+只用 Python 標準函式庫。檔名要是 8.3、全部大寫。
 
 佈局（每個磁區 512 bytes，一個 cluster = 1 個磁區）：
   磁區 0        boot sector（BPB：其他部分有多大）
@@ -39,6 +42,7 @@ DATE = ((2026 - 1980) << 9) | (12 << 5) | 20     # 2026-12-20，固定值，映�
 
 ATTR_ARCHIVE = 0x20
 ATTR_VOLUME = 0x08
+ATTR_DIR = 0x10
 
 
 def name83(fname):
@@ -57,11 +61,6 @@ def main():
     if len(sys.argv) < 4:
         sys.exit("usage: mkfat.py <dir> <out.img> <total sectors> [NAME=path ...]")
     src, out, total = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    files = [(f, os.path.join(src, f)) for f in sorted(os.listdir(src))
-             if not f.startswith(".") and os.path.isfile(os.path.join(src, f))]   # .gitkeep 之類、子目錄：不放
-    for extra in sys.argv[4:]:
-        name, _, path = extra.partition("=")
-        files.append((name, path))
     data_start = RESERVED + NFATS * FAT_SECTORS + ROOT_SECTORS
     nclusters = total - data_start
     if not (STRIDE < nclusters < 4085) or nclusters % STRIDE == 0:
@@ -76,24 +75,54 @@ def main():
 
     entries = [dirent(b"VIBEOS     ", ATTR_VOLUME, 0, 0),
                b"\xe5" + dirent(b"OLDFILE TXT", ATTR_ARCHIVE, 0, 0)[1:]]
-    k = 0
-    for fname, path in files:
-        data = open(path, "rb").read()
-        n = (len(data) + SECTOR - 1) // SECTOR
-        chain = []
-        for _ in range(n):
-            chain.append(2 + (STRIDE * k) % nclusters)
-            k += 1
-            if k > nclusters:
-                sys.exit("mkfat: disk full")
+    used = 0
+
+    def alloc(nbytes):
+        """配一條放得下 nbytes 的鏈"""
+        nonlocal used
+        n = (nbytes + SECTOR - 1) // SECTOR
+        if used + n > nclusters:
+            sys.exit("mkfat: disk full")
+        chain = [2 + (STRIDE * k) % nclusters for k in range(used, used + n)]
+        used += n
         for a, b in zip(chain, chain[1:] + [EOC]):
             fat[a] = b
+        return chain
+
+    def store(chain, data):
         for i, c in enumerate(chain):
             off = (data_start + c - 2) * SECTOR
             piece = data[i * SECTOR:(i + 1) * SECTOR]
             img[off:off + len(piece)] = piece
+
+    def add_file(entries, fname, path, shown):
+        data = open(path, "rb").read()
+        chain = alloc(len(data))
+        store(chain, data)
         entries.append(dirent(name83(fname), ATTR_ARCHIVE, chain[0] if chain else 0, len(data)))
-        print(f"mkfat: {fname:12} {len(data):6} bytes  clusters {' '.join(map(str, chain)) or '-'}")
+        print(f"mkfat: {shown:12} {len(data):6} bytes  clusters {' '.join(map(str, chain)) or '-'}")
+
+    def add_tree(entries, path, prefix, parent):
+        """path 裡的檔案，再來是子目錄；parent 是這個目錄自己的第一個 cluster（根目錄是 0）"""
+        names = [f for f in sorted(os.listdir(path)) if not f.startswith(".")]     # .gitkeep 之類：不放
+        for f in names:
+            if os.path.isfile(os.path.join(path, f)):
+                add_file(entries, f, os.path.join(path, f), prefix + f)
+        for f in names:
+            sub = os.path.join(path, f)
+            if os.path.isdir(sub):
+                inside = sum(not g.startswith(".") for g in os.listdir(sub))
+                chain = alloc((inside + 2) * 32)               # 目錄自己也要 cluster；先配，裡面的東西才寫得出 ..
+                print(f"mkfat: {prefix + f + '/':12}        dir    clusters {' '.join(map(str, chain))}")
+                mine = [dirent(b".          ", ATTR_DIR, chain[0], 0), dirent(b"..         ", ATTR_DIR, parent, 0)]
+                add_tree(mine, sub, prefix + f + "/", chain[0])
+                store(chain, b"".join(mine))
+                entries.append(dirent(name83(f), ATTR_DIR, chain[0], 0))      # 大小寫 0：目錄規定這樣
+
+    add_tree(entries, src, "", 0)
+    for extra in sys.argv[4:]:
+        name, _, path = extra.partition("=")
+        add_file(entries, name, path, name)
     if len(entries) > ROOT_ENTRIES:
         sys.exit("mkfat: too many files")
 

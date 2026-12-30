@@ -617,12 +617,13 @@ static int fat_selftest(void) {
 
     /* Step 17 起根目錄多了 ELF，它們的大小依工具鏈而不同：名字全列，大小只印文字檔 */
     vga_write("[test] root directory:");
-    for (uint32_t i = 0; fat_dir(i, &f) > 0; i++) {
+    for (uint32_t i = 0; fat_dir(0, i, &f) > 0; i++) {
         vga_putchar(' ');
         vga_write(f.name);
+        if (f.attr & FAT_ATTR_DIR) vga_putchar('/');
     }
     vga_write("\n[test] text files: ");
-    for (uint32_t i = 0, n = 0; fat_dir(i, &f) > 0; i++) {
+    for (uint32_t i = 0, n = 0; fat_dir(0, i, &f) > 0; i++) {
         uint32_t k = 0;
         while (f.name[k]) k++;
         if (k < 4 || f.name[k - 4] != '.' || f.name[k - 3] != 'T' || f.name[k - 2] != 'X' || f.name[k - 1] != 'T') continue;
@@ -633,7 +634,7 @@ static int fat_selftest(void) {
     }
     vga_putchar('\n');
 
-    if (fat_open("NOTES.TXT", &f) != 0) {
+    if (fat_open(0, "NOTES.TXT", &f) != 0) {
         vga_write("[test] NOTES.TXT not found\n");
         return 0;
     }
@@ -670,7 +671,7 @@ static int fat_selftest(void) {
     ok &= same;
     kfree(all);
 
-    if (fat_open("EMPTY.TXT", &f) != 0) {
+    if (fat_open(0, "EMPTY.TXT", &f) != 0) {
         vga_write("[test] EMPTY.TXT not found\n");
         return 0;
     }
@@ -680,7 +681,24 @@ static int fat_selftest(void) {
     vga_write(" bytes\n");
     ok &= m == 0 && f.cluster == 0;
 
-    int missing = fat_open("NOSUCH.TXT", &f);
+    int missing = fat_open(0, "NOSUCH.TXT", &f);
+    /* Step 38：路徑一段一段走，每一段只把那個目錄看一遍 */
+    char path[PATH_MAX + 1];
+    struct fat_file d;
+    fat_open(0, "NOTES.TXT", &f);
+    fat_read(&f, 0, part, 1);          /* 目錄的磁區不在緩衝區裡了 */
+    uint32_t reads = disk_reads();
+    int deep = fat_open(0, "/docs/deep/notes.txt", &f);
+    reads = disk_reads() - reads;
+    int up = fat_open(0, "docs/deep/../../docs/deep", &d), named = up == 0 ? fat_path(d.cluster, path, sizeof path) : -1;
+    vga_write("[test] fat: /docs/deep/notes.txt has ");
+    print_dec(deep == 0 ? f.size : 0);
+    vga_write(" bytes, found with ");
+    print_dec(reads);
+    vga_write(" sector reads; it is in ");
+    vga_write(named > 0 ? path : "?");
+    vga_putchar('\n');
+    ok &= deep == 0 && f.size == 46 && reads <= 3 && named == 10;
     vga_write("[test] open NOSUCH.TXT: ");
     vga_write(missing ? "not found\n" : "FOUND?\n");
     ok &= missing != 0;
@@ -1014,7 +1032,7 @@ static int32_t call3(uint32_t n, uint32_t a, uint32_t b) {
 }
 
 static int abi_selftest(void) {
-    int32_t rd = call3(SYS_READDIR, 0, 0x00100000);
+    int32_t rd = call3(SYS_READDIR, 0x00100000, 0);
     int32_t si = call3(SYS_SYSINFO, 0x00100000, 0);
     int32_t pl = call3(SYS_PS, 0x00100000, 4);
     int32_t neg = call3(SYS_PS, 0x00100000, (uint32_t)-1);
@@ -1045,14 +1063,14 @@ static int fatw_selftest(void) {
         fw_data[i] = (uint8_t)('a' + i % 26);
     }
     struct fat_file f, notes;
-    int ok = fat_open("NOTES.TXT", &notes) == 0 && fat_create("big.txt", &f) == 0;
+    int ok = fat_open(0, "NOTES.TXT", &notes) == 0 && fat_create(0, "big.txt", &f) == 0;
     ok = ok && fat_write(&f, 0, fw_data, 1000) == 1000;
     ok = ok && fat_write(&f, 1000, fw_data + 1000, 300) == 300;
     uint32_t used = free0 - fat_free_clusters();
     uint32_t want = (sizeof fw_data + fat_cluster_bytes() - 1) / fat_cluster_bytes();   /* 一個 cluster 512 bytes 時是 3 */
     struct fat_file g;
     g.size = 0;
-    int found = ok && fat_open("BIG.TXT", &g) == 0;
+    int found = ok && fat_open(0, "BIG.TXT", &g) == 0;
     int same = found && g.size == sizeof fw_data &&
                fat_read(&g, 0, fw_back, sizeof fw_back) == (int)sizeof fw_back;
     for (uint32_t i = 0; same && i < sizeof fw_data; i++) {
@@ -1069,7 +1087,7 @@ static int fatw_selftest(void) {
     vga_write(agree ? "[test] fat write: the two FAT copies on the disk agree\n"
                     : "[test] fat write: the two FAT copies on the disk DIFFER\n");
 
-    int gone = fat_unlink("BIG.TXT") == 0 && fat_open("BIG.TXT", &g) != 0;
+    int gone = fat_unlink(0, "BIG.TXT") == 0 && fat_open(0, "BIG.TXT", &g) != 0;
     uint32_t free1 = fat_free_clusters();
     vga_write(gone ? "[test] fat unlink: BIG.TXT is gone, free clusters back to " : "[test] fat unlink: BIG.TXT is still there, free clusters ");
     print_dec(free1);
@@ -1084,12 +1102,12 @@ static int fatw_selftest(void) {
         disk_fail_read(0);
         if (h) file_put(h);
         eio += err == -EIO;
-        right += (h || err == -EIO) && fat_open("NOTES.TXT", &g) == 0 && g.size == notes.size;
+        right += (h || err == -EIO) && fat_open(0, "NOTES.TXT", &g) == 0 && g.size == notes.size;
     }
     int twins = 0;                               /* 清空一個已經有的檔：讀不出目錄時也不能再建一個同名的 */
-    fat_create("pad.txt", &f);                   /* 佔掉第一個磁區裡刪掉的那一格，twin.txt 才會在第二個磁區 */
-    fat_create("twin.txt", &f);
-    for (uint32_t nth = 1; nth <= 80; nth++) {   /* fat_open 每一項都從頭找起，所以一次開檔要讀好幾十次 */
+    fat_create(0, "pad.txt", &f);                   /* 佔掉第一個磁區裡刪掉的那一格，twin.txt 才會在第二個磁區 */
+    fat_create(0, "twin.txt", &f);
+    for (uint32_t nth = 1; nth <= 20; nth++) {
         int err;
         fat_read(&notes, 0, fw_back, 100);
         disk_fail_read(nth);
@@ -1100,16 +1118,23 @@ static int fatw_selftest(void) {
             break;
         }
     }
-    while (twins < 8 && fat_unlink("twin.txt") == 0) twins++;
-    fat_unlink("pad.txt");
+    while (twins < 8 && fat_unlink(0, "twin.txt") == 0) twins++;
+    fat_unlink(0, "pad.txt");
+    fat_read(&notes, 0, fw_back, 100);
+    disk_fail_read(1);
+    int lost = fat_mkdir(0, "docs");             /* Step 38：建目錄也一樣，讀不出來不能當成沒有 */
+    disk_fail_read(0);
     vga_write("[test] fat: a read error while opening for append: ");
     vga_write(eio ? "-5" : "NO ERROR");
     vga_write(right == 4 ? ", NOTES.TXT still has " : ", NOTES.TXT is DAMAGED: ");
     print_dec(g.size);
     vga_write(" bytes; while emptying a file: ");
     print_dec((uint32_t)twins);
-    vga_write(twins == 1 ? " file of that name\n" : " files of the SAME name\n");
-    return twins == 1 && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
+    vga_write(twins == 1 ? " file of that name" : " files of the SAME name");
+    vga_write("; in mkdir: ");
+    print_code(lost);
+    vga_putchar('\n');
+    return twins == 1 && lost == -EIO && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
 }
 
 /* wfile_selftest：Step 23 的 ring 3 那一半。WFILE.ELF（user/wfile.c）建檔、兩個 fd 寫同一個檔、

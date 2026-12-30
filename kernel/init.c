@@ -53,7 +53,7 @@ void init_run(void) {
     for (;;) {
         uint32_t pid;
         int r = process_spawn(INIT_SHELL, 0, &pid);
-        if (r == PROC_NOT_FOUND || r == PROC_BAD_ELF) {
+        if (r != 0 && r != PROC_NO_MEMORY) {
             /* 磁碟上沒有能執行的 shell：再試也一樣。停在這裡（不能 return：pid 0 不能結束）*/
             vga_write("init: cannot start " INIT_SHELL "; nothing will read the keyboard\n");
             for (;;) {

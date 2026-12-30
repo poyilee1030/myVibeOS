@@ -4,10 +4,13 @@
  *  和 Step 12 的 shell 做一樣的事：印提示字元、行編輯、切參數、查指令表執行。差別只在它碰不到 kernel：
  *    鍵盤        read(0, …)       有幾個字就拿幾個（Step 20），回顯與 Backspace 由 shell 自己做
  *    畫面        write(1, …)      clear 寫一個 '\f'（換頁），kernel 的 vga_putchar 把它當成清畫面
- *    ls          readdir          根目錄的第 i 個檔案
+ *    ls          readdir          目錄的第 i 項；ls docs 看別的目錄（Step 38）
+ *    cd、pwd     chdir、getcwd    Step 38：一定是內建的，目前的目錄屬於行程，子行程換了 shell 不會動
+ *    mkdir、rmdir  mkdir、rmdir   Step 38
  *    rm          unlink           Step 23
  *    run         spawnv + wait    Step 20（Step 24 起可以帶參數）
- *    其他名字    fork + exec      不在指令表裡就補上 .ELF、從磁碟執行（Step 24；Step 27 起用 fork、exec）
+ *    其他名字    fork + exec      不在指令表裡就補上 .ELF、從磁碟執行（Step 24；Step 27 起用 fork、exec）。
+ *                                 名字裡沒有「/」就到根目錄找（Step 38）
  *    a | b、> 檔名  fork、pipe、dup2、exec   Step 27：每一段一個子行程，在 exec 之前換好 fd 0、1
  *    >> 檔名     open 加 O_APPEND  Step 37：接在後面，不清空
  *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode
@@ -82,8 +85,58 @@ static void cmd_rm(int argc, char **argv) {
     if (r < 0) {
         eputs("rm: ");
         eputs(argv[1]);
-        eputs(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" : ": cannot delete\n");
+        eputs(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": the file is open\n" :
+              r == -EISDIR ? ": is a directory (try rmdir)\n" : ": cannot delete\n");
     }
+}
+
+/* Step 38：目錄的指令共用的錯誤訊息："cd: nosuch: no such file or directory" */
+static void path_error(const char *cmd, const char *path, int r) {
+    eputs(cmd);
+    eputs(": ");
+    eputs(path);
+    if (r == -ENOENT)         eputs(": no such file or directory\n");
+    else if (r == -ENOTDIR)   eputs(": not a directory\n");
+    else if (r == -ENOTEMPTY) eputs(": not empty\n");
+    else if (r == -EEXIST)    eputs(": already there\n");
+    else if (r == -EBUSY)     eputs(": in use\n");
+    else if (r == -ENOSPC)    eputs(": the disk or the root directory is full\n");
+    else {
+        eputs(": error (");
+        eputd(r);
+        eputs(")\n");
+    }
+}
+
+/* cd：換目前的目錄，不給就回根目錄。只能是內建指令：子行程換的是它自己的，結束就沒了 */
+static void cmd_cd(int argc, char **argv) {
+    const char *to = argc > 1 ? argv[1] : "/";
+    int r = argc > 2 ? -EINVAL : chdir(to);
+    if (r < 0) path_error("cd", to, r);
+}
+
+static void cmd_pwd(int argc, char **argv) {
+    (void)argc; (void)argv;
+    char path[PATH_MAX + 1];
+    int r = getcwd(path, sizeof path);
+    if (r < 0) {
+        path_error("pwd", ".", r);         /* 比 64 個字長（-34）：走得進來，但是叫不出名字 */
+        return;
+    }
+    puts(path);
+    putc('\n');
+}
+
+static void cmd_mkdir(int argc, char **argv) {
+    int r = argc == 2 ? mkdir(argv[1]) : 0;
+    if (argc != 2) eputs("usage: mkdir <directory>\n");
+    if (r < 0) path_error("mkdir", argv[1], r);
+}
+
+static void cmd_rmdir(int argc, char **argv) {
+    int r = argc == 2 ? rmdir(argv[1]) : 0;
+    if (argc != 2) eputs("usage: rmdir <directory>\n");
+    if (r < 0) path_error("rmdir", argv[1], r);
 }
 
 static void cmd_clear(int argc, char **argv) {
@@ -182,19 +235,23 @@ static void cmd_ps(int argc, char **argv) {
     }
 }
 
-/* file_name（Step 24）：指令的名字 → 磁碟上的檔名。沒有「.」就補上 .ELF；太長 -36 */
+/* file_name（Step 24）：指令的名字 → 磁碟上的路徑。最後一段沒有「.」就補上 .ELF；太長 -36。
+ *  Step 38：名字裡沒有「/」就一律到根目錄找（前面補一個「/」），所以 cd 到哪裡都還有 cat。
+ *  這是最簡單的 PATH：只有一個地方可以找。要跑目前這個目錄裡的，就打 ./名字 */
 static int file_name(const char *cmd, char *name) {
-    int k = 0, dot = 0;
-    for (; cmd[k]; k++) {
-        if (k == NAME_MAX) {
+    int k = 0, dot = 0, slash = 0;
+    for (int i = 0; cmd[i]; i++) slash |= cmd[i] == '/';
+    if (!slash) name[k++] = '/';
+    for (; *cmd; cmd++) {
+        if (k == PATH_MAX) {
             return -ENAMETOOLONG;
         }
-        name[k] = cmd[k];
-        dot |= cmd[k] == '.';
+        name[k++] = *cmd;
+        dot = *cmd == '.' || (dot && *cmd != '/');   /* 每一段重新算："../hello" 還是要補 */
     }
     if (!dot) {
-        if (k + 4 > NAME_MAX) {
-            return -ENAMETOOLONG;          /* 補上 .ELF 之後太長：磁碟上不會有這個檔 */
+        if (k + 4 > PATH_MAX) {
+            return -ENAMETOOLONG;
         }
         name[k++] = '.'; name[k++] = 'E'; name[k++] = 'L'; name[k++] = 'F';
     }
@@ -247,7 +304,7 @@ static void cmd_run(int argc, char **argv) {
         return;
     }
     int code = 0;
-    char name[NAME_MAX + 1];
+    char name[PATH_MAX + 1];
     int pid = file_name(argv[1], name);
     if (pid == 0) {
         pid = spawnv(name, argv + 1);
@@ -272,23 +329,45 @@ static void cmd_run(int argc, char **argv) {
     }
 }
 
-/* ls：名稱靠左、大小靠右，合起來 18 欄（和 Step 16 一樣）*/
+/* ls：名稱靠左、大小靠右，合起來 18 欄（和 Step 16 一樣）。Step 38：可以給路徑；目錄的大小寫 dir */
 static void cmd_ls(int argc, char **argv) {
-    (void)argc; (void)argv;
+    const char *path = argc > 1 ? argv[1] : ".";
     struct dirent d;
-    unsigned n = 0, total = 0;
-    for (; readdir((int)n, &d) == 1; n++) {
+    unsigned n = 0, dirs = 0, total = 0;
+    int r = argc > 2 ? -EINVAL : 0;
+    for (int i = 0; r == 0 && (r = readdir(path, i, &d)) == 1; i++) {
+        r = 0;
+        if (d.name[0] == '.') continue;    /* . 與 ..：每個目錄都有，不用列 */
         puts("  ");
+        if (d.dir) {
+            puts(d.name);
+            putc('/');
+            pad(strlen(d.name) + 1 + 3, 18);
+            puts("dir\n");
+            dirs++;
+            continue;
+        }
+        n++;
         puts(d.name);
         pad(strlen(d.name) + dec_len(d.size), 18);
         putd((int)d.size);
         putc('\n');
         total += d.size;
     }
+    if (r < 0) {
+        path_error("ls", path, r);
+        return;
+    }
     putd((int)n);
     puts(n == 1 ? " file, " : " files, ");
     putd((int)total);
-    puts(" bytes\n");
+    puts(" bytes");
+    if (dirs) {
+        puts(", ");
+        putd((int)dirs);
+        puts(dirs == 1 ? " directory" : " directories");
+    }
+    putc('\n');
 }
 
 /* kill PID（Step 28）：請它結束。程式可以接或忽略 SIGTERM，那是它的事 */
@@ -338,7 +417,11 @@ static const struct command commands[] = {
     { "ps",     "list the tasks",                  cmd_ps },
     { "kill",   "end a process (kill 12)",         cmd_kill },
     { "run",    "run a user program (run hello)",  cmd_run },
-    { "ls",     "list the files on the RAM disk",  cmd_ls },
+    { "ls",     "list a directory (ls docs)",      cmd_ls },
+    { "cd",     "go to a directory (cd ..)",       cmd_cd },
+    { "pwd",    "where am I",                      cmd_pwd },
+    { "mkdir",  "make a directory",                cmd_mkdir },
+    { "rmdir",  "delete an empty directory",       cmd_rmdir },
     { "reboot", "reset the machine",               cmd_reboot },
     { "rm",     "delete a file (rm hello.txt)",    cmd_rm },
     { "exit",   "leave the shell (init starts a new one)", cmd_exit },
@@ -467,7 +550,7 @@ static void run_stage(struct stage *g) {
         }
         exit(out_error != 0);
     }
-    char name[NAME_MAX + 1];
+    char name[PATH_MAX + 1];
     int e = file_name(g->argv[0], name);
     if (e == 0) {
         e = execv(name, g->argv);          /* 成功就不回來 */

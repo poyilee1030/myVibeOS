@@ -49,7 +49,7 @@ static int code_of(int pid) {
 static int load_cost(int *file_sectors) {
     struct dirent d;
     char *args[] = { "mmap", "x", 0 };
-    for (int i = 0; readdir(i, &d); i++) {
+    for (int i = 0; readdir("/", i, &d) == 1; i++) {
         if (d.name[0] == 'M' && d.name[1] == 'M') *file_sectors = (int)(d.size + 511) / 512;
     }
     mark();

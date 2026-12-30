@@ -43,11 +43,29 @@ NOTES = entry_of(GOOD, b"NOTES   TXT")   # 鏈 2 9 16 23，1600 bytes
 README = entry_of(GOOD, b"README  TXT")  # 鏈 30
 
 
+DOCS = entry_of(GOOD, b"DOCS       ")    # 目錄：一個 cluster，裡面有 . .. PATHS.TXT DEEP
+
+
+def data_of(at):
+    """目錄項 at 指到的 cluster 從哪個 byte 起"""
+    return (9 + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
+
+
+DEEP = data_of(DOCS) + 3 * 32
 UNUSED = next(c for c in range(2, 505) if fat_get(GOOD, c) == 0)
 
 
 def size(at, v):
     return lambda img: img.__setitem__(slice(at + 28, at + 32), struct.pack("<I", v))
+
+
+def cluster(at, v):
+    return lambda img: img.__setitem__(slice(at + 26, at + 28), struct.pack("<H", v))
+
+
+def garbage(img):
+    at = data_of(DEEP) + 3 * 32
+    img[at:at + 32] = b"A" * 32
 
 
 def twin(img):
@@ -65,5 +83,11 @@ ok = [
     case("大小比鏈短", size(NOTES, 1000), "要 2 個"),
     case("漏掉一個 cluster", lambda img: fat_set(img, UNUSED, 0xFFF), "沒有檔案指到"),
     case("兩個同名的檔案", twin, "有兩個"),
+    case("第二層的 .. 指錯", cluster(data_of(DEEP) + 32, 0), "應該是"),
+    case("第一層的 .. 沒寫 0", cluster(data_of(DOCS) + 32, 1), "應該是"),
+    case(". 不是指到自己", cluster(data_of(DOCS), 2), "應該是"),
+    case("目錄的大小不是 0", size(DOCS, 512), "目錄的大小"),
+    case("子目錄的鏈接到別人的檔案", cluster(DEEP, 30), "已經是"),
+    case("子目錄裡有垃圾", garbage, "要"),
 ]
 sys.exit(0 if all(ok) else 1)

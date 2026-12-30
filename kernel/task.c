@@ -105,6 +105,7 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->pending = t->blocked = 0;
     t->restorer = 0;
     t->pgid = current->pgid;           /* 和建立它的人同一組 */
+    t->cwd = current->cwd;             /* 也在同一個目錄（Step 38）。建立它的人還在那裡，所以目錄不會剛好被刪掉 */
     for (int i = 0; i < NSIG; i++) {
         t->handler[i] = SIG_DFL;
     }
@@ -358,6 +359,18 @@ int task_alive(uint32_t pid) {
     } while (t != &task0);
     irq_restore(flags);
     return alive;
+}
+
+int task_in_dir(uint16_t dir) {
+    uint32_t flags = irq_save();
+    int found = 0;
+    struct task *t = &task0;
+    do {
+        found |= t->cwd == dir && t->state != TASK_ZOMBIE;
+        t = t->next;
+    } while (t != &task0);
+    irq_restore(flags);
+    return found;
 }
 
 uint32_t task_count(void) {

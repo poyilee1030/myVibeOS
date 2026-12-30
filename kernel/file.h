@@ -25,6 +25,7 @@ struct file {                          /* 開檔物件，從 heap 拿（主控�
     uint32_t refs;                     /* 幾個人在用：fd（fork、dup2 之後共用同一個；Step 26），與對到它的 VMA（Step 35）*/
     struct fat_file f;                 /* FAT：哪一個檔案（名字、大小、第一個 cluster）*/
     uint32_t off;                      /* FAT：目前讀到哪裡，read 讀多少就往前推多少 */
+    struct file *next_open;            /* FAT：所有開著的檔案串在一起（Step 38）*/
     struct mutex pos;                  /* FAT：一次 read 或 write 從頭到尾拿著，off 不會被插隊（Step 35）*/
     union {
         struct pipe *pipe;             /* pipe 的某一端 */
@@ -40,6 +41,11 @@ int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf �
 int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
 int  file_lseek(struct task *t, int fd, int32_t off, uint32_t whence);  /* Step 37：移動位移；回新的位移 */
 int  file_unlink(const char *name);                                     /* Step 23：開著的不准刪（-EBUSY）*/
+int  file_mkdir(const char *path);                                      /* Step 38：目錄 */
+int  file_rmdir(const char *path);                                      /* 有人的目前目錄在這裡：-EBUSY */
+int  file_chdir(const char *path);
+int  file_getcwd(char *buf, uint32_t max);                              /* buf 在 kernel 裡 */
+int  file_readdir(const char *path, uint32_t index, struct fat_file *f);   /* 有 1、沒有了 0 */
 int  file_close(struct task *t, int fd);
 void file_share(struct task *to, const struct task *from, int n);   /* 抄前 n 個 fd：同一個開檔物件，多一個人用。fork 全部，spawn 只有 0–2（Step 27）*/
 void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
