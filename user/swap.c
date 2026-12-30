@@ -180,23 +180,25 @@ int main(void) {
     puts("swap: one process took all the frames and sleeps, then 5 forks: "); putd(started); puts(" started, "); putd(c); puts("\n");
     check(started == 5 && c == 0);
 
-    /* 一直在用的頁留著，只用過一次的走：寫一大堆新的頁，中間不停回來碰這 60 頁 */
+    /* 一直在用的頁留著，用過一次就放著的走：比頁框多的頁從頭到尾繞 3 圈，每 30 頁就回來碰這 60 頁一次。
+     * 第一圈還分不出來（每一頁都剛用過），所以每頁最多出去一次；不看 A 的話，每繞一圈就出去一次 */
     char *hot = (char *)mmap(-1, 60 * PAGE, 0);
+    int back = 0;
+    n = room() + EXTRA;
+    p = (char *)mmap(-1, n * PAGE, 0);
     fill(hot, 60, 1);
-    sysinfo(&was);
-    for (int lap = 0; lap < 6; lap++) {
-        n = room() + EXTRA;
-        p = (char *)mmap(-1, n * PAGE, 0);
-        for (int i = 0; i < n; i++) {
-            page(p, i)[0] = i;
-            page(hot, i % 60)[1]++;
+    for (int i = 0; i < 3 * n; i++) {
+        page(p, i % n)[0] = i;
+        if (i % 30 == 0) {
+            sysinfo(&was);
+            for (int k = 0; k < 60; k++) page(hot, k)[1]++;
+            sysinfo(&now);
+            back += (int)(now.swapped_in - was.swapped_in);
         }
-        munmap((int)p);
     }
-    sysinfo(&now);
-    in = (int)(now.swapped_in - was.swapped_in);
-    puts("swap: 6 times more than the memory, 60 pages in use all the time: "); puts(in < 60 ? "they stayed\n" : "they went out AGAIN AND AGAIN\n");
-    check(in < 60 && wrong(hot, 60, 1) == 0);
+    puts("swap: 3 times around more than the memory, 60 pages in use all the time: "); puts(back < 90 ? "they stayed\n" : "they went out AGAIN AND AGAIN\n");
+    check(back < 90 && wrong(hot, 60, 1) == 0);
+    munmap((int)p);
     munmap((int)hot);
 
     /* 兩個一起跑，加起來比頁框多 */
