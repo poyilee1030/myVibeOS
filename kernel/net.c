@@ -30,7 +30,7 @@ void net_drop(uint32_t *counter) {
     irq_restore(flags);
 }
 
-static int same_mac(const uint8_t *a, const uint8_t *b) {
+int same_mac(const uint8_t *a, const uint8_t *b) {
     for (int i = 0; i < 6; i++) {
         if (a[i] != b[i]) return 0;
     }

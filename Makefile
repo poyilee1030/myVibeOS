@@ -204,6 +204,7 @@ $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 
 # Step 29：網卡。pc 機型預設就會插一張 e1000，這裡明講：不靠預設值，而且 id 之後拿來接封包紀錄。
 # user 網路不用 root、不用設定：QEMU 自己扮演閘道 10.0.2.2 與 DNS 10.0.2.3
+# 自己編的 QEMU 沒有 libslirp 的話會說沒有 user 網路：改打 make run NET='-nic none'（沒有網卡也開得了機）
 NET = -netdev user,id=net0 -device e1000,netdev=net0
 
 # 用 QEMU 執行

@@ -80,6 +80,10 @@ jobs:
       - name: make
         run: make
 
+      # 階段八補審：在 QEMU 裡等不到的情況（網卡忙、回應太慢），在主機上配假的 kernel 測
+      - name: Test ping, host and the resolver against a fake kernel
+        run: make user-test
+
       - name: Boot in QEMU (headless) and check serial output
         run: |
           if [ -f tests/boot.keys ]; then
@@ -98,7 +102,9 @@ jobs:
 
       # Step 30：QEMU 把線上的封包存成 pcap。kernel 說送了幾個、收了幾個，線上也要真的有
       - name: Check the packets that were really on the wire
-        run: python3 scripts/pcap-check.py build/net.pcap
+        run: |
+          python3 scripts/pcap-check.py build/net.pcap
+          python3 scripts/test_pcap_check.py build/net.pcap     # 把封包改壞，檢查器自己要抓得到
 
       # Step 23：同一份 disk.img 再開一次：第一次在 shell 裡寫的 KEEP.TXT 還在
       - name: Boot the same disk image again and read the file written before
@@ -125,6 +131,10 @@ jobs:
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
+
+      # 階段八補審：裝置很多、網卡排在後面的機器
+      - name: Boot with a crowded PCI bus
+        run: scripts/qemu-check.sh -t 60 -n crowded -k tests/crowded.keys -l build/serial-crowded.log tests/crowded.expect
 
       # 一秒只准寫 2 次的硬碟：kernel 等得夠久才不會把「慢」當成「壞」（見 tests/slow-disk.expect 的說明）。
       - name: Boot with a very slow disk

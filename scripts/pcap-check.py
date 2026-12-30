@@ -72,7 +72,7 @@ def ip(b):
 
 def check_arp(pkts, lost_times):
     """Step 31：kernel 自己組的 ARP；.99 前後問了 lost_times 輪。回傳（錯誤, 說明）"""
-    bad, asks, answers, ours = [], {}, {}, []
+    bad, asks, answers, ours = [], {}, {}, []   # answers：別人回答我們，而且說的 MAC 是對的
     for i, (t, p) in enumerate(pkts, 1):
         if p[12:14] != b"\x08\x06":
             if p[6:12] == OUR_MAC and p[12:14] != b"\x08\x00":
@@ -83,6 +83,10 @@ def check_arp(pkts, lost_times):
         if fixed != bytes.fromhex("000108000604") or op not in (1, 2) or p[6:12] != smac:
             bad.append(f"ARP 第 {i} 個：固定的欄位不對：{p[:42].hex(' ', 2)}")
         elif p[6:12] != OUR_MAC:
+            if op == 1:
+                continue                                       # 別人在問：正常，和我們問到了沒有關係
+            if p[:6] != OUR_MAC or tmac != OUR_MAC or tip != OUR_IP or smac != mac_of(sip):
+                bad.append(f"ARP 第 {i} 個：{sip} 的回答不對：{p[:42].hex(' ', 2)}")
             answers[sip] = answers.get(sip, 0) + 1
         elif sip != OUR_IP:
             bad.append(f"ARP 第 {i} 個：我們說自己是 {sip}")
@@ -103,8 +107,11 @@ def check_arp(pkts, lost_times):
     gaps = [b - a for i, (a, b) in enumerate(zip(lost, lost[1:])) if i % 3 != 2]
     if len(lost) != 3 * lost_times or not all(0.5 < g < 3 for g in gaps):
         bad.append(f"10.0.2.99 應該每秒問一次、共 {3 * lost_times} 次，實際 {len(lost)} 次，間隔 {[round(g, 2) for g in gaps]}")
-    if ours != [("10.0.2.77", "02:00:00:00:00:77")]:
-        bad.append(f"我們應該只回答過 10.0.2.77，實際 {ours}")
+    # 第二個是自稱 10.0.2.2 的人（自我測試塞的）：照樣回答他，但是沒有把閘道換掉
+    if ours != [("10.0.2.77", "02:00:00:00:00:77"), ("10.0.2.2", "02:00:00:00:00:77")]:
+        bad.append(f"我們應該只回答過 10.0.2.77 與自稱 10.0.2.2 的人，實際 {ours}")
+    if len(asks.get("10.0.2.88", [])) != 1:
+        bad.append(f"10.0.2.88 ping 我們、我們不知道他是誰：應該問一次，實際 {len(asks.get('10.0.2.88', []))} 次")
     return bad, f"10.0.2.2 與 .3 都問到了，.99 問 {len(lost)} 次沒有人答，回答了 .77"
 
 
@@ -121,7 +128,7 @@ def mac_of(dst):
     """封包最後要給 dst，這一段應該先交給誰"""
     if not dst.startswith("10.0.2."):
         dst = "10.0.2.2"
-    return bytes.fromhex("020000000077") if dst == "10.0.2.77" else bytes([0x52, 0x55, 10, 0, 2, int(dst.split(".")[3])])
+    return bytes.fromhex("0200000000" + dst[-2:]) if dst in ("10.0.2.77", "10.0.2.88") else bytes([0x52, 0x55, 10, 0, 2, int(dst.split(".")[3])])
 
 
 def ip_packets(pkts):
@@ -138,6 +145,8 @@ def ip_packets(pkts):
             bad.append(f"第 {i} 個：送給 {dst} 的封包不對：MAC {p[:6].hex(':')}，IP 標頭 {h.hex(' ', 2)}")
         elif not mine and dst != OUR_IP:
             bad.append(f"第 {i} 個：有人送給 {dst}")
+        elif mine and h[9] not in (1, 17):
+            bad.append(f"第 {i} 個：我們送給 {dst} 的封包，協定是 {h[9]}，kernel 只會 ICMP 與 UDP")
         else:
             out.append((t, mine, dst if mine else src, h[9], p[34:14 + total]))
     return bad, out
@@ -171,9 +180,9 @@ def check_ping(pkts):
         bad.append(f"有 {len(left)} 個 ping 沒有回應：{sorted(set(left))}")
     if not any(k[0] == "192.0.2.1" for k in open_):
         bad.append("沒有看到送給 192.0.2.1（外面的網段）的封包")
-    if len(ours) != 1 or ours[0][0] != "10.0.2.77" or ours[0][1][:1] + ours[0][1][4:] != b"\0\x77\x77\0\3abcde":
-        bad.append(f"我們應該只回答過 10.0.2.77 一次，內容照抄，實際 {ours}")
-    return bad, f"ping：{asked} 問 {answered} 答，回答了 .77", runs
+    if [who for who, _ in ours] != ["10.0.2.77", "10.0.2.88"] or any(d[:1] + d[4:] != b"\0\x77\x77\0\3abcde" for _, d in ours):
+        bad.append(f"我們應該回答 10.0.2.77 與 .88 各一次，內容照抄，實際 {ours}")
+    return bad, f"ping：{asked} 問 {answered} 答，回答了 .77 與 .88", runs
 
 
 def check_udp(pkts):
@@ -258,6 +267,8 @@ def main():
         more, names = check_names(sent)
         bad += more
         ping += names
+    if shell and sent:
+        bad.append(f"沒有人查名字，線上卻有 {len(sent)} 個 UDP 封包：打錯的位址拿去問 DNS 了")
     if shell and not bad:
         bad, more = check_shell(runs)
         ping += more

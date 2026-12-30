@@ -5,7 +5,7 @@
  *  問誰：根目錄有 DNS.TXT（內容像「10.0.2.2 10053」）就照它說的，沒有就問 10.0.2.3 的 port 53，
  *  那是 QEMU 給的，它會轉給主機自己的 DNS。
  *
- * 【UDP 可能掉】等 2 秒沒有回答就再送一次，最多三次。三次用同一個識別碼：第一次的回答晚到，照樣能用。
+ * 【UDP 可能掉】等 2 秒沒有回答就再送一次，最多三次。這 2 秒從送出去算起，中間來了別的東西也不重算。三次用同一個識別碼：第一次的回答晚到，照樣能用。
  *
  * 【回答不能信】識別碼要對、問題要和我問的一樣；裡面的每一個長度、每一個指標都先確定沒有超出封包。
  *  名字可以用指標指到前面出現過的地方，壞的封包會指成一個圈，所以跳的次數有上限。
@@ -20,6 +20,8 @@
 #define NAME_TEXT 256
 #define TYPE_A     1
 #define TYPE_CNAME 5
+#define CLASS_IN   1                   /* Internet；別的類別裡，A 不是 IPv4 位址 */
+#define BUSY_MAX   20                  /* 網卡忙、送不出去：隔 100 ms 再試，最多這麼多次 */
 
 static unsigned char ask[MSG_MAX], msg[MSG_MAX];
 
@@ -93,24 +95,24 @@ static int find_address(int size, int asked, const char *name, unsigned *ip) {
     if (n && want[n - 1] == '.') n--;
     want[n] = 0;
     for (int hops = 0; hops < 8; hops++) {
-        int at = asked, alias = -1;
+        int at = asked, alias = -1, alias_end = 0;
         for (int i = 0; i < count; i++) {
             at = get_name(size, at, owner);
             if (at < 0 || at + 10 > size) return DNS_BAD;
-            int type = get16(msg + at), len = get16(msg + at + 8);
+            int type = get16(msg + at), class = get16(msg + at + 2), len = get16(msg + at + 8);
             at += 10;                  /* 種類、類別、保存多久、長度 */
             if (at + len > size) return DNS_BAD;
-            if (same_name(owner, want)) {
+            if (class == CLASS_IN && same_name(owner, want)) {
                 if (type == TYPE_A && len == 4) {
                     *ip = (unsigned)get16(msg + at) << 16 | (unsigned)get16(msg + at + 2);
                     return 0;
                 }
-                if (type == TYPE_CNAME) alias = at;
+                if (type == TYPE_CNAME) alias = at, alias_end = at + len;
             }
             at += len;
         }
         if (alias < 0) return msg[2] & 2 ? DNS_TOO_LONG : DNS_NO_ADDRESS;   /* TC：放不下，後面的沒寄 */
-        if (get_name(size, alias, want) < 0) return DNS_BAD;
+        if (get_name(size, alias, want) != alias_end) return DNS_BAD;   /* 名字要剛好用完它自己說的長度 */
     }
     return DNS_BAD;                    /* 本名的本名的本名……：繞圈了 */
 }
@@ -133,8 +135,15 @@ static void which_server(unsigned *ip, int *port) {
     if (v > 0 && v < 65536) *port = v;
 }
 
+/* 只有數字和點：打錯的位址，不是名字。沒有一個頂層網域是純數字的，問了也沒有用 */
+static int only_numbers(const char *s) {
+    while ((*s >= '0' && *s <= '9') || *s == '.') s++;
+    return *s == 0;
+}
+
 int resolve(const char *name, unsigned *ip) {
     unsigned server;
+    if (only_numbers(name)) return DNS_NUMBERS;
     int port, n = put_name(ask + 12, name);
     if (!n) return DNS_NO_NAME;
     which_server(&server, &port);
@@ -155,16 +164,16 @@ int resolve(const char *name, unsigned *ip) {
     int fd = socket(SOCK_UDP, WAIT_MS), r = fd < 0 ? fd : connect(fd, server, port);
     if (r == 0) r = DNS_TIMEOUT;
     for (int i = 0; i < TRIES && r == DNS_TIMEOUT; i++) {
-        int w = write(fd, (char *)ask, asked);
-        if (w == -ENOBUFS) {           /* 網卡忙、沒送出去：和路上掉了一樣，等一下用下一次機會 */
-            sleep(100);
-            continue;
+        int w, busy = 0;
+        while ((w = write(fd, (char *)ask, asked)) == -ENOBUFS && busy++ < BUSY_MAX) {
+            sleep(100);                /* 網卡忙、沒送出去：不算問過，也不能怪名稱伺服器沒有回答 */
         }
         if (w < 0) {
             r = w;
             break;
         }
-        for (int odd = 0; odd < 8; ) {   /* 不是我的回答：不理它，繼續等；一直來的話就當作沒有 */
+        unsigned start = now_ms();
+        do {                           /* 不是我的回答：不理它，繼續等到 2 秒為止 */
             int size = read(fd, (char *)msg, sizeof msg);
             if (size < 0) {
                 if (size != -ETIMEDOUT) r = size;
@@ -174,8 +183,7 @@ int resolve(const char *name, unsigned *ip) {
                 r = find_address(size, asked, name, ip);
                 break;
             }
-            odd++;
-        }
+        } while (now_ms() - start < WAIT_MS);
     }
     if (fd >= 0) close(fd);
     return r;
@@ -189,5 +197,6 @@ const char *resolve_error(int e) {
          : e == DNS_REFUSED    ? "the name server could not answer"
          : e == DNS_TOO_LONG   ? "the answer does not fit in one packet"
          : e == DNS_BAD        ? "the answer makes no sense"
+         : e == DNS_NUMBERS    ? "a name cannot be only numbers; an address is four of them, 0 to 255"
          :                       "cannot reach the name server";
 }

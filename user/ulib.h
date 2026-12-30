@@ -75,6 +75,13 @@ const char *resolve_error(int e);
 #define DNS_REFUSED    (-1004)
 #define DNS_BAD        (-1005)         /* 回答是壞的 */
 #define DNS_TOO_LONG   (-1006)         /* 超過 512 bytes，要改用 TCP 問（我們沒有）*/
+#define DNS_NUMBERS    (-1007)         /* 只有數字和點：是打錯的位址，沒有拿去問 */
+
+static inline unsigned now_ms(void) {                     /* 開機到現在幾毫秒，準到一個 tick */
+    struct sysinfo s;
+    sysinfo(&s);
+    return s.ticks * (1000 / s.hz);
+}
 
 static inline int strlen(const char *s) {
     int n = 0;

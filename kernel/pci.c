@@ -23,7 +23,7 @@
 
 #define CONFIG_ADDRESS 0xCF8
 #define CONFIG_DATA    0xCFC
-#define MAX_DEVS       32
+#define MAX_DEVS       256             /* 32 個裝置 × 8 個功能：匯流排 0 上再多也放得下 */
 
 static struct pci_dev devs[MAX_DEVS];
 static uint32_t ndevs;
@@ -103,7 +103,7 @@ static void print_dev(const struct pci_dev *d) {
 /* 記下一個功能；那裡沒有東西回 0 */
 static int probe(uint32_t dev, uint32_t func) {
     uint32_t id = pci_read(dev, func, PCI_ID);
-    if ((id & 0xFFFF) == 0xFFFF || ndevs == MAX_DEVS) {
+    if ((id & 0xFFFF) == 0xFFFF) {
         return 0;
     }
     uint32_t class = pci_read(dev, func, PCI_CLASS);
