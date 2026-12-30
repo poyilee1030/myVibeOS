@@ -35,16 +35,23 @@ static struct file *lookup(struct task *t, int fd) {
     return t->files[fd];
 }
 
-/* Step 23：每個目錄項現在被幾個 fd 開著（所有行程加起來）。開著的檔案不准刪、不准清空：
- * 每個 fd 有自己那一份 struct fat_file，刪掉之後它還指著已經還回去的 cluster */
-#define MAX_ENTRIES 512
-static uint8_t open_count[MAX_ENTRIES];
+/* 開著的檔案（所有行程加起來）串成一串。兩件事要問它：
+ *   有沒有人開著（Step 23）：開著的檔案不准刪、不准清空。每個開檔物件有自己那一份 struct fat_file，
+ *                            刪掉之後它還指著已經還回去的 cluster
+ *   有沒有人在執行（Step 35）：text 是跑到才讀進來的，這時改檔案等於改執行中的程式，所以不准寫
+ * Step 38 之前是一個陣列，拿「根目錄的第幾項」當索引；有了子目錄，第 3 項不只一個，要連是哪個目錄一起比。
+ * 開著的檔案擋住了 rmdir（目錄不是空的），所以 dir 這個 cluster 不會被還回去、又變成別的目錄 */
+static struct file *open_files;
 
-/* Step 35：這個檔案正在被幾個行程執行。text 是跑到才讀進來的，這時改檔案等於改執行中的程式，所以不准寫 */
-static uint8_t run_count[MAX_ENTRIES];
-
-static int is_open(const struct fat_file *ff) {
-    return ff->entry < MAX_ENTRIES && open_count[ff->entry];
+enum use { OPEN, RUNNING };
+static int in_use(const struct fat_file *ff, enum use how) {
+    int yes = 0;
+    uint32_t irq = irq_save();         /* file_put 不拿 fat_lock：走到一半不能有人從這一串裡拿掉 */
+    for (struct file *f = open_files; f && !yes; f = f->next_open) {
+        yes = f->f.dir == ff->dir && f->f.entry == ff->entry && (how == OPEN || f->running);
+    }
+    irq_restore(irq);
+    return yes;
 }
 
 /* 主控台：大家共用這一個，從不釋放（refs 從 1 起，那一個是 kernel 自己的）*/
@@ -73,25 +80,27 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         *result = -ENOMEM;
         return 0;
     }
-    mutex_lock(&fat_lock);             /* Step 25：到 open_count 加一為止是同一件事：中間不能有別人來刪這個檔 */
-    int found = fat_open(name, &ff), there = found == 0;
+    uint16_t cwd = task_current()->cwd;
+    mutex_lock(&fat_lock);             /* Step 25：到掛進 open_files 為止是同一件事：中間不能有別人來刪這個檔 */
+    int found = fat_open(cwd, name, &ff), there = found == 0;
     if (flags & ~(uint32_t)(O_CREATE | O_TRUNC | O_APPEND)) {
         err = -EINVAL;
-    } else if (found == -2) {
-        err = -EIO;                    /* 讀不出目錄：說不定有這個檔，不能去建一個、順便把它清空 */
-    } else if (!there && !(flags & O_CREATE)) {
-        err = -ENOENT;
-    } else if (there && (flags & O_TRUNC) && is_open(&ff)) {
+    } else if (!there && (found != -ENOENT || !(flags & O_CREATE))) {
+        err = found;                   /* 沒有、或讀不出目錄（-EIO：說不定有這個檔，不能去建一個、順便把它清空）*/
+    } else if (there && (ff.attr & FAT_ATTR_DIR)) {
+        err = -EISDIR;                 /* 目錄的內容只能由 fat.c 改；要看裡面有什麼用 readdir */
+    } else if (there && (flags & O_TRUNC) && in_use(&ff, OPEN)) {
         err = -EBUSY;                  /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
     } else if (!there || (flags & O_TRUNC)) {
-        int r = fat_create(name, &ff); /* 沒有就建，有就清空 */
-        err = r == 0 ? 0 : r == -2 ? -EINVAL : r == -3 ? -ENOSPC : -EIO;
-    }
-    if (err == 0 && ff.entry >= MAX_ENTRIES) {
-        err = -EIO;
+        err = fat_create(cwd, name, &ff);      /* 沒有就建，有就清空 */
     }
     if (!err) {
-        open_count[ff.entry]++;
+        f->f = ff;
+        f->running = 0;
+        uint32_t irq = irq_save();
+        f->next_open = open_files;
+        open_files = f;
+        irq_restore(irq);
     }
     mutex_unlock(&fat_lock);
     *result = err;
@@ -99,20 +108,17 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         kfree(f);
         return 0;
     }
-    f->f = ff;
     f->kind = FILE_FAT;
     f->off = 0;
     f->refs = 1;
     f->pos = (struct mutex){ .owner = 0 };
     f->pipe = 0;
-    f->running = 0;
     f->append = (flags & O_APPEND) != 0;
     return f;
 }
 
 void file_run(struct file *f) {
     f->running = 1;
-    run_count[f->f.entry]++;
 }
 
 int file_open(struct task *t, const char *name, uint32_t flags) {
@@ -129,12 +135,60 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
 }
 
 int file_unlink(const char *name) {
-    mutex_lock(&fat_lock);
+    uint16_t cwd = task_current()->cwd;
     struct fat_file ff;
-    int r = fat_open(name, &ff), busy = r == 0 && is_open(&ff);
-    if (r == 0 && !busy) r = fat_unlink(name);
+    mutex_lock(&fat_lock);
+    int r = fat_open(cwd, name, &ff);
+    if (r == 0) r = in_use(&ff, OPEN) ? -EBUSY : fat_unlink(cwd, name);
     mutex_unlock(&fat_lock);
-    return busy ? -EBUSY : r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
+    return r;
+}
+
+/* ---------------------------------------------------------------- 目錄（Step 38）
+ *  目前的目錄記在 PCB 裡（task->cwd，第一個 cluster）。有人在裡面的目錄不能刪：那個 cluster 還回去之後
+ *  會變成別人的，他卻還照著它找檔案。看有沒有人、刪掉，和 chdir 都拿著 fat_lock，中間不會有人走進去 */
+int file_mkdir(const char *path) {
+    mutex_lock(&fat_lock);
+    int r = fat_mkdir(task_current()->cwd, path);
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
+int file_rmdir(const char *path) {
+    uint16_t cwd = task_current()->cwd;
+    struct fat_file d;
+    mutex_lock(&fat_lock);
+    int r = fat_open(cwd, path, &d);
+    if (r == 0) r = (d.attr & FAT_ATTR_DIR) && task_in_dir(d.cluster) ? -EBUSY : fat_rmdir(cwd, path);
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
+int file_chdir(const char *path) {
+    struct task *t = task_current();
+    struct fat_file d;
+    mutex_lock(&fat_lock);
+    int r = fat_open(t->cwd, path, &d);
+    if (r == 0 && !(d.attr & FAT_ATTR_DIR)) r = -ENOTDIR;
+    if (r == 0) t->cwd = d.cluster;
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
+int file_getcwd(char *buf, uint32_t max) {
+    mutex_lock(&fat_lock);
+    int r = fat_path(task_current()->cwd, buf, max);
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
+int file_readdir(const char *path, uint32_t index, struct fat_file *f) {
+    struct fat_file d;
+    mutex_lock(&fat_lock);
+    int r = fat_open(task_current()->cwd, path, &d);
+    if (r == 0) r = d.attr & FAT_ATTR_DIR ? fat_dir(d.cluster, index, f) : -ENOTDIR;
+    mutex_unlock(&fat_lock);
+    return r;
 }
 
 /* 【兩把鎖，各管一件事】（Step 35）
@@ -215,7 +269,7 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
         if (copy_from_user(buf, ubuf + done, n) != 0) {
             return done ? (int)done : -EFAULT;
         }
-        if (run_count[f->f.entry]) {
+        if (in_use(&f->f, RUNNING)) {
             return done ? (int)done : -EBUSY;    /* Linux 是 ETXTBSY */
         }
         mutex_lock(&fat_lock);
@@ -339,10 +393,14 @@ void file_put(struct file *f) {
         sock_close(f->sock);
         break;
     case FILE_FAT:
-        if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
-            open_count[f->f.entry]--;
-            run_count[f->f.entry] -= f->running;
+        irq = irq_save();
+        for (struct file **p = &open_files; *p; p = &(*p)->next_open) {
+            if (*p == f) {
+                *p = f->next_open;
+                break;
+            }
         }
+        irq_restore(irq);
     }
     kfree(f);
 }

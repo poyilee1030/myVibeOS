@@ -7,6 +7,7 @@ kernel 自己讀得回來不代表沒壞：它讀的是記憶體裡的 FAT，硬
 這裡只看硬碟上的 byte，照 FAT 的規格重新走一遍：
   兩份 FAT 一樣；每個檔案的鏈都在範圍內、走得完，長度和目錄項寫的大小對得上；
   沒有兩個檔案共用 cluster；沒有「FAT 說有人用、但是沒有檔案指到」的 cluster（漏掉的空間）；同一個目錄沒有同名的。
+  Step 38 起走完整棵樹：每個子目錄的前兩項是「.」（指到自己）與「..」（指到上一層，根目錄寫 0），大小寫 0。
 有任何一項不對就印出來，結束碼 1。
 """
 import os
@@ -63,24 +64,43 @@ def check(img):
             c = entry(c)
         return got
 
-    names, files = set(), 0
-    area = fs[root * SECTOR:data * SECTOR]
-    for i in range(0, len(area), 32):
-        e = area[i:i + 32]
-        if e[0] == 0:
-            break
-        if e[0] == 0xE5 or e[11] & 0x08:
-            continue
-        name = e[:8].decode("latin-1").rstrip() + ("." + e[8:11].decode("latin-1").rstrip()).rstrip(".")
-        first, size = struct.unpack("<HI", e[26:32])
-        if name in names:
-            bad.append(f"有兩個 {name}")
-        names.add(name)
-        files += 1
-        got = chain(first, name) if first else []
-        need = (size + spc * SECTOR - 1) // (spc * SECTOR)
-        if len(got) != need:
-            bad.append(f"{name}：大小 {size} 要 {need} 個 cluster，鏈上有 {len(got)} 個")
+    files = 0
+
+    def directory(area, path, me, parent):
+        """走一個目錄。me、parent 是自己與上一層的第一個 cluster（根目錄 0）"""
+        nonlocal files
+        names, dots = set(), {}
+        for i in range(0, len(area), 32):
+            e = area[i:i + 32]
+            if e[0] == 0:
+                break
+            if e[0] == 0xE5 or e[11] & 0x08:
+                continue
+            first, size = struct.unpack("<HI", e[26:32])
+            if e[0] == 0x2E:                                 # 「.」開頭：. 或 ..
+                dots[i // 32] = (e[:11].decode("latin-1").rstrip(), first, size, e[11])
+                continue
+            name = path + e[:8].decode("latin-1").rstrip() + ("." + e[8:11].decode("latin-1").rstrip()).rstrip(".")
+            if name in names:
+                bad.append(f"有兩個 {name}")
+            names.add(name)
+            if e[11] & 0x10:
+                got = chain(first, name + "/") if first else []
+                if size or not got:
+                    bad.append(f"{name}/：目錄的大小要是 0（現在 {size}）、至少要有 1 個 cluster（現在 {len(got)}）")
+                directory(b"".join(fs[(data + (c - 2) * spc) * SECTOR:(data + (c - 1) * spc) * SECTOR] for c in got),
+                          name + "/", first, me)
+                continue
+            files += 1
+            got = chain(first, name) if first else []
+            need = (size + spc * SECTOR - 1) // (spc * SECTOR)
+            if len(got) != need:
+                bad.append(f"{name}：大小 {size} 要 {need} 個 cluster，鏈上有 {len(got)} 個")
+        want = {0: (".", me, 0, 0x10), 1: ("..", parent, 0, 0x10)} if me else {}
+        if dots != want:
+            bad.append(f"{path}：. 與 .. 應該是 {want}，現在是 {dots}")
+
+    directory(fs[root * SECTOR:data * SECTOR], "", 0, 0)
     lost = [c for c in range(2, nclusters + 2) if entry(c) and c not in owner]
     if lost:
         bad.append(f"{len(lost)} 個 cluster 有人用、但是沒有檔案指到：{lost[:8]}")

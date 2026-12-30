@@ -21,7 +21,7 @@ static void say(const char *what, int v) {   /* 新的一行："files: <what><v>
 }
 
 int main(void) {
-    int fd = open("notes.txt");
+    int fd = open("/notes.txt");
     say("open(\"notes.txt\") = ", fd);
 
     /* 每次讀 100 bytes，讀到 0 為止；記下最後一行 */
@@ -53,7 +53,7 @@ int main(void) {
     say("open(kernel address) = ", open((const char *)0x00100000));
     say("read(7, buf, 10) = ", read(7, buf, 10));
 
-    int fd2 = open("readme.txt");
+    int fd2 = open("/readme.txt");
     puts("files: open(\"readme.txt\") = ");
     putd(fd2);
     more(", read into the read-only text page = ", read(fd2, (char *)0x40000000, 10));
@@ -61,14 +61,14 @@ int main(void) {
     puts("files: open three more:");
     for (int i = 0; i < 3; i++) {
         puts(" ");
-        putd(open("notes.txt"));
+        putd(open("/notes.txt"));
     }
-    more(", then ", open("notes.txt"));
+    more(", then ", open("/notes.txt"));
 
     puts("files: close(3) = ");
     putd(close(fd));
     more(", close(3) again = ", close(fd));
-    say("open(\"readme.txt\") = ", open("readme.txt"));
+    say("open(\"readme.txt\") = ", open("/readme.txt"));
 
     const char *err = "files: this line went to fd 2 (stderr)\n";
     say("write(2, ...) = ", write(2, err, strlen(err)));

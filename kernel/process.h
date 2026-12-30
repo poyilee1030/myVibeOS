@@ -11,10 +11,12 @@
 
 #include "types.h"
 #include "elf.h"
+#include "syscall_nr.h"
 
-#define PROC_NOT_FOUND  (-1)          /* 檔案系統裡沒有這個檔案 */
-#define PROC_BAD_ELF    (-2)          /* 不是能執行的 ELF（elf_load 已經印出原因）*/
-#define PROC_NO_MEMORY  (-3)          /* 頁框、heap 或行程表不夠 */
+/* Step 38 起就是 errno，打不開檔案的原因（-ENOTDIR、-EISDIR、-EIO……）也原樣往上傳 */
+#define PROC_NOT_FOUND  (-ENOENT)     /* 檔案系統裡沒有這個檔案 */
+#define PROC_BAD_ELF    (-ENOEXEC)    /* 不是能執行的 ELF（elf_load 已經印出原因）*/
+#define PROC_NO_MEMORY  (-ENOMEM)     /* 頁框、heap 或行程表不夠 */
 
 /* Step 20：每個行程記下父行程（spawn 它的那個 task 的 pid）。只有父行程能 wait 它；
  * 父行程先結束的話，子行程交給 pid 0（process_exited），由 pid 0 來收。 */

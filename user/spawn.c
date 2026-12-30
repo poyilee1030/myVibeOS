@@ -30,8 +30,8 @@ static void end(void)   { s("\n"); write(1, line, len); }
 
 int main(void) {
     int code1, code2, code3;
-    int a = spawn("COUNTER.ELF");
-    int b = spawn("COUNTER.ELF");             /* 兩份同時存在：等第一份的時候兩份輪流跑 */
+    int a = spawn("/COUNTER.ELF");
+    int b = spawn("/COUNTER.ELF");             /* 兩份同時存在：等第一份的時候兩份輪流跑 */
     begin(); s("spawn(\"COUNTER.ELF\") twice = "); d(a); s(" "); d(b); end();
     int ra = wait(a, &code1);
     int rb = wait(b, &code2);
@@ -40,7 +40,7 @@ int main(void) {
 
     int e1 = spawn("nosuch.elf");
     begin(); s("spawn(\"nosuch.elf\") = "); d(e1); end();
-    int e2 = spawn("BAD.ELF");
+    int e2 = spawn("/BAD.ELF");
     begin(); s("spawn(\"BAD.ELF\") = "); d(e2); end();
 
     int keep = 42;
@@ -50,13 +50,13 @@ int main(void) {
     begin(); s("wait("); d(a); s(") again = "); d(w1); s(" (code left as "); d(keep);
     s("), wait(0) = "); d(w2); s(", wait(myself) = "); d(w3); end();
 
-    int c = spawn("COUNTER.ELF");
+    int c = spawn("/COUNTER.ELF");
     int bad = wait(c, (int *)0x00100000);     /* 放結束碼的地方不能寫：先擋下，不等 */
     int good = wait(c, &code3);
     begin(); s("wait("); d(c); s(", kernel address) = "); d(bad);
     s(", then wait("); d(c); s(") = "); d(good); s(", code "); d(code3); end();
 
-    int orphan = spawn("COUNTER.ELF");
+    int orphan = spawn("/COUNTER.ELF");
     begin(); s("spawned "); d(orphan); s(" and exits without waiting for it"); end();
     return orphan;
 }

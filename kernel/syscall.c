@@ -58,9 +58,9 @@ static int32_t sys_yield(struct regs *r) {
     return 0;
 }
 
-/* Step 19：檔案。檔名先抄進 kernel（有長度上限），之後只用 kernel 的那一份 */
+/* Step 19：檔案。檔名先抄進 kernel（有長度上限），之後只用 kernel 的那一份。Step 38 起可以是整條路徑 */
 static int32_t sys_open(struct regs *r) {
-    char name[NAME_MAX + 1];
+    char name[PATH_MAX + 1];
     int n = copy_str_from_user(name, r->ebx, sizeof name);
     if (n < 0) {
         return n;                      /* -EFAULT 或 -ENAMETOOLONG */
@@ -104,7 +104,7 @@ static int args_from_user(struct exec_args *a, uint32_t uargv) {
 
 /* spawn 與 exec 的前半一樣（Step 26）：檔名與 argv 都先抄進 kernel，之後不再碰使用者的記憶體 */
 static int32_t start_program(struct regs *r, int in_place) {
-    char name[NAME_MAX + 1];
+    char name[PATH_MAX + 1];
     int n = copy_str_from_user(name, r->ebx, sizeof name);
     if (n < 0) {
         return n;
@@ -124,10 +124,7 @@ static int32_t start_program(struct regs *r, int in_place) {
     uint32_t pid = 0;
     int e = in_place ? process_exec(name, args, r) : process_spawn(name, args, &pid);
     kfree(args);                       /* 已經排進新程式的堆疊了（kfree(0) 什麼都不做）*/
-    if (e == PROC_NOT_FOUND) return -ENOENT;
-    if (e == PROC_BAD_ELF)   return -ENOEXEC;
-    if (e != 0)              return -ENOMEM;
-    return (int32_t)pid;
+    return e != 0 ? e : (int32_t)pid;
 }
 
 /* Step 20：行程。spawn 回傳子行程的 pid；它和呼叫者同時存在、輪流跑，呼叫者用 wait 收它的結束碼 */
@@ -200,20 +197,24 @@ static void copy_name(char *dst, const char *src, uint32_t max) {
 }
 
 static int32_t sys_readdir(struct regs *r) {
+    char path[PATH_MAX + 1];
     struct fat_file f;
     struct dirent d;
+    int n = copy_str_from_user(path, r->ebx, sizeof path);
+    if (n < 0) {
+        return n;
+    }
     zero(&d, sizeof d);
-    mutex_lock(&fat_lock);
-    int found = fat_dir(r->ebx, &f);
-    mutex_unlock(&fat_lock);
+    int found = file_readdir(path, r->ecx, &f);
     if (found < 0) {
-        return -EIO;
+        return found;
     }
     if (found) {
         d.size = f.size;
+        d.dir = (f.attr & FAT_ATTR_DIR) != 0;
         copy_name(d.name, f.name, sizeof d.name);
     }
-    if (copy_to_user(r->ecx, &d, sizeof d) != 0) {
+    if (copy_to_user(r->edx, &d, sizeof d) != 0) {
         return -EFAULT;
     }
     return found;
@@ -272,12 +273,35 @@ static int32_t sys_ps(struct regs *r) {
 
 /* Step 23：刪檔。檔名先抄進 kernel，和 open 一樣 */
 static int32_t sys_unlink(struct regs *r) {
-    char name[NAME_MAX + 1];
+    char name[PATH_MAX + 1];
     int n = copy_str_from_user(name, r->ebx, sizeof name);
     if (n < 0) {
         return n;
     }
     return file_unlink(name);
+}
+
+/* Step 38：目錄。mkdir、rmdir、chdir 都是一條路徑，差別只在交給誰 */
+static int32_t with_path(struct regs *r, int (*fn)(const char *path)) {
+    char path[PATH_MAX + 1];
+    int n = copy_str_from_user(path, r->ebx, sizeof path);
+    return n < 0 ? n : fn(path);
+}
+
+static int32_t sys_mkdir(struct regs *r) { return with_path(r, file_mkdir); }
+static int32_t sys_rmdir(struct regs *r) { return with_path(r, file_rmdir); }
+static int32_t sys_chdir(struct regs *r) { return with_path(r, file_chdir); }
+
+static int32_t sys_getcwd(struct regs *r) {
+    char path[PATH_MAX + 1];
+    int n = file_getcwd(path, sizeof path);
+    if (n < 0) {
+        return n;
+    }
+    if (r->ecx < (uint32_t)n + 1) {
+        return -ERANGE;                /* 不給一半：少了尾巴的路徑是另一個目錄 */
+    }
+    return copy_to_user(r->ebx, path, (uint32_t)n + 1) != 0 ? -EFAULT : n;
 }
 
 /* Step 24：使用者 heap。只准往上長：往下縮要還頁，而 malloc 不會用到 */
@@ -361,6 +385,10 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_PS]     = sys_ps,
     [SYS_REBOOT] = sys_reboot,
     [SYS_UNLINK] = sys_unlink,
+    [SYS_MKDIR] = sys_mkdir,
+    [SYS_RMDIR] = sys_rmdir,
+    [SYS_CHDIR] = sys_chdir,
+    [SYS_GETCWD] = sys_getcwd,
     [SYS_SBRK]   = sys_sbrk,
     [SYS_SLEEP]  = sys_sleep,
     [SYS_FORK]   = sys_fork,

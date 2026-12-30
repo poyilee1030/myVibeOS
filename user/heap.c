@@ -63,7 +63,7 @@ int main(void) {
     check(same(big, n, 0), ": every new byte is 0\n");
     fill(big, n, (char)0xA5);                  /* 弄髒：下一次跑、拿到同一批頁框的程式要看到 0 */
 
-    int code = -100, pid = spawn("COUNTER.ELF");
+    int code = -100, pid = spawn("/COUNTER.ELF");
     if (pid > 0) wait(pid, &code);
     puts("heap: spawn(\"COUNTER.ELF\") now = "); putd(pid); puts(", exit code "); putd(code); puts("\n");
     return failed || pid < 0 || code != pid;

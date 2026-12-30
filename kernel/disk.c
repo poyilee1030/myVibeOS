@@ -15,7 +15,7 @@
 
 static int ready;
 static void (*probe)(void);
-static uint32_t nread, fail_in;
+static uint32_t nread, fail_in, fail_out;
 
 void disk_set_probe(void (*fn)(void)) {
     probe = fn;
@@ -23,6 +23,10 @@ void disk_set_probe(void (*fn)(void)) {
 
 void disk_fail_read(uint32_t nth) {
     fail_in = nth;
+}
+
+void disk_fail_write(uint32_t nth) {
+    fail_out = nth;
 }
 
 int disk_init(void) {
@@ -72,5 +76,6 @@ int disk_write(uint32_t lba, uint32_t count, const void *buf) {
     if (!in_range(lba, count)) {
         return -1;
     }
-    return ata_write(FS_LBA + lba, count, buf);
+    int r = ata_write(FS_LBA + lba, count, buf);
+    return fail_out && --fail_out == 0 ? -1 : r;   /* 寫是寫了，卻說失敗：和 flush 逾時一樣 */
 }

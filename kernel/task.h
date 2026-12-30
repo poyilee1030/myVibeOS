@@ -67,6 +67,7 @@ struct task {
     uint32_t handler[NSIG];       /* 每個 signal 怎麼辦：SIG_DFL、SIG_IGN 或使用者的函式 */
     uint32_t restorer;            /* 處理函式的返回位址（ulib.h 的 sig_return）*/
     struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 一開始是主控台（Step 27）*/
+    uint16_t cwd;                 /* 目前的目錄：它的第一個 cluster，0 = 根目錄（Step 38）。fork、spawn 時照抄 */
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
 
@@ -92,6 +93,7 @@ int  task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個
 void task_idle(void);                                  /* 只給 pid 0（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
 void task_ready(struct task *t);                       /* BLOCKED → READY，並要求盡快重排（wait.c 用，中斷要關著）*/
 struct task *task_current(void);
+int  task_in_dir(uint16_t dir);                         /* 有沒有還活著的 task 的目前目錄是它（Step 38）*/
 int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */
 uint32_t task_count(void);                             /* 環上有幾個 task（含還沒回收的 zombie）*/
 uint32_t task_switches(void);                          /* 開機以來 context switch 的次數 */

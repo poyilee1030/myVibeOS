@@ -451,3 +451,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 開機之後空 271 個 cluster（28 個檔案）；`cat a>>a` 讀到 0 才停的話，2 bytes 變成 138752 bytes 才因為滿了停下來。
 - 讓第 n 次 disk_read 失敗（`disk_fail_read`）：打開目錄第二個磁區裡的檔案，每一項都從頭找起，要失敗好幾十次才會走到 `fat_create`。
 - 開機測試 481 行期望；pid 沒有變（APPEND.ELF 只在 shell 裡跑）。
+
+## Step 38（2026-12-30，替身工具鏈、QEMU 8.2.2）
+
+- payload 111980 bytes，上限 131072。根目錄 29 個檔案加 DOCS；`fs/DOCS` 在 cluster 37、PATHS.TXT 44、DEEP 51、裡面的 NOTES.TXT 58；開機之後空 244 個 cluster。
+- 打開 `/docs/deep/notes.txt` 讀 3 個磁區。`mkdir` 寫 4 個磁區：新目錄、兩份 FAT、上一層。
+- 慢硬碟的測試（一秒寫 2 次）只有 25 秒：fatw_selftest 裡每多一次 `mkdir` 加 `rmdir` 就是 3.5 秒，不要用迴圈試。
+- struct file 又多 16 bytes（串起來的指標、哪個目錄、屬性），shell 起來之後 heap 空 31616。
+- `spawn` 不給 argv 時，argv[0] 就是給的路徑：`[/ARGS.ELF]`。

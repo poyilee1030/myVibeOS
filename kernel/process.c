@@ -68,7 +68,7 @@ static int load(struct file *f, const char *name, struct vm *vm,
         return ELF_NO_MEMORY;
     }
     own->argc = own->len = 0;
-    args_add(own, name);               /* 檔名最多 12 個字：放得下 */
+    args_add(own, name);               /* 路徑最多 64 個字：放得下 */
     int r = elf_load(f, vm, own, img);
     kfree(own);
     return r;
@@ -82,7 +82,7 @@ static int load_image(const char *name, const struct exec_args *args, struct fat
     int err;
     struct file *f = file_new(name, 0, &err);
     if (!f) {
-        return err == -ENOMEM ? PROC_NO_MEMORY : PROC_NOT_FOUND;
+        return err;
     }
     *ff = f->f;
     file_run(f);                       /* 先標再讀：從看標頭到跑完，內容不能變 */

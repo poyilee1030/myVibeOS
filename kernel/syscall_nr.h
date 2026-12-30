@@ -20,7 +20,7 @@
 #define SYS_CLOSE   6     /* close(fd)               回傳 0（Step 19）*/
 #define SYS_SPAWN   7     /* spawn(name, argv)       回傳子行程的 pid（Step 20；argv 是 Step 24 加的，0 = 只有檔名）*/
 #define SYS_WAIT    8     /* wait(pid, &code)        等子行程結束、收結束碼，回傳 0（Step 20）*/
-#define SYS_READDIR 9     /* readdir(i, &d)          根目錄的第 i 個檔案：有 1、沒有了 0（Step 21）*/
+#define SYS_READDIR 9     /* readdir(path, i, &d)    這個目錄的第 i 項：有 1、沒有了 0（Step 21；path 是 Step 38 加的）*/
 #define SYS_SYSINFO 10    /* sysinfo(&info)          tick、空頁框、heap、丟掉的 scancode，回傳 0（Step 21）*/
 #define SYS_PS      11    /* ps(list, max)           task 的快照，回傳抄了幾個（Step 21）*/
 #define SYS_REBOOT  12    /* reboot()                重新開機，不返回（Step 21）*/
@@ -41,7 +41,11 @@
 #define SYS_MMAP    27    /* mmap(fd, len, flags)    檔案或一塊空的記憶體，變成一段位址；回傳位址（Step 35）*/
 #define SYS_MUNMAP  28    /* munmap(addr)            拿掉 mmap 給的那一整段，回傳 0（Step 35）*/
 #define SYS_LSEEK   29    /* lseek(fd, off, whence)  移動這個 fd 的位移，回傳新的位移（Step 37）*/
-#define SYS_COUNT   30
+#define SYS_MKDIR   30    /* mkdir(path)             建一個空的目錄，回傳 0（Step 38）*/
+#define SYS_RMDIR   31    /* rmdir(path)             刪掉一個空的目錄，回傳 0（Step 38）*/
+#define SYS_CHDIR   32    /* chdir(path)             換目前的目錄，回傳 0（Step 38）*/
+#define SYS_GETCWD  33    /* getcwd(buf, len)        目前的目錄叫什麼："/DOCS/DEEP"，回傳幾個字（Step 38）*/
+#define SYS_COUNT   34
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -78,13 +82,18 @@
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
 #define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）；正在執行，不能寫（Step 35）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
+#define EEXIST      17    /* 已經有這個名字了（Step 38）*/
+#define ENOTDIR     20    /* 路徑中間的那一段不是目錄（Step 38）*/
+#define EISDIR      21    /* 是目錄，不能當成檔案打開、刪掉（Step 38）*/
 #define EINVAL      22    /* 參數不合理 */
 #define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/
 #define ENOSPC      28    /* 磁碟滿了：沒有空的 cluster 或目錄項（Step 23）*/
 #define ESPIPE      29    /* pipe、socket、主控台沒有「第幾個 byte」，不能 lseek（Step 37）*/
 #define EPIPE       32    /* 寫進沒有人會讀的 pipe（Step 27）*/
-#define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
+#define ERANGE      34    /* 答案放不進給的緩衝區（Step 38）*/
+#define ENAMETOOLONG 36   /* 檔名太長（Step 19）；整條路徑太長（Step 38）*/
 #define ENOSYS      38    /* 沒有這個 system call */
+#define ENOTEMPTY   39    /* 目錄裡還有東西，不能刪（Step 38）*/
 #define ENOTSOCK    88    /* 這個 fd 不是 socket（Step 32）*/
 #define EMSGSIZE    90    /* 一個封包放不下（Step 32）*/
 #define ENOBUFS     105   /* 網卡忙，沒送出去（Step 32）*/
@@ -93,6 +102,7 @@
 #define EHOSTUNREACH 113  /* 問不到那個位址在哪裡（Step 31）*/
 
 #define NAME_MAX    12    /* 8.3 檔名最多 12 個字（"ABCDEFGH.TXT"），不含結尾的 0（Step 19）*/
+#define PATH_MAX    64    /* 一條路徑最多 64 個字，不含結尾的 0；每一段仍然是 8.3（Step 38）*/
 #define ARG_COUNT_MAX 8   /* 一個程式最多幾個參數，含 argv[0]（Step 24）*/
 #define ARG_BYTES_MAX 256 /* 所有參數字串加起來，含每一個結尾的 0（Step 24）*/
 
@@ -100,7 +110,8 @@
  * 這是 kernel 與使用者程式之間的合約（ABI），kernel 內部的 struct 怎麼改都不影響它。
  * 欄位都是 4 bytes 或字元陣列、長度湊成 4 的倍數，中間沒有填充的空隙。 */
 struct dirent {
-    unsigned int size;              /* bytes */
+    unsigned int size;              /* bytes；目錄是 0 */
+    unsigned int dir;               /* 1 = 是目錄（Step 38）*/
     char name[16];                  /* "NOTES.TXT"，0 結尾 */
 };
 

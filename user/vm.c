@@ -73,7 +73,7 @@ int main(void) {
     puts("vm: read 10 pages never written: "); puts(z ? "all 0, " : "NOT 0, "); putd(t); puts(" frames taken\n");
     check(z && t == 10);
 
-    int fd = open("notes.txt");
+    int fd = open("/notes.txt");
     mark();
     int r = read(fd, p + 300 * PAGE - 4, 10);   /* 跨兩頁，兩頁都還沒碰過：要 kernel 自己先配好 */
     t = taken();

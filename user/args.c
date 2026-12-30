@@ -20,18 +20,18 @@ static void end(void) { puts("\n"); }
 static int test(void) {
     int pid, code;
     char *four[] = { "args", "one", "two words", "", 0 };
-    code = run("ARGS.ELF", four, &pid);
+    code = run("/ARGS.ELF", four, &pid);
     puts("args: spawnv with 4 arguments = "); putd(pid); puts(", exit code "); putd(code); end();
     int ok = code == 4;
 
-    code = run("ARGS.ELF", 0, &pid);
+    code = run("/ARGS.ELF", 0, &pid);
     puts("args: spawn without argv = "); putd(pid); puts(", exit code "); putd(code); end();
     ok &= code == 1;
 
     char *nine[] = { "args", "1", "2", "3", "4", "5", "6", "7", "8", 0 };
-    int many = spawnv("ARGS.ELF", nine);
+    int many = spawnv("/ARGS.ELF", nine);
     nine[8] = 0;
-    code = run("ARGS.ELF", nine, &pid);
+    code = run("/ARGS.ELF", nine, &pid);
     puts("args: spawnv with 8 arguments = "); putd(pid); puts(", exit code "); putd(code);
     puts("; with 9 = "); putd(many); end();
     ok &= code == 8 && many == -E2BIG;
@@ -40,16 +40,16 @@ static int test(void) {
     static char text[256];
     for (int i = 0; i < 254; i++) text[i] = 'a';
     char *big[] = { "x", text, 0 };
-    int over = spawnv("COUNTER.ELF", big);
+    int over = spawnv("/COUNTER.ELF", big);
     text[253] = 0;
-    code = run("COUNTER.ELF", big, &pid);     /* COUNTER 不看參數，結束碼是它的 pid */
+    code = run("/COUNTER.ELF", big, &pid);     /* COUNTER 不看參數，結束碼是它的 pid */
     puts("args: 256 bytes of strings = "); putd(pid); puts(", exit code "); putd(code);
     puts("; 257 bytes = "); putd(over); end();
     ok &= code == pid && over == -E2BIG;
 
     char *evil[] = { "args", KERNEL, 0 };
-    int e1 = spawnv("ARGS.ELF", (char *const *)KERNEL);
-    int e2 = spawnv("ARGS.ELF", evil);
+    int e1 = spawnv("/ARGS.ELF", (char *const *)KERNEL);
+    int e2 = spawnv("/ARGS.ELF", evil);
     puts("args: argv in the kernel = "); putd(e1); puts(", argv[1] in the kernel = "); putd(e2); end();
     ok &= e1 == -EFAULT && e2 == -EFAULT;
     return ok ? 0 : 1;

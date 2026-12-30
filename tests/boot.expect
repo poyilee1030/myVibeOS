@@ -104,7 +104,7 @@ disk: file system at LBA 257, 512 sectors (256 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 9 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root entries, data from sector 9, 503 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -113,6 +113,8 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root ent
 [test] read 20 bytes at offset 500 (crosses a cluster): same as the full read
 # 大小 0 的檔案沒有 cluster（目錄項裡的 cluster 是 0）
 [test] read EMPTY.TXT: 0 bytes
+# Step 38：路徑三段，每一段的目錄讀一次；反過來從目錄問出它叫什麼
+[test] fat: /docs/deep/notes.txt has 46 bytes, found with 3 sector reads; it is in /DOCS/DEEP
 [test] open NOSUCH.TXT: not found
 [test] PASS: fat
 # Step 23：FAT 可以寫了。kernel 自己建 BIG.TXT、分兩次寫 1300 bytes（1 個 cluster 512 bytes → 3 個），讀回來比對；
@@ -121,7 +123,8 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root ent
 [test] fat write: the two FAT copies on the disk agree
 [test] fat unlink: BIG.TXT is gone, free clusters back to 
 # Step 37：開檔的時候讀不出目錄，不能當成「沒有這個檔」去建一個、把原本的清空
-[test] fat: a read error while opening for append: -5, NOTES.TXT still has 1600 bytes; while emptying a file: 1 file of that name
+[test] fat: a read error while opening for append: -5, NOTES.TXT still has 1600 bytes; while emptying a file: 1 file of that name; in mkdir: -5
+[test] fat: a write error in mkdir: 0 directories on a free cluster, no cluster lost
 [test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
@@ -220,7 +223,7 @@ spawn: spawned 15 and exits without waiting for it
 [test] PASS: spawn
 # Step 21：新的 system call 給的是 kernel 自己填好的結構，經過 copy_to_user：指到 kernel 的位址 -14；
 # ps 的個數是負的 -22（不當成很大的無號數）
-[test] readdir, sysinfo, ps into a kernel address = -14 -14 -14; ps(max -1) = -22
+[test] readdir, sysinfo, ps with a kernel address = -14 -14 -14; ps(max -1) = -22
 [test] PASS: abi
 # Step 23：WFILE.ELF（user/wfile.c）在 ring 3 建檔、兩個 fd 寫同一個檔、開著的時候刪不掉、名字不合不准建
 wfile: creat("t.txt") = 3, open("t.txt") = 4
@@ -236,7 +239,7 @@ wfile: creat("vibeos") = -22 (the volume label), creat("bad*.txt") = -22
 # 有空白的與空的參數都原樣送到；沒給 argv（舊的 spawn）就只有 argv[0] = 檔名
 args: argc = 4: [args] [one] [two words] []
 args: spawnv with 4 arguments = 18, exit code 4
-args: argc = 1: [ARGS.ELF]
+args: argc = 1: [/ARGS.ELF]
 args: spawn without argv = 19, exit code 1
 # 最多 8 個、字串（含結尾的 0）合計 256 bytes：剛好可以，多一個就 -7（E2BIG）
 args: argc = 8: [args] [1] [2] [3] [4] [5] [6] [7]
@@ -526,7 +529,11 @@ vibeOS> help
   ps      - list the tasks
   kill    - end a process (kill 12)
   run     - run a user program (run hello)
-  ls      - list the files on the RAM disk
+  ls      - list a directory (ls docs)
+  cd      - go to a directory (cd ..)
+  pwd     - where am I
+  mkdir   - make a directory
+  rmdir   - delete an empty directory
   reboot  - reset the machine
   rm      - delete a file (rm hello.txt)
   exit    - leave the shell (init starts a new one)
@@ -551,9 +558,10 @@ uptime:
 # Step 31：netd 一直在（PCB 224 + 堆疊 4096，各加 16 的標頭），PCB 又多兩欄（208 → 224）：32512 - 4352 - 16，6 塊
 # Step 34：shell 的位址空間多一塊（VMA 表 124 → 128，加標頭 16）：28000，7 塊。答應的是它還沒用到的堆疊
 # Step 35：VMA 表 128 → 512；SHELL.ELF 這個檔案一直開著（64 + 16），8 塊。FORK.ELF 同時 8 個行程時 heap 多長一頁：28000 + 4096 - 464
+# Step 38：開著的檔案串成一串、多記是哪個目錄：那一個 struct file 多 16
 vibeOS> mem
  free frames (126 MB), 
- promised; heap 18 pages, 8 blocks, 31632 bytes free
+ promised; heap 18 pages, 8 blocks, 31616 bytes free
 swap: 0 of 512 pages used, 0 out, 0 in, 0 text pages dropped
 vibeOS> foo
 foo: unknown command (try help)
@@ -589,6 +597,7 @@ vibeOS> ls
   EMPTY.TXT        0
   NOTES.TXT     1600
   README.TXT     131
+  DOCS/          dir
 # ELF 的大小依工具鏈而不同，只比對名稱
   HELLO.ELF
   COUNTER.ELF
@@ -615,7 +624,8 @@ vibeOS> ls
   MMAP.ELF
   SWAP.ELF
   APPEND.ELF
-28 files, 
+  DIRS.ELF
+29 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -657,7 +667,7 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-29 files, 
+30 files, 
 # Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
 vibeOS> cat notes.txt | wc
 30 335 1600
@@ -667,11 +677,11 @@ vibeOS> cat notes.txt|cat|wc
 vibeOS> cat notes.txt > copy.txt
 vibeOS> wc copy.txt
 30 335 1600 copy.txt
-# 內建指令也接得上：help 印 13 行；ls 是 30 個檔案（多了 KEEP.TXT、COPY.TXT）加最後的合計
+# 內建指令也接得上：help 印 18 行；ls 是 31 個檔案（多了 KEEP.TXT、COPY.TXT）、一個目錄，加最後的合計
 vibeOS> help | wc
-14 
+18 
 vibeOS> ls | wc
-31 64 
+33 70 
 # 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
 vibeOS> cat nosuch.txt | wc
 cat: nosuch.txt: no such file

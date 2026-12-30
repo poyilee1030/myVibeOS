@@ -1,0 +1,90 @@
+# tests/dirs.expect — 階段十：在 shell 裡用子目錄（Step 38；按鍵在 tests/dirs.keys）
+init: started SHELL.ELF
+vibeOS> pwd
+/
+# 映像檔裡本來就有的目錄（fs/DOCS，mkfat.py 做的）
+vibeOS> ls docs
+  PATHS.TXT       80
+  DEEP/          dir
+1 file, 80 bytes, 1 directory
+vibeOS> cat docs/paths.txt
+"." and ".." are real entries on the disk.
+vibeOS> cd docs/deep
+vibeOS> pwd
+/DOCS/DEEP
+# 和根目錄的同名，是另一個檔案
+vibeOS> cat notes.txt
+This is /DOCS/DEEP/NOTES.TXT, not /NOTES.TXT.
+# cat、wc 在根目錄，不在這裡：照樣找得到
+vibeOS> cat ../../readme.txt | wc
+vibeOS> wc notes.txt
+1 5 46 notes.txt
+# 程式自己要啟動別的程式、讀 DNS.TXT，也要從根目錄找
+vibeOS> run args -t
+args exited with code 0
+vibeOS> ls ..
+  PATHS.TXT       80
+vibeOS> mkdir work
+vibeOS> echo hello > work/a.txt
+vibeOS> echo again >> ./work/a.txt
+vibeOS> cat /docs/deep/work/a.txt
+hello
+again
+vibeOS> cd nosuch
+cd: nosuch: no such file or directory
+vibeOS> cd notes.txt
+cd: notes.txt: not a directory
+vibeOS> rm work
+rm: work: is a directory (try rmdir)
+vibeOS> rmdir work
+rmdir: work: not empty
+vibeOS> rmdir .
+rmdir: .: in use
+vibeOS> ls work/a.txt
+ls: work/a.txt: not a directory
+vibeOS> cd
+vibeOS> pwd
+/
+# 有「/」的名字照路徑走，不到根目錄找
+vibeOS> ./hello
+hello from ring 3
+vibeOS> docs/paths.txt
+docs/paths.txt: cannot run (-8)
+vibeOS> run docs
+docs: no such file
+# DIRS.ELF（user/dirs.c）：每一行的意思寫在程式裡
+vibeOS> dirs
+dirs: mkdir three levels 0 0 0; /A has 3 entries, 3 of them directories
+dirs: mkdir on something that is there -17 -17, no parent -2, under a file -20, empty -2, bad name -22, long name -36, the volume label -22
+dirs: chdir to /A/B/C, then ../.. to /A, then above the root: /; the file read by three paths: 3
+dirs: chdir to a file -20, to nothing -2; open notes.txt/ -20, a missing directory -2, only in the root -2
+dirs: a directory: open -21, creat -21, unlink -21, creat a/new/ -21, run -21; readdir of a file -20, into the kernel -14
+dirs: two files called x.txt: 2 right; one is open: unlink the other 0, itself -16, creat -16, closed 0
+dirs: rmdir: not empty -39, a file -20, nothing -2, the root -16, . -22, .. -22; two empty ones 0, again -2
+dirs: a child starts in the same place: yes; it moved, the parent is still in /A
+dirs: rmdir where another process is -16; it can still create a file there: 1; after it left 0; one that ended there, not waited for yet 0
+dirs: 40 files in one directory: 42 entries, 22 after deleting half, 42 again; 0 wrong; rmdir 0
+dirs: disk full: mkdir -28, a file in a full directory -28; one cluster left: mkdir there -28, a file 1, mkdir 0 0 0
+/A/B is 64 characters away, 65 is -36; 8 levels deep: 16 of 16, getcwd -34; a buffer of 4 for /A/B -34, of 5 4, in the kernel -14
+dirs: cleaned up 0
+dirs: all good
+# 重開機之後，目錄和裡面的檔案都還在
+vibeOS> reboot
+vibeOS> ls docs/deep/work
+  A.TXT           12
+1 file, 12 bytes
+vibeOS> cat docs/deep/work/a.txt
+hello
+again
+vibeOS> rm docs/deep/work/a.txt
+vibeOS> rmdir docs/deep/work
+vibeOS> ls docs/deep
+  NOTES.TXT       46
+1 file, 46 bytes
+# 留兩層 kernel 建的目錄在硬碟上：關機之後 scripts/fsck.py 檢查它們的 . 與 ..
+vibeOS> mkdir left
+vibeOS> mkdir left/in
+vibeOS> echo x > left/in/x.txt
+vibeOS> ls left
+  IN/            dir
+vibeOS> 
