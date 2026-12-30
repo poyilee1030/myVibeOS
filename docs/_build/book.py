@@ -125,7 +125,7 @@ CHAPTERS = [
          title="PCI 掃描：讓 kernel 自己找到網卡", rev="105310c", tools=TOOLS_SHIM),
     dict(key="step30", file="step30.html", num="30", badge="STEP 30", phase=PHASE8,
          label="Step 30", short="e1000 網卡驅動",
-         title="e1000 網卡驅動：讓網卡自己搬封包", rev="aab9f84", tools=TOOLS_SHIM),
+         title="e1000 網卡驅動：讓網卡自己搬封包", rev="ae20750", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
