@@ -59,6 +59,7 @@
 #include "icmp.h"
 #include "ip.h"
 #include "socket.h"
+#include "udp.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1956,6 +1957,60 @@ static int arp_selftest(void) {
 }
 
 /* -----------------------------------------------------------------------------
+ * Step 33：UDP。正常的收送由 SOCK.ELF（自己送給自己）與 tests/dns.*（和主機上的假 DNS）測，這裡塞壞的
+ * --------------------------------------------------------------------------- */
+static uint32_t udp_test_sum(const uint8_t *udp, uint32_t len) {   /* 另外寫一次：不用 udp.c 的來驗 udp.c */
+    uint32_t sum = 0x0A00 + 0x0202 + 0x0A00 + 0x020F + 17 + len;    /* 10.0.2.2、10.0.2.15、協定、長度 */
+    for (uint32_t i = 0; i < len; i += 2) sum += (uint32_t)udp[i] << 8 | (i + 1 < len ? udp[i + 1] : 0);
+    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+    return ~sum & 0xFFFF;
+}
+
+static int udp_selftest(void) {
+    /* 算出來剛好是 0 的檢查和要送 0xFFFF：先送內容 0 看檢查和是多少，把那個數字當內容，總和就剛好是全 1 */
+    uint8_t f[60] = { 0 };
+    struct udp_hdr *h = (struct udp_hdr *)(f + IP_SPACE);
+    uint16_t *body = (uint16_t *)(h + 1), sum[2];
+    for (int i = 0; i < 2; i++) {
+        *body = i ? sum[0] : 0;
+        udp_send(NET_IP, 1, 2, f, 2);      /* 送給自己、沒有人在聽的 port：只為了看它填了什麼 */
+        sum[i] = h->sum;
+    }
+    vga_write(sum[1] == 0xFFFF && sum[0] ? "[test] udp: a checksum of 0 is sent as ffff\n" : "[test] udp: a checksum of 0 is WRONG\n");
+
+    struct socket *s;
+    uint32_t left = memory_left();
+    if (sock_create(SOCK_UDP, 0, &s) != 0) {   /* 開機後第一個：port 49152 */
+        return 0;
+    }
+    sock_connect(s, NET_GATEWAY, 53);
+    struct net_stats a, b;
+    net_get_stats(&a);
+    int took = 0;
+    for (int i = 0; i < 7; i++) {      /* 10.0.2.2 的 port 53 寄來 5 bytes */
+        h->src_port = htons(i == 5 ? 54 : 53);         /* 5：不是我連的那個 port */
+        h->dst_port = htons(i == 6 ? 49153 : 49152);   /* 6：沒有人在用的 port */
+        h->len = htons(i == 2 ? 14 : i == 3 ? 7 : 13); /* 2：說有 14，只到得了 13；3：比標頭還短 */
+        for (int j = 0; j < 5; j++) f[IP_SPACE + UDP_HLEN + j] = (uint8_t)('a' + j);
+        h->sum = 0;
+        if (i != 1) h->sum = htons((uint16_t)udp_test_sum((uint8_t *)h, 13));   /* 1：寄的人沒有算，也要收 */
+        if (i == 4) f[IP_SPACE + UDP_HLEN] ^= 1;       /* 4：路上壞了一個位元 */
+        uint32_t used = memory_left();
+        udp_input(NET_GATEWAY, (uint8_t *)h, 13);
+        took |= (memory_left() != used) << i;
+    }
+    net_get_stats(&b);
+    sock_close(s);
+    vga_write("[test] udp: 2 good packets ");
+    vga_write(took == 3 ? "delivered; dropped " : "NOT delivered; dropped ");
+    print_dec(b.bad_udp - a.bad_udp);
+    vga_write(" broken, ");
+    print_dec(b.nobody - a.nobody);
+    vga_write(" for nobody\n");
+    return sum[0] && sum[1] == 0xFFFF && took == 3 && b.bad_udp - a.bad_udp == 3 && b.nobody - a.nobody == 2 && memory_left() == left;
+}
+
+/* -----------------------------------------------------------------------------
  * Step 32：IP 與 ICMP。自己組封包塞給 net_input：user 網路裡沒有人會主動 ping 我們，也沒有人會寄壞的來。
  * 一般的收送（socket、read、write）由 ring 3 的 SOCK.ELF 測
  * --------------------------------------------------------------------------- */
@@ -2162,6 +2217,7 @@ void kernel_main(void) {
     net_init();                         /* Step 31：netd 從這裡開始收封包 */
     print_result("arp", arp_selftest() && deadline_ok);
     print_result("ip", ip_selftest());  /* Step 32：檢查和、回 ping、壞的封包 */
+    print_result("udp", udp_selftest());   /* Step 33：假的標頭、0 送成 0xFFFF、壞的封包 */
     print_result("socket", !e1000_present() || run_checked("SOCK.ELF"));   /* Step 32：ring 3 用 socket 收送 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

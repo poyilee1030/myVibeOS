@@ -5,7 +5,7 @@
  * 【一條佇列】每個 socket 有自己的一串封包，最多 4 個。netd 放進去、叫醒；read 拿走。滿了就丟新的：
  *  程式不來收，記憶體不能一直讓它佔。
  *
- * 【怎麼知道是誰的】種類、本機的號碼（ping 是識別碼）、對方的位址都要對。識別碼由 kernel 發，
+ * 【怎麼知道是誰的】種類、本機的號碼（ping 是識別碼、UDP 是 port）、對方的位址與 port 都要對。本機的號碼由 kernel 發，
  *  程式自己填的不算，所以兩個 ping 一起跑也不會拿到對方的。
  *
  * 【誰和誰同時動】system call 關著中斷跑，netd 開著中斷跑：netd 進來的那一條路（sock_deliver）要自己關中斷。
@@ -20,9 +20,11 @@
 #include "pit.h"
 #include "syscall_nr.h"
 #include "uaccess.h"
+#include "udp.h"
 #include "wait.h"
 
 #define SOCK_QUEUE 4
+#define FIRST_PORT 49152u              /* 這以上留給「隨便配一個」的 port（IANA 的約定）*/
 
 struct packet {
     struct packet *next;
@@ -35,7 +37,7 @@ struct socket {
     int      kind;
     uint32_t timeout;                  /* read 最多等幾個 tick；0 = 一直等 */
     uint32_t peer;                     /* 對方的位址；0 = 還沒 connect */
-    uint16_t peer_port, local;         /* local：ping 是識別碼 */
+    uint16_t peer_port, local;         /* local：ping 是識別碼，UDP 是本機的 port */
     struct packet *head, *tail;
     uint32_t queued;
     struct wait_queue readers;
@@ -60,26 +62,33 @@ static void flush(struct socket *s) {
     s->queued = 0;
 }
 
+/* 給一個沒有人在用的本機號碼。輪流發，剛還回來的不會馬上再用：遲到的回應不會跑到下一個程式手上 */
+static uint16_t new_local(int kind) {
+    static uint16_t last[2];
+    uint32_t first = kind == SOCK_UDP ? FIRST_PORT : 1;
+    uint16_t *l = &last[kind == SOCK_UDP];
+    do {
+        *l = *l < first || *l == 0xFFFF ? (uint16_t)first : (uint16_t)(*l + 1);
+    } while (find(kind, *l));          /* heap 裝不下一萬個 socket，一定找得到 */
+    return *l;
+}
+
 int sock_create(int kind, uint32_t timeout_ms, struct socket **out) {
-    static uint16_t last;
-    if (kind != SOCK_PING || (int32_t)timeout_ms < 0) {
+    if ((kind != SOCK_PING && kind != SOCK_UDP) || (int32_t)timeout_ms < 0) {
         return -EINVAL;
     }
     struct socket *s = kmalloc(sizeof *s);
     if (!s) {
         return -ENOMEM;
     }
-    do {
-        last++;
-    } while (last == 0 || find(kind, last));   /* 發過的先不重用：遲到的回應不會跑到下一個程式手上 */
-    *s = (struct socket){ .next = all, .kind = kind, .local = last, .timeout = pit_ms_to_ticks(timeout_ms) };
+    *s = (struct socket){ .next = all, .kind = kind, .local = new_local(kind), .timeout = pit_ms_to_ticks(timeout_ms) };
     all = s;
     *out = s;
     return 0;
 }
 
 int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
-    if (!ip_one_machine(ip) || port > 0xFFFF) {
+    if (!ip_one_machine(ip) || port > 0xFFFF || (s->kind == SOCK_UDP && port == 0)) {
         return -EINVAL;
     }
     flush(s);                          /* 換人說話：上一個人送來的不要了 */
@@ -92,14 +101,17 @@ int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (!s->peer) {
         return -ENOTCONN;
     }
-    if (len > IP_MTU - IP_HLEN) {
+    uint32_t head = s->kind == SOCK_UDP ? UDP_HLEN : 0;   /* UDP 標頭由 kernel 加；ICMP 的 8 bytes 是程式自己寫的 */
+    if (len > IP_MTU - IP_HLEN - head) {
         return -EMSGSIZE;              /* 不切成兩個：那樣對方就分不出一次 write 到哪裡為止 */
     }
-    uint8_t *frame = kmalloc(IP_SPACE + len);   /* 不放在堆疊上：一個封包 1.5 KB，kernel 堆疊只有 4 KB */
+    uint8_t *frame = kmalloc(IP_SPACE + head + len);   /* 不放在堆疊上：一個封包 1.5 KB，kernel 堆疊只有 4 KB */
     if (!frame) {
         return -ENOMEM;
     }
-    int e = copy_from_user(frame + IP_SPACE, ubuf, len) != 0 ? -EFAULT : icmp_send(s->peer, s->local, frame, len);
+    int e = copy_from_user(frame + IP_SPACE + head, ubuf, len) != 0 ? -EFAULT
+          : s->kind == SOCK_UDP ? udp_send(s->peer, s->local, s->peer_port, frame, len)
+                                : icmp_send(s->peer, s->local, frame, len);
     kfree(frame);
     return e ? e : (int)len;
 }

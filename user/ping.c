@@ -59,12 +59,22 @@ static int wait_answer(int fd, const struct echo *sent, unsigned start) {
 }
 
 int main(int argc, char **argv) {
-    unsigned ip = argc == 2 ? parse_ip(argv[1]) : 0;
-    if (!ip) {
-        eputs("usage: ping ADDRESS, for example ping 10.0.2.2\n");
+    if (argc != 2) {
+        eputs("usage: ping ADDRESS or ping NAME, for example ping 10.0.2.2\n");
         return 1;
     }
-    int fd = socket(SOCK_PING, 1000), e = fd < 0 ? fd : connect(fd, ip, 0);
+    unsigned ip = parse_ip(argv[1]);
+    int e = ip ? 0 : resolve(argv[1], &ip);   /* Step 33：不是四個數字就當成名字去查 */
+    if (e) {
+        eputs("ping: ");
+        eputs(argv[1]);
+        eputs(": ");
+        eputs(resolve_error(e));
+        eputs("\n");
+        return 1;
+    }
+    int fd = socket(SOCK_PING, 1000);
+    e = fd < 0 ? fd : connect(fd, ip, 0);
     if (e < 0) {
         eputs("ping: cannot use that address (");
         eputd(e);

@@ -35,7 +35,7 @@ struct eth_hdr {
 struct net_stats {                     /* 丟掉的封包，按原因分 */
     uint32_t too_short, not_ours, unknown_type, bad_arp;                    /* Ethernet、ARP */
     uint32_t bad_ip, not_our_ip, fragment, unknown_proto, no_mac;           /* IP（Step 32）*/
-    uint32_t bad_icmp, other_icmp, nobody, queue_full, no_memory;           /* ICMP 與 socket */
+    uint32_t bad_icmp, other_icmp, bad_udp, nobody, queue_full, no_memory;  /* ICMP、UDP 與 socket */
 };
 
 void net_init(void);                   /* 有網卡就啟動 netd */

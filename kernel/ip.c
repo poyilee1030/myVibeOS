@@ -20,6 +20,7 @@
 #include "icmp.h"
 #include "io.h"
 #include "syscall_nr.h"
+#include "udp.h"
 
 uint32_t sum_add(uint32_t sum, const void *p, uint32_t len) {
     const uint8_t *b = p;
@@ -107,6 +108,8 @@ static void receive(const uint8_t *p, uint32_t len, int from_wire) {
     }
     if (h->proto == IP_ICMP) {
         icmp_input(src, p + hlen, total - hlen);   /* 用標頭寫的長度：短的封包後面有 Ethernet 補的 0 */
+    } else if (h->proto == IP_UDP) {
+        udp_input(src, p + hlen, total - hlen);
     } else {
         net_drop(&net_drops.unknown_proto);
     }

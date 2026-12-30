@@ -18,7 +18,7 @@ int  sock_read(struct socket *s, uint32_t ubuf, uint32_t len);
 int  sock_write(struct socket *s, uint32_t ubuf, uint32_t len);
 void sock_close(struct socket *s);     /* 連同還沒讀的封包一起釋放。不會睡：reap 也會呼叫它 */
 
-/* 收到一個給 local（ping 的識別碼）、從 peer 來的封包：抄一份放進它的佇列、叫醒在等的人。沒有這個 socket 就丟掉 */
+/* 收到一個給 local（ping 的識別碼、UDP 的 port）、從 peer 來的封包：抄一份放進它的佇列、叫醒在等的人。沒有這個 socket 就丟掉 */
 void sock_deliver(int kind, uint16_t local, uint32_t peer, uint16_t peer_port, const uint8_t *data, uint32_t len);
 
 #endif /* SOCKET_H */

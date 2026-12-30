@@ -1,0 +1,54 @@
+# tests/dns.expect — Step 33：在 shell 裡查名字。搭配 tests/dns.keys，在 scripts/dns-stub.py 底下跑；每個名字會得到什麼寫在那裡
+init: started SHELL.ELF (pid 
+vibeOS> mem
+ free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free
+vibeOS> echo 10.0.2.2 10053 > dns.txt
+vibeOS> host plain.test
+plain.test has address 192.0.2.10
+# CNAME：答案的第一筆不是位址，是「本名叫 real.test」；第二個把順序反過來
+vibeOS> host alias.test
+alias.test has address 192.0.2.20
+vibeOS> host swapped.test
+swapped.test has address 192.0.2.21
+# 第一次沒有人回：等 2 秒再問一次。late 是第一次的回答晚到：識別碼沒換，照樣認得
+vibeOS> host slow.test
+slow.test has address 192.0.2.30
+vibeOS> host late.test
+late.test has address 192.0.2.31
+# 先來兩個假的（識別碼不對、問題不對），都不收
+vibeOS> host wrongid.test
+wrongid.test has address 192.0.2.32
+vibeOS> host nosuch.test
+host: nosuch.test: no such name
+vibeOS> host noaddr.test
+host: noaddr.test: the name exists, but it has no address
+vibeOS> host refused.test
+host: refused.test: the name server could not answer
+# 指標指到自己、本名繞成一圈、位址被切斷、說有 9 筆其實沒有
+vibeOS> host loop.test
+host: loop.test: the answer makes no sense
+vibeOS> host circle.test
+host: circle.test: the answer makes no sense
+vibeOS> host cut.test
+host: cut.test: the answer makes no sense
+vibeOS> host empty.test
+host: empty.test: the answer makes no sense
+vibeOS> host silent.test
+host: silent.test: no answer from the name server
+vibeOS> host bad..name
+host: bad..name: no such name
+# 三個行程同時問，各拿到自己的。slow2 第一次沒有人回，所以最後才印
+vibeOS> host slow2.test other.test plain.test
+has address 192.0.2.
+has address 192.0.2.
+slow2.test has address 192.0.2.34
+vibeOS> ping gateway.test
+seq 1: 56 bytes back in 
+seq 4: 56 bytes back in 
+10.0.2.2: 4 sent, 4 answered
+vibeOS> ping nosuch.test
+ping: nosuch.test: no such name
+vibeOS> rm dns.txt
+# kernel heap 一個 byte 都沒有少
+vibeOS> mem
+ free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free

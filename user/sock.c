@@ -1,5 +1,5 @@
 /* =============================================================================
- * sock.c — socket 的規則（Step 32 的開機測試；kernel 的 run_checked 跑它，結束碼 0 = 全部正確）
+ * sock.c — socket 的規則（Step 32、33 的開機測試；kernel 的 run_checked 跑它，結束碼 0 = 全部正確）
  * =============================================================================
  *  ping.c 只走得到順利的路；這裡走其他的：用錯了要拿到對的錯誤碼、兩個 socket 各收各的、
  *  滿了要丟、太大要拒絕、忘了關也不會漏記憶體。
@@ -214,11 +214,46 @@ static void ourselves(void) {
     ask(ping_socket(GATEWAY, 0), 1, 'z', 1000);
 }
 
+/* Step 33：UDP。port 由 kernel 從 49152 起輪流配，49152 開機測試用掉了，所以這裡知道自己會拿到哪幾個
+ *（只有開機那一次；在 shell 裡再跑一次的話這一段會錯）*/
+static void datagrams(void) {
+    int a = socket(SOCK_UDP, 200), b = socket(SOCK_UDP, 200), c = socket(SOCK_UDP, 200);
+    int p0 = connect(a, ME, 0), p1 = connect(a, ME, 65536);
+    int big = connect(a, ME, 49154) == 0 && connect(b, ME, 49153) == 0 && connect(c, ME, 49154) == 0 ? write(a, (char *)out, 1473) : 0;
+    show("sock: UDP: port 0 = ", p0);
+    show(", port 65536 = ", p1);
+    show(", 1473 bytes = ", big);
+    check(p0 == -EINVAL && p1 == -EINVAL && big == -EMSGSIZE);
+
+    for (int i = 0; i < 1472; i++) out[i] = (unsigned char)(i * 7);
+    int w[3] = { write(a, "hello", 5), write(a, "", 0), write(a, (char *)out, 1472) }, r[3], ok = 1;
+    for (int i = 0; i < 3; i++) {
+        r[i] = read(b, (char *)in, sizeof in);
+        ok &= r[i] == w[i];
+        if (i == 0) ok &= in[0] == 'h' && in[4] == 'o';
+    }
+    for (int i = 0; i < 1472; i++) ok &= in[i] == out[i];
+    show("sock: UDP to ourselves: 3 packets, ", r[0]);
+    show(", ", r[1]);
+    show(" and ", r[2]);
+    puts(ok ? " bytes, in order" : " bytes, NOT what we sent");
+    check(ok && r[0] == 5 && r[1] == 0 && r[2] == 1472);
+
+    write(c, "psst", 4);               /* 到得了那個 port，但是 b 沒有在跟 c 說話 */
+    int other = read(b, (char *)in, sizeof in);
+    show("sock: UDP from a port we are not connected to: read = ", other);
+    check(other == -ETIMEDOUT);
+    close(a);
+    close(b);
+    close(c);
+}
+
 int main(void) {
     wrong_use();
     talk();
     several();
     interrupted();
     ourselves();
+    datagrams();
     return bad;
 }
