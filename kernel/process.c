@@ -11,7 +11,7 @@
 #include "gdt.h"
 #include "paging.h"
 #include "elf.h"
-#include "fat.h"
+#include "file.h"
 #include "io.h"
 #include "print.h"
 #include "vga.h"
@@ -58,7 +58,7 @@ int args_add(struct exec_args *a, const char *s) {
 
 /* load：elf_load，但沒給參數時先做一份「只有 argv[0] = 檔名」的（C 程式都可以假設 argv[0] 存在）。
  * 那一份在建 task 之前就還掉：先配它、再配 PCB 與堆疊、最後才還它的話，heap 前面會多一個洞 */
-static int load(const struct fat_file *f, const char *name, struct vm *vm,
+static int load(struct file *f, const char *name, struct vm *vm,
                 const struct exec_args *args, struct elf_image *img) {
     if (args && args->argc) {
         return elf_load(f, vm, args, img);
@@ -74,22 +74,24 @@ static int load(const struct fat_file *f, const char *name, struct vm *vm,
     return r;
 }
 
-/* load_image：找檔案、建一份新的位址空間、載進去。spawn 與 exec 都要。
- *  從頭到尾拿著 fat_lock：從找到檔案到讀完它，中間不能有人刪它或改它。
+/* load_image：找檔案、建一份新的位址空間、登記進去。spawn 與 exec 都要。
+ *  Step 35 起不用整段拿著 fat_lock：開檔物件（之後是 VMA 握著的那幾份參考）在，檔案就刪不掉、也清不空。
  *  成功時 u 填好；失敗時什麼都沒留下（配到一半的頁都還了）。 */
-static int load_image(const char *name, const struct exec_args *args, struct fat_file *f, struct user_image *u) {
+static int load_image(const char *name, const struct exec_args *args, struct fat_file *ff, struct user_image *u) {
     struct elf_image img;
-    int r = PROC_NOT_FOUND;
-    mutex_lock(&fat_lock);
-    if (fat_open(name, f) == 0) {
-        u->vm = vm_create();
-        r = u->vm ? load(f, name, u->vm, args, &img) : ELF_NO_MEMORY;
-        if (r != 0) {
-            if (u->vm) vm_destroy(u->vm);
-            r = r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
-        }
+    int err;
+    struct file *f = file_new(name, 0, &err);
+    if (!f) {
+        return err == -ENOMEM ? PROC_NO_MEMORY : PROC_NOT_FOUND;
     }
-    mutex_unlock(&fat_lock);
+    *ff = f->f;
+    u->vm = vm_create();
+    int r = u->vm ? load(f, name, u->vm, args, &img) : ELF_NO_MEMORY;
+    if (r != 0) {
+        if (u->vm) vm_destroy(u->vm);
+        r = r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
+    }
+    file_put(f);                       /* 每一格 VMA 各有自己的一份參考，這一份用完了 */
     if (r != 0) {
         return r;
     }
@@ -97,7 +99,7 @@ static int load_image(const char *name, const struct exec_args *args, struct fat
     u->esp = img.esp;
     if (verbose) {
         vga_write("elf: ");
-        vga_write(f->name);
+        vga_write(ff->name);
         vga_write(": entry ");
         print_hex32(img.entry);
         vga_write(", ");

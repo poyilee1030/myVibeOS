@@ -47,6 +47,16 @@ static inline int tcsetpgrp(int pgid)                     { return syscall3(SYS_
 /* Step 32：網路。timeout 是 read 最多等幾毫秒（0 = 一直等）；ip 用 parse_ip 或 IP4 */
 static inline int socket(int kind, int timeout)           { return syscall3(SYS_SOCKET, kind, timeout, 0); }
 static inline int connect(int fd, unsigned ip, int port)  { return syscall3(SYS_CONNECT, fd, (int)ip, port); }
+
+/* Step 35：把檔案（或 fd = -1：一塊全是 0 的記憶體）變成一段位址，之後直接用指標讀寫。寫了不會回到檔案。
+ *  回傳位址，或負的錯誤碼（使用者區在 0x80000000 以下，位址一定是正的）*/
+static inline int mmap(int fd, int len, int flags)        { return syscall3(SYS_MMAP, fd, len, flags); }
+static inline int munmap(int addr)                        { return syscall3(SYS_MUNMAP, addr, 0, 0); }
+/* touch_all：把自己的 text、data、.bss 都碰一遍。Step 35 起它們用到才讀進來，要數頁框或磁區的程式先呼叫它，
+ * 不然剛好第一次跑到的那一頁也會算進去。sbrk(0) 還沒長之前就是 .bss 的結尾 */
+static inline void touch_all(void) {
+    for (int v = 0x40000000, end = sbrk(0); v < end; v += 4096) (void)*(volatile char *)v;
+}
 #define IP4(a, b, c, d) ((unsigned)(a) << 24 | (unsigned)(b) << 16 | (unsigned)(c) << 8 | (unsigned)(d))
 
 /* 處理函式做完 ret 到這裡：kernel 把它的位址放在使用者堆疊上當返回位址（Step 28）。

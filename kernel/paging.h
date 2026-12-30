@@ -17,6 +17,7 @@
 #define PG_USER      0x004   /* bit 2 U/S：1 = ring 3 也能用（Step 14 起，PDE 與 PTE 都要開）*/
 #define PG_NOCACHE   0x010   /* bit 4 PCD：不要快取。裝置的暫存器一定要（Step 30）*/
 
+#define PG_SHARED    0x400   /* bit 10：也是留給作業系統的。1 = 故意共用（mmap 的 MAP_SHARED）：fork 之後照樣可寫，不標 COW（Step 35）*/
 #define PG_COW       0x200   /* bit 9：CPU 不看、留給作業系統用。1 = 本來可寫，和別人共用中，寫之前要先複製（Step 26）*/
 
 #define IDENTITY_LIMIT  0x400000u    /* 一對一映射到這裡為止（4 MB = 一張 page table）*/

@@ -31,6 +31,7 @@
 #include "io.h"
 #include "signal.h"
 #include "vm.h"
+#include "disk.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -222,6 +223,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     keyboard_stats(&ks);
     info.kbd_dropped = ks.dropped;
     info.promised = pmm_promised();
+    info.disk_reads = disk_reads();
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
@@ -270,6 +272,25 @@ static int32_t sys_sbrk(struct regs *r) {
         return -EINVAL;                /* 沒有自己的位址空間（kernel 的測試直接呼叫）：沒有 heap 可以長 */
     }
     return vm_sbrk(t->vm, r->ebx);     /* Step 34：只答應，用到才配 */
+}
+
+/* Step 35：fd = -1 是一塊空的記憶體，不然就是那個檔案從頭起 */
+static int32_t sys_mmap(struct regs *r) {
+    struct task *t = task_current();
+    struct file *f = 0;
+    uint32_t size = 0;
+    if ((int32_t)r->ebx != -1) {
+        int e = file_to_map(t, (int)r->ebx, &f, &size);
+        if (e != 0) {
+            return e;
+        }
+    }
+    return t->vm ? vm_mmap(t->vm, f, size, r->ecx, r->edx) : -EINVAL;
+}
+
+static int32_t sys_munmap(struct regs *r) {
+    struct task *t = task_current();
+    return t->vm ? vm_munmap(t->vm, r->ebx) : -EINVAL;
 }
 
 static int32_t sys_sleep(struct regs *r) {
@@ -334,6 +355,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_TCSETPGRP] = sys_tcsetpgrp,
     [SYS_SOCKET] = sys_socket,
     [SYS_CONNECT] = sys_connect,
+    [SYS_MMAP]   = sys_mmap,
+    [SYS_MUNMAP] = sys_munmap,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */

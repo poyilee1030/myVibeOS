@@ -11,6 +11,7 @@
 
 #include "types.h"
 #include "fat.h"
+#include "wait.h"
 
 enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE, FILE_SOCKET };
 
@@ -19,9 +20,10 @@ struct socket;
 
 struct file {                          /* 開檔物件，從 heap 拿（主控台那一個是靜態的）*/
     enum file_kind kind;               /* Step 27：fd 指到哪一種東西；讀寫照它分派 */
-    uint32_t refs;                     /* 幾個 fd 指著它：fork、dup2 之後共用同一個（Step 26）*/
+    uint32_t refs;                     /* 幾個人在用：fd（fork、dup2 之後共用同一個；Step 26），與對到它的 VMA（Step 35）*/
     struct fat_file f;                 /* FAT：哪一個檔案（名字、大小、第一個 cluster）*/
     uint32_t off;                      /* FAT：目前讀到哪裡，read 讀多少就往前推多少 */
+    struct mutex pos;                  /* FAT：一次 read 或 write 從頭到尾拿著，off 不會被插隊（Step 35）*/
     union {
         struct pipe *pipe;             /* pipe 的某一端 */
         struct socket *sock;           /* Step 32 */
@@ -43,5 +45,12 @@ int  file_pipe(struct task *t, int fds[2]);                       /* 建一條 p
 int  file_socket(struct task *t, int kind, uint32_t timeout_ms);  /* Step 32：開一個 socket、佔一個 fd；回 fd 或 -errno */
 int  file_connect(struct task *t, int fd, uint32_t ip, uint32_t port);
 int  file_dup2(struct task *t, int from, int to);                 /* 讓 to 指到 from 指的東西（to 原本開著就先關）；回 to */
+
+/* Step 35：不經過 fd 用一個檔案：載入程式、mmap */
+struct file *file_new(const char *name, uint32_t flags, int *err);  /* 開檔物件，refs = 1；失敗回 0，*err 是 -errno */
+void file_hold(struct file *f);                                    /* 多一個人用 */
+void file_put(struct file *f);                                     /* 少一個人用；最後一個走了才真的關 */
+int  file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len);   /* 從 off 讀進 kernel 的緩衝區，不動 f->off。讀了幾個，壞了 -1 */
+int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小 */
 
 #endif /* FILE_H */

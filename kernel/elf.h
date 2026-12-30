@@ -62,12 +62,13 @@ struct elf_image {
     uint32_t esp;                   /* 進入時的 esp：[esp] = argc，往上是 argv[]、0、字串（Step 24）*/
 };
 
-/* 讀檔案 f、驗證、把每個 PT_LOAD 段放進 vm 這個位址空間（登記、配頁、映射、複製、清 .bss），也登記好堆疊與 heap。
+/* 讀檔案 f 的標頭、驗證，替每個 PT_LOAD 段、堆疊與 heap 在 vm 裡登記一格（內容用到才讀；Step 35）。
  * args 排進堆疊頁的頂端（Step 24）。成功回 0、填好 *img；失敗印出原因、回 ELF_BAD 或 ELF_NO_MEMORY。
- * 失敗時已經登記的段、映射的頁都留在 vm 裡，呼叫的人用 vm_destroy 一起收回。 */
+ * 失敗時已經登記的段都留在 vm 裡，呼叫的人用 vm_destroy 一起收回。 */
 #define ELF_BAD        (-1)         /* 不是能執行的 ELF（任何一個欄位不合格）*/
 #define ELF_NO_MEMORY  (-2)         /* 頁框不夠 */
 struct vm;
-int elf_load(const struct fat_file *f, struct vm *vm, const struct exec_args *args, struct elf_image *img);
+struct file;
+int elf_load(struct file *f, struct vm *vm, const struct exec_args *args, struct elf_image *img);
 
 #endif /* ELF_H */

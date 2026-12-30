@@ -13,6 +13,8 @@
 
 #include "pipe.h"
 #include "heap.h"
+#include "paging.h"
+#include "pmm.h"
 #include "signal.h"
 #include "syscall_nr.h"
 #include "task.h"
@@ -43,32 +45,48 @@ static uint32_t run_of(uint32_t pos, uint32_t n) {
     return n < room ? n : room;
 }
 
+/* 使用者那一邊這次最多抄幾個：到這一頁的結尾為止（Step 35）*/
+static uint32_t in_page(uint32_t uaddr, uint32_t n) {
+    uint32_t room = PAGE_SIZE - (uaddr & (PAGE_SIZE - 1));
+    return n < room ? n : room;
+}
+
+/* 【先把使用者的那一頁準備好，再看環】（Step 35）那一頁可能還在硬碟上，把它弄進來要睡，睡的時候別人可以讀走環裡的東西。
+ *  順序反過來（先算好有幾個、再抄）的話，醒來時算好的已經不對了：同一段資料交給兩個人。
+ *  所以一次只做一頁：user_range_ok 之後到 tail 往前推為止，中間沒有會睡的事。 */
 int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
     if (copy_to_user(ubuf, "", 0) != 0) {
         return -EFAULT;                /* 指標先看過：不要睡了很久才發現它是壞的 */
     }
-    while (len && p->head == p->tail) {
-        if (!p->open[1]) {
-            return 0;                  /* 空的，而且不會再有了：檔尾 */
-        }
-        if (sleep_on_intr(&p->readers) != 0) {
-            return -EINTR;             /* Step 28 */
-        }
-    }
     uint32_t done = 0;                 /* 有多少拿多少，不等湊滿 */
-    while (done < len && p->head != p->tail) {
-        uint32_t left = p->head - p->tail;
-        uint32_t n = run_of(p->tail, left < len - done ? left : len - done);
-        if (copy_to_user(ubuf + done, p->buf + (p->tail & (PIPE_SIZE - 1)), n) != 0) {
-            break;                     /* 沒交出去的還留在環裡 */
+    while (done < len) {
+        uint32_t want = in_page(ubuf + done, len - done);
+        if (want > PIPE_SIZE) {
+            want = PIPE_SIZE;
         }
+        if (!user_range_ok(ubuf + done, want, 1)) {
+            if (done) break;           /* 沒交出去的還留在環裡 */
+            return -EFAULT;
+        }
+        if (p->head == p->tail) {
+            if (done || !p->open[1]) {
+                break;                 /* 拿到了一些；或是空的，而且不會再有了：檔尾 */
+            }
+            if (sleep_on_intr(&p->readers) != 0) {
+                return -EINTR;         /* Step 28 */
+            }
+            continue;                  /* 醒來從頭看：環可能又空了 */
+        }
+        uint32_t left = p->head - p->tail;
+        uint32_t n = run_of(p->tail, left < want ? left : want);
+        copy_to_user(ubuf + done, p->buf + (p->tail & (PIPE_SIZE - 1)), n);   /* 剛準備好的那一頁：不會失敗、不會睡 */
         p->tail += n;
         done += n;
     }
     if (done) {
         wake_all(&p->writers);         /* 有空位了 */
     }
-    return done || !len ? (int)done : -EFAULT;
+    return (int)done;
 }
 
 int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
@@ -78,6 +96,13 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
     }
     uint32_t done = 0;
     while (done < len) {
+        uint32_t want = in_page(ubuf + done, len - done);
+        if (want > PIPE_SIZE) {
+            want = PIPE_SIZE;
+        }
+        if (!user_range_ok(ubuf + done, want, 0)) {   /* 也是先準備好，再看環 */
+            return done ? (int)done : -EFAULT;
+        }
         if (!p->open[0]) {
             signal_send(task_current(), SIGPIPE);   /* Step 28：預設就結束了；忽略它的才看得到 -EPIPE */
             return done ? (int)done : -EPIPE;   /* 沒有人會讀了 */
@@ -89,10 +114,8 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
             }
             continue;                  /* 醒來從頭看：可能是有空位，也可能是讀端關了 */
         }
-        uint32_t n = run_of(p->head, room < len - done ? room : len - done);
-        if (copy_from_user(p->buf + (p->head & (PIPE_SIZE - 1)), ubuf + done, n) != 0) {
-            return done ? (int)done : -EFAULT;
-        }
+        uint32_t n = run_of(p->head, room < want ? room : want);
+        copy_from_user(p->buf + (p->head & (PIPE_SIZE - 1)), ubuf + done, n);
         p->head += n;
         done += n;
         wake_all(&p->readers);         /* 有東西了 */

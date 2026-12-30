@@ -22,6 +22,7 @@
 #include "console.h"
 #include "pipe.h"
 #include "socket.h"
+#include "io.h"
 
 #define READ_CHUNK 512                 /* kernel 端的緩衝區：一次最多讀這麼多，再 copy_to_user */
 
@@ -62,17 +63,14 @@ static int free_fd(const struct task *t, int from) {
     return -1;
 }
 
-int file_open(struct task *t, const char *name, uint32_t flags) {
+struct file *file_new(const char *name, uint32_t flags, int *result) {
     struct fat_file ff;
-    int fd = free_fd(t, 0);
-    if (fd < 0) {
-        return -EMFILE;                /* 先看有沒有空號、先配好記憶體：不要先建檔（或清空檔案）才失敗 */
-    }
-    struct file *f = kmalloc(sizeof *f);
-    if (!f) {
-        return -ENOMEM;
-    }
     int err = 0;
+    struct file *f = kmalloc(sizeof *f);   /* 先配好記憶體：不要先建檔（或清空檔案）才失敗 */
+    if (!f) {
+        *result = -ENOMEM;
+        return 0;
+    }
     mutex_lock(&fat_lock);             /* Step 25：到 open_count 加一為止是同一件事：中間不能有別人來刪這個檔 */
     if (flags & O_CREATE) {
         if (is_open(name)) {
@@ -91,15 +89,29 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
         open_count[ff.entry]++;
     }
     mutex_unlock(&fat_lock);
+    *result = err;
     if (err) {
         kfree(f);
-        return err;
+        return 0;
     }
     f->f = ff;
     f->kind = FILE_FAT;
     f->off = 0;
     f->refs = 1;
+    f->pos = (struct mutex){ .owner = 0 };
     f->pipe = 0;
+    return f;
+}
+
+int file_open(struct task *t, const char *name, uint32_t flags) {
+    int err, fd = free_fd(t, 0);
+    if (fd < 0) {
+        return -EMFILE;                /* 先看有沒有空號，理由同上 */
+    }
+    struct file *f = file_new(name, flags, &err);
+    if (!f) {
+        return err;
+    }
     t->files[fd] = f;
     return fd;
 }
@@ -112,7 +124,42 @@ int file_unlink(const char *name) {
     return busy ? -EBUSY : r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
 }
 
-/* do_read、do_write：拿著 fat_lock 做事的那一半。中途返回的地方很多，鎖放在外面一層拿、一層放，不會漏放 */
+/* 【兩把鎖，各管一件事】（Step 35）
+ *    f->pos    一次 read / write 從頭到尾拿著：位移只有一個，兩個行程共用這個 fd 時不會插隊。
+ *    fat_lock  只在「硬碟 ↔ kernel 的緩衝區」那一小段拿著，碰使用者的記憶體時一定已經放掉。
+ *  使用者的緩衝區可能是一頁還沒讀進來的檔案（mmap）：抄過去的時候會 #PF、去讀硬碟、去拿 fat_lock。
+ *  那時自己還拿著它的話，就是自己等自己。
+ *  do_read、do_write 中途返回的地方很多，pos 放在外面一層拿、一層放，不會漏放。 */
+int file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len) {
+    mutex_lock(&fat_lock);
+    int n = fat_read(&f->f, off, buf, len);
+    mutex_unlock(&fat_lock);
+    return n;
+}
+
+/* Step 23：別的 fd 可能寫過：大小與第一個 cluster 以目錄項為準 */
+static int refresh(struct file *f) {
+    mutex_lock(&fat_lock);
+    int e = fat_refresh(&f->f);
+    mutex_unlock(&fat_lock);
+    return e;
+}
+
+int file_to_map(struct task *t, int fd, struct file **f, uint32_t *size) {
+    *f = lookup(t, fd);
+    if (!*f) {
+        return -EBADF;
+    }
+    if ((*f)->kind != FILE_FAT) {
+        return -EINVAL;                /* pipe、socket、主控台沒有「第幾個 byte」 */
+    }
+    if (refresh(*f) != 0) {
+        return -EIO;
+    }
+    *size = (*f)->f.size;
+    return 0;
+}
+
 static int do_read(struct file *f, uint32_t ubuf, uint32_t len) {
     uint8_t buf[READ_CHUNK];           /* kernel 堆疊上（每個 task 4 KB，夠用）*/
     if (copy_to_user(ubuf, "", 0) != 0) {
@@ -121,8 +168,8 @@ static int do_read(struct file *f, uint32_t ubuf, uint32_t len) {
     uint32_t done = 0;
     while (done < len) {
         uint32_t n = len - done < READ_CHUNK ? len - done : READ_CHUNK;
-        fat_refresh(&f->f);            /* Step 23：別的 fd 可能寫過：大小與第一個 cluster 以目錄項為準 */
-        int got = fat_read(&f->f, f->off, buf, n);
+        refresh(f);
+        int got = file_read_at(f, f->off, buf, n);
         if (got < 0) {
             return done ? (int)done : -EIO;      /* FAT 壞了：之前讀到的先交出去 */
         }
@@ -150,10 +197,12 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
         if (copy_from_user(buf, ubuf + done, n) != 0) {
             return done ? (int)done : -EFAULT;
         }
-        if (fat_refresh(&f->f) != 0) {
+        mutex_lock(&fat_lock);
+        int fresh = fat_refresh(&f->f), put = fresh == 0 ? fat_write(&f->f, f->off, buf, n) : -1;
+        mutex_unlock(&fat_lock);
+        if (fresh != 0) {
             return done ? (int)done : -EIO;
         }
-        int put = fat_write(&f->f, f->off, buf, n);
         if (put > 0) {
             f->off += (uint32_t)put;
             done += (uint32_t)put;
@@ -180,9 +229,9 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     case FILE_SOCKET:     return sock_read(f->sock, ubuf, len);
     case FILE_FAT:        break;
     }
-    mutex_lock(&fat_lock);
+    mutex_lock(&f->pos);
     int r = do_read(f, ubuf, len);
-    mutex_unlock(&fat_lock);
+    mutex_unlock(&f->pos);
     return r;
 }
 
@@ -198,9 +247,9 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     case FILE_SOCKET:     return sock_write(f->sock, ubuf, len);
     case FILE_FAT:        break;
     }
-    mutex_lock(&fat_lock);
+    mutex_lock(&f->pos);
     int r = do_write(f, ubuf, len);
-    mutex_unlock(&fat_lock);
+    mutex_unlock(&f->pos);
     return r;
 }
 
@@ -211,8 +260,20 @@ int file_close(struct task *t, int fd) {
         return -EBADF;                 /* 沒開、或關過了：不能 kfree 第二次 */
     }
     t->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
-    if (--f->refs) {
-        return 0;                      /* Step 26：另一個行程的 fd 還指著它 */
+    file_put(f);
+    return 0;
+}
+
+void file_hold(struct file *f) {
+    f->refs++;
+}
+
+void file_put(struct file *f) {
+    uint32_t irq = irq_save();         /* pid 0 拆位址空間時中斷是開著的：減一與看是不是 0 不能分開 */
+    uint32_t left = --f->refs;
+    irq_restore(irq);
+    if (left) {
+        return;                        /* Step 26：別的行程的 fd、或一段映射（Step 35）還在用它 */
     }
     switch (f->kind) {
     case FILE_CONSOLE:                 /* 主控台的 refs 不會到 0 */
@@ -230,14 +291,13 @@ int file_close(struct task *t, int fd) {
         }
     }
     kfree(f);
-    return 0;
 }
 
 void file_share(struct task *to, const struct task *from, int n) {
     for (int fd = 0; fd < n; fd++) {
         to->files[fd] = from->files[fd];
         if (to->files[fd]) {
-            to->files[fd]->refs++;
+            file_hold(to->files[fd]);
         }
     }
 }
@@ -305,7 +365,7 @@ int file_dup2(struct task *t, int from, int to) {
     if (from != to) {                  /* 一樣的話什麼都不做：先關再抄會把自己關掉 */
         file_close(t, to);             /* 沒開就回 -EBADF，不管它 */
         t->files[to] = f;
-        f->refs++;
+        file_hold(f);
     }
     return to;
 }

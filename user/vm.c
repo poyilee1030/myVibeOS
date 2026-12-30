@@ -10,7 +10,7 @@
 #define PAGE 4096
 #define BIG  (7 << 19)                       /* 3.5 MB = 896 頁 */
 
-static struct sysinfo was, now;              /* 在 .bss：載入時就配好了，量的時候自己不會多用一頁 */
+static struct sysinfo was, now;
 static int ok = 1;
 
 static void check(int good) { ok &= good; }
@@ -53,6 +53,7 @@ static int code_of(int pid) {
 }
 
 int main(void) {
+    touch_all();                             /* Step 35：量的時候自己不會多用一頁 */
     mark();
     char *p = (char *)sbrk(BIG);
     int t = taken(), m = more_promised();

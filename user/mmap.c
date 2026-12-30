@@ -1,0 +1,223 @@
+/* =============================================================================
+ * mmap.c — mmap 的測試：檔案、一塊空的記憶體、父子共用（Step 35）
+ * =============================================================================
+ *  看三個數字（sysinfo）：空頁框、答應了還沒配的頁、從檔案系統讀了幾個磁區。
+ *  kernel 跑它的時候，每讀一個磁區就讓別人先跑：「讀硬碟的時候會睡」的每一個空隙都會走到。
+ *  給了參數就什麼都不做、馬上結束：拿來看「跑起來要讀幾個磁區」。結束碼 0 = 全部和預期一樣。
+ * ========================================================================== */
+#include "ulib.h"
+
+#define PAGE 4096
+#define SIZE 9000                               /* 檔案：兩頁多一點 */
+
+static struct sysinfo was, now;
+static char back[SIZE];
+static char bss[300 * 1024];                    /* 75 頁：以前一個程式最多 64 頁，載不進來 */
+static const char table[2 * PAGE] = { 1 };      /* 唯讀的兩頁：不碰就不該讀 */
+static int ok = 1;
+
+static void check(int good) { ok &= good; }
+static void mark(void) { sysinfo(&was); }
+static int frames(void) { sysinfo(&now); return (int)(was.free_frames - now.free_frames); }
+static int sectors(void) { return (int)(now.disk_reads - was.disk_reads); }   /* 先呼叫 frames */
+
+static char byte(int i) { return (char)(i % 251 + 1); }                       /* 檔案的第 i 個 byte；不會是 0 */
+
+static int same(const char *p, int from, int n) {
+    for (int i = 0; i < n; i++) if (p[i] != byte(from + i)) return 0;
+    return 1;
+}
+
+static int zeros(const char *p, int n) {
+    for (int i = 0; i < n; i++) if (p[i]) return 0;
+    return 1;
+}
+
+static int code_of(int pid) {
+    int code = -99;
+    wait(pid, &code);
+    return code;
+}
+
+/* 跑一個 MMAP.ELF、什麼都不做：讀了幾個磁區，扣掉「找到這個檔案」要讀的（用 open 量）*/
+static int load_cost(int *file_sectors) {
+    struct dirent d;
+    char *args[] = { "mmap", "x", 0 };
+    for (int i = 0; readdir(i, &d); i++) {
+        if (d.name[0] == 'M' && d.name[1] == 'M') *file_sectors = (int)(d.size + 511) / 512;
+    }
+    mark();
+    close(open("mmap.elf"));
+    frames();
+    int find = sectors();
+    mark();
+    int code = code_of(spawnv("mmap.elf", args));
+    frames();
+    check(code == 5);
+    return sectors() - find;
+}
+
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) return 5;
+    int whole = 0, cost = load_cost(&whole);
+    puts("mmap: started a program: read "); puts(cost > 0 && cost <= whole - 8 ? "only the pages it touched" : "THE WHOLE FILE");
+    touch_all();
+    int z = zeros(bss, sizeof bss) && table[0] == 1 && table[PAGE] == 0;
+    puts("; its 300 KB .bss is "); puts(z ? "all 0\n" : "NOT 0\n");
+    check(cost > 0 && cost <= whole - 8 && z);
+
+    /* 一塊空的記憶體 */
+    char *a = (char *)mmap(-1, 10 * PAGE, 0);
+    if ((int)a < 0) { puts("mmap: mmap = "); putd((int)a); puts("\n"); return 1; }
+    a[0] = 'a';                                 /* 這一區的 page table 也在這裡配好，下面量到的就只有資料頁 */
+    mark();
+    a[PAGE] = 'a';
+    int f = frames(), empty = zeros(a + 1, PAGE - 1) && zeros(a + 2 * PAGE, PAGE);
+    puts("mmap: 10 empty pages at "); puts((int)a == 0x50000000 ? "0x50000000" : "the WRONG address");
+    puts(": wrote to one, "); putd(f); puts(" frame taken; the rest "); puts(empty ? "reads as 0\n" : "is NOT 0\n");
+    check((int)a == 0x50000000 && f == 1 && empty);
+
+    /* 檔案 */
+    for (int i = 0; i < SIZE; i++) back[i] = byte(i);
+    int fd = creat("big.tmp"), w = write(fd, back, SIZE);
+    close(fd);
+    fd = open("big.tmp");
+    mark();
+    char *m = (char *)mmap(fd, 3 * PAGE, 0);
+    f = frames();
+    int s = sectors();                          /* 目錄項重讀一次：不超過 1 */
+    puts("mmap: a file of "); putd(w); puts(" bytes: "); putd(f); puts(s <= 1 ? " frames taken, nothing read" : " frames taken, ALREADY READ");
+    check((int)m > 0 && w == SIZE && f == 0 && s <= 1);
+    if ((int)m < 0) return 1;
+    mark();
+    int right = m[5000] == byte(5000);
+    f = frames();
+    s = sectors();
+    puts("; one byte of it: "); putd(f); puts(" frame, "); putd(s); puts(" sectors\n");
+    check(right && f == 1 && s == 8);
+
+    for (int i = 0; i < SIZE; i++) back[i] = 0;
+    int n = read(fd, back, SIZE), eq = n == SIZE;
+    for (int i = 0; i < SIZE; i++) eq &= back[i] == m[i];
+    int tail = zeros(m + SIZE, 3 * PAGE - SIZE);
+    close(fd);
+    int busy = unlink("big.tmp");
+    puts("mmap: "); puts(eq && same(m, 0, SIZE) ? "same as read()" : "NOT the same as read()"); puts(tail ? ", 0 after the end" : ", GARBAGE after the end");
+    puts("; fd closed, unlink = "); putd(busy); puts("\n");
+    check(eq && tail && busy == -EBUSY);
+
+    m[0] = '!';
+    fd = open("big.tmp");
+    read(fd, back, 1);
+    puts("mmap: wrote to the mapping: the file "); puts(back[0] == byte(0) ? "did not change\n" : "CHANGED\n");
+    check(back[0] == byte(0) && m[0] == '!');
+
+    /* read 的目的地是還沒讀進來的檔案頁：kernel 抄過去之前要先讀硬碟 */
+    char *q = (char *)mmap(fd, 3 * PAGE, 0);
+    n = read(fd, q + 10, 4200);                 /* fd 已經讀過 1 個 byte */
+    int into = q[9] == byte(9) && same(q + 10, 1, 4200) && same(q + 4210, 4210, SIZE - 4210);
+    puts("mmap: read() into pages still on the disk = "); putd(n); puts(into ? ", the bytes around it are the file's\n" : ", WRONG\n");
+    check(n == 4200 && into);
+    int fd2 = creat("small.tmp");
+    char *q2 = (char *)mmap(fd, 3 * PAGE, 0);
+    n = write(fd2, q2 + PAGE - 50, 100);        /* write 的來源也是 */
+    close(fd2);
+    fd2 = open("small.tmp");
+    read(fd2, back, 100);
+    close(fd2);
+    unlink("small.tmp");
+    puts("mmap: write() from pages still on the disk = "); putd(n); puts(same(back, PAGE - 50, 100) ? "\n" : ", WRONG\n");
+    check(n == 100 && same(back, PAGE - 50, 100));
+
+    /* 共用與私有 */
+    mark();
+    volatile int *sh = (volatile int *)mmap(-1, 2 * PAGE, MAP_SHARED);
+    f = frames();
+    int pid = fork();
+    if (pid == 0) {
+        sh[0] = 42;
+        sh[PAGE / 4] = 43;
+        a[0] = 'c';
+        m[0] = 'c';
+        return 0;
+    }
+    int c = code_of(pid);
+    puts("mmap: shared memory: "); putd(f); puts(" frames at once; a child wrote "); putd(sh[0]); puts(" and "); putd(sh[PAGE / 4]);
+    puts(a[0] == 'a' && m[0] == '!' ? ", its private pages are not seen here\n" : ", its PRIVATE pages are seen here\n");
+    check(f == 2 && c == 0 && sh[0] == 42 && sh[PAGE / 4] == 43 && a[0] == 'a' && m[0] == '!');
+
+    /* 兩個子行程從同一條 pipe 讀，讀進還在硬碟上的頁：每個 byte 剛好給一個人 */
+    int p[2], kid[2];
+    sh[0] = sh[1] = 0;
+    pipe(p);
+    for (int i = 0; i < 512; i++) back[i] = byte(i);
+    write(p[1], back, 512);
+    for (int k = 0; k < 2; k++) {
+        if ((kid[k] = fork()) == 0) {
+            char *d = (char *)mmap(fd, 3 * PAGE, 0);
+            close(p[1]);
+            for (int i = 0; (n = read(p[0], d + (i % 3) * PAGE, 100)) > 0; i++) {
+                for (int j = 0; j < n; j++) { sh[0] += d[(i % 3) * PAGE + j] & 255; sh[1]++; }
+            }
+            return 0;
+        }
+    }
+    close(p[1]);
+    close(p[0]);
+    code_of(kid[0]);
+    code_of(kid[1]);
+    int sum = 0;
+    for (int i = 0; i < 512; i++) sum += byte(i) & 255;
+    puts("mmap: two readers of one pipe got "); putd(sh[1]); puts(sh[0] == sum ? " bytes, each one once\n" : " bytes, some of them WRONG\n");
+    check(sh[1] == 512 && sh[0] == sum);
+
+    /* 兩個子行程從同一個 fd 讀：一次 read 是連續的一段 */
+    close(fd);
+    fd = open("big.tmp");
+    for (int k = 0; k < 2; k++) {
+        if ((kid[k] = fork()) == 0) {
+            char *d = (char *)mmap(fd, 3 * PAGE, 0) + PAGE - 1000;
+            n = read(fd, d, 2000);
+            int from = d[0] == byte(0) ? 0 : 2000;
+            return n == 2000 && same(d, from, 2000) ? from / 1000 + 1 : 9;
+        }
+    }
+    int c1 = code_of(kid[0]), c2 = code_of(kid[1]);
+    puts("mmap: two processes read the same fd: "); puts(c1 + c2 == 4 && c1 != c2 ? "one half each, nothing mixed\n" : "MIXED UP\n");
+    check(c1 + c2 == 4 && c1 != c2);
+    close(fd);
+
+    /* 拿掉 */
+    mark();
+    int u = munmap((int)a);                     /* 碰過 3 頁 */
+    f = frames();
+    char *a2 = (char *)mmap(-1, PAGE, 0);       /* 同一個位址：TLB 沒清的話，看得到上一塊的內容 */
+    int fresh = zeros(a2, PAGE);
+    int again = munmap((int)a2);
+    if ((pid = fork()) == 0) return *(volatile char *)a2;
+    c = code_of(pid);
+    puts("mmap: munmap = "); putd(u); puts(": "); putd(-f); puts(" frames back, the same address "); puts(a2 == a && fresh ? "reads as 0 next time" : "still has the OLD bytes");
+    puts("; touched after munmap: exit code "); putd(c); puts("\n");
+    check(u == 0 && f == -3 && a2 == a && fresh && again == 0 && c == -1);
+
+    int e1 = mmap(-1, 0, 0), e2 = mmap(7, PAGE, 0), e3 = mmap(1, PAGE, 0), e4 = mmap(-1, 0x20000000, 0), e5 = munmap((int)m + PAGE);
+    fd = open("big.tmp");
+    int e6 = mmap(fd, PAGE, MAP_SHARED);
+    close(fd);
+    puts("mmap: length 0: "); putd(e1); puts(", no such fd: "); putd(e2); puts(", the console: "); putd(e3); puts(", 512 MB: "); putd(e4);
+    puts(", a shared file: "); putd(e6); puts(", munmap of the middle: "); putd(e5); puts("\n");
+    check(e1 == -EINVAL && e2 == -EBADF && e3 == -EINVAL && e4 == -ENOMEM && e5 == -EINVAL && e6 == -EINVAL);
+
+    int more = 0;
+    while (mmap(-1, PAGE, 0) > 0) more++;       /* 這些和 sh 都留給 kernel 收 */
+    int self = unlink("mmap.elf");
+    u = munmap((int)m) | munmap((int)q) | munmap((int)q2);
+    int gone = unlink("big.tmp");
+    puts("mmap: "); putd(more); puts(" more, then no room in the table; unlink a running program = "); putd(self);
+    puts("; unlink the file after munmap = "); putd(gone); puts("\n");
+    check(more == 4 && self == -EBUSY && u == 0 && gone == 0);
+    int notes = open("notes.txt");
+    mmap(notes, 1600, 0);                       /* 結束時還有檔案映射、fd 也開著 */
+    return ok ? 0 : 1;
+}

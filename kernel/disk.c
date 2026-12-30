@@ -15,6 +15,7 @@
 
 static int ready;
 static void (*probe)(void);
+static uint32_t nread;
 
 void disk_set_probe(void (*fn)(void)) {
     probe = fn;
@@ -40,6 +41,10 @@ uint32_t disk_sectors(void) {
     return FS_SECTORS;
 }
 
+uint32_t disk_reads(void) {
+    return nread;
+}
+
 static int in_range(uint32_t lba, uint32_t count) {
     return ready && lba < FS_SECTORS && count <= FS_SECTORS - lba;
 }
@@ -48,6 +53,7 @@ int disk_read(uint32_t lba, uint32_t count, void *buf) {
     if (!in_range(lba, count)) {
         return -1;
     }
+    nread += count;
     int r = ata_read(FS_LBA + lba, count, buf);    /* 分割區的磁區號 + 位移 = 硬碟的磁區號 */
     if (probe) {
         probe();

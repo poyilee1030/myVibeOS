@@ -6,16 +6,19 @@
  *
  * 【不多答應】kernel 記一個數字：答應了、還沒配的頁有幾頁（pmm.c 的 promised），它不能超過空的頁框。
  *  所以 sbrk 成功之後，寫的時候一定配得到；配不到的事在 sbrk、fork 的當下就用 -12 說清楚。
- *  一頁「算不算答應過」只看它在不在可寫的段裡，帳是這樣走的：
- *      vm_add、vm_sbrk   可寫的 n 頁                                    +n
- *      vm_fault、COW     兌現一頁（pmm_alloc_promised）                 −1
- *      vm_fork           子行程可能把每一頁可寫的都寫過一遍             +全部可寫的頁
- *      vm_destroy        這個行程的全部可寫頁，扣掉它真的還回來的頁框   −差額
- *  唯讀的段（text）沒有人會寫、fork 之後永遠共用，不用答應；載入時直接配好。
+ *  帳是這樣走的（Step 35 起每一段都算，text 也是用到才讀進來）：
+ *      vm_add、vm_sbrk        n 頁                              +n
+ *      vm_fault、COW          兌現一頁（pmm_alloc_promised）    −1
+ *      vm_fork                子行程以後可能還要配的            +copies
+ *      vm_munmap、vm_destroy  還沒兌現的不要了                  −owed
+ *
+ * 【頁的內容從哪裡來】（Step 35）一段 VMA 可以對到檔案的一段。#PF 時在檔案範圍裡的 bytes 從硬碟讀，其他的是 0。
+ *  載入程式也是這件事：elf_load 只登記，跑到哪一頁才讀哪一頁。
  * ========================================================================== */
 
 #include "vm.h"
 #include "elf.h"
+#include "file.h"
 #include "heap.h"
 #include "io.h"
 #include "paging.h"
@@ -30,11 +33,27 @@ static uint32_t pages_of(const struct vm_area *a) {
     return (PAGE_UP(a->end) - a->start) / PAGE_SIZE;
 }
 
-/* 可寫的頁一共幾頁：這個行程最多會用掉這麼多頁框（不算 text 與 page table）*/
-static uint32_t writable_pages(const struct vm *vm) {
+/* 這一頁還欠一個頁框嗎。沒配過的都欠；配過、但是和別的行程共用的 COW 頁也欠：誰寫就要多一份 */
+static int page_owed(const struct vm *vm, const struct vm_area *a, uint32_t v) {
+    uint32_t pte = pd_lookup(vm->pd, v);
+    if (!(pte & PG_PRESENT)) return 1;
+    return a->flags == VM_WRITE && pmm_frame_shared(PAGE_DOWN(pte));
+}
+
+/* 照 VMA 表數，不看 PTE 可不可寫：答應是一段一段答應的，還也要照同一張表 */
+static uint32_t owed(const struct vm *vm, const struct vm_area *a) {
+    uint32_t n = 0;
+    for (uint32_t v = a->start; v < PAGE_UP(a->end); v += PAGE_SIZE) {
+        n += (uint32_t)page_owed(vm, a, v);
+    }
+    return n;
+}
+
+/* fork 要替子行程答應幾頁：各寫各的那些全部；text 與 MAP_SHARED 只有還沒配的（配好的以後永遠是同一份）*/
+static uint32_t copies(const struct vm *vm) {
     uint32_t n = 0;
     for (int i = 0; i < VM_AREAS; i++) {
-        if (vm->area[i].flags & VM_WRITE) n += pages_of(&vm->area[i]);
+        n += vm->area[i].flags == VM_WRITE ? pages_of(&vm->area[i]) : owed(vm, &vm->area[i]);
     }
     return n;
 }
@@ -45,7 +64,7 @@ struct vm *vm_create(void) {
         return 0;
     }
     for (int i = 0; i < VM_AREAS; i++) {
-        vm->area[i] = (struct vm_area){ 0, 0, 0 };
+        vm->area[i] = (struct vm_area){ 0 };
     }
     vm->pd = pd_create();
     if (!vm->pd) {
@@ -55,23 +74,52 @@ struct vm *vm_create(void) {
     return vm;
 }
 
-int vm_add(struct vm *vm, int slot, uint32_t start, uint32_t end, uint32_t flags) {
-    struct vm_area a = { PAGE_DOWN(start), end, flags };
+int vm_add(struct vm *vm, int slot, const struct vm_area *want) {
+    struct vm_area a = *want;
+    a.start = PAGE_DOWN(a.start);
     for (int i = 0; i < VM_AREAS; i++) {
         const struct vm_area *b = &vm->area[i];
         if (a.start < PAGE_UP(b->end) && b->start < PAGE_UP(a.end)) {
-            return VM_OVERLAP;                     /* 一頁只能屬於一段：權限與帳都是一頁算一次 */
+            return VM_OVERLAP;                     /* 一頁只能屬於一段：權限、帳與內容都是一頁算一次 */
         }
     }
-    if ((flags & VM_WRITE) && pmm_promise(pages_of(&a)) != 0) {
+    if (pmm_promise(pages_of(&a)) != 0) {
         return VM_NO_MEMORY;
     }
+    if (a.file) file_hold(a.file);                 /* 之後 fd 關掉也沒關係，檔案也刪不掉（-EBUSY）*/
     vm->area[slot] = a;
     return 0;
 }
 
-int vm_fault(uint32_t virt, int write) {
-    struct vm *vm = task_current()->vm;
+static struct mutex load_lock;                     /* 誰在用 load_buf。順序：f->pos → load_lock → fat_lock */
+static uint8_t load_buf[PAGE_SIZE];
+
+/* 檔案的一頁先讀到 kernel 這裡：讀硬碟可能要睡，那時頁框還沒配、也還沒映射，讀失敗就什麼都不用收。
+ *  這一頁和檔案有關的只有 [lo, hi)，前後補 0：.bss 常常和 .data 的尾巴在同一頁 */
+static int load_page(const struct vm_area *a, uint32_t virt) {
+    uint32_t lo = a->data > virt ? a->data : virt;
+    uint32_t hi = a->data_end < virt + PAGE_SIZE ? a->data_end : virt + PAGE_SIZE;
+    for (uint32_t i = 0; i < PAGE_SIZE; i++) load_buf[i] = 0;
+    return file_read_at(a->file, a->off + (lo - a->data), load_buf + (lo - virt), hi - lo) == (int)(hi - lo) ? 0 : VM_IO;
+}
+
+static int fill_page(struct vm *vm, const struct vm_area *a, uint32_t virt, const uint32_t *from) {
+    uint32_t prot = PG_USER | (a->flags & VM_WRITE ? PG_WRITE : 0) | (a->flags & VM_SHARED ? PG_SHARED : 0);
+    uint32_t irq = irq_save();                     /* 映射好、還沒填好的時候不能被看到 */
+    uint32_t frame = pmm_alloc_promised();
+    int r = VM_NO_MEMORY;                          /* 答應過的一定有；下面那個是 page table 要的頁框 */
+    if (frame && pd_map(vm->pd, virt, frame, PG_USER | PG_WRITE) != 0) {
+        pmm_put_back(frame);                       /* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */
+    } else if (frame) {
+        uint32_t *w = (uint32_t *)virt;            /* 經過使用者的虛擬位址寫：頁框在 4 MB 以上，不能拿實體位址當指標 */
+        for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = from ? from[i] : 0;   /* 不清的話，上一個行程留在裡面的東西就給人看到了 */
+        r = pd_map(vm->pd, virt, frame, prot);     /* 填好了才換成真正的權限：CR0.WP 開著，kernel 也寫不進唯讀的頁 */
+    }
+    irq_restore(irq);
+    return r;
+}
+
+int vm_fault(struct vm *vm, uint32_t virt, int write) {
     const struct vm_area *a = 0;
     virt = PAGE_DOWN(virt);
     for (int i = 0; vm && i < VM_AREAS && !a; i++) {
@@ -80,21 +128,78 @@ int vm_fault(uint32_t virt, int write) {
     if (!a || (write && !(a->flags & VM_WRITE))) {
         return VM_NOT_MINE;                        /* 先查完才配頁 */
     }
-    uint32_t irq = irq_save();                     /* 映射好、還沒清 0 的時候不能被看到 */
-    uint32_t frame = a->flags & VM_WRITE ? pmm_alloc_promised() : 0;
-    if (!frame) {
-        irq_restore(irq);
-        return VM_NO_MEMORY;                       /* 答應過的一定有；走到這裡是唯讀的段缺了一頁，載入時就該配好 */
+    if (!a->file || virt >= a->data_end || virt + PAGE_SIZE <= a->data) {
+        return fill_page(vm, a, virt, 0);
     }
-    if (pd_map(vm->pd, virt, frame, PG_USER | PG_WRITE) != 0) {
-        pmm_put_back(frame);                       /* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */
-        irq_restore(irq);
-        return VM_NO_MEMORY;
+    mutex_lock(&load_lock);
+    int r = load_page(a, virt);
+    if (r == 0) r = fill_page(vm, a, virt, (const uint32_t *)load_buf);
+    mutex_unlock(&load_lock);
+    return r;
+}
+
+/* 一段拿掉：還沒兌現的承諾不要了、檔案少一個人用。頁框由呼叫的人還；要先數再還 */
+static void forget(struct vm_area *a, uint32_t unused) {
+    pmm_unpromise(unused);
+    if (a->file) file_put(a->file);
+    *a = (struct vm_area){ 0 };
+}
+
+/* 從 USER_MMAP_LOW 往上，第一個放得下的空隙；沒有回 0 */
+static uint32_t find_gap(const struct vm *vm, uint32_t len) {
+    uint32_t at = USER_MMAP_LOW;
+    for (int i = 0; i < VM_AREAS; i++) {
+        const struct vm_area *a = &vm->area[i];
+        if (len > USER_SPACE_END - at) {
+            return 0;
+        }
+        if (at < PAGE_UP(a->end) && a->start < at + len) {
+            at = PAGE_UP(a->end);                  /* 撞到這一段：移到它後面，從頭再看一次 */
+            i = -1;
+        }
     }
-    uint32_t *w = (uint32_t *)virt;                /* 經過使用者的虛擬位址清 0：頁框在 4 MB 以上，不能拿實體位址當指標 */
-    for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = 0;   /* 不清的話，上一個行程留在裡面的東西就給人看到了 */
-    irq_restore(irq);
-    return 0;
+    return at;
+}
+
+int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags) {
+    int slot = VM_MAPS;
+    if (len == 0 || (flags & ~(uint32_t)MAP_SHARED) || (f && flags)) {
+        return -EINVAL;                            /* 共用又寫得回檔案的映射要有 page cache，我們沒有 */
+    }
+    while (slot < VM_AREAS && vm->area[slot].end) slot++;
+    uint32_t at = slot < VM_AREAS && len <= USER_SPACE_END - USER_MMAP_LOW ? find_gap(vm, PAGE_UP(len)) : 0;
+    if (!at) {
+        return -ENOMEM;
+    }
+    struct vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | (flags ? VM_SHARED : 0),
+                         .file = f, .data = at, .data_end = at + (size < len ? size : len), .off = 0 };
+    if (vm_add(vm, slot, &a) != 0) {
+        return -ENOMEM;
+    }
+    /* 共用的現在就配好：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
+    for (uint32_t v = at; flags && v < at + len; v += PAGE_SIZE) {
+        if (vm_fault(vm, v, 1) != 0) {
+            vm_munmap(vm, at);
+            return -ENOMEM;
+        }
+    }
+    return (int32_t)at;
+}
+
+int32_t vm_munmap(struct vm *vm, uint32_t addr) {
+    for (int i = VM_MAPS; i < VM_AREAS; i++) {
+        struct vm_area *a = &vm->area[i];
+        if (a->end && a->start == addr) {
+            uint32_t irq = irq_save(), unused = owed(vm, a);
+            for (uint32_t v = a->start; v < a->end; v += PAGE_SIZE) {
+                pd_unmap(vm->pd, v);               /* 清 PTE、清 TLB、還頁框；沒配過的它不理 */
+            }
+            forget(a, unused);
+            irq_restore(irq);
+            return 0;
+        }
+    }
+    return -EINVAL;
 }
 
 /* 上限在堆疊那一段之前再空 64 KB（elf.h）：堆疊用超過時碰到的是沒答應過的位址，不是 heap 的資料。
@@ -110,7 +215,7 @@ int32_t vm_sbrk(struct vm *vm, uint32_t n) {
 }
 
 struct vm *vm_fork(const struct vm *from) {
-    uint32_t need = writable_pages(from);
+    uint32_t need = copies(from);
     if (pmm_promise(need) != 0) {
         return 0;
     }
@@ -124,28 +229,17 @@ struct vm *vm_fork(const struct vm *from) {
         pmm_unpromise(need);
         return 0;
     }
+    for (int i = 0; i < VM_AREAS; i++) {
+        if (vm->area[i].file) file_hold(vm->area[i].file);
+    }
     return vm;
 }
 
-/* 可寫的頁裡，拆掉之後頁框真的會還回來的有幾頁：沒配過的不算，還有別的行程在用的也不算。
- *  照 VMA 表數，不看 PTE 可不可寫：載入到一半失敗時，text 的頁還是可寫的，那幾頁沒有答應過 */
-static uint32_t frames_back(const struct vm *vm) {
-    uint32_t n = 0;
-    for (int i = 0; i < VM_AREAS; i++) {
-        const struct vm_area *a = &vm->area[i];
-        for (uint32_t v = a->start; (a->flags & VM_WRITE) && v < PAGE_UP(a->end); v += PAGE_SIZE) {
-            uint32_t pte = pd_lookup(vm->pd, v);
-            n += (pte & PG_PRESENT) && !pmm_frame_shared(PAGE_DOWN(pte));
-        }
-    }
-    return n;
-}
-
 void vm_destroy(struct vm *vm) {
-    uint32_t irq = irq_save();                     /* 數頁、還頁、改帳是同一件事：中間別的行程也可能放掉同一個共用的頁框 */
-    uint32_t unused = writable_pages(vm) - frames_back(vm);
+    uint32_t irq = irq_save(), unused[VM_AREAS];   /* 數頁、還頁、改帳是同一件事：中間別的行程也可能放掉同一個共用的頁框 */
+    for (int i = 0; i < VM_AREAS; i++) unused[i] = owed(vm, &vm->area[i]);
     pd_destroy(vm->pd);
-    pmm_unpromise(unused);
+    for (int i = 0; i < VM_AREAS; i++) forget(&vm->area[i], unused[i]);
     irq_restore(irq);
     kfree(vm);
 }

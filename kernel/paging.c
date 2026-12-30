@@ -28,6 +28,7 @@
 #include "print.h"
 #include "vga.h"
 #include "vm.h"
+#include "task.h"
 
 #define PD_INDEX(v)   ((v) >> 22)             /* 最高 10 bits：第幾個 PDE */
 #define PT_INDEX(v)   (((v) >> 12) & 0x3FF)   /* 中間 10 bits：第幾個 PTE */
@@ -126,7 +127,7 @@ int user_range_ok(uint32_t addr, uint32_t len, int write) {
     for (uint32_t v = addr & 0xFFFFF000u; ; v += PAGE_SIZE) {
         uint32_t pte = pd_lookup(pd, v);
         if (!(pte & PG_PRESENT)) {
-            vm_fault(v, write);                     /* Step 34：答應過、還沒碰過的頁，現在就配。kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
+            vm_fault(task_current()->vm, v, write);                     /* Step 34：答應過、還沒碰過的頁，現在就配。kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
         } else if (write && (pte & PG_COW)) {
             cow_break(v);                           /* Step 26：kernel 等一下要替它寫，現在就先分開 */
         }
@@ -285,7 +286,7 @@ uint32_t pd_fork(uint32_t from) {
                 to = 0;
                 break;
             }
-            if (st[j] & PG_WRITE) {
+            if ((st[j] & PG_WRITE) && !(st[j] & PG_SHARED)) {   /* Step 35：MAP_SHARED 的頁兩邊都照樣可寫 */
                 st[j] = (st[j] & ~PG_WRITE) | PG_COW;
             }
             dt[j] = st[j];                         /* 人數加好了才放進新的表：pd_destroy 會照表還 */
@@ -367,7 +368,7 @@ static int page_fault(struct regs *r) {
 
     /* Step 34：ring 3 碰到還沒有頁框的位址。答應過的就配一頁、回去重做，也什麼都不印；沒答應過的才是程式的錯。
      * 只收 ring 3 的：kernel 碰使用者的記憶體之前都先經過 user_range_ok，在那之後還會 #PF 就是 kernel 有 bug */
-    if ((r->err_code & (PF_PRESENT | PF_USER)) == PF_USER && vm_fault(addr, r->err_code & PF_WRITE) == 0) {
+    if ((r->err_code & (PF_PRESENT | PF_USER)) == PF_USER && vm_fault(task_current()->vm, addr, r->err_code & PF_WRITE) == 0) {
         return 1;
     }
 
