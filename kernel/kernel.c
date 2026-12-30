@@ -1087,6 +1087,7 @@ static int fatw_selftest(void) {
         right += (h || err == -EIO) && fat_open("NOTES.TXT", &g) == 0 && g.size == notes.size;
     }
     int twins = 0;                               /* 清空一個已經有的檔：讀不出目錄時也不能再建一個同名的 */
+    fat_create("pad.txt", &f);                   /* 佔掉第一個磁區裡刪掉的那一格，twin.txt 才會在第二個磁區 */
     fat_create("twin.txt", &f);
     for (uint32_t nth = 1; nth <= 6; nth++) {
         int err;
@@ -1097,6 +1098,7 @@ static int fatw_selftest(void) {
         if (h) file_put(h);
     }
     while (twins < 8 && fat_unlink("twin.txt") == 0) twins++;
+    fat_unlink("pad.txt");
     vga_write("[test] fat: a read error while opening for append: ");
     vga_write(eio ? "-5" : "NO ERROR");
     vga_write(right == 4 ? ", NOTES.TXT still has " : ", NOTES.TXT is DAMAGED: ");
