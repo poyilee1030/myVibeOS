@@ -46,7 +46,7 @@ static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pm
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
 static uint8_t  *extra;               /* 每個頁框「多出來」的使用者數（Step 26）；0 = 還沒有這張表 */
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
-static uint32_t  free_low;            /* 其中有幾格在 4 MB 以下：page table 只能用這些（Step 24）*/
+static uint32_t  promised;            /* 答應了行程、還沒配的頁數；永遠不超過 free_frames（Step 34）*/
 static uint32_t  next_word;           /* 下一次從 bitmap 的第幾個 word 開始找（找空格的起點）*/
 static uint32_t  next_user;           /* 同上，pmm_alloc_user_frame 用的起點：不會小於 4 MB 那一個 word（Step 24）*/
 static uint32_t  bm_first, bm_frames;  /* bitmap 放在 1 MB 以上時，它佔的頁框 [bm_first, bm_first + bm_frames)；放在低處時 0 */
@@ -189,7 +189,6 @@ void pmm_init(void) {
         if (frame_allocatable(f)) {
             frame_clear(f);
             free_frames++;
-            free_low += f < USER_ZONE / PAGE_SIZE;
         }
     }
     next_word = 0;
@@ -230,7 +229,6 @@ static uint32_t alloc_from(uint32_t *next) {
             if (!frame_used(f)) {
                 frame_set(f);
                 free_frames--;
-                free_low -= f < USER_ZONE / PAGE_SIZE;
                 *next = w;                /* 下次從這個 word 接著找：前面的都滿了 */
                 return f * PAGE_SIZE;
             }
@@ -244,7 +242,7 @@ static uint32_t alloc_from(uint32_t *next) {
  * system call 裡中斷本來就關著，但 pid 0 是開著中斷跑 process_spawn 的（Step 21 起重啟 shell）。 */
 uint32_t pmm_alloc_frame(void) {
     uint32_t flags = irq_save();
-    uint32_t frame = alloc_from(&next_word);
+    uint32_t frame = free_frames > promised ? alloc_from(&next_word) : 0;   /* 剩下的都答應給人了：kernel 自己也不能拿 */
     irq_restore(flags);
     return frame;
 }
@@ -252,13 +250,43 @@ uint32_t pmm_alloc_frame(void) {
 /* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），
  * 而第一個 1 MB 不配出去，所以能放它們的只有 768 格。使用者的頁不挑位置（kernel 都經過虛擬位址寫），
  * 若也從最低的配起，一個程式 sbrk 3 MB 就把那 768 格用光，之後誰都不能 spawn。
- * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿，而且低處至少留 PMM_LOW_KEEP 個：
- * 記憶體少的機器上，失敗的該是要不到 heap 的那個程式，不是之後的每一次 spawn。 */
+ * 所以使用者的頁先從 4 MB 以上配；上面沒有了（或機器只有 4 MB）才往下拿。 */
+static uint32_t alloc_user(void) {
+    uint32_t frame = alloc_from(&next_user);
+    return frame ? frame : alloc_from(&next_word);
+}
+
+/* 而且最後留 PMM_LOW_KEEP 個（高處先用完，所以留下來的在低處）：記憶體少的機器上，
+ * 失敗的該是要不到記憶體的那個程式，不是之後的每一次 spawn。 */
 uint32_t pmm_alloc_user_frame(void) {
     uint32_t flags = irq_save();
-    uint32_t frame = alloc_from(&next_user);
-    if (!frame && free_low > PMM_LOW_KEEP) {
-        frame = pmm_alloc_frame();
+    uint32_t frame = free_frames > promised + PMM_LOW_KEEP ? alloc_user() : 0;
+    irq_restore(flags);
+    return frame;
+}
+
+int pmm_promise(uint32_t n) {
+    uint32_t flags = irq_save();
+    int ok = n == 0 ||                    /* sbrk(0)、break 還在同一頁裡：什麼都沒多要 */
+             (n <= free_frames && free_frames - n >= promised + PMM_LOW_KEEP);
+    if (ok) {
+        promised += n;
+    }
+    irq_restore(flags);
+    return ok ? 0 : -1;
+}
+
+void pmm_unpromise(uint32_t n) {
+    uint32_t flags = irq_save();
+    promised -= n;
+    irq_restore(flags);
+}
+
+uint32_t pmm_alloc_promised(void) {
+    uint32_t flags = irq_save();
+    uint32_t frame = promised ? alloc_user() : 0;
+    if (frame) {
+        promised--;
     }
     irq_restore(flags);
     return frame;
@@ -278,7 +306,6 @@ static int free_frame(uint32_t addr) {
     }
     frame_clear(f);
     free_frames++;
-    free_low += f < USER_ZONE / PAGE_SIZE;
     if (f / 32 < next_word) {
         next_word = f / 32;               /* 還回來的格子在起點前面：起點往回移，才找得到它 */
     }
@@ -293,6 +320,13 @@ int pmm_free_frame(uint32_t addr) {
     int r = free_frame(addr);
     irq_restore(flags);
     return r;
+}
+
+void pmm_put_back(uint32_t frame) {
+    uint32_t flags = irq_save();
+    free_frame(frame);
+    promised++;
+    irq_restore(flags);
 }
 
 void pmm_share_init(void) {
@@ -319,3 +353,4 @@ int pmm_frame_shared(uint32_t addr) {
 
 uint32_t pmm_free_count(void)   { return free_frames; }
 uint32_t pmm_total_frames(void) { return total_frames; }
+uint32_t pmm_promised(void)     { return promised; }

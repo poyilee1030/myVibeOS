@@ -3,8 +3,8 @@
  * =============================================================================
  *
  * 【兩趟】
- *  第一趟（目前的位址空間）：讀標頭、驗證每一個欄位，替每個 PT_LOAD 段與使用者堆疊在新的
- *    page directory 裡配頁、映射。這一趟不寫任何使用者的頁，所以不用切 CR3。
+ *  第一趟（目前的位址空間）：讀標頭、驗證每一個欄位，替每個 PT_LOAD 段登記一格 VMA（Step 34），在新的
+ *    page directory 裡配頁、映射；堆疊只配最上面一頁，heap 一頁都不配。這一趟不寫任何使用者的頁，所以不用切 CR3。
  *  第二趟（切到新的位址空間）：把新配的頁清成 0，再用 fat_read 把每一段直接讀進它的虛擬位址。
  *    p_memsz 比 p_filesz 多的部分（.bss）已經是 0。
  *  第二趟要關中斷：中途被換走的話，schedule 會把 CR3 換成「目前這個 task 的」，回來時就寫錯地方了。
@@ -23,8 +23,9 @@
 #include "task.h"
 #include "print.h"
 #include "vga.h"
+#include "vm.h"
 
-#define MAX_PHDRS     8
+#define MAX_PHDRS     (VM_AREAS - VM_SEGMENTS)   /* 每一段一格 VMA */
 #define MAX_NEW_PAGES 64                /* 一個程式最多 256 KB（加堆疊）*/
 
 /* 印「elf: 檔名: 原因」（原因中間可以夾一個十六進位的數字）、回 -1 */
@@ -46,32 +47,16 @@ struct new_list {                         /* 這次新配、還沒清 0 的頁�
     uint32_t n;
 };
 
-/* page_writable：page 這一頁有沒有被某個可寫（PF_W）的 PT_LOAD 段蓋到。
- *  兩段共用一頁時（例如 data 段沒對齊到下一頁），那一頁要留著可寫，不然 data 寫不進去。 */
-static int page_writable(const struct elf_phdr *ph, uint32_t n, uint32_t page) {
-    for (uint32_t i = 0; i < n; i++) {
-        const struct elf_phdr *p = &ph[i];
-        if (p->type == PT_LOAD && p->memsz && (p->flags & PF_W) &&
-            page < p->vaddr + p->memsz && page + PAGE_SIZE > p->vaddr) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-/* 確保 [lo, hi) 的每一頁在 pd 裡都有映射；新配的記下來，第二趟清 0。已經有的（兩段共用一頁）只補權限 */
-static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, uint32_t flags, struct new_list *nl) {
+/* 替 [lo, hi) 的每一頁配頁框、映射成可寫；記下來，第二趟清 0。
+ *  可寫的段是答應過的（vm_add），配的時候算兌現；text 沒有答應，直接配 */
+static int map_range(uint32_t pd, uint32_t lo, uint32_t hi, int promised, struct new_list *nl) {
     for (uint32_t v = lo & ~0xFFFu; v < hi; v += PAGE_SIZE) {
-        uint32_t pte = pd_lookup(pd, v);
-        if (pte & PG_PRESENT) {
-            if (pd_map(pd, v, pte, (pte | flags) & 0xFFF) != 0) return -1;
-            continue;
-        }
         if (nl->n == MAX_NEW_PAGES) return -1;
-        uint32_t frame = pmm_alloc_user_frame();   /* Step 24：4 MB 以上的頁框；低處留給 page table */
+        uint32_t frame = promised ? pmm_alloc_promised() : pmm_alloc_user_frame();   /* Step 24：4 MB 以上的頁框；低處留給 page table */
         if (!frame) return -1;
-        if (pd_map(pd, v, frame, flags) != 0) {
-            pmm_free_frame(frame);
+        if (pd_map(pd, v, frame, PG_USER | PG_WRITE) != 0) {
+            if (promised) pmm_put_back(frame);
+            else          pmm_free_frame(frame);
             return -1;
         }
         nl->page[nl->n++] = v;
@@ -99,7 +84,7 @@ static uint32_t push_args(const struct exec_args *a) {
     return esp;
 }
 
-int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args, struct elf_image *img) {
+int elf_load(const struct fat_file *f, struct vm *vm, const struct exec_args *args, struct elf_image *img) {
     struct elf_header h;
     struct elf_phdr ph[MAX_PHDRS];
     struct new_list nl;
@@ -138,25 +123,29 @@ int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args
     if (nload == 0) return fail(f, "no PT_LOAD segment", 0, 0, "");
     if (!entry_ok) return fail(f, "entry point ", 1, h.entry, " is not in an executable segment");
 
-    /* ③ 第一趟：配頁、映射。Step 18：先全部映射成可寫（kernel 要把資料讀進去），⑤ 再把 text 改回唯讀 */
+    /* ③ 第一趟：登記每一段、配頁、映射。Step 18：先全部映射成可寫（kernel 要把資料讀進去），⑤ 再把 text 改回唯讀。
+     *    Step 34：一頁只能屬於一段，所以兩段共用一頁的檔案不收（user/elf.ld 連出來的每一段都從新的一頁開始）*/
+    uint32_t brk = (top + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+    int e = vm_add(vm, VM_STACK, USER_STACK_LOW, USER_STACK_TOP, VM_WRITE);
+    if (e == 0) e = vm_add(vm, VM_HEAP, brk, brk, VM_WRITE);
     nl.n = 0;
-    for (uint32_t i = 0; i < h.phnum; i++) {
+    for (uint32_t i = 0; i < h.phnum && e == 0; i++) {
         const struct elf_phdr *p = &ph[i];
         if (p->type != PT_LOAD || p->memsz == 0) continue;
-        if (map_range(pd, p->vaddr, p->vaddr + p->memsz, PG_USER | PG_WRITE, &nl) != 0) {
-            fail(f, "out of memory", 0, 0, "");
-            return ELF_NO_MEMORY;
-        }
+        int w = (p->flags & PF_W) != 0;
+        e = vm_add(vm, VM_SEGMENTS + (int)i, p->vaddr, p->vaddr + p->memsz, w ? VM_WRITE : 0);
+        if (e == 0 && map_range(vm->pd, p->vaddr, p->vaddr + p->memsz, w, &nl) != 0) e = VM_NO_MEMORY;
     }
-    if (map_range(pd, USER_STACK_PAGE, USER_STACK_PAGE + PAGE_SIZE, PG_USER | PG_WRITE, &nl) != 0) {
-        fail(f, "out of memory", 0, 0, "");   /* 使用者堆疊：使用者區的最後一頁，esp 從 0x40400000 往下長 */
+    if (e == VM_OVERLAP) return fail(f, "two segments share a page", 0, 0, "");
+    if (e != 0 || map_range(vm->pd, USER_STACK_PAGE, USER_STACK_TOP, 1, &nl) != 0) {
+        fail(f, "out of memory", 0, 0, "");
         return ELF_NO_MEMORY;
     }
 
     /* ④ 第二趟：切到新的位址空間，清 0、讀進來 */
     int ok = 1;
     uint32_t irq = irq_save();
-    paging_switch(pd);
+    paging_switch(vm->pd);
     for (uint32_t i = 0; i < nl.n; i++) {
         uint32_t *w = (uint32_t *)nl.page[i];
         for (uint32_t k = 0; k < PAGE_SIZE / 4; k++) w[k] = 0;
@@ -166,15 +155,15 @@ int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args
         if (p->type != PT_LOAD || p->memsz == 0 || p->filesz == 0) continue;
         ok = fat_read(f, p->offset, (void *)p->vaddr, p->filesz) == (int)p->filesz;
     }
-    /* ⑤ Step 18：資料讀完了，不可寫的段改回唯讀（沒有被可寫的段蓋到的頁才改）。
-     * 目前的 CR3 就是 pd，pd_map 會順便 invlpg，TLB 裡「可寫」的舊翻譯不會留下來。 */
+    /* ⑤ Step 18：資料讀完了，不可寫的段改回唯讀。
+     * 目前的 CR3 就是 vm->pd，pd_map 會順便 invlpg，TLB 裡「可寫」的舊翻譯不會留下來。 */
     int protected_ok = 1;
     for (uint32_t i = 0; i < h.phnum && ok; i++) {
         const struct elf_phdr *p = &ph[i];
         if (p->type != PT_LOAD || p->memsz == 0 || (p->flags & PF_W)) continue;
         for (uint32_t v = p->vaddr & ~0xFFFu; v < p->vaddr + p->memsz; v += PAGE_SIZE) {
-            uint32_t pte = pd_lookup(pd, v);
-            if (!page_writable(ph, h.phnum, v) && pd_map(pd, v, pte, pte & 0xFFF & ~PG_WRITE) != 0) {
+            uint32_t pte = pd_lookup(vm->pd, v);
+            if (pd_map(vm->pd, v, pte, pte & 0xFFF & ~PG_WRITE) != 0) {
                 protected_ok = 0;
             }
         }
@@ -189,6 +178,5 @@ int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args
 
     img->entry = h.entry;
     img->segments = nload;
-    img->brk = (top + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
     return 0;
 }

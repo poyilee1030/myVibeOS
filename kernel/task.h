@@ -24,10 +24,12 @@
 
 struct file;
 
+struct vm;
+
 /* 一個使用者程式開始跑之前就要在 PCB 裡的東西（Step 24）；kernel thread 沒有這一份 */
 struct user_image {
-    uint32_t cr3;                 /* page directory 的實體位址 */
-    uint32_t eip, esp, brk;
+    struct vm *vm;                /* 位址空間（Step 34 起；之前這裡是 page directory 與 break）*/
+    uint32_t eip, esp;
 };
 
 enum task_state {
@@ -50,9 +52,9 @@ struct task {
     int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
     uint32_t cr3;                 /* 這個 task 的 page directory（實體位址）；0 = kernel 那一份（Step 17）*/
+    struct vm *vm;                /* 位址空間：答應過哪些位址、break 在哪裡（Step 34）；cr3 就是 vm->pd，kernel thread 是 0 */
     uint32_t user_eip;            /* 使用者程式的進入點（Step 17）*/
     uint32_t user_esp;            /* 進入時的使用者 esp：argc、argv 已經排在那裡（Step 24）*/
-    uint32_t brk;                 /* 使用者 heap 的結尾（program break），sbrk 往上推（Step 24）*/
     struct wait_queue *waiting_on;  /* 睡在哪一條 wait queue 上；0 = 沒在睡（Step 25）*/
     struct task *wait_next;       /* 同一條 wait queue 上的下一個 */
     int      has_deadline;        /* 睡著、而且最多睡到 wake_at 這個 tick（sleep_on_until；Step 31）*/

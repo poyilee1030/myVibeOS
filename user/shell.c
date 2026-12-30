@@ -115,7 +115,9 @@ static void cmd_mem(int argc, char **argv) {
     putd((int)si.free_frames);
     puts(" free frames (");
     putd((int)(si.free_frames / 256));
-    puts(" MB); heap ");
+    puts(" MB), ");
+    putd((int)si.promised);
+    puts(" promised; heap ");
     putd((int)si.heap_pages);
     puts(" pages, ");
     putd((int)si.heap_blocks);

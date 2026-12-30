@@ -30,6 +30,7 @@
 #include "pit.h"
 #include "io.h"
 #include "signal.h"
+#include "vm.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -211,12 +212,16 @@ static int32_t sys_sysinfo(struct regs *r) {
     struct kbd_stats ks;
     uint32_t free_blocks;
     zero(&info, sizeof info);
+    if (!user_range_ok(r->ebx, sizeof info, 1)) {
+        return -EFAULT;                /* Step 34：放答案的那一頁可能現在才配。先配好再數，數字才是最新的 */
+    }
     info.ticks = pit_ticks();
     info.hz = PIT_HZ;
     info.free_frames = pmm_free_count();
     info.heap_ok = heap_walk(&info.heap_blocks, &free_blocks, &info.heap_free, &info.heap_pages) == 0;
     keyboard_stats(&ks);
     info.kbd_dropped = ks.dropped;
+    info.promised = pmm_promised();
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
@@ -261,10 +266,10 @@ static int32_t sys_sbrk(struct regs *r) {
     if ((int32_t)r->ebx < 0) {
         return -EINVAL;
     }
-    if (t->cr3 == 0) {
+    if (!t->vm) {
         return -EINVAL;                /* 沒有自己的位址空間（kernel 的測試直接呼叫）：沒有 heap 可以長 */
     }
-    return brk_grow(t->cr3, &t->brk, r->ebx);
+    return vm_sbrk(t->vm, r->ebx);     /* Step 34：只答應，用到才配 */
 }
 
 static int32_t sys_sleep(struct regs *r) {

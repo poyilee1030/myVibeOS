@@ -27,6 +27,7 @@
 #include "isr.h"
 #include "print.h"
 #include "vga.h"
+#include "vm.h"
 
 #define PD_INDEX(v)   ((v) >> 22)             /* 最高 10 bits：第幾個 PDE */
 #define PT_INDEX(v)   (((v) >> 12) & 0x3FF)   /* 中間 10 bits：第幾個 PTE */
@@ -120,18 +121,17 @@ int user_range_ok(uint32_t addr, uint32_t len, int write) {
         return 0;                                   /* 溢位 */
     }
     uint32_t last = len ? end - 1 : addr;
-    const uint32_t *pd = (const uint32_t *)read_cr3();   /* Step 17：查「目前這個行程」的表，不是 kernel 那一份 */
+    uint32_t pd = read_cr3();                       /* Step 17：查「目前這個行程」的表，不是 kernel 那一份 */
     uint32_t need = PG_PRESENT | PG_USER | (write ? PG_WRITE : 0);
     for (uint32_t v = addr & 0xFFFFF000u; ; v += PAGE_SIZE) {
-        uint32_t pde = pd[PD_INDEX(v)];
-        if ((pde & need) != need) {
-            return 0;
+        uint32_t pte = pd_lookup(pd, v);
+        if (!(pte & PG_PRESENT)) {
+            vm_fault(v, write);                     /* Step 34：答應過、還沒碰過的頁，現在就配。kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
+        } else if (write && (pte & PG_COW)) {
+            cow_break(v);                           /* Step 26：kernel 等一下要替它寫，現在就先分開 */
         }
-        uint32_t *pte = &((uint32_t *)FRAME(pde))[PT_INDEX(v)];
-        if (write && (*pte & PG_COW)) {
-            cow_break(v);                           /* Step 26：kernel 等一下要替它寫，現在就先分開；失敗的話 PTE 還是唯讀，下面回 0 */
-        }
-        if ((*pte & need) != need) {
+        /* 上面兩個失敗的話什麼都沒變，這裡重看一次就知道：還是不存在、或還是唯讀 */
+        if ((pd_lookup(pd, v) & need) != need || (((uint32_t *)pd)[PD_INDEX(v)] & need) != need) {
             return 0;
         }
         if (v >= (last & 0xFFFFF000u)) {
@@ -312,7 +312,7 @@ int cow_break(uint32_t virt) {
         if (!pmm_frame_shared(old)) {
             r = pd_map(pd, virt, old, keep);       /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
         } else {
-            uint32_t frame = pmm_alloc_user_frame();
+            uint32_t frame = pmm_alloc_promised();
             r = -2;
             if (frame) {
                 uint8_t *p = (uint8_t *)virt;
@@ -362,6 +362,12 @@ static int page_fault(struct regs *r) {
     /* Step 26：寫到共用中的頁，是正常的事：複製那一頁、回去重做那條指令，什麼都不印 */
     int cow = (r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) ? cow_break(addr) : -1;
     if (cow == 0) {
+        return 1;
+    }
+
+    /* Step 34：ring 3 碰到還沒有頁框的位址。答應過的就配一頁、回去重做，也什麼都不印；沒答應過的才是程式的錯。
+     * 只收 ring 3 的：kernel 碰使用者的記憶體之前都先經過 user_range_ok，在那之後還會 #PF 就是 kernel 有 bug */
+    if ((r->err_code & (PF_PRESENT | PF_USER)) == PF_USER && vm_fault(addr, r->err_code & PF_WRITE) == 0) {
         return 1;
     }
 

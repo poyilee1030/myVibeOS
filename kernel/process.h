@@ -3,7 +3,7 @@
  * =============================================================================
  *  一個行程 = 一份 page directory（使用者區私有、kernel 區共用）+ 一個 joinable 的 task。
  *    process_spawn  找檔案 → 建 page directory → elf_load → 建 task（還沒等它）
- *    process_wait   等它結束、收結束碼 → 回收 task → pd_destroy 還掉所有頁
+ *    process_wait   等它結束、收結束碼 → 回收 task → vm_destroy 還掉所有頁
  *  兩份可以同時存在：spawn 兩次，再各自 wait。
  * ========================================================================== */
 #ifndef PROCESS_H
@@ -31,9 +31,5 @@ int  process_is_child(uint32_t pid);                            /* 是不是目�
 int  process_exists(uint32_t pid);                              /* 行程表裡還有這個 pid（還沒被回收）*/
 int process_run(const char *name, const struct exec_args *args, uint32_t *pid, int32_t *code); /* spawn + wait */
 void process_set_verbose(int on);                               /* 載入成功時印不印「elf: …」：只有開機測試印（Step 24）*/
-
-/* brk_grow（Step 24）：把 *brk 往上推 n bytes，途中碰到的新頁配好、清 0、映射進 pd（要是目前的 CR3，中斷要關著）。
- * 回傳原本的 break；放不下 -ENOMEM，而且什麼都沒改變（配到一半的頁會還回去）。 */
-int32_t brk_grow(uint32_t pd, uint32_t *brk, uint32_t n);
 
 #endif /* PROCESS_H */
