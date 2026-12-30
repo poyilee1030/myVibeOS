@@ -151,7 +151,7 @@ CHAPTERS = [
          title="接在檔尾寫：lseek、O_APPEND 與 >>", rev="15ad5cc", tools=TOOLS_SHIM),
     dict(key="step38", file="step38.html", num="38", badge="STEP 38", phase=PHASE10,
          label="Step 38", short="子目錄",
-         title="子目錄與路徑：mkdir、cd 與 ..", rev="fddd864", tools=TOOLS_SHIM),
+         title="子目錄與路徑：mkdir、cd 與 ..", rev="62ca8e0", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
