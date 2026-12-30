@@ -158,9 +158,13 @@ int main(int argc, char **argv) {
     int h1 = rmdir("d3");
     close(p[0]); close(p[1]); close(q[0]); close(q[1]);
     c = code_of(pid);
-    int h2 = unlink("d3/late.txt"), h3 = rmdir("d3");
-    say("dirs: rmdir where another process is ", h1); say("; it can still create a file there: ", c == 0); say("; after it left ", h2); say(" ", h3); puts("\n");
-    check(h1 == -EBUSY && c == 0 && h2 == 0 && h3 == 0);
+    int h2 = unlink("d3/late.txt");
+    pid = fork();
+    if (pid == 0) exit(chdir("d3"));
+    sleep(200);                                            /* 結束了、還沒有人收：它已經不在裡面 */
+    int h3 = rmdir("d3"), h4 = code_of(pid);
+    say("dirs: rmdir where another process is ", h1); say("; it can still create a file there: ", c == 0); say("; after it left ", h2); say("; one that ended there, not waited for yet ", h3); puts("\n");
+    check(h1 == -EBUSY && c == 0 && h2 == 0 && h3 == 0 && h4 == 0);
 
     /* 超過 16 項：目錄要第二個 cluster */
     char name[16];
