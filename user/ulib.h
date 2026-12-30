@@ -9,35 +9,40 @@
 
 #include "syscall_nr.h"
 
-static inline int syscall3(int n, int a, int b, int c) {
+/* 參數用 long：在 i386 上和 int 一樣大；tests/user/ 在主機（64 位元）上跑這些程式時，指標才放得下 */
+#ifdef HOST_TEST
+int syscall3(int n, long a, long b, long c);              /* 假的 kernel：tests/user/test_user.c */
+#else
+static inline int syscall3(int n, long a, long b, long c) {
     int ret;
     __asm__ volatile ("int $0x80" : "=a"(ret) : "a"(n), "b"(a), "c"(b), "d"(c) : "memory");
     return ret;
 }
+#endif
 
-static inline int write(int fd, const char *buf, int len) { return syscall3(SYS_WRITE, fd, (int)buf, len); }
+static inline int write(int fd, const char *buf, int len) { return syscall3(SYS_WRITE, fd, (long)buf, len); }
 static inline int getpid(void)                            { return syscall3(SYS_GETPID, 0, 0, 0); }
 static inline int yield(void)                             { return syscall3(SYS_YIELD, 0, 0, 0); }
-static inline int open(const char *name)                  { return syscall3(SYS_OPEN, (int)name, 0, 0); }   /* Step 19 */
-static inline int read(int fd, char *buf, int len)        { return syscall3(SYS_READ, fd, (int)buf, len); }
+static inline int open(const char *name)                  { return syscall3(SYS_OPEN, (long)name, 0, 0); }   /* Step 19 */
+static inline int read(int fd, char *buf, int len)        { return syscall3(SYS_READ, fd, (long)buf, len); }
 static inline int close(int fd)                           { return syscall3(SYS_CLOSE, fd, 0, 0); }
-static inline int spawn(const char *name)                 { return syscall3(SYS_SPAWN, (int)name, 0, 0); }   /* Step 20 */
-static inline int wait(int pid, int *code)                { return syscall3(SYS_WAIT, pid, (int)code, 0); }
-static inline int readdir(int i, struct dirent *d)        { return syscall3(SYS_READDIR, i, (int)d, 0); }   /* Step 21 */
-static inline int sysinfo(struct sysinfo *info)           { return syscall3(SYS_SYSINFO, (int)info, 0, 0); }
-static inline int ps(struct psent *list, int max)         { return syscall3(SYS_PS, (int)list, max, 0); }
+static inline int spawn(const char *name)                 { return syscall3(SYS_SPAWN, (long)name, 0, 0); }   /* Step 20 */
+static inline int wait(int pid, int *code)                { return syscall3(SYS_WAIT, pid, (long)code, 0); }
+static inline int readdir(int i, struct dirent *d)        { return syscall3(SYS_READDIR, i, (long)d, 0); }   /* Step 21 */
+static inline int sysinfo(struct sysinfo *info)           { return syscall3(SYS_SYSINFO, (long)info, 0, 0); }
+static inline int ps(struct psent *list, int max)         { return syscall3(SYS_PS, (long)list, max, 0); }
 static inline int reboot(void)                            { return syscall3(SYS_REBOOT, 0, 0, 0); }
-static inline int creat(const char *name)                 { return syscall3(SYS_OPEN, (int)name, O_CREATE, 0); }   /* Step 23 */
-static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (int)name, 0, 0); }
+static inline int creat(const char *name)                 { return syscall3(SYS_OPEN, (long)name, O_CREATE, 0); }   /* Step 23 */
+static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (long)name, 0, 0); }
 
 /* Step 24：argv 以 0 結尾；argv[0] 照慣例是程式的名字。上面的 spawn(name) 不給 argv，新程式只有 argv[0] = 檔名 */
-static inline int spawnv(const char *name, char *const argv[]) { return syscall3(SYS_SPAWN, (int)name, (int)argv, 0); }
+static inline int spawnv(const char *name, char *const argv[]) { return syscall3(SYS_SPAWN, (long)name, (long)argv, 0); }
 /* sbrk：heap 往上長 n bytes，回傳「原本的」break（新的空間從那裡開始）；負數 = 失敗。sbrk(0) 只問現在在哪裡 */
 static inline int sbrk(int n)                             { return syscall3(SYS_SBRK, n, 0, 0); }
 static inline int sleep(int ms)                           { return syscall3(SYS_SLEEP, ms, 0, 0); }     /* Step 25：毫秒 */
 static inline int fork(void)                              { return syscall3(SYS_FORK, 0, 0, 0); }       /* Step 26 */
-static inline int execv(const char *name, char *const argv[]) { return syscall3(SYS_EXEC, (int)name, (int)argv, 0); }   /* 成功就不回來 */
-static inline int pipe(int fds[2])                        { return syscall3(SYS_PIPE, (int)fds, 0, 0); }   /* Step 27 */
+static inline int execv(const char *name, char *const argv[]) { return syscall3(SYS_EXEC, (long)name, (long)argv, 0); }   /* 成功就不回來 */
+static inline int pipe(int fds[2])                        { return syscall3(SYS_PIPE, (long)fds, 0, 0); }   /* Step 27 */
 static inline int dup2(int from, int to)                  { return syscall3(SYS_DUP2, from, to, 0); }
 static inline void exit(int code)                         { syscall3(SYS_EXIT, code, 0, 0); }
 static inline int kill(int pid, int sig)                  { return syscall3(SYS_KILL, pid, sig, 0); }      /* Step 28 */
@@ -57,7 +62,7 @@ static void __attribute__((naked, unused)) sig_return(void) {
 }
 
 /* signal：收到 sig 的時候怎麼辦。fn 是處理函式、(void *)SIG_DFL 或 (void *)SIG_IGN；三種都用整數傳進 kernel */
-#define signal(sig, fn) syscall3(SYS_SIGNAL, (sig), (int)(fn), (int)sig_return)
+#define signal(sig, fn) syscall3(SYS_SIGNAL, (sig), (long)(fn), (long)sig_return)
 void *malloc(unsigned size);                              /* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */
 void free(void *p);
 
@@ -70,6 +75,13 @@ const char *resolve_error(int e);
 #define DNS_REFUSED    (-1004)
 #define DNS_BAD        (-1005)         /* 回答是壞的 */
 #define DNS_TOO_LONG   (-1006)         /* 超過 512 bytes，要改用 TCP 問（我們沒有）*/
+#define DNS_NUMBERS    (-1007)         /* 只有數字和點：是位址，不是名字，沒有拿去問 */
+
+static inline unsigned now_ms(void) {                     /* 開機到現在幾毫秒，準到一個 tick */
+    struct sysinfo s;
+    sysinfo(&s);
+    return s.ticks * (1000 / s.hz);
+}
 
 static inline int strlen(const char *s) {
     int n = 0;

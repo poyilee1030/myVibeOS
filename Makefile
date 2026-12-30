@@ -83,7 +83,7 @@ FS_FILES   = $(wildcard fs/*)
 
 OS_IMG     = build/os.img
 
-.PHONY: all run run-again run-curses clean
+.PHONY: all run run-again run-curses clean user-test
 
 all: $(OS_IMG)
 
@@ -207,6 +207,7 @@ $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 
 # Step 29：網卡。pc 機型預設就會插一張 e1000，這裡明講：不靠預設值，而且 id 之後拿來接封包紀錄。
 # user 網路不用 root、不用設定：QEMU 自己扮演閘道 10.0.2.2 與 DNS 10.0.2.3
+# 自己編的 QEMU 沒有 libslirp 的話會說沒有 user 網路：改打 make run NET='-nic none'（沒有網卡也開得了機）
 NET = -netdev user,id=net0 -device e1000,netdev=net0
 
 # 用 QEMU 執行
@@ -229,6 +230,18 @@ run-again:
 run-curses: $(OS_IMG)
 	cp $(OS_IMG) build/disk.img
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -display curses
+
+# 階段八補審：在主機上跑 ping、host 與查名字的程式，配一個假的 kernel（tests/user/test_user.c）：
+#  網卡忙、回應太慢這些情況在 QEMU 裡等不到。用主機自己的 cc，不是 cross-compiler
+HOSTCC ?= cc
+HOST_USER = $(HOSTCC) -std=gnu99 -O1 -Wall -Wextra -ffreestanding -DHOST_TEST -Ikernel -c
+user-test:
+	@mkdir -p build/host
+	$(HOST_USER) -Dmain=ping_main -o build/host/ping.o user/ping.c
+	$(HOST_USER) -Dmain=host_main -o build/host/host.o user/host.c
+	$(HOST_USER) -o build/host/dns.o user/dns.c
+	$(HOSTCC) -std=gnu99 -O1 -Wall -Wextra -Ikernel -o build/host/test_user tests/user/test_user.c build/host/ping.o build/host/host.o build/host/dns.o
+	build/host/test_user
 
 clean:
 	rm -rf build

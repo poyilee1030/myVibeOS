@@ -383,6 +383,9 @@ pci: network card 00:03.0 is an e1000 (82540EM): BAR0 = memory 0x
 [test] pci: empty slot 00:1f.0 reads 0xffffffff
 [test] PASS: pci
 # Step 30：e1000 網卡。暫存器映射到 0xf0000000；環與緩衝區向 PMM 要（實體位址 = 虛擬位址），共 21 個頁框，再加一張 page table
+# 階段八補審：BIOS 沒有給位址的卡不能用。碰暫存器之前就要放棄，不然寫到的是實體位址 0 開始的記憶體；也不留著 DMA 的權限
+e1000: BIOS gave its registers no address
+[test] e1000: a card without an address is refused, and may not use DMA
 e1000: registers at 0xf0000000, MAC 52:54:00:12:34:56, IRQ 11, 32 receive and 8 transmit buffers
 # 收的 kernel thread 睡在接收佇列上，封包來了由 IRQ 11 叫醒。送出去的是寫死的 42 bytes：「10.0.2.2 是誰？」（下一步才解釋）
 [test] e1000: receiver pid 71 is blocked, waiting for a packet
@@ -406,13 +409,18 @@ net: 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3; netd is pid 73
 # 別人問我們：要回答，順便記下他是誰。不對的封包丟掉並計數，之後照樣能用
 [test] arp: 10.0.2.77 asked for us: we answered, and now know 02:00:00:00:00:77
 [test] arp: an answer nobody asked for did not move 10.0.2.2
-[test] net: dropped 1 too short, 1 not for us, 1 of unknown type, 5 bad ARP; still working
+[test] arp: a question from someone who says he is 10.0.2.2 did not move it either
+[test] net: dropped 1 too short, 1 not for us, 1 of unknown type, 5 bad ARP, answered none of them
 [test] PASS: arp
 # Step 32：檢查和拿一個大家都用的例子對；別人 ping 我們，kernel 自己回答。壞的封包各數各的：
 # 標頭 5（版本、標頭長度、總長度兩種、檢查和）、位址 2（給別人的、冒充我們的）、分片 2（第一片、後面的）
 [test] ip: checksum of a known header = 0xb861
 [test] icmp: 10.0.2.77 pinged us: we answered
 [test] ip: dropped 5 bad headers, 2 not for us, 2 fragments, 1 of unknown protocol, 1 we cannot answer, 1 bad ICMP, 1 answers nobody asked for
+# 不知道 MAC 的人 ping 我們：這一個回不了，但是要問他是誰，下一個就回得了
+[test] icmp: 10.0.2.88 was a stranger: we asked for its MAC and answered its second ping
+# 他換了網卡。答案過了 60 秒（這裡假裝過了），回他的時候順便重新問，不能一直用舊的
+[test] arp: 10.0.2.88 has a new card: we asked again once the answer was old
 # 識別碼對、人不對：socket 只收 connect 的那個對方
 [test] icmp: an answer with the right id: from 10.0.2.77 dropped, from 10.0.2.2 delivered
 [test] PASS: ip
@@ -423,7 +431,7 @@ net: 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3; netd is pid 73
 # SOCK.ELF（user/sock.c）：socket 是一種 fd。用錯了的每一種都有自己的錯誤碼：-22 參數、-107 還沒 connect、-88 不是 socket、-90 太大
 sock: socket(99) = -22, timeout -1 = -22; before connect: read = -107, write = -107
 sock: connect(stdout) = -88, connect(7) = -9; addresses that are not one machine: 6 of 6 refused
-sock: write 7 bytes = -22, 1481 bytes = -90, not a question = -22; kernel pointer: write = -14, read = -14, the packet is still there
+sock: write 7 bytes = -22, 1481 bytes = -90, not a question = -22; kernel pointer: write = -14, read = -14; read 0 bytes = 0, the packet is still there
 # 一次 write 是一個封包，一次 read 拿一個：拿不完的部分不留給下一次
 sock: 10.0.2.2: wrote 40, got the same bytes back; the biggest one: 1480, back too
 sock: read 10 of a 40-byte packet = 10, the next read is the next packet
