@@ -8,7 +8,7 @@
  * 【兩個環】收一個、送一個。環是記憶體裡的一個陣列，每格 16 bytes，寫著「緩衝區在哪個實體位址、多長、做完了沒」。
  *      head：網卡做到哪裡（網卡推）      tail：驅動給到哪裡（驅動推）
  *  head 到 tail 之間（不含 tail）是網卡的，其餘是驅動的。推 tail 就是「這些給你了」。
- *  head = tail 表示網卡手上一格都沒有，所以收的環永遠留一格不交出去：不然「全給了」和「都沒給」長得一樣。
+ *  head = tail 表示網卡手上一格都沒有，所以兩個環都永遠留一格：不然「全給了」和「都沒給」長得一樣。
  *
  * 【DMA】網卡不經過 CPU，自己讀寫這些記憶體。它不認得分頁，描述符裡、環的起點都要填實體位址。
  *  向 pmm_alloc_frame 要（4 MB 以內，虛擬 = 實體），不用 kmalloc：heap 的虛擬位址不是實體位址。
@@ -153,8 +153,12 @@ static int alloc_rings(void) {
 
 int e1000_init(void) {
     const struct pci_dev *d = pci_find(E1000_VENDOR, E1000_DEVICE);
-    if (!d || d->irq > 15) {
+    if (!d) {
         vga_write("e1000: no card, no network\n");
+        return -1;
+    }
+    if (d->irq == 0 || d->irq > 15 || irq_get_handler(d->irq)) {   /* BIOS 沒有分配，或那條線有人用了：蓋掉的話，壞的是別人 */
+        vga_write("e1000: its interrupt line cannot be used\n");
         return -1;
     }
     uint32_t bar = pci_read(d->dev, d->func, PCI_BAR0) & ~0xFu, size = pci_bar_size(d, PCI_BAR0);
@@ -164,14 +168,20 @@ int e1000_init(void) {
             return -1;
         }
     }
-    uint32_t cmd = pci_read(d->dev, d->func, PCI_COMMAND) & 0xFFFF;
-    pci_write(d->dev, d->func, PCI_COMMAND, cmd | PCI_CMD_MEMORY | PCI_CMD_MASTER);   /* BIOS 只開前一個 */
+    uint32_t cmd = (pci_read(d->dev, d->func, PCI_COMMAND) & 0xFFFF) | PCI_CMD_MEMORY;
+    pci_write(d->dev, d->func, PCI_COMMAND, cmd);
 
     reg_write(IMC, 0xFFFFFFFFu);
     reg_write(CTRL, reg_read(CTRL) | CTRL_RST);
-    for (uint32_t i = 0; i < 1000000 && (reg_read(CTRL) & CTRL_RST); i++) {
+    uint32_t tries = 0;
+    do {
         inb(0x80);                     /* 約 1 微秒；重置完才能碰其他暫存器 */
+    } while ((reg_read(CTRL) & CTRL_RST) && ++tries < 100000);
+    if (tries == 100000) {             /* 壞掉的卡，或根本讀不到（全部是 1）*/
+        vga_write("e1000: the card does not come out of reset\n");
+        return -1;
     }
+    pci_write(d->dev, d->func, PCI_COMMAND, cmd | PCI_CMD_MASTER);   /* 准它自己讀寫記憶體；BIOS 沒有開 */
     reg_write(IMC, 0xFFFFFFFFu);       /* 重置可能又打開了 */
     reg_read(ICR);
     reg_write(CTRL, reg_read(CTRL) | CTRL_SLU);
@@ -240,7 +250,7 @@ int e1000_send(const void *frame, uint32_t len) {
     }
     uint32_t flags = irq_save();
     volatile struct tx_desc *d = &tx[tx_next];
-    if (!(d->status & DESC_DD)) {      /* 上一輪放在這一格的還沒送完：8 格都滿了 */
+    if (!(tx[(tx_next + 1) % NTX].status & DESC_DD)) {   /* 下一格還沒送完：現在這一格是要留著的那一格，不能用 */
         stats.tx_busy++;
         irq_restore(flags);
         return -1;

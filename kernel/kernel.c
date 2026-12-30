@@ -1652,8 +1652,8 @@ static int pci_selftest(void) {
  * --------------------------------------------------------------------------- */
 #define NIC_ROUNDS 100u
 
-/* 「10.0.2.2 是誰？請告訴 10.0.2.15」。每個 byte 的意思下一步才講 */
-static const uint8_t arp_ask[42] = {
+/* 「10.0.2.2 是誰？請告訴 10.0.2.15」。每個 byte 的意思下一步才講；我們的 MAC（兩處）送之前換成網卡真正的 */
+static uint8_t arp_ask[42] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff,   0x52, 0x54, 0x00, 0x12, 0x34, 0x56,   0x08, 0x06,
     0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01,
     0x52, 0x54, 0x00, 0x12, 0x34, 0x56,   10, 0, 2, 15,
@@ -1664,6 +1664,9 @@ static uint32_t first_len;
 static volatile uint32_t replies;
 
 static void keep_reply(const uint8_t *frame, uint32_t len) {
+    if (len < 42 || frame[12] != 0x08 || frame[13] != 0x06 || frame[21] != 2) {
+        return;                            /* 不是 ARP 的回覆：別人的廣播 */
+    }
     if (replies == 0) {
         first_len = len;
         for (uint32_t i = 0; i < sizeof first_reply; i++) first_reply[i] = frame[i];
@@ -1700,8 +1703,12 @@ static int wait_replies(uint32_t n) {
 }
 
 static int e1000_selftest(uint32_t frames_before) {
+    const struct pci_dev *nic = pci_find(E1000_VENDOR, E1000_DEVICE);
     if (!e1000_present()) {
-        return 1;                          /* 沒有網卡的機器也是正常的機器 */
+        return nic == 0;                   /* 沒有網卡的機器也是正常的機器；有卻不能用就不是 */
+    }
+    for (int i = 0; i < 6; i++) {
+        arp_ask[6 + i] = arp_ask[22 + i] = e1000_mac()[i];
     }
     uint32_t took = frames_before - pmm_free_count();
     struct task *t = task_spawn("receiver", receiver, 1);
@@ -1749,12 +1756,13 @@ static int e1000_selftest(uint32_t frames_before) {
     print_dec(done);
     vga_write(" replies, ");
     print_dec(s1.rx_missed);
-    vga_write(irqs >= 1 + NIC_ROUNDS ? " missed; the receiver was woken by IRQ 11 every time\n" : " missed; NOT every packet raised an interrupt\n");
+    vga_write(" missed; IRQ ");
+    print_dec(nic->irq);
+    vga_write(irqs >= 1 + NIC_ROUNDS ? " woke the receiver every time\n" : " did NOT come for every packet\n");
     vga_write("[test] e1000: it took ");
     print_dec(took);
     vga_write(" frames: 21 for rings and buffers, 1 page table\n");
-    return ok && blocked && done == NIC_ROUNDS && irqs >= 1 + NIC_ROUNDS && s1.rx_missed == 0 &&
-           s1.received - s0.received == 1 + NIC_ROUNDS && took == 22;
+    return ok && blocked && done == NIC_ROUNDS && irqs >= 1 + NIC_ROUNDS && s1.rx_missed == 0 && took == 22;
 }
 
 void kernel_main(void) {
