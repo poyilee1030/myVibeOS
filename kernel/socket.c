@@ -84,7 +84,7 @@ int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
     }
     flush(s);                          /* 換人說話：上一個人送來的不要了 */
     s->peer = ip;
-    s->peer_port = (uint16_t)port;
+    s->peer_port = s->kind == SOCK_PING ? 0 : (uint16_t)port;   /* ICMP 沒有 port：程式給什麼都不看 */
     return 0;
 }
 

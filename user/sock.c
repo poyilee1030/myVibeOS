@@ -68,19 +68,20 @@ static void wrong_use(void) {
     puts(" of 6 refused");
     check(c1 == -ENOTSOCK && c9 == -EBADF && refused == 6);
 
-    connect(fd, GATEWAY, 0);
+    connect(fd, GATEWAY, 80);          /* ping 沒有 port，給了也不看：下面照樣收得到 */
     int s = write(fd, (char *)out, 7), big = ask(fd, 1, 'x', 1473);
     out[0] = 0;
     int reply = write(fd, (char *)out, 16);
     int p = write(fd, (char *)0x100000, 16);
     ask(fd, 1, 'x', 8);
-    int q = read(fd, (char *)0x100000, 16);
+    int q = read(fd, (char *)0x100000, 16), still = answered(fd, 1, 'x', 8);
     show("sock: write 7 bytes = ", s);
     show(", 1481 bytes = ", big);
     show(", not a question = ", reply);
     show("; kernel pointer: write = ", p);
     show(", read = ", q);
-    check(s == -EINVAL && big == -EMSGSIZE && reply == -EINVAL && p == -EFAULT && q == -EFAULT);
+    puts(still ? ", the packet is still there" : ", the packet is GONE");
+    check(s == -EINVAL && big == -EMSGSIZE && reply == -EINVAL && p == -EFAULT && q == -EFAULT && still);
     close(fd);
 }
 
@@ -145,6 +146,34 @@ static void several(void) {
     check(sum == 40);
 }
 
+static void on_signal(int sig) { (void)sig; }
+
+/* 100 ms 之後有人對我們按 Ctrl+C */
+static int poke(void) {
+    int me = getpid(), pid = fork();
+    if (pid == 0) {
+        sleep(100);
+        kill(me, SIGINT);
+        exit(0);
+    }
+    return pid;
+}
+
+static void interrupted(void) {
+    signal(SIGINT, on_signal);
+    int fd = ping_socket(GATEWAY, 0);  /* 0：一直等 */
+    int a = poke(), r = read(fd, (char *)in, sizeof in);
+    wait(a, 0);
+    connect(fd, IP4(10, 0, 2, 98), 0); /* 沒有這台機器：write 睡在 ARP 裡 */
+    int b = poke(), w = ask(fd, 1, 'i', 8);
+    wait(b, 0);
+    show("sock: a signal while waiting: read = ", r);
+    show(", write = ", w);
+    check(r == -EINTR && w == -EINTR);
+    close(fd);
+    signal(SIGINT, SIG_DFL);
+}
+
 static void ourselves(void) {
     int fd = ping_socket(ME, 200);
     int n = ask(fd, 1, 'm', 32), ok = answered(fd, 1, 'm', 32);
@@ -164,6 +193,13 @@ static void ourselves(void) {
     puts(t1.ticks - t0.ticks >= 20 ? " after 200 ms" : " TOO EARLY");
     check(got == 4 && r == -ETIMEDOUT && t1.ticks - t0.ticks >= 20);
 
+    ask(fd, 1, 'o', 8);                /* 換了對方，上一個人的回答就不要了 */
+    connect(fd, GATEWAY, 0);
+    r = read(fd, (char *)in, sizeof in);
+    show("sock: connected to someone else, the old answer is gone: read = ", r);
+    check(r == -ETIMEDOUT);
+    connect(fd, ME, 0);
+
     /* fork 之後兩邊是同一扇門：子行程關掉自己那一份，父行程的還能用 */
     int pid = fork(), code = 0;
     if (pid == 0) {
@@ -182,6 +218,7 @@ int main(void) {
     wrong_use();
     talk();
     several();
+    interrupted();
     ourselves();
     return bad;
 }

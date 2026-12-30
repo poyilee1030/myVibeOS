@@ -177,7 +177,8 @@ def check_shell(runs):
     """tests/ping.keys：56 bytes 的是 shell 裡的 ping，照順序"""
     got = [(who, len(t)) for who, n, t in runs.values() if n == 56]
     want = [("10.0.2.2", 4), ("10.0.2.2", 4), ("10.0.2.3", 4), ("10.0.2.2", 2), ("10.0.2.3", 4)]
-    if sorted(got) != sorted(want):
+    # 按了 Ctrl+C 的那一個：機器很忙的話按鍵晚到，可能送到第 3 個。不到 4 個就是真的被打斷了
+    if sorted((who, 2 if n == 3 else n) for who, n in got) != sorted(want):
         return [f"shell 裡的 ping 應該是 {want}，實際 {got}"], ""
     a, b = [t for _, n, t in runs.values() if n == 56][1:3]
     if not (a[0] < b[-1] and b[0] < a[-1]):

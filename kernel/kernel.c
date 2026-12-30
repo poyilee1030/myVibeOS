@@ -58,6 +58,7 @@
 #include "arp.h"
 #include "icmp.h"
 #include "ip.h"
+#include "socket.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -2048,7 +2049,30 @@ static int ip_selftest(void) {
         vga_write(what[i]);
         ok &= n[i] == want[i];
     }
-    return ok && memory_left() == left;
+
+    /* 開機後的第一個 socket，識別碼是 1。回答的識別碼對、寄的人不對：不收 */
+    struct socket *s;
+    if (sock_create(SOCK_PING, 0, &s) != 0) {
+        return 0;
+    }
+    sock_connect(s, NET_GATEWAY, 0);
+    int took[2];
+    for (int i = 0; i < 2; i++) {
+        struct ip_hdr *h = echo_from_77(f);
+        struct icmp_hdr *c = (struct icmp_hdr *)(f + IP_SPACE);
+        c->type = ICMP_REPLY;
+        c->id = htons(1);
+        if (i) h->src = htonl(NET_GATEWAY);
+        sign(f);
+        uint32_t used = memory_left();
+        net_input(f, sizeof f);
+        took[i] = memory_left() != used;   /* 收下的那一份從 heap 拿 */
+    }
+    sock_close(s);
+    vga_write("[test] icmp: an answer with the right id: from 10.0.2.77 ");
+    vga_write(took[0] ? "DELIVERED" : "dropped");
+    vga_write(took[1] ? ", from 10.0.2.2 delivered\n" : ", from 10.0.2.2 NOT delivered\n");
+    return ok && !took[0] && took[1] && memory_left() == left;
 }
 
 void kernel_main(void) {

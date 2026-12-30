@@ -77,10 +77,10 @@ int main(int argc, char **argv) {
         for (int i = 0; i < BODY; i++) m.body[i] = (unsigned char)(' ' + i + seq);
         unsigned start = now();
         int n = write(fd, (char *)&m, sizeof m);
-        if (n < 0) {                   /* 這條線上沒有人說他是這個位址：再問三次也一樣 */
+        if (n < 0) {                   /* 問不到下一站的 MAC（或沒有網卡）：再問三次也一樣 */
             eputs("ping: ");
             eputs(argv[1]);
-            eputs(n == -EHOSTUNREACH ? ": nobody on the network has this address\n" : ": cannot send\n");
+            eputs(n == -EHOSTUNREACH ? ": cannot be reached (no answer to ARP)\n" : ": cannot send\n");
             return 1;
         }
         puts("seq ");
