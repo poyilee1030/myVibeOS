@@ -34,6 +34,7 @@ struct vm_area {
 struct vm {
     uint32_t pd;                 /* page directory 的實體位址 = 這個行程的 CR3 */
     struct vm_area area[VM_AREAS];
+    struct vm *next;             /* 全部的位址空間串在一起，挑要搬走的頁時沿著它走（swap.c；Step 36）*/
 };
 
 #define USER_MMAP_LOW 0x50000000u               /* mmap 從這裡往上找位子（Step 35）*/
@@ -45,6 +46,7 @@ struct vm {
 
 struct vm *vm_create(void);                     /* 一段都沒有的位址空間；沒記憶體回 0 */
 int  vm_add(struct vm *vm, int slot, const struct vm_area *a);   /* 登記一段（start 會往下對齊一頁）：先答應下來；有檔案就多拿一份參考。0 或上面的負數 */
+int  vm_allows(const struct vm *vm, uint32_t virt, int write);   /* virt 在登記過的範圍裡、可以這樣用嗎（Step 36）*/
 int  vm_fault(struct vm *vm, uint32_t virt, int write);   /* 碰到還沒有頁框的 virt：在登記過的範圍裡就配一頁、填好內容。CR3 要正是 vm 的。0 或負數；檔案的頁可能要睡 */
 int32_t vm_sbrk(struct vm *vm, uint32_t n);     /* break 往上推 n bytes：只答應，不配。回傳原本的 break，或 -ENOMEM（什麼都沒變）*/
 int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags);   /* f = 0：空的記憶體；size 是檔案的大小。回傳位址或 -errno */

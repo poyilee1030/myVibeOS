@@ -106,6 +106,11 @@ struct sysinfo {
     unsigned int kbd_dropped;       /* 鍵盤緩衝區滿了、丟掉的 scancode 總數 */
     unsigned int promised;          /* 答應了、還沒配的頁（Step 34）*/
     unsigned int disk_reads;        /* 開機以來從檔案系統讀了幾個磁區（Step 35）*/
+    unsigned int swap_pages;        /* swap 區放得下幾頁；0 = 沒有（Step 36）*/
+    unsigned int swap_used;         /* 現在用了幾頁 */
+    unsigned int swapped_out;       /* 開機以來寫出去幾頁 */
+    unsigned int swapped_in;        /* 讀回來幾頁 */
+    unsigned int text_dropped;      /* 直接丟掉幾頁 text（要用再從檔案讀）*/
 };
 
 struct psent {

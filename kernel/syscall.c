@@ -32,6 +32,7 @@
 #include "signal.h"
 #include "vm.h"
 #include "disk.h"
+#include "swap.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -213,7 +214,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     struct kbd_stats ks;
     uint32_t free_blocks;
     zero(&info, sizeof info);
-    if (!user_range_ok(r->ebx, sizeof info, 1)) {
+    if (user_pages_in(r->ebx, sizeof info, 1) != 0) {
         return -EFAULT;                /* Step 34：放答案的那一頁可能現在才配。先配好再數，數字才是最新的 */
     }
     info.ticks = pit_ticks();
@@ -224,6 +225,11 @@ static int32_t sys_sysinfo(struct regs *r) {
     info.kbd_dropped = ks.dropped;
     info.promised = pmm_promised();
     info.disk_reads = disk_reads();
+    info.swap_pages = swap_total();
+    info.swap_used = swap_total() - swap_free_slots();
+    info.swapped_out = swap_stats.out;
+    info.swapped_in = swap_stats.in;
+    info.text_dropped = swap_stats.dropped;
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 

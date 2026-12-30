@@ -28,6 +28,7 @@
 #include "print.h"
 #include "vga.h"
 #include "vm.h"
+#include "swap.h"
 #include "task.h"
 
 #define PD_INDEX(v)   ((v) >> 22)             /* 最高 10 bits：第幾個 PDE */
@@ -110,35 +111,62 @@ int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
     return 0;
 }
 
-/* user_range_ok（Step 15）：[addr, addr + len) 是不是每一頁都存在、而且 ring 3 可以用。
- *  system call 拿到使用者的指標，先問這個函式再去讀。要擋的有三種：
- *    加法溢位（addr + len 繞回 0 附近）、kernel 的頁（沒有 PG_USER）、沒映射的頁。
+/* user_range_ok（Step 15）：[addr, addr + len) 是不是每一頁 ring 3 都可以用。
+ *  system call 拿到使用者的指標，先問這個函式再去碰。要擋的有三種：
+ *    加法溢位（addr + len 繞回 0 附近）、kernel 的頁（沒有 PG_USER）、不是它的位址。
  *  PDE 與 PTE 的 U/S 都要是 1（和 CPU 的檢查一樣，Step 14）。len = 0 也要求 addr 本身合理。
- *  Step 18：write = 1（kernel 要往使用者的記憶體寫）時，PDE 與 PTE 的 R/W 也都要是 1。
- *  CR0.WP 開了之後，漏了這個檢查的話 kernel 會自己 #PF；沒開的話會默默寫進唯讀的頁。 */
+ *  Step 18：write = 1（kernel 要往使用者的記憶體寫）時也要可寫；COW 的頁算可寫（碰之前會先分開）。
+ *  Step 36：不在表裡的頁問 VMA。這裡什麼都不弄進來：檢查第二頁時去騰位子，可能搬走剛檢查過的第一頁。 */
+static int page_allowed(uint32_t pd, uint32_t v, int write) {
+    uint32_t pte = pd_lookup(pd, v), pde = ((uint32_t *)pd)[PD_INDEX(v)];
+    if (!(pte & PG_PRESENT)) {
+        return vm_allows(task_current()->vm, v, write);
+    }
+    return (pte & PG_USER) && (pde & PG_USER) && (!write || ((pte & (PG_WRITE | PG_COW)) && (pde & PG_WRITE)));
+}
+
 int user_range_ok(uint32_t addr, uint32_t len, int write) {
     uint32_t end = addr + len;
     if (end < addr) {
         return 0;                                   /* 溢位 */
     }
-    uint32_t last = len ? end - 1 : addr;
+    uint32_t last = (len ? end - 1 : addr) & 0xFFFFF000u;
     uint32_t pd = read_cr3();                       /* Step 17：查「目前這個行程」的表，不是 kernel 那一份 */
-    uint32_t need = PG_PRESENT | PG_USER | (write ? PG_WRITE : 0);
     for (uint32_t v = addr & 0xFFFFF000u; ; v += PAGE_SIZE) {
-        uint32_t pte = pd_lookup(pd, v);
-        if (!(pte & PG_PRESENT)) {
-            vm_fault(task_current()->vm, v, write);                     /* Step 34：答應過、還沒碰過的頁，現在就配。kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
-        } else if (write && (pte & PG_COW)) {
-            cow_break(v);                           /* Step 26：kernel 等一下要替它寫，現在就先分開 */
-        }
-        /* 上面兩個失敗的話什麼都沒變，這裡重看一次就知道：還是不存在、或還是唯讀 */
-        if ((pd_lookup(pd, v) & need) != need || (((uint32_t *)pd)[PD_INDEX(v)] & need) != need) {
+        if (!page_allowed(pd, v, write)) {
             return 0;
         }
-        if (v >= (last & 0xFFFFF000u)) {
+        if (v == last) {
             return 1;
         }
     }
+}
+
+int user_page_in(uint32_t addr, int write) {
+    uint32_t v = addr & 0xFFFFF000u, pte = pd_lookup(read_cr3(), v);
+    if (!(pte & PG_PRESENT)) {
+        return vm_fault(task_current()->vm, v, write) == 0 ? 0 : -1;   /* kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
+    }
+    if (write && (pte & PG_COW)) {
+        return cow_break(v) == 0 ? 0 : -1;          /* Step 26：kernel 等一下要替它寫，現在就先分開 */
+    }
+    return 0;
+}
+
+int user_pages_in(uint32_t addr, uint32_t len, int write) {
+    if (!user_range_ok(addr, len, write)) {
+        return -1;
+    }
+    uint32_t pd = read_cr3(), first = addr & 0xFFFFF000u, last = (len ? addr + len - 1 : addr) & 0xFFFFF000u;
+    for (int tries = 0; tries < 8; tries++) {
+        int all = 1;
+        for (uint32_t v = first; v <= last; v += PAGE_SIZE) {
+            if (user_page_in(v, write) != 0) return -1;
+        }
+        for (uint32_t v = first; v <= last; v += PAGE_SIZE) all &= pd_lookup(pd, v) & PG_PRESENT;
+        if (all) return 0;                          /* 剛才都弄進來了，而且沒有人為了後面的頁被搬走 */
+    }
+    return -1;
 }
 
 void unmap_page(uint32_t virt) {
@@ -247,11 +275,23 @@ uint32_t pd_lookup(uint32_t pd, uint32_t virt) {
     return table ? table[PT_INDEX(virt)] : 0;
 }
 
+void pd_set(uint32_t pd, uint32_t virt, uint32_t pte) {
+    get_table_in((uint32_t *)pd, virt, 0)[PT_INDEX(virt)] = pte;
+    if (read_cr3() == pd) {
+        __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");   /* 別的行程的不用清：換到它時寫 CR3，整個都會清掉 */
+    }
+}
+
 int pd_unmap(uint32_t pd, uint32_t virt) {
     if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
         return -1;
     }
     uint32_t *table = get_table_in((uint32_t *)pd, virt, 0);
+    if (table && (table[PT_INDEX(virt)] & PG_SWAPPED) && !(table[PT_INDEX(virt)] & PG_PRESENT)) {
+        swap_drop(table[PT_INDEX(virt)]);      /* Step 36：在硬碟上：還的是那一格 */
+        table[PT_INDEX(virt)] = 0;
+        return 0;
+    }
     if (!table || !(table[PT_INDEX(virt)] & PG_PRESENT)) {
         return -1;
     }
@@ -283,6 +323,10 @@ uint32_t pd_fork(uint32_t from) {
         }
         for (uint32_t j = 0; j < 1024; j++) {
             if (!(st[j] & PG_PRESENT)) {
+                if (dt && (st[j] & PG_SWAPPED)) {  /* Step 36：在硬碟上的也要給：兩邊指著同一格，誰要用誰讀一份 */
+                    swap_share(st[j]);
+                    dt[j] = st[j];
+                }
                 continue;
             }
             if (!dt || pmm_share_frame(FRAME(st[j])) != 0) {
@@ -346,6 +390,8 @@ uint32_t pd_destroy(uint32_t pd) {
             if (t[j] & PG_PRESENT) {
                 pmm_free_frame(FRAME(t[j]));   /* 程式的頁、堆疊頁 */
                 freed++;
+            } else if (t[j] & PG_SWAPPED) {
+                swap_drop(t[j]);               /* Step 36 */
             }
         }
         pmm_free_frame(FRAME(d[i]));           /* page table 本身 */

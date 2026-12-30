@@ -28,6 +28,7 @@
 #include "print.h"
 #include "vga.h"
 #include "heap.h"
+#include "swap.h"
 
 #define LOW_RESERVED   0x100000u      /* 第一個 1 MB：整塊不給配置器 */
 #ifndef PMM_LOW_LIMIT                 /* 測試時可以用 -D 往下拉（tests/pmm-high.expect）*/
@@ -242,7 +243,9 @@ static uint32_t alloc_from(uint32_t *next) {
  * system call 裡中斷本來就關著，但 pid 0 是開著中斷跑 process_spawn 的（Step 21 起重啟 shell）。 */
 uint32_t pmm_alloc_frame(void) {
     uint32_t flags = irq_save();
-    uint32_t frame = free_frames > promised ? alloc_from(&next_word) : 0;   /* 剩下的都答應給人了：kernel 自己也不能拿 */
+    /* 答應過的不能拿。Step 36 起答應的可以靠 swap 還，但是搬頁也要有頁框可以輪流用：至少留 PMM_FLOOR 個給它們 */
+    uint32_t floor = promised < PMM_FLOOR ? promised : PMM_FLOOR;
+    uint32_t frame = free_frames + swap_free_slots() > promised && free_frames > floor ? alloc_from(&next_word) : 0;
     irq_restore(flags);
     return frame;
 }
@@ -267,8 +270,9 @@ uint32_t pmm_alloc_user_frame(void) {
 
 int pmm_promise(uint32_t n) {
     uint32_t flags = irq_save();
+    uint32_t have = free_frames + swap_free_slots();   /* Step 36：放不下的可以搬到硬碟 */
     int ok = n == 0 ||                    /* sbrk(0)、break 還在同一頁裡：什麼都沒多要 */
-             (n <= free_frames && free_frames - n >= promised + PMM_LOW_KEEP);
+             (n <= have && have - n >= promised + PMM_LOW_KEEP);
     if (ok) {
         promised += n;
     }
@@ -282,9 +286,20 @@ void pmm_unpromise(uint32_t n) {
     irq_restore(flags);
 }
 
+/* Step 36：給使用者的頁一個頁框。只剩 PMM_LOW_KEEP 個時先搬走一頁；真的沒有可以搬的，才動那幾個 */
+uint32_t pmm_take_user_frame(void) {
+    uint32_t flags = irq_save();
+    if (free_frames <= PMM_LOW_KEEP) {
+        swap_make_room();
+    }
+    uint32_t frame = alloc_user();
+    irq_restore(flags);
+    return frame;
+}
+
 uint32_t pmm_alloc_promised(void) {
     uint32_t flags = irq_save();
-    uint32_t frame = promised ? alloc_user() : 0;
+    uint32_t frame = promised ? pmm_take_user_frame() : 0;
     if (frame) {
         promised--;
     }

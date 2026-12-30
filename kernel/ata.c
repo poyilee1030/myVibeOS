@@ -99,10 +99,9 @@ static int in_range(uint32_t lba, uint32_t count) {
     return present && lba < total_sectors && count <= total_sectors - lba;   /* lba + count 可能溢位：這樣寫不會 */
 }
 
-int ata_read(uint32_t lba, uint32_t count, void *buf) {
-    if (!in_range(lba, count)) {
-        return -1;
-    }
+/* Step 36：一個命令要送好幾個暫存器、再搬資料，中間不能換人。以前只有拿著 fat_lock 的人會用硬碟；現在搬頁也會，
+ * 而且可能在任何人要記憶體的時候。所以關中斷做：反正是輪詢，本來就沒有在等中斷 */
+static int read_sectors(uint32_t lba, uint32_t count, void *buf) {
     uint8_t *p = buf;
     while (count) {
         uint8_t n = count > 255 ? 255 : (uint8_t)count;
@@ -123,10 +122,7 @@ int ata_read(uint32_t lba, uint32_t count, void *buf) {
     return 0;
 }
 
-int ata_write(uint32_t lba, uint32_t count, const void *buf) {
-    if (!in_range(lba, count)) {
-        return -1;
-    }
+static int write_sectors(uint32_t lba, uint32_t count, const void *buf) {
     const uint8_t *p = buf;
     while (count) {
         uint8_t n = count > 255 ? 255 : (uint8_t)count;
@@ -146,14 +142,36 @@ int ata_write(uint32_t lba, uint32_t count, const void *buf) {
     }
     /* 最後一個磁區送出去之後，硬碟還在處理（BSY）：這時送的命令會被忽略。先等它、看它有沒有出錯 */
     uint8_t st = wait_not_busy();
-    if (st == 0xFF || (st & (ST_ERR | ST_DF))) {
-        return -1;
-    }
+    return st == 0xFF || (st & (ST_ERR | ST_DF)) ? -1 : 0;
+}
+
+static int flush(void) {
     /* ⑤ 硬碟收下資料就回報完成，資料可能還在它自己的快取裡；斷電就沒了。flush 之後才算寫進去 */
     outb(ATA_COMMAND, CMD_FLUSH);
     delay400();
-    st = wait_not_busy();
+    uint8_t st = wait_not_busy();
     return (st == 0xFF || (st & (ST_ERR | ST_DF))) ? -1 : 0;
+}
+
+int ata_read(uint32_t lba, uint32_t count, void *buf) {
+    uint32_t irq = irq_save();
+    int r = in_range(lba, count) ? read_sectors(lba, count, buf) : -1;
+    irq_restore(irq);
+    return r;
+}
+
+int ata_write_fast(uint32_t lba, uint32_t count, const void *buf) {
+    uint32_t irq = irq_save();
+    int r = in_range(lba, count) ? write_sectors(lba, count, buf) : -1;
+    irq_restore(irq);
+    return r;
+}
+
+int ata_write(uint32_t lba, uint32_t count, const void *buf) {
+    uint32_t irq = irq_save();
+    int r = in_range(lba, count) && write_sectors(lba, count, buf) == 0 ? flush() : -1;
+    irq_restore(irq);
+    return r;
 }
 
 uint32_t ata_sectors(void) {

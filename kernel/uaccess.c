@@ -8,16 +8,33 @@
 
 #include "uaccess.h"
 #include "paging.h"
+#include "pmm.h"
 #include "syscall_nr.h"
+
+/* Step 36：先整段檢查（有一頁不合法就一個 byte 都不碰），再一頁一頁做：弄進來、抄完，才看下一頁。
+ *  全部弄進來再抄的話，弄第二頁時可能把第一頁搬走。弄進來到抄完之間沒有會睡的事，也沒有人要頁框。 */
+static uint32_t in_page(uint32_t uaddr, uint32_t left) {
+    uint32_t room = PAGE_SIZE - (uaddr & (PAGE_SIZE - 1));
+    return left < room ? left : room;
+}
 
 int copy_from_user(void *dst, uint32_t usrc, uint32_t len) {
     if (!user_range_ok(usrc, len, 0)) {
         return -EFAULT;
     }
-    const uint8_t *s = (const uint8_t *)usrc;
     uint8_t *d = dst;
-    for (uint32_t i = 0; i < len; i++) {
-        d[i] = s[i];
+    while (len) {
+        uint32_t n = in_page(usrc, len);
+        if (user_page_in(usrc, 0) != 0) {
+            return -EFAULT;                /* 位址是對的，但是硬碟讀不出來 */
+        }
+        const uint8_t *s = (const uint8_t *)usrc;
+        for (uint32_t i = 0; i < n; i++) {
+            d[i] = s[i];
+        }
+        d += n;
+        usrc += n;
+        len -= n;
     }
     return 0;
 }
@@ -39,9 +56,18 @@ int copy_to_user(uint32_t udst, const void *src, uint32_t len) {
         return -EFAULT;
     }
     const uint8_t *s = src;
-    uint8_t *d = (uint8_t *)udst;
-    for (uint32_t i = 0; i < len; i++) {
-        d[i] = s[i];
+    while (len) {
+        uint32_t n = in_page(udst, len);
+        if (user_page_in(udst, 1) != 0) {
+            return -EFAULT;
+        }
+        uint8_t *d = (uint8_t *)udst;
+        for (uint32_t i = 0; i < n; i++) {
+            d[i] = s[i];
+        }
+        s += n;
+        udst += n;
+        len -= n;
     }
     return 0;
 }

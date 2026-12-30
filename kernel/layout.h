@@ -3,13 +3,14 @@
  * =============================================================================
  *  這幾個數字以前散在 boot.S、Makefile、pmm.c 三個地方，改一個忘了另一個就開不了機。
  *  現在只寫在這裡：boot.S 用 C preprocessor include 它，C 檔照常 include，
- *  Makefile 用 sed 從這個檔讀出 KERNEL_SECTORS 與 FS_SECTORS。
+ *  Makefile 用 sed 從這個檔讀出 KERNEL_SECTORS、FS_SECTORS 與 SWAP_SECTORS。
  *  只能放 #define（組語檔也會 include）。
  *
  *  磁碟（每個磁區 512 bytes，LBA 從 0 起）：
  *    LBA 0                              Stage 1（boot.bin）
  *    LBA 1 .. KERNEL_SECTORS            Stage 2 + kernel（stage2.bin，補零到剛好這麼多）
  *    FS_LBA 起 FS_SECTORS 個磁區        FAT12 檔案系統（scripts/mkfat.py 從 fs/ 做出來；kernel 用 ATA 讀寫）
+ *    SWAP_LBA 起 SWAP_SECTORS 個磁區    搬出來的頁（Step 36）；開機時裡面是什麼都沒關係
  *    SCRATCH_LBA（最後一個磁區）         Step 22 的寫入測試用，make 做出來是全 0
  *
  *  記憶體（第一個 1 MB，PMM 一律不配出去）：
@@ -26,7 +27,9 @@
 
 #define FS_SECTORS       256          /* 128 KB 的 FAT12 */
 #define FS_LBA           (1 + KERNEL_SECTORS)          /* 257 */
-#define SCRATCH_LBA      (FS_LBA + FS_SECTORS)         /* 513：os.img 的最後一個磁區 */
+#define SWAP_SECTORS     4096         /* 2 MB = 512 頁 */
+#define SWAP_LBA         (FS_LBA + FS_SECTORS)         /* 513 */
+#define SCRATCH_LBA      (SWAP_LBA + SWAP_SECTORS)     /* 4609：os.img 的最後一個磁區 */
 
 #define LOWMEM_LIMIT     0x80000      /* PMM 的 bitmap 不准超過這裡：之後是 kernel_main 的堆疊 */
 

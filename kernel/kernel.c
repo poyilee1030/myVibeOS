@@ -52,6 +52,7 @@
 #include "io.h"
 #include "wait.h"
 #include "file.h"
+#include "swap.h"
 #include "pci.h"
 #include "e1000.h"
 #include "net.h"
@@ -1662,6 +1663,20 @@ static int run_checked(const char *name) {
     return code == 0 && same;
 }
 
+/* Step 36：SWAP.ELF 要寫滿比全部的頁框還多的記憶體，只在記憶體少的機器上跑（tests/swap.expect 用 8 MB）。
+ *  一般的 128 MB：到這裡為止一頁都不該搬過 */
+static int swap_selftest(void) {
+    int quiet = swap_stats.out + swap_stats.dropped == 0;
+    if (pmm_total_frames() > 16 * 256) {
+        vga_write(quiet ? "[test] swap: enough memory, nothing was moved\n" : "[test] swap: enough memory, but pages WERE moved\n");
+        return quiet;
+    }
+    uint32_t free0 = swap_free_slots();
+    int ok = run_checked("SWAP.ELF");
+    vga_write(swap_free_slots() == free0 ? "[test] swap: every slot is free again\n" : "[test] swap: some slots are still TAKEN\n");
+    return ok && swap_free_slots() == free0;
+}
+
 /* -----------------------------------------------------------------------------
  * Step 29：PCI。清單對不對由 scripts/pci-check.py 和 QEMU 的 info pci 比；這裡看 kernel 自己看得出來的
  * --------------------------------------------------------------------------- */
@@ -2327,10 +2342,12 @@ void kernel_main(void) {
     print_result("ip", ip_selftest());  /* Step 32：檢查和、回 ping、壞的封包 */
     print_result("udp", udp_selftest());   /* Step 33：假的標頭、0 送成 0xFFFF、壞的封包 */
     print_result("socket", !e1000_present() || run_checked("SOCK.ELF"));   /* Step 32：ring 3 用 socket 收送 */
+    swap_init();                        /* Step 36：之前的測試都在「沒有 swap」的機器上 */
     print_result("vm", run_checked("VM.ELF"));   /* Step 34：用到才配頁、會長的堆疊 */
     disk_set_probe(task_yield);         /* Step 35：每讀一次硬碟就讓出，等於「讀硬碟會睡」：該拿的鎖沒拿好、先算好再睡的，在這裡都會出事 */
     int mmap_ok = run_checked("MMAP.ELF");
     disk_set_probe(0);
     print_result("mmap", mmap_ok);
+    print_result("swap", swap_selftest());   /* Step 36 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

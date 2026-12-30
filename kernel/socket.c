@@ -124,7 +124,7 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
         return 0;                      /* 和檔案、pipe 一樣：不等，也不丟掉封包 */
     }
     if (len > IP_MTU) {
-        len = IP_MTU;                  /* 一次最多就是一個封包。Step 34 起，檢查過的每一頁都會配好：不要替放不到東西的那些配 */
+        len = IP_MTU;                  /* 一次最多就是一個封包：放不到東西的那些頁不用看 */
     }
     if (!user_range_ok(ubuf, len, 1)) {
         return -EFAULT;                /* 先看過：不要等了很久、拿到了才發現沒地方放 */
@@ -138,16 +138,14 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
     }
     struct packet *p = s->head;
     uint32_t n = p->len < len ? p->len : len;
-    if (copy_to_user(ubuf, p->data, n) != 0) {
-        return -EFAULT;
-    }
-    s->head = p->next;
+    s->head = p->next;                 /* 先從佇列拿下來再抄：抄的時候可能要讀硬碟（Step 35），睡著時別人會拿到同一個 */
     if (!s->head) {
         s->tail = 0;
     }
     s->queued--;
+    int e = copy_to_user(ubuf, p->data, n);
     kfree(p);
-    return (int)n;
+    return e ? e : (int)n;
 }
 
 void sock_close(struct socket *s) {

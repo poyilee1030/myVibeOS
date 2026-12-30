@@ -15,10 +15,13 @@
 #define PG_PRESENT   0x001   /* bit 0 P：這一項有效；0 的話一碰就 #PF */
 #define PG_WRITE     0x002   /* bit 1 R/W：1 = 可寫 */
 #define PG_USER      0x004   /* bit 2 U/S：1 = ring 3 也能用（Step 14 起，PDE 與 PTE 都要開）*/
+#define PG_ACCESSED  0x020   /* bit 5 A：CPU 用到這一頁時自己設成 1（Step 36 拿來挑要搬走的頁）*/
 #define PG_NOCACHE   0x010   /* bit 4 PCD：不要快取。裝置的暫存器一定要（Step 30）*/
 
 #define PG_SHARED    0x400   /* bit 10：也是留給作業系統的。1 = 故意共用（mmap 的 MAP_SHARED）：fork 之後照樣可寫，不標 COW（Step 35）*/
 #define PG_COW       0x200   /* bit 9：CPU 不看、留給作業系統用。1 = 本來可寫，和別人共用中，寫之前要先複製（Step 26）*/
+
+#define PG_SWAPPED   0x800   /* bit 11，而且 P = 0：這一頁在硬碟的 swap 區，bit 31–12 是第幾格（Step 36，swap.h）*/
 
 #define IDENTITY_LIMIT  0x400000u    /* 一對一映射到這裡為止（4 MB = 一張 page table）*/
 #define DEMAND_START    0xD0000000u  /* 需求分頁區：這個範圍裡第一次碰到的頁，#PF handler 當場配一頁 */
@@ -29,10 +32,12 @@ int      map_page(uint32_t virt, uint32_t phys, uint32_t flags);  /* 0 = 成功�
 void     unmap_page(uint32_t virt);                         /* 清掉 PTE 並 invlpg */
 uint32_t virt_to_phys(uint32_t virt);                       /* 查兩層表；沒映射回 0xFFFFFFFF */
 
-/* [addr, addr+len) 每一頁都存在且有 PG_USER；write = 1 時還要可寫（Step 15；Step 17 起查目前的 CR3；Step 18 加 write）。
- * Step 34：答應過、還沒碰過的頁，當場配好（所以回 1 之後每一頁都真的有頁框）。
- * system call 不直接呼叫它：一律走 uaccess.h 的 copy_from_user / copy_to_user。 */
+/* [addr, addr+len) 每一頁 ring 3 都可以用嗎；write = 1 時還要可寫（Step 15；Step 17 起查目前的 CR3；Step 18 加 write）。
+ * Step 36：只是問，什麼都不配。「可以用」不代表現在在記憶體裡：可能還沒配、還沒讀進來、或搬到硬碟上了。
+ * 要碰的時候一頁一頁來：user_page_in，馬上用。system call 一律走 uaccess.h 的 copy_from_user / copy_to_user。 */
 int  user_range_ok(uint32_t addr, uint32_t len, int write);
+int  user_page_in(uint32_t addr, int write);                /* 這一頁現在弄進來（write：而且可以寫）；0 或 -1。下一次有人要頁框，它就可能又被搬走 */
+int  user_pages_in(uint32_t addr, uint32_t len, int write); /* 整段同時都在（給不能抄到一半睡著的人，最多幾頁）；0 或 -1 */
 
 /* Step 17：每個行程一份 page directory。kernel 的 PDE 共用，使用者區的 PDE 私有。
  *  pd 一律是 page directory 的實體位址（也就是寫進 CR3 的值）；0 代表 kernel 自己那一份。 */
@@ -43,6 +48,7 @@ uint32_t paging_current(void);                              /* 目前的 CR3 */
 void     paging_switch(uint32_t pd);                        /* 換 CR3（0 = kernel 那一份）；一樣就不寫 */
 uint32_t pd_create(void);                                   /* 新的 page directory：抄 kernel 的 PDE，使用者區全空；沒頁框回 0 */
 int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 只准映射使用者區；0 / -1 */
+void     pd_set(uint32_t pd, uint32_t virt, uint32_t pte);   /* page table 已經有了：那一格直接換成 pte，清 TLB（Step 36）*/
 int      pd_table(uint32_t pd, uint32_t virt);              /* 先把 virt 那 4 MB 的 page table 配好（Step 35）；0，沒頁框 -1 */
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
 int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1 */
