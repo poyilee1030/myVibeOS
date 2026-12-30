@@ -21,6 +21,7 @@
 #include "syscall_nr.h"
 #include "console.h"
 #include "pipe.h"
+#include "socket.h"
 
 #define READ_CHUNK 512                 /* kernel 端的緩衝區：一次最多讀這麼多，再 copy_to_user */
 
@@ -172,11 +173,12 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     if (!f) {
         return -EBADF;
     }
-    if (f->kind == FILE_CONSOLE) {
-        return console_read(ubuf, len);
-    }
-    if (f->kind != FILE_FAT) {          /* 讀端不能寫、寫端不能讀 */
-        return f->kind == FILE_PIPE_READ ? pipe_read(f->pipe, ubuf, len) : -EBADF;
+    switch (f->kind) {                  /* Step 32：每一種自己一條路，不再把「不是檔案」都當成 pipe */
+    case FILE_CONSOLE:    return console_read(ubuf, len);
+    case FILE_PIPE_READ:  return pipe_read(f->pipe, ubuf, len);
+    case FILE_PIPE_WRITE: return -EBADF;                       /* 寫端不能讀 */
+    case FILE_SOCKET:     return sock_read(f->sock, ubuf, len);
+    case FILE_FAT:        break;
     }
     mutex_lock(&fat_lock);
     int r = do_read(f, ubuf, len);
@@ -189,11 +191,12 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     if (!f) {
         return -EBADF;
     }
-    if (f->kind == FILE_CONSOLE) {
-        return console_write(ubuf, len);
-    }
-    if (f->kind != FILE_FAT) {          /* 讀端不能寫、寫端不能讀 */
-        return f->kind == FILE_PIPE_WRITE ? pipe_write(f->pipe, ubuf, len) : -EBADF;
+    switch (f->kind) {
+    case FILE_CONSOLE:    return console_write(ubuf, len);
+    case FILE_PIPE_READ:  return -EBADF;                       /* 讀端不能寫 */
+    case FILE_PIPE_WRITE: return pipe_write(f->pipe, ubuf, len);
+    case FILE_SOCKET:     return sock_write(f->sock, ubuf, len);
+    case FILE_FAT:        break;
     }
     mutex_lock(&fat_lock);
     int r = do_write(f, ubuf, len);
@@ -211,10 +214,20 @@ int file_close(struct task *t, int fd) {
     if (--f->refs) {
         return 0;                      /* Step 26：另一個行程的 fd 還指著它 */
     }
-    if (f->kind != FILE_FAT) {
-        pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);   /* 主控台的 refs 不會到 0 */
-    } else if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
-        open_count[f->f.entry]--;
+    switch (f->kind) {
+    case FILE_CONSOLE:                 /* 主控台的 refs 不會到 0 */
+        break;
+    case FILE_PIPE_READ:
+    case FILE_PIPE_WRITE:
+        pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);
+        break;
+    case FILE_SOCKET:
+        sock_close(f->sock);
+        break;
+    case FILE_FAT:
+        if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
+            open_count[f->f.entry]--;
+        }
     }
     kfree(f);
     return 0;
@@ -252,6 +265,36 @@ int file_pipe(struct task *t, int fds[2]) {
         t->files[fds[i]] = f[i];
     }
     return 0;
+}
+
+/* Step 32：一個 socket 是一個開檔物件，之後 read、write、close、fork 都照舊 */
+int file_socket(struct task *t, int kind, uint32_t timeout_ms) {
+    int fd = free_fd(t, 0);
+    if (fd < 0) {
+        return -EMFILE;
+    }
+    struct file *f = kmalloc(sizeof *f);
+    if (!f) {
+        return -ENOMEM;
+    }
+    int e = sock_create(kind, timeout_ms, &f->sock);
+    if (e) {
+        kfree(f);
+        return e;
+    }
+    f->kind = FILE_SOCKET;
+    f->refs = 1;
+    f->off = 0;
+    t->files[fd] = f;
+    return fd;
+}
+
+int file_connect(struct task *t, int fd, uint32_t ip, uint32_t port) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    return f->kind == FILE_SOCKET ? sock_connect(f->sock, ip, port) : -ENOTSOCK;
 }
 
 int file_dup2(struct task *t, int from, int to) {

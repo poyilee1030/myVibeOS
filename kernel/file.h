@@ -12,16 +12,20 @@
 #include "types.h"
 #include "fat.h"
 
-enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE };
+enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE, FILE_SOCKET };
 
 struct pipe;
+struct socket;
 
 struct file {                          /* 開檔物件，從 heap 拿（主控台那一個是靜態的）*/
     enum file_kind kind;               /* Step 27：fd 指到哪一種東西；讀寫照它分派 */
     uint32_t refs;                     /* 幾個 fd 指著它：fork、dup2 之後共用同一個（Step 26）*/
     struct fat_file f;                 /* FAT：哪一個檔案（名字、大小、第一個 cluster）*/
     uint32_t off;                      /* FAT：目前讀到哪裡，read 讀多少就往前推多少 */
-    struct pipe *pipe;                 /* pipe 的某一端 */
+    union {
+        struct pipe *pipe;             /* pipe 的某一端 */
+        struct socket *sock;           /* Step 32 */
+    };
 };
 
 struct task;
@@ -36,6 +40,8 @@ void file_share(struct task *to, const struct task *from, int n);   /* 抄前 n 
 void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
 void file_init(struct task *t);                                   /* pid 0：fd 0–2 指到主控台（Step 27）*/
 int  file_pipe(struct task *t, int fds[2]);                       /* 建一條 pipe、佔兩個 fd；0 或 -errno */
+int  file_socket(struct task *t, int kind, uint32_t timeout_ms);  /* Step 32：開一個 socket、佔一個 fd；回 fd 或 -errno */
+int  file_connect(struct task *t, int fd, uint32_t ip, uint32_t port);
 int  file_dup2(struct task *t, int from, int to);                 /* 讓 to 指到 from 指的東西（to 原本開著就先關）；回 to */
 
 #endif /* FILE_H */

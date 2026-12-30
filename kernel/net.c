@@ -15,6 +15,7 @@
 #include "arp.h"
 #include "e1000.h"
 #include "io.h"
+#include "ip.h"
 #include "print.h"
 #include "task.h"
 #include "vga.h"
@@ -60,6 +61,9 @@ void net_input(const uint8_t *frame, uint32_t len) {
     switch (ntohs(h->type)) {
     case ETH_ARP:
         arp_input(frame + ETH_HLEN, len - ETH_HLEN);
+        break;
+    case ETH_IP:
+        ip_input(frame + ETH_HLEN, len - ETH_HLEN);
         break;
     default:
         net_drop(&net_drops.unknown_type);

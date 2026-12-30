@@ -149,6 +149,19 @@ int arp_resolve(uint32_t ip, uint8_t mac[6]) {
     return r;
 }
 
+/* 給不能睡的人。過期的也給：對方剛剛才寄東西來，舊的答案多半還對，總比不回好 */
+int arp_lookup(uint32_t ip, uint8_t mac[6]) {
+    uint32_t flags = irq_save();
+    struct arp_entry *e = find(ip);
+    int known = e && e->state == KNOWN;
+    if (known) {
+        copy_mac(mac, e->mac);
+        e->used = pit_ticks();
+    }
+    irq_restore(flags);
+    return known;
+}
+
 static void learn(struct arp_entry *e, const uint8_t *mac) {
     copy_mac(e->mac, mac);
     e->state = KNOWN;

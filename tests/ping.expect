@@ -1,0 +1,45 @@
+# tests/ping.expect — Step 32：在 shell 裡打 ping。搭配 tests/ping.keys。時間不寫死：多半是 <10 ms，機器忙的時候會多一兩個 tick
+init: started SHELL.ELF (pid 
+vibeOS> mem
+ free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free
+vibeOS> ping 10.0.2.2
+seq 1: 56 bytes back in 
+seq 2: 56 bytes back in 
+seq 3: 56 bytes back in 
+seq 4: 56 bytes back in 
+10.0.2.2: 4 sent, 4 answered
+# 自己的位址：kernel 自己回答
+vibeOS> ping 10.0.2.15
+seq 1: 56 bytes back in 
+seq 2: 56 bytes back in 
+seq 3: 56 bytes back in 
+seq 4: 56 bytes back in 
+10.0.2.15: 4 sent, 4 answered
+# 沒有人是 10.0.2.99：不用等四次
+vibeOS> ping 10.0.2.99
+ping: 10.0.2.99: nobody on the network has this address
+vibeOS> ping 10.0.2
+usage: ping ADDRESS, for example ping 10.0.2.2
+vibeOS> ping 10.0.2.255
+ping: cannot use that address (-22)
+# 兩個同時跑：看得到的是後面那一個，前面那一個的四問四答在 pcap 裡
+vibeOS> ping 10.0.2.2 | ping 10.0.2.3
+seq 1: 56 bytes back in 
+seq 2: 56 bytes back in 
+seq 3: 56 bytes back in 
+seq 4: 56 bytes back in 
+10.0.2.3: 4 sent, 4 answered
+# Ctrl+C：睡在兩次之間也停得掉，結束碼 128 + 2
+vibeOS> run ping 10.0.2.2
+seq 1: 56 bytes back in 
+seq 2: 56 bytes back in 
+ping exited with code 130
+vibeOS> ping 10.0.2.3
+seq 1: 56 bytes back in 
+seq 2: 56 bytes back in 
+seq 3: 56 bytes back in 
+seq 4: 56 bytes back in 
+10.0.2.3: 4 sent, 4 answered
+# 一個 byte 都沒有少
+vibeOS> mem
+ free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free

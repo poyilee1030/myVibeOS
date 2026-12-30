@@ -36,7 +36,9 @@
 #define SYS_SIGRETURN 22  /* sigreturn()             fn 做完了，回到被打斷的地方；不是給程式直接呼叫的（Step 28）*/
 #define SYS_SETPGID 23    /* setpgid(pid, pgid)      換到另一個 process group；0 = 自己（Step 28）*/
 #define SYS_TCSETPGRP 24  /* tcsetpgrp(pgid)         Ctrl+C 從現在起送給這一組，回傳 0（Step 28）*/
-#define SYS_COUNT   25
+#define SYS_SOCKET  25    /* socket(kind, timeout)   開一扇通到網路的門，回傳 fd；之後用 read、write、close（Step 32）*/
+#define SYS_CONNECT 26    /* connect(fd, ip, port)   決定跟誰說話，回傳 0（Step 32）*/
+#define SYS_COUNT   27
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -47,6 +49,9 @@
 #define SIG_IGN     1     /* 忽略 */
 
 #define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
+
+/* socket 的種類（Step 32）。timeout 是 read 最多等幾毫秒，0 = 一直等。位址是平常的數字：10.0.2.2 就是 0x0A000202 */
+#define SOCK_PING   1     /* 收送 ICMP echo：程式寫 8 bytes 標頭與內容，kernel 填識別碼與檢查和；port 用不到 */
 
 #define EPERM       1     /* 不准：pid 0 與 kernel thread 不收 signal（Step 28）*/
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
@@ -66,6 +71,10 @@
 #define EPIPE       32    /* 寫進沒有人會讀的 pipe（Step 27）*/
 #define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
 #define ENOSYS      38    /* 沒有這個 system call */
+#define ENOTSOCK    88    /* 這個 fd 不是 socket（Step 32）*/
+#define EMSGSIZE    90    /* 一個封包放不下（Step 32）*/
+#define ENOBUFS     105   /* 網卡忙，沒送出去（Step 32）*/
+#define ENOTCONN    107   /* 還沒 connect，不知道要跟誰說話（Step 32）*/
 #define ETIMEDOUT   110   /* 等到期限還沒等到（Step 31）*/
 #define EHOSTUNREACH 113  /* 問不到那個位址在哪裡（Step 31）*/
 

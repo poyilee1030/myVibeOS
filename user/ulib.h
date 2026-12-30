@@ -44,6 +44,11 @@ static inline int kill(int pid, int sig)                  { return syscall3(SYS_
 static inline int setpgid(int pid, int pgid)              { return syscall3(SYS_SETPGID, pid, pgid, 0); }
 static inline int tcsetpgrp(int pgid)                     { return syscall3(SYS_TCSETPGRP, pgid, 0, 0); }
 
+/* Step 32：網路。timeout 是 read 最多等幾毫秒（0 = 一直等）；ip 用 parse_ip 或 IP4 */
+static inline int socket(int kind, int timeout)           { return syscall3(SYS_SOCKET, kind, timeout, 0); }
+static inline int connect(int fd, unsigned ip, int port)  { return syscall3(SYS_CONNECT, fd, (int)ip, port); }
+#define IP4(a, b, c, d) ((unsigned)(a) << 24 | (unsigned)(b) << 16 | (unsigned)(c) << 8 | (unsigned)(d))
+
 /* 處理函式做完 ret 到這裡：kernel 把它的位址放在使用者堆疊上當返回位址（Step 28）。
  * 此刻 esp 指著 signal 的號碼，後面就是被打斷時的現場，sigreturn 從那裡拿回去。
  * naked：不能有編譯器加的 push %ebp，esp 一動就找不到現場了 */
@@ -104,6 +109,27 @@ static inline void eputd(int v) {
     char buf[12];
     int i = int_text(v, buf, sizeof buf);
     write(2, buf + i, (int)sizeof buf - i);
+}
+
+/* parse_ip："10.0.2.2" → 0x0A000202。一定要四個數字、每個 0–255、中間剛好一個點；不對回 0（0.0.0.0 本來就不能當目的地）*/
+static inline unsigned parse_ip(const char *s) {
+    unsigned ip = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned v = 0;
+        int digits = 0;
+        for (; *s >= '0' && *s <= '9' && digits < 4; s++, digits++) v = v * 10 + (unsigned)(*s - '0');
+        if (digits == 0 || v > 255 || *s != (i < 3 ? '.' : 0)) return 0;
+        ip = ip << 8 | v;
+        s++;
+    }
+    return ip;
+}
+
+static inline void putip(unsigned ip) {
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        putd((int)(ip >> shift & 255));
+        if (shift) puts(".");
+    }
 }
 
 #endif /* ULIB_H */
