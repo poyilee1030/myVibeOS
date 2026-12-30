@@ -39,7 +39,7 @@ static uint32_t     next_pid = 1;
 static uint32_t     slice;              /* 目前的 task 還剩幾個 tick */
 static volatile int need_resched;       /* IRQ0 設、irq_handler 讀 */
 static uint32_t     switches;
-static struct wait_queue sleepers;      /* task_sleep 的人；sched_tick 每個 tick 看一遍誰的時間到了 */
+static struct wait_queue sleepers;      /* task_sleep 的人：沒有人會來叫，只等時間到 */
 
 static void copy_name(char *dst, const char *src) {
     uint32_t i = 0;
@@ -100,7 +100,7 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->brk       = u ? u->brk : 0;
     t->waiting_on = 0;
     t->exited.head = t->exited.tail = 0;
-    t->interruptible = 0;
+    t->interruptible = t->has_deadline = t->timed_out = 0;
     t->pending = t->blocked = 0;
     t->restorer = 0;
     t->pgid = current->pgid;           /* 和建立它的人同一組 */
@@ -256,21 +256,16 @@ void task_ready(struct task *t) {
     need_resched = 1;                   /* irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick */
 }
 
-/* task_sleep：到期的條件用「相減再看正負」，不用 now >= wake_at：tick 是 32-bit，繞回 0 的時候大小關係會反過來。
- *  迴圈是給 pid 0 的（它不睡，task_idle 一有中斷就回來）；別的 task 只有時間到才會被叫醒。 */
-static int due(const struct task *t) {
-    return (int32_t)(pit_ticks() - t->wake_at) >= 0;
-}
-
+/* task_sleep：睡在一條沒有人會來叫的 queue 上，直到期限（Step 31 起和 sleep_on_until 是同一套）。
+ *  迴圈是給 pid 0 的（它不睡，task_idle 一有中斷就回來）；別的 task 醒來就是時間到，或收到 signal。 */
 int task_sleep(uint32_t ticks) {
-    uint32_t flags = irq_save();
+    uint32_t flags = irq_save(), until = pit_ticks() + ticks;
     int e = 0;
-    current->wake_at = pit_ticks() + ticks;
-    while (!e && !due(current)) {
-        e = sleep_on_intr(&sleepers);
+    while (e == 0) {
+        e = sleep_on_until(&sleepers, until);
     }
     irq_restore(flags);
-    return e;
+    return e == -ETIMEDOUT ? 0 : e;
 }
 
 void task_exit_with(int32_t code) {
@@ -405,9 +400,9 @@ const char *task_state_name(enum task_state s) {
 
 /* sched_tick：IRQ0 裡、送 EOI 之前呼叫。只叫醒時間到的、扣時間片、做記號；真正換 task 由 irq_handler 在 EOI 之後做 */
 void sched_tick(void) {
-    for (struct task *t = sleepers.head, *next; t; t = next) {
-        next = t->wait_next;
-        if (due(t)) {
+    for (struct task *t = task0.next; t && t != &task0; t = t->next) {   /* Step 31：睡在哪一條都可能有期限，所以看每一個 task */
+        if (t->state == TASK_BLOCKED && t->has_deadline && tick_due(t->wake_at)) {
+            t->timed_out = 1;
             wait_remove(t);
             task_ready(t);
         }

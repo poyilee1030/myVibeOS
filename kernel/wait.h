@@ -22,6 +22,8 @@ struct wait_queue {                    /* 先睡的先醒；串在 PCB 的 wait_
 /* 下面幾個都要在關中斷的時候呼叫 */
 void sleep_on(struct wait_queue *q);   /* 睡在 q 上、換別人跑；被叫醒才返回。條件要自己再檢查一次 */
 int  sleep_on_intr(struct wait_queue *q);   /* 同上，但收到 signal 也會醒：回 -EINTR，呼叫者要放棄、一路返回（Step 28）*/
+/* 同上，最多睡到 tick 這個時刻：時間到回 -ETIMEDOUT（Step 31）。一個 task 一次只能睡在一條 queue 上，所以「等人叫」和「等時間」要合在一起 */
+int  sleep_on_until(struct wait_queue *q, unsigned tick);
 void wake_one(struct wait_queue *q);   /* 叫醒最早睡的那一個；沒有人在睡就什麼都不做 */
 void wake_all(struct wait_queue *q);
 void wait_remove(struct task *t);      /* 把 t 從它睡的那一條拿掉（task_kill、時間到）；沒在睡就不做事 */

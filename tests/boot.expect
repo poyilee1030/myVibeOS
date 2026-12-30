@@ -385,9 +385,24 @@ e1000: registers at 0xf0000000, MAC 52:54:00:12:34:56, IRQ 11, 32 receive and 8 
 [test] e1000: 100 more round trips, 100 replies, 0 missed; IRQ 11 woke the receiver every time
 [test] e1000: it took 22 frames: 21 for rings and buffers, 1 page table
 [test] PASS: e1000
+# Step 31：睡著但有期限。被別人叫醒回 0，時間到回 -110（ETIMEDOUT），兩條路都要走到
+[test] net: sleep_on_until: woken after 100 ms -> 0; nobody came for 200 ms -> -110
+# netd 從現在起一直在：沒有封包就睡
+net: 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3; netd is pid 73
+[test] arp: 10.0.2.2 is at 52:55:0a:00:02:02
+[test] arp: 10.0.2.3 is at 52:55:0a:00:02:03
+[test] arp: asked again for 10.0.2.2: the same answer, no packet sent
+# 沒有人回答的位址：兩個 task 同時問，只送一份詢問；一秒一次，三次之後放棄
+[test] arp: pid 74 and pid 75 both ask for 10.0.2.99 and are blocked
+[test] arp: 10.0.2.99 -> -113 and -113 after 3 s, 3 packets sent
+[test] arp: 2 addresses in the table, none still being asked
+# 別人問我們：要回答，順便記下他是誰。不對的封包丟掉並計數，之後照樣能用
+[test] arp: 10.0.2.77 asked for us: we answered, and now know 02:00:00:00:00:77
+[test] net: dropped 1 too short, 1 not for us, 1 of unknown type, 4 bad ARP; still working
+[test] PASS: arp
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 72)
+init: started SHELL.ELF (pid 76)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -421,8 +436,9 @@ uptime:
 # Step 25：PCB 多了 wait queue 的欄位與醒來的 tick，112 → 128 bytes：12112。
 # 開機測試裡同時有 3 個 kernel 堆疊（生產者、消費者……），heap 長到 5 頁：多 4096，16208。
 # Step 26：多了一張表（每個頁框 1 byte，32736 + 標頭 16，佔 1 塊），而且 FORK.ELF 同時有 8 個 kernel 堆疊：17 頁、4 塊
+# Step 31：netd 一直在（PCB 224 + 堆疊 4096，各加 16 的標頭），PCB 又多兩欄（208 → 224）：32512 - 4352 - 16，6 塊
 vibeOS> mem
- free frames (126 MB); heap 17 pages, 4 blocks, 32512 bytes free
+ free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -445,11 +461,12 @@ ok
 vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
-   72  running  SHELL.ELF
+   73  blocked  netd
+   76  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 75
+my pid is 79
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -551,8 +568,8 @@ hi
 # 裡面那個 shell 印了提示字元才讀到檔尾、結束，所以外面 shell 的提示字元接在同一行
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> vibeOS> exit
-init: SHELL.ELF (pid 72) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 105)
+init: SHELL.ELF (pid 76) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 109)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

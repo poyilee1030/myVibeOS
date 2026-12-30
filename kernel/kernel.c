@@ -19,6 +19,7 @@
  *    abi_selftest()               Step 21：給 shell 用的新 system call 不信任使用者的指標與個數
  *    pci_init()                   Step 29：掃描 PCI 匯流排 0，找到網卡
  *    e1000_init()                 Step 30：網卡驅動，DMA 與中斷收送封包
+ *    net_init()                   Step 31：netd 收封包，ARP 用 IP 位址問出 MAC
  *    init_run()                   Step 21：pid 0 變成 init，啟動 SHELL.ELF（ring 3）、等它、再啟動；收孤兒（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -53,6 +54,8 @@
 #include "file.h"
 #include "pci.h"
 #include "e1000.h"
+#include "net.h"
+#include "arp.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1767,6 +1770,178 @@ static int e1000_selftest(uint32_t frames_before) {
     return ok && blocked && done == NIC_ROUNDS && irqs >= 1 + NIC_ROUNDS && s1.rx_missed == 0 && took == 22 && same;
 }
 
+/* -----------------------------------------------------------------------------
+ * Step 31：睡著但有期限、Ethernet、ARP
+ * --------------------------------------------------------------------------- */
+static struct wait_queue nap_q;
+static volatile int nap[2];
+
+static void napper(void) {
+    uint32_t flags = irq_save();
+    nap[0] = sleep_on_until(&nap_q, pit_ticks() + 5 * PIT_HZ);    /* pid 0 會來叫 */
+    nap[1] = sleep_on_until(&nap_q, pit_ticks() + PIT_HZ / 5);    /* 沒有人會來 */
+    irq_restore(flags);
+}
+
+static int deadline_selftest(void) {
+    struct task *t = task_spawn("napper", napper, 1);
+    if (!t) {
+        return 0;
+    }
+    uint32_t pid = t->pid, t0 = pit_ticks();
+    int32_t code;
+    run_others(PIT_HZ / 10);
+    uint32_t flags = irq_save();
+    wake_all(&nap_q);
+    irq_restore(flags);
+    task_wait(pid, &code);
+    uint32_t took = pit_ticks() - t0;
+    vga_write("[test] net: sleep_on_until: woken after 100 ms -> ");
+    print_code(nap[0]);
+    vga_write("; nobody came for 200 ms -> ");
+    print_code(nap[1]);
+    vga_putchar('\n');
+    return nap[0] == 0 && nap[1] == -ETIMEDOUT && took >= PIT_HZ * 3 / 10 && took < PIT_HZ;
+}
+
+#define LOST_IP IP4(10, 0, 2, 99)      /* 這個網段沒有這台機器 */
+static volatile int lost_code[2];
+static volatile uint32_t lost_runs;
+
+static void ask_lost(void) {
+    uint8_t mac[6];
+    static volatile int turn;
+    int me = turn++;
+    lost_code[me] = arp_resolve(LOST_IP, mac);
+    lost_runs += task_current()->runs;
+}
+
+static uint32_t packets_sent(void) {
+    struct e1000_stats s;
+    e1000_get_stats(&s);
+    return s.sent;
+}
+
+static int show_resolve(uint32_t ip, const char *want) {
+    uint8_t mac[6];
+    int r = arp_resolve(ip, mac);
+    vga_write("[test] arp: ");
+    net_print_ip(ip);
+    if (r != 0) {
+        vga_write(" -> ");
+        print_code(r);
+        vga_putchar('\n');
+        return 0;
+    }
+    vga_write(" is at ");
+    net_print_mac(mac);
+    vga_putchar('\n');
+    int ok = 1;
+    for (int i = 0; i < 6; i++) ok &= mac[i] == (uint8_t)want[i];
+    return ok;
+}
+
+static int lost_ok(void) {
+    uint32_t pid[2], sent = packets_sent(), t0 = pit_ticks();
+    int blocked = 1;
+    struct task *t[2];
+    for (int i = 0; i < 2; i++) {
+        t[i] = task_spawn("asker", ask_lost, 1);
+        if (!t[i]) {
+            return 0;
+        }
+        pid[i] = t[i]->pid;
+    }
+    run_others(PIT_HZ / 2);
+    for (int i = 0; i < 2; i++) blocked &= t[i]->state == TASK_BLOCKED;
+    vga_write("[test] arp: pid ");
+    print_dec(pid[0]);
+    vga_write(" and pid ");
+    print_dec(pid[1]);
+    vga_write(" both ask for 10.0.2.99 and are ");
+    vga_write(blocked ? "blocked\n" : "NOT blocked\n");
+    int32_t code;
+    task_wait(pid[0], &code);
+    task_wait(pid[1], &code);
+    uint32_t took = pit_ticks() - t0, asked = packets_sent() - sent;
+    vga_write("[test] arp: 10.0.2.99 -> ");
+    print_code(lost_code[0]);
+    vga_write(" and ");
+    print_code(lost_code[1]);
+    vga_write(" after ");
+    print_dec(took / PIT_HZ);
+    vga_write(" s, ");
+    print_dec(asked);
+    vga_write(" packets sent\n");
+    return blocked && lost_code[0] == -EHOSTUNREACH && lost_code[1] == -EHOSTUNREACH && took >= 3 * PIT_HZ &&
+           took < 4 * PIT_HZ && asked == 3 && lost_runs <= 10;    /* 各醒來三次，不是一直回來看 */
+}
+
+/* 直接塞給 net_input：user 網路裡沒有人會主動問我們，也沒有人會寄壞的來 */
+static int strange_packets_ok(void) {
+    uint8_t good[60] = { 0 }, bad[60], mac[6];
+    const uint8_t him[6] = { 0x02, 0, 0, 0, 0, 0x77 };
+    for (int i = 0; i < 42; i++) good[i] = arp_ask[i];     /* Step 30 那 42 bytes，改成 10.0.2.77 問我們 */
+    for (int i = 0; i < 6; i++) good[6 + i] = good[22 + i] = him[i];
+    good[31] = 77;
+    good[41] = 15;
+    uint32_t sent = packets_sent();
+    net_input(good, sizeof good);
+    int answered = packets_sent() == sent + 1;
+    int known = arp_resolve(IP4(10, 0, 2, 77), mac) == 0 && packets_sent() == sent + 1;
+    vga_write("[test] arp: 10.0.2.77 asked for us: we ");
+    vga_write(answered ? "answered, and " : "did NOT answer, and ");
+    vga_write(known ? "now know " : "do NOT know ");
+    net_print_mac(mac);
+    vga_putchar('\n');
+
+    struct net_stats a, b;
+    net_get_stats(&a);
+    static const struct { uint8_t len, at, value; } wrong[] = {
+        { 13, 0, 0xFF },                                   /* 連標頭都不完整 */
+        { 60, 0, 0x02 },                                   /* 不是給我們的，也不是廣播 */
+        { 60, 13, 0x55 },                                  /* 類型 0x0855 */
+        { 41, 0, 0xFF }, { 60, 18, 7 }, { 60, 21, 7 }, { 60, 31, 15 },   /* ARP：少一個 byte、MAC 長 7、op 7、他說自己是我們 */
+    };
+    for (uint32_t i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        for (int j = 0; j < 60; j++) bad[j] = good[j];
+        bad[wrong[i].at] = wrong[i].value;
+        net_input(bad, wrong[i].len);
+    }
+    net_get_stats(&b);
+    uint32_t s = b.too_short - a.too_short, n = b.not_ours - a.not_ours, u = b.unknown_type - a.unknown_type, p = b.bad_arp - a.bad_arp;
+    int works = packets_sent() == sent + 1 && arp_resolve(NET_GATEWAY, mac) == 0;
+    vga_write("[test] net: dropped ");
+    print_dec(s);
+    vga_write(" too short, ");
+    print_dec(n);
+    vga_write(" not for us, ");
+    print_dec(u);
+    vga_write(" of unknown type, ");
+    print_dec(p);
+    vga_write(works ? " bad ARP; still working\n" : " bad ARP; NOT working any more\n");
+    return answered && known && mac[0] == 0x52 && s == 1 && n == 1 && u == 1 && p == 4 && works;
+}
+
+static int arp_selftest(void) {
+    if (!e1000_present()) {
+        return 1;
+    }
+    int ok = show_resolve(NET_GATEWAY, "\x52\x55\x0a\x00\x02\x02") & show_resolve(NET_DNS, "\x52\x55\x0a\x00\x02\x03");
+    uint8_t mac[6];
+    uint32_t sent = packets_sent(), known, asking;
+    int again = arp_resolve(NET_GATEWAY, mac) == 0 && mac[5] == 2 && packets_sent() == sent;
+    vga_write(again ? "[test] arp: asked again for 10.0.2.2: the same answer, no packet sent\n"
+                    : "[test] arp: asked again for 10.0.2.2: NOT from the table\n");
+    ok &= again & lost_ok();
+    arp_count(&known, &asking);
+    vga_write("[test] arp: ");
+    print_dec(known);
+    vga_write(asking ? " addresses in the table, some are STILL being asked\n" : " addresses in the table, none still being asked\n");
+    ok &= known == 2 && asking == 0;
+    return strange_packets_ok() && ok;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -1850,5 +2025,8 @@ void kernel_main(void) {
     uint32_t before_nic = pmm_free_count();
     e1000_init();                       /* Step 30：映射暫存器、架環、開中斷 */
     print_result("e1000", e1000_selftest(before_nic));
+    int deadline_ok = deadline_selftest();   /* Step 31：sleep_on_until */
+    net_init();                         /* Step 31：netd 從這裡開始收封包 */
+    print_result("arp", arp_selftest() && deadline_ok);
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

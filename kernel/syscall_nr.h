@@ -66,6 +66,8 @@
 #define EPIPE       32    /* 寫進沒有人會讀的 pipe（Step 27）*/
 #define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
 #define ENOSYS      38    /* 沒有這個 system call */
+#define ETIMEDOUT   110   /* 等到期限還沒等到（Step 31）*/
+#define EHOSTUNREACH 113  /* 問不到那個位址在哪裡（Step 31）*/
 
 #define NAME_MAX    12    /* 8.3 檔名最多 12 個字（"ABCDEFGH.TXT"），不含結尾的 0（Step 19）*/
 #define ARG_COUNT_MAX 8   /* 一個程式最多幾個參數，含 argv[0]（Step 24）*/

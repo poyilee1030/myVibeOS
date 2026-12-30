@@ -23,6 +23,7 @@
 #include "vga.h"
 #include "signal.h"
 #include "syscall_nr.h"
+#include "pit.h"
 
 void sleep_on(struct wait_queue *q) {
     struct task *t = task_current();
@@ -52,6 +53,22 @@ int sleep_on_intr(struct wait_queue *q) {
         t->interruptible = 0;
     }
     return signal_pending(t) ? -EINTR : 0;
+}
+
+/* Step 31：等一件可能永遠不會發生的事。期限是「哪一個 tick」，不是「再等多久」：呼叫者都寫成迴圈，
+ *  用多久的話，每醒來一次就重新算起，一直被吵醒的人就永遠等不完。
+ *  被叫醒與時間到可能在同一個 tick：先做的那一個把它從 queue 拿掉，後面那一個就看不到它了，所以不會兩個都算。 */
+int sleep_on_until(struct wait_queue *q, uint32_t tick) {
+    struct task *t = task_current();
+    if (tick_due(tick)) {
+        return -ETIMEDOUT;             /* 已經過了：不睡。pid 0 也靠這一行知道時間到（它不會真的睡）*/
+    }
+    t->wake_at = tick;
+    t->timed_out = 0;
+    t->has_deadline = 1;
+    int e = sleep_on_intr(q);
+    t->has_deadline = 0;
+    return e ? e : t->timed_out ? -ETIMEDOUT : 0;
 }
 
 void wait_remove(struct task *t) {
