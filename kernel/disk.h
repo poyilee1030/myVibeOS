@@ -15,13 +15,14 @@
 int      disk_init(void);                                            /* 確認硬碟夠大、印出位置；成功 0 */
 uint32_t disk_sectors(void);                                         /* 檔案系統有幾個磁區 */
 int      disk_read(uint32_t lba, uint32_t count, void *buf);         /* 成功 0；超出範圍或硬碟出錯 -1 */
-int      disk_write(uint32_t lba, uint32_t count, const void *buf);  /* 同上（Step 23 的 FAT 寫入用）*/
+int      disk_write_fast(uint32_t lba, uint32_t count, const void *buf);   /* 同上，但是可能還在硬碟的快取裡：之後要 disk_flush（Step 39）*/
+int      disk_flush(void);                                           /* 之前寫的全部真的寫進去了才回來 */
 
 uint32_t disk_reads(void);                                           /* 開機以來讀了幾個磁區（Step 35：看一頁一頁讀省了多少）*/
 
 /* 測試用（Step 25）：每次 disk_read 讀完之後呼叫 fn；0 = 不用。拿來把「讀到一半被換走」變成每次都發生 */
 void disk_set_probe(void (*fn)(void));
-void disk_fail_write(uint32_t nth);        /* 第 nth 次 disk_write 寫進去了，卻說失敗（Step 38）*/
+void disk_fail_write(uint32_t nth, uint32_t times);   /* 測試用：從第 nth 次寫入或 flush 起連續 times 次，做是做了，卻說失敗；0 = 不要（Step 39）*/
 void disk_fail_read(uint32_t nth);         /* 測試用：從現在起第 nth 次 disk_read 說讀不出來；0 = 不要（Step 37）*/
 
 #endif /* DISK_H */

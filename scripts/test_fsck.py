@@ -9,8 +9,8 @@ import sys
 import fsck
 
 GOOD = bytearray(open(sys.argv[1] if len(sys.argv) > 1 else "build/fs.img", "rb").read())
-FAT = [1 * 512, 3 * 512]                 # 兩份 FAT 從哪個 byte 起（mkfat.py 的佈局）
-ROOT = 5 * 512
+FAT = [17 * 512, 19 * 512]                 # 兩份 FAT 從哪個 byte 起（mkfat.py 的佈局）
+ROOT = 21 * 512
 
 
 def fat_set(img, n, v, copies=(0, 1)):
@@ -48,7 +48,7 @@ DOCS = entry_of(GOOD, b"DOCS       ")    # 目錄：一個 cluster，裡面有 .
 
 def data_of(at):
     """目錄項 at 指到的 cluster 從哪個 byte 起"""
-    return (9 + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
+    return (25 + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
 
 
 DEEP = data_of(DOCS) + 3 * 32

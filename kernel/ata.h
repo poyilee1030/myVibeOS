@@ -17,6 +17,7 @@ int      ata_init(void);                                            /* IDENTIFY�
 uint32_t ata_sectors(void);                                         /* 整顆硬碟有幾個磁區（IDENTIFY 的 word 60–61）*/
 int      ata_read(uint32_t lba, uint32_t count, void *buf);         /* 成功 0；錯誤或超出範圍 -1 */
 int      ata_write(uint32_t lba, uint32_t count, const void *buf);  /* 寫完送 cache flush；成功 0，錯誤 -1 */
-int      ata_write_fast(uint32_t lba, uint32_t count, const void *buf);   /* 同上，但不 flush（Step 36）：給斷電之後就沒有意義的資料 */
+int      ata_write_fast(uint32_t lba, uint32_t count, const void *buf);   /* 同上，但不 flush（Step 36）：斷電之後就沒有意義的資料，或自己決定什麼時候 flush */
+int      ata_flush(void);                                               /* 之前寫的全部真的寫進去了才回來（Step 39）*/
 
 #endif /* ATA_H */

@@ -26,8 +26,61 @@ def find_fs(img):
     return 1 + int(re.search(r"#define KERNEL_SECTORS\s+(\d+)", layout).group(1))
 
 
-def check(img):
-    """回傳（問題的清單, 檔案數, 空的 cluster 數）"""
+# ---------------------------------------------------------------- 日誌（Step 39；格式見 kernel/journal.c）
+MAGIC = 0x474F4C56                        # "VLOG"
+
+
+def fnv(data):
+    h = 0x811C9DC5
+    for b in data:
+        h = (h ^ b) * 0x01000193 & 0xFFFFFFFF
+    return h
+
+
+def log_area(img):
+    """日誌的標記在整個映像的第幾個磁區、後面最多幾個磁區。沒有日誌回 (0, 0)"""
+    fs = find_fs(img)
+    reserved = struct.unpack("<H", img[fs * SECTOR + 14:fs * SECTOR + 16])[0]
+    return (fs + 1, reserved - 2) if reserved > 2 else (0, 0)
+
+
+def journal(img):
+    """有一批還沒做完就回傳 [(整個映像的第幾個磁區, 內容)]；標記不對、內容和檢查和不合，就是沒有"""
+    at, room = log_area(img)
+    head = bytes(img[at * SECTOR:(at + 1) * SECTOR])
+    magic, total, n = struct.unpack("<3I", head[:12])
+    if not at or magic != MAGIC or not 0 < n <= room:
+        return []
+    body = bytes(img[(at + 1) * SECTOR:(at + 1 + n) * SECTOR])
+    if fnv(head[8:] + body) != total:
+        return []
+    fs = find_fs(img)
+    return [(fs + lba, body[i * SECTOR:(i + 1) * SECTOR]) for i, lba in enumerate(struct.unpack(f"<{n}I", head[12:12 + 4 * n]))]
+
+
+def half_written(img):
+    """標記像是有東西，但是不完整"""
+    at, _ = log_area(img)
+    return bool(at) and any(img[at * SECTOR:(at + 1) * SECTOR]) and not journal(img)
+
+
+def is_commit(img, write):
+    return write[0] == log_area(img)[0] and any(write[1][:SECTOR])
+
+
+def is_clear(img, write):
+    return write[0] == log_area(img)[0] and not any(write[1][:SECTOR])
+
+
+def tree(img):
+    """{路徑: 內容}；目錄的內容是 None"""
+    out = {}
+    check(img, out)
+    return out
+
+
+def check(img, contents=None):
+    """回傳（問題的清單, 檔案數, 空的 cluster 數）。contents：順便把每個檔案的內容放進去"""
     bad = []
     fs = img[find_fs(img) * SECTOR:]
     if fs[510:512] != b"\x55\xaa":
@@ -37,6 +90,8 @@ def check(img):
     root = reserved + nfats * fatsz
     data = root + (root_entries * 32 + SECTOR - 1) // SECTOR
     nclusters = (total - data) // spc
+    if journal(img) and contents is None:
+        bad.append("日誌裡還有一批沒有做完：要先開機一次")
     fats = [fs[(reserved + i * fatsz) * SECTOR:(reserved + (i + 1) * fatsz) * SECTOR] for i in range(nfats)]
     for i in range(1, nfats):
         if fats[i] != fats[0]:
@@ -86,6 +141,8 @@ def check(img):
             names.add(name)
             if e[11] & 0x10:
                 got = chain(first, name + "/") if first else []
+                if contents is not None:
+                    contents[name + "/"] = None
                 if size or not got:
                     bad.append(f"{name}/：目錄的大小要是 0（現在 {size}）、至少要有 1 個 cluster（現在 {len(got)}）")
                 directory(b"".join(fs[(data + (c - 2) * spc) * SECTOR:(data + (c - 1) * spc) * SECTOR] for c in got),
@@ -93,6 +150,8 @@ def check(img):
                 continue
             files += 1
             got = chain(first, name) if first else []
+            if contents is not None:
+                contents[name] = b"".join(fs[(data + (c - 2) * spc) * SECTOR:(data + (c - 1) * spc) * SECTOR] for c in got)[:size]
             need = (size + spc * SECTOR - 1) // (spc * SECTOR)
             if len(got) != need:
                 bad.append(f"{name}：大小 {size} 要 {need} 個 cluster，鏈上有 {len(got)} 個")
