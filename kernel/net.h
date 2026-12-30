@@ -44,6 +44,7 @@ void net_get_stats(struct net_stats *out);
 void net_print_ip(uint32_t ip);
 void net_print_mac(const uint8_t mac[6]);
 
-extern struct net_stats net_drops;     /* 各層丟掉封包時加一（net.c、arp.c）*/
+extern struct net_stats net_drops;
+void net_drop(uint32_t *counter);      /* 各層丟掉封包時加一：net_drop(&net_drops.bad_arp) */
 
 #endif /* NET_H */

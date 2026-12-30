@@ -23,6 +23,12 @@ static const uint8_t everyone[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 struct net_stats net_drops;
 
+void net_drop(uint32_t *counter) {
+    uint32_t flags = irq_save();
+    (*counter)++;
+    irq_restore(flags);
+}
+
 static int same_mac(const uint8_t *a, const uint8_t *b) {
     for (int i = 0; i < 6; i++) {
         if (a[i] != b[i]) return 0;
@@ -44,11 +50,11 @@ int eth_send(const uint8_t dst[6], uint16_t type, uint8_t *frame, uint32_t len) 
 void net_input(const uint8_t *frame, uint32_t len) {
     const struct eth_hdr *h = (const struct eth_hdr *)frame;
     if (len < ETH_HLEN) {
-        net_drops.too_short++;
+        net_drop(&net_drops.too_short);
         return;
     }
     if (!same_mac(h->dst, e1000_mac()) && !same_mac(h->dst, everyone)) {
-        net_drops.not_ours++;
+        net_drop(&net_drops.not_ours);
         return;
     }
     switch (ntohs(h->type)) {
@@ -56,7 +62,7 @@ void net_input(const uint8_t *frame, uint32_t len) {
         arp_input(frame + ETH_HLEN, len - ETH_HLEN);
         break;
     default:
-        net_drops.unknown_type++;
+        net_drop(&net_drops.unknown_type);
     }
 }
 

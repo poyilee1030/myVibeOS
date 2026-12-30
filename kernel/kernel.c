@@ -1795,6 +1795,7 @@ static int deadline_selftest(void) {
     wake_all(&nap_q);
     irq_restore(flags);
     task_wait(pid, &code);
+    task_yield();                          /* 回收它（見 e1000_selftest）*/
     uint32_t took = pit_ticks() - t0;
     vga_write("[test] net: sleep_on_until: woken after 100 ms -> ");
     print_code(nap[0]);
@@ -1863,6 +1864,7 @@ static int lost_ok(void) {
     int32_t code;
     task_wait(pid[0], &code);
     task_wait(pid[1], &code);
+    task_yield();
     uint32_t took = pit_ticks() - t0, asked = packets_sent() - sent;
     vga_write("[test] arp: 10.0.2.99 -> ");
     print_code(lost_code[0]);
@@ -1902,15 +1904,22 @@ static int strange_packets_ok(void) {
         { 60, 0, 0x02 },                                   /* 不是給我們的，也不是廣播 */
         { 60, 13, 0x55 },                                  /* 類型 0x0855 */
         { 41, 0, 0xFF }, { 60, 18, 7 }, { 60, 21, 7 }, { 60, 31, 15 },   /* ARP：少一個 byte、MAC 長 7、op 7、他說自己是我們 */
+        { 60, 22, 0xFF },                                  /* ARP：他的 MAC 是多播位址 */
     };
     for (uint32_t i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
         for (int j = 0; j < 60; j++) bad[j] = good[j];
         bad[wrong[i].at] = wrong[i].value;
         net_input(bad, wrong[i].len);
     }
+    for (int j = 0; j < 60; j++) bad[j] = good[j];         /* 沒問過就來的回答：10.0.2.2 搬家了（格式都對，所以不算在丟掉的裡面）*/
+    bad[21] = 2;
+    bad[31] = 2;
+    net_input(bad, sizeof bad);
     net_get_stats(&b);
     uint32_t s = b.too_short - a.too_short, n = b.not_ours - a.not_ours, u = b.unknown_type - a.unknown_type, p = b.bad_arp - a.bad_arp;
     int works = packets_sent() == sent + 1 && arp_resolve(NET_GATEWAY, mac) == 0;
+    vga_write(mac[0] == 0x52 ? "[test] arp: an answer nobody asked for did not move 10.0.2.2\n"
+                             : "[test] arp: an answer nobody asked for MOVED 10.0.2.2\n");
     vga_write("[test] net: dropped ");
     print_dec(s);
     vga_write(" too short, ");
@@ -1920,14 +1929,15 @@ static int strange_packets_ok(void) {
     vga_write(" of unknown type, ");
     print_dec(p);
     vga_write(works ? " bad ARP; still working\n" : " bad ARP; NOT working any more\n");
-    return answered && known && mac[0] == 0x52 && s == 1 && n == 1 && u == 1 && p == 4 && works;
+    return answered && known && mac[0] == 0x52 && s == 1 && n == 1 && u == 1 && p == 5 && works;
 }
 
 static int arp_selftest(void) {
     if (!e1000_present()) {
         return 1;
     }
-    int ok = show_resolve(NET_GATEWAY, "\x52\x55\x0a\x00\x02\x02") & show_resolve(NET_DNS, "\x52\x55\x0a\x00\x02\x03");
+    int ok = show_resolve(NET_GATEWAY, "\x52\x55\x0a\x00\x02\x02");
+    ok &= show_resolve(NET_DNS, "\x52\x55\x0a\x00\x02\x03");
     uint8_t mac[6];
     uint32_t sent = packets_sent(), known, asking;
     int again = arp_resolve(NET_GATEWAY, mac) == 0 && mac[5] == 2 && packets_sent() == sent;

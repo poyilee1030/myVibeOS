@@ -69,6 +69,8 @@ def check_arp(pkts):
     bad, asks, answers, ours = [], {}, {}, []
     for i, (t, p) in enumerate(pkts, 1):
         if p[12:14] != b"\x08\x06":
+            if p[6:12] == OUR_MAC:
+                bad.append(f"我們送了一個不是 ARP 的封包（類型 {p[12:14].hex()}）")
             continue
         fixed, op = p[14:20], int.from_bytes(p[20:22], "big")
         smac, sip, tmac, tip = p[22:28], ip(p[28:32]), p[32:38], ip(p[38:42])
@@ -90,8 +92,9 @@ def check_arp(pkts):
         if len(asks.get(who, [])) != 1 or answers.get(who) != 1:
             bad.append(f"{who} 應該問一次、答一次，實際問 {len(asks.get(who, []))} 次、答 {answers.get(who, 0)} 次")
     lost = asks.get("10.0.2.99", [])
+    # kernel 用自己的 tick 量過剛好 3 秒；這裡是主機的時鐘，機器忙的時候會差很多，所以放得寬
     gaps = [b - a for a, b in zip(lost, lost[1:])]
-    if len(lost) != 3 or not all(0.9 < g < 1.5 for g in gaps):
+    if len(lost) != 3 or not all(0.5 < g < 3 for g in gaps):
         bad.append(f"10.0.2.99 應該每秒問一次、共三次，實際 {len(lost)} 次，間隔 {[round(g, 2) for g in gaps]}")
     if ours != [("10.0.2.77", "02:00:00:00:00:77")]:
         bad.append(f"我們應該只回答過 10.0.2.77，實際 {ours}")
