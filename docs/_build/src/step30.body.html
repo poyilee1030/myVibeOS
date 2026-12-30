@@ -1,0 +1,751 @@
+<!--LEDE-->
+<p>上一步知道了網卡在哪裡，這一步讓它動起來。到目前為止，裝置和 CPU 之間的資料都是 CPU 一個 byte、一個 word 搬的；網卡不等人，封包來的速度也不是我們決定的，所以它用另一種合作方式：驅動在記憶體裡擺好兩排緩衝區，告訴網卡在哪裡，之後<strong class="k">網卡自己讀寫記憶體</strong>（DMA），做完了用中斷通知。這一章送出這台機器的第一個封包，收到第一個回覆，再來回一百次，一個都不能少。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>開機印出 MAC <code>52:54:00:12:34:56</code>；送出 42 bytes、收到 64 bytes；再來回 100 次一個不少；QEMU 在線上存下來的 202 個封包與 kernel 說的一致；沒有網卡照樣開得了機。</dd>
+<dt>誰和誰互動</dt><dd><code>e1000_init</code> → <code>map_page</code>、<code>alloc_rings</code>。送：<code>e1000_send</code> → 傳送環 → 網卡。收：網卡 → 接收環 → IRQ 11 → <code>e1000_irq</code> → <code>wake_all</code> → <code>receiver</code> → <code>e1000_poll</code>。主機上：<code>pcap-check.py</code>。</dd>
+<dt>這一章不講</dt><dd>那 42 bytes 是什麼意思（下一步）；網卡代算檢查和、把大封包切小；中斷合併（ITR）；多個佇列；連線中斷的處理；VLAN；PCI 共用中斷線。</dd>
+<!--FILES-->
+tests/boot.expect | 收送的期望 | run
+tests/no-nic.expect | 沒有網卡時驅動不做事 | run
+tests/pmm-high.keys | 新檔：shell 出現就結束 | run
+scripts/pcap-check.py | 新檔：檢查線上的封包 | run
+scripts/qemu-check.sh | <code>-p</code>：把封包存成 pcap | run
+.github/workflows/boot.yml | 存封包、檢查封包 | run
+kernel/paging.h | <code>PG_NOCACHE</code> | map
+kernel/e1000.h | 新檔 | rings
+kernel/e1000.c | 新檔：驅動 | map
+kernel/kernel.c | <code>e1000_selftest</code>、<code>receiver</code> | irq
+Makefile | 多一個 e1000.o | run
+<!--BODY-->
+<h2 id="run">第一個封包</h2>
+<h3>先跑一次：送一個、收一個，再來回一百次</h3>
+@@C run=step30/boot@@
+@@O run=step30/boot lines=110-120 marks=111,112,113,114,115,116,118,119,120@@
+<ol class="marks">
+<li>暫存器映射到虛擬位址 0xf0000000（@@S:map@@），MAC 是從網卡讀來的。</li>
+<li>收封包的 kernel thread 睡著了，等的時候不佔 CPU。</li>
+<li>送出去的前 16 bytes：給所有人（六個 ff）、我送的、內容是 0806。</li>
+<li>收到 64 bytes，開頭就是我們的 MAC：這個回覆是專門給我們的。</li>
+<li>一百次，比 32 格的環長三倍，繞過頭沒有出事（@@S:rings@@）。每一次都是睡著、中斷、醒來（@@S:irq@@）。</li>
+<li>記憶體的帳：22 個頁框，算得出每一個去了哪裡。</li>
+<li>QEMU 站在線上存下來的，101 個問、101 個答。</li>
+<li>這就是線上真正的 42 bytes。每個 byte 是什麼，下一步解釋。</li>
+<li>回覆比較長，後面補了 0：Ethernet 規定封包不能太短。</li>
+</ol>
+<!--gen:f-trip-->
+<figure class="fig" id="f-trip">
+<svg viewBox="0 0 900 330" role="img" aria-label="一個封包的來回。送：e1000_send 把封包抄進傳送環的緩衝區、推 tail，網卡自己讀走、放上線。收：網卡把回覆寫進接收環的緩衝區，拉 IRQ 11，handler 叫醒 receiver，receiver 呼叫 e1000_poll">
+<defs><marker id="f-trip-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="170" height="52" rx="6"/>
+<text class="s-key" x="105" y="63" text-anchor="middle">e1000_send</text>
+<text class="s-sm" x="105" y="80" text-anchor="middle">抄進去、推 tail</text>
+<rect class="s-box r-asm" x="250" y="40" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="335" y="63" text-anchor="middle">傳送環</text>
+<text class="s-sm" x="335" y="80" text-anchor="middle">8 格</text>
+<rect class="s-box r-dev" x="480" y="40" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="565" y="63" text-anchor="middle">網卡</text>
+<text class="s-sm" x="565" y="80" text-anchor="middle">自己來讀</text>
+<rect class="s-box" x="710" y="40" width="170" height="52" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="795" y="63" text-anchor="middle">QEMU 的網路</text>
+<text class="s-sm" x="795" y="80" text-anchor="middle">10.0.2.2</text>
+<line x1="190" y1="66" x2="248" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<line x1="420" y1="66" x2="478" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<line x1="650" y1="66" x2="708" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<line x1="795" y1="92" x2="795" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<rect class="s-box" x="710" y="130" width="170" height="52" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="795" y="160.5" text-anchor="middle">回覆，64 bytes</text>
+<line x1="710" y1="156" x2="652" y2="156" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<rect class="s-box r-dev" x="480" y="130" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="565" y="153" text-anchor="middle">網卡</text>
+<text class="s-sm" x="565" y="170" text-anchor="middle">自己寫進去</text>
+<line x1="480" y1="156" x2="422" y2="156" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<rect class="s-box r-asm" x="250" y="130" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="335" y="153" text-anchor="middle">接收環</text>
+<text class="s-sm" x="335" y="170" text-anchor="middle">32 格</text>
+<line x1="565" y1="182" x2="565" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<rect class="s-box r-bios" x="480" y="220" width="170" height="52" rx="6"/>
+<text class="s-key" x="565" y="243" text-anchor="middle">IRQ 11</text>
+<text class="s-sm" x="565" y="260" text-anchor="middle">拉著線不放</text>
+<line x1="480" y1="246" x2="422" y2="246" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<rect class="s-box r-c" x="250" y="220" width="170" height="52" rx="6"/>
+<text class="s-key" x="335" y="243" text-anchor="middle">e1000_irq</text>
+<text class="s-sm" x="335" y="260" text-anchor="middle">讀 ICR、叫醒</text>
+<line x1="250" y1="246" x2="192" y2="246" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<rect class="s-box r-c" x="20" y="220" width="170" height="52" rx="6"/>
+<text class="s-lbl" x="105" y="243" text-anchor="middle">receiver 醒來</text>
+<text class="s-sm" x="105" y="260" text-anchor="middle">e1000_poll</text>
+<path d="M105,220 L105,156 L248,156" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-trip-ar)"/>
+<text class="s-sm" x="20" y="306">CPU 只碰自己這一側：抄進緩衝區、推一個數字、被叫醒之後去看。搬上線、搬下線的都是網卡。</text>
+</svg>
+<figcaption>@@FIG:f-trip@@ — 這一章的圖：紫色是驅動、綠色是網卡、藍綠是兩邊共用的記憶體、橘色是中斷與出錯的地方。</figcaption>
+</figure>
+<!--/gen:f-trip-->
+<p>這一步不能再切小：只會送不會收，就沒有東西證明送成功了；只會收，又沒有人會主動寄東西來。所以挑了一個最小的「有問必有答」的封包，把它當成寫死的 42 個數字送出去，內容先不管。</p>
+<p>驗證也多了一個角度。QEMU 的 <code>filter-dump</code> 把網路線上的每個封包存成 pcap 檔，<code>pcap-check.py</code> 在主機上讀它。kernel 說「我送了 101 個」，這裡看線上是不是真的有 101 個、內容對不對。同一個檔案用 Wireshark 也打得開。</p>
+
+<h2 id="map">映射暫存器</h2>
+<h3>先跑一次：不開 bus master</h3>
+<p>上一步看到 BIOS 沒有打開 bus master。假裝沒注意到，其他全部照做：</p>
+@@C run=step30/nomaster@@
+@@O run=step30/nomaster lines=2-7 marks=2,5,7@@
+<ol class="marks">
+<li>暫存器完全正常，MAC 也讀得到。</li>
+<li>就是什麼都收不到。</li>
+<li>線上連一個封包都沒有：網卡不准讀記憶體，連「要送什麼」都看不到。</li>
+</ol>
+<p>這是寫 PCI 驅動最常卡住的地方，因為所有看得到的東西都是對的。</p>
+<!--gen:f-map-->
+<figure class="fig" id="f-map">
+<svg viewBox="0 0 900 300" role="img" aria-label="BAR0 的映射。實體位址 0xfeb80000 起的 128 KB，映射到虛擬位址 0xf0000000 起的 32 頁，可寫、不快取。kernel 區裡它排在 heap 的後面">
+<defs><marker id="f-map-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="26">kernel 看到的虛擬位址</text>
+<text class="s-key" x="30" y="65">0x00000000</text>
+<rect class="s-box r-c" x="140" y="40" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="265" y="65.5" text-anchor="middle">一對一映射，4 MB</text>
+<text class="s-key" x="30" y="115">0x40000000</text>
+<rect class="s-box" x="140" y="90" width="250" height="42" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="265" y="115.5" text-anchor="middle">使用者區</text>
+<text class="s-key" x="30" y="165">0xe0000000</text>
+<rect class="s-box r-c" x="140" y="140" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="265" y="165.5" text-anchor="middle">kernel heap，最多 4 MB</text>
+<text class="s-key" x="30" y="215">0xf0000000</text>
+<rect class="s-box r-dev" x="140" y="190" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="265" y="215.5" text-anchor="middle">網卡的暫存器，32 頁</text>
+<text class="s-head" x="620" y="26">實體位址</text>
+<rect class="s-box r-asm" x="620" y="40" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="745" y="65.5" text-anchor="middle">RAM，128 MB</text>
+<rect class="s-box r-dev" x="620" y="190" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="745" y="215.5" text-anchor="middle">0xfeb80000：網卡的 BAR0</text>
+<line x1="390" y1="211" x2="618" y2="211" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-map-ar)"/>
+<text class="s-key" x="504" y="202" text-anchor="middle">可寫、不快取（PCD）</text>
+<text class="s-sm" x="30" y="262">新的 page table 會補進每一個行程的 page directory（Step 17 的 share_kernel_pde），</text>
+<text class="s-sm" x="30" y="282">所以不管現在是誰的位址空間，中斷來了都碰得到網卡。</text>
+</svg>
+<figcaption>@@FIG:f-map@@ — 上一步的 #PF，這裡補上映射。</figcaption>
+</figure>
+<!--/gen:f-map-->
+@@L path=kernel/e1000.c lines=164-184 hot=164,166,171,174,175,179,184 cap="e1000_init 的前半：映射、重置、打開 bus master"@@
+<p>順序有道理。先關掉所有中斷，因為 BIOS 可能用過這張卡（iPXE 就會），留著什麼狀態不知道。再重置，讓它回到剛出廠的樣子。重置完才給它讀寫記憶體的權力：反過來的話，前一個使用者留下的設定可能還指著某個位址，一打開就往那裡寫。</p>
+<!--gen:f-cache-->
+<figure class="fig" id="f-cache">
+<svg viewBox="0 0 900 250" role="img" aria-label="暫存器為什麼不能快取。第一次讀 ICR 得到 0x80，放進快取；網卡之後又收到封包，暫存器變了，CPU 讀到的還是快取裡的舊值，而且網卡不知道有人讀過">
+<defs><marker id="f-cache-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="92" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">可以快取（一般的記憶體）</text>
+<rect class="s-box r-c" x="30" y="42" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="120" y="70.5" text-anchor="middle">CPU 第二次讀 ICR</text>
+<line x1="210" y1="66" x2="268" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<rect class="s-box r-bios" x="270" y="42" width="220" height="48" rx="6"/>
+<text class="s-lbl" x="380" y="70.5" text-anchor="middle">快取：上次的 0x80</text>
+<rect class="s-box r-dev" x="600" y="42" width="270" height="48" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="735" y="70.5" text-anchor="middle">網卡：不知道有人來讀</text>
+<rect x="10" y="118" width="880" height="92" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="136">不快取（PCD = 1）</text>
+<rect class="s-box r-c" x="30" y="148" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="120" y="176.5" text-anchor="middle">CPU 第二次讀 ICR</text>
+<line x1="210" y1="172" x2="598" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<rect class="s-box r-dev" x="600" y="148" width="270" height="48" rx="6"/>
+<text class="s-lbl" x="735" y="176.5" text-anchor="middle">網卡：交出新的值，放開中斷線</text>
+<text class="s-sm" x="20" y="236">讀暫存器本身就有作用，所以每一次都要真的走到網卡。編譯器那一關用 volatile，CPU 這一關用 PCD。</text>
+</svg>
+<figcaption>@@FIG:f-cache@@ — 兩道關卡：編譯器不能省，CPU 也不能省。</figcaption>
+</figure>
+<!--/gen:f-cache-->
+@@L path=kernel/e1000.c lines=102-108 hot=103,107 cap="讀寫暫存器：volatile，一次 32 位元"@@
+<p>PCD 在 QEMU 裡看不出差別，它沒有模擬快取；真的機器上少了它，網卡會變成「有時候聽得懂」。這一點是照 Intel 的手冊做的，沒有實測。</p>
+<div class="ask"><p class="q"><code>volatile</code> 能不能拿來做多執行緒之間的同步？</p>
+<p><strong>不能。volatile 只管編譯器：每一次讀寫都要真的做、volatile 之間的順序不能換。它不保證 CPU 看到的順序，不保證「讀、改、寫」是一個整體，也不影響旁邊那些沒有標 volatile 的變數。執行緒之間要用鎖或 atomic。它適合的是裝置暫存器，以及被中斷修改的單一變數。</strong></p>
+<p>myVibeOS：描述符標了 volatile，緩衝區沒有，所以推 tail 之前要多一道 <code>before_tail()</code> 擋住編譯器。</p>
+<p>延伸：Linux 驅動用 <code>readl</code>、<code>writel</code> 包住 MMIO，用 <code>dma_wmb()</code> 隔開描述符與 tail；在 ARM 上這會變成真的指令，因為那裡的 CPU 會調換順序。</p></div>
+
+<h2 id="dma">讓網卡自己搬</h2>
+<!--norun: 實跑結果是 30.1 的 22 frames 與 30.2 的實驗：沒有 bus master 就沒有 DMA-->
+<!--gen:f-dma-->
+<figure class="fig" id="f-dma">
+<svg viewBox="0 0 900 250" role="img" aria-label="PIO 與 DMA 的差別。硬碟：CPU 用 insw 一個 word 一個 word 搬，256 次。網卡：CPU 只說緩衝區在哪裡，網卡自己寫進記憶體，寫完才中斷">
+<defs><marker id="f-dma-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="92" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">Step 22 的硬碟（PIO）：CPU 搬</text>
+<rect class="s-box r-dev" x="30" y="42" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="105" y="70.5" text-anchor="middle">硬碟</text>
+<line x1="180" y1="66" x2="288" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dma-ar)"/>
+<rect class="s-box r-c" x="290" y="42" width="260" height="48" rx="6"/>
+<text class="s-lbl" x="420" y="70.5" text-anchor="middle">CPU：rep insw，256 次</text>
+<line x1="550" y1="66" x2="658" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dma-ar)"/>
+<rect class="s-box r-asm" x="660" y="42" width="210" height="48" rx="6"/>
+<text class="s-lbl" x="765" y="70.5" text-anchor="middle">記憶體</text>
+<rect x="10" y="118" width="880" height="92" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="136">這一步的網卡（DMA）：裝置自己搬</text>
+<rect class="s-box r-dev" x="30" y="148" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="105" y="176.5" text-anchor="middle">網卡</text>
+<line x1="180" y1="172" x2="658" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dma-ar)"/>
+<rect class="s-box r-asm" x="660" y="148" width="210" height="48" rx="6"/>
+<text class="s-lbl" x="765" y="176.5" text-anchor="middle">記憶體</text>
+<text class="s-sm" x="420" y="164" text-anchor="middle">CPU 這段時間在跑別的程式</text>
+<text class="s-sm" x="20" y="236">代價：網卡拿到了「直接改記憶體」的權力。給錯一個位址，它就蓋掉那裡的東西，頁表擋不住它。</text>
+</svg>
+<figcaption>@@FIG:f-dma@@ — 少了中間那一站。</figcaption>
+</figure>
+<!--/gen:f-dma-->
+<p>硬碟那一章，一個磁區要 CPU 執行 256 次搬運。網卡如果也這樣，封包一多，CPU 什麼都別做了。<strong class="k">DMA</strong> 是把搬運交給裝置：驅動先說好「來的東西放這裡」，裝置寫完才通知。</p>
+<!--gen:f-phys-->
+<figure class="fig" id="f-phys">
+<svg viewBox="0 0 900 280" role="img" aria-label="為什麼不能用 kmalloc。heap 裡虛擬位址相鄰的兩頁，實體上可能在不同的地方；網卡不查頁表，照著位址直接寫。pmm_alloc_frame 給的頁框在一對一映射裡，虛擬等於實體">
+<defs><marker id="f-phys-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">kmalloc 給的：兩種位址不一樣</text>
+<rect class="s-box r-c" x="30" y="40" width="200" height="34" rx="6"/>
+<text class="s-key" x="130" y="61.5" text-anchor="middle">0xe0000000</text>
+<rect class="s-box r-c" x="30" y="80" width="200" height="34" rx="6"/>
+<text class="s-key" x="130" y="101.5" text-anchor="middle">0xe0001000</text>
+<rect class="s-box r-asm" x="420" y="40" width="200" height="34" rx="6"/>
+<text class="s-key" x="520" y="61.5" text-anchor="middle">0x00106000</text>
+<rect class="s-box r-asm" x="660" y="80" width="200" height="34" rx="6"/>
+<text class="s-key" x="760" y="101.5" text-anchor="middle">0x00108000</text>
+<line x1="230" y1="57" x2="418" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-phys-ar)"/>
+<line x1="230" y1="97" x2="658" y2="97" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-phys-ar)"/>
+<text class="s-sm" x="252" y="50">頁表翻譯</text>
+<rect x="10" y="138" width="880" height="80" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="156">pmm_alloc_frame 給的：一樣</text>
+<rect class="s-box r-c" x="30" y="166" width="200" height="40" rx="6"/>
+<text class="s-key" x="130" y="190.5" text-anchor="middle">0x00130000</text>
+<line x1="230" y1="186" x2="418" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-phys-ar)"/>
+<rect class="s-box r-asm" x="420" y="166" width="200" height="40" rx="6"/>
+<text class="s-key" x="520" y="190.5" text-anchor="middle">0x00130000</text>
+<text class="s-sm" x="252" y="179">4 MB 以內</text>
+<text class="s-sm" x="20" y="244">網卡拿到 0xe0000000，會真的去找實體位址 0xe0000000：那裡沒有記憶體，封包就不見了。</text>
+<text class="s-sm" x="20" y="266">跨頁的緩衝區更糟：虛擬相鄰的兩頁，中間隔著 0x107000（Step 11 的實測），後半個封包會寫到它上面。</text>
+</svg>
+<figcaption>@@FIG:f-phys@@ — 描述符裡的每一個位址都要是實體位址。</figcaption>
+</figure>
+<!--/gen:f-phys-->
+<p>這裡有一個以前沒遇過的問題：<strong>網卡不認得分頁</strong>。頁表是 CPU 自己查的，匯流排上只有實體位址。所以給網卡的每一個位址都要是實體位址，環的起點是，環裡每一格寫的緩衝區也是。</p>
+@@L path=kernel/e1000.c lines=125-154 hot=129,130,143,145 cap="alloc_rings：環與緩衝區向 PMM 要"@@
+<!--gen:f-frames-->
+<figure class="fig" id="f-frames">
+<svg viewBox="0 0 900 230" role="img" aria-label="22 個頁框的用途。1 張 page table 給 0xf0000000 那一區；1 個頁框放兩個環，接收環 512 bytes、傳送環 128 bytes；20 個頁框放 40 個 2048 bytes 的緩衝區">
+<defs><marker id="f-frames-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="30" width="120" height="60" rx="6"/>
+<text class="s-lbl" x="80" y="57" text-anchor="middle">1 個</text>
+<text class="s-sm" x="80" y="74" text-anchor="middle">page table</text>
+<rect class="s-box r-asm" x="160" y="30" width="180" height="60" rx="6"/>
+<text class="s-lbl" x="250" y="57" text-anchor="middle">1 個：兩個環</text>
+<text class="s-sm" x="250" y="74" text-anchor="middle">512 + 128 bytes</text>
+<text class="s-head" x="360" y="24">20 個：緩衝區，每個頁框兩格</text>
+<rect class="s-box r-dev" x="360" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="384" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="412" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="436" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="464" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="488" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="516" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="540" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="568" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="592" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="620" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="644" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="672" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="696" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="724" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="748" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="776" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="800" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="828" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="852" y="32" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="360" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="384" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="412" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="436" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="464" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="488" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="516" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="540" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="568" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="592" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="620" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-dev" x="644" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="672" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="696" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="724" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="748" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="776" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="800" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="828" y="64" width="23" height="26" rx="2"/>
+<rect class="s-box r-c" x="852" y="64" width="23" height="26" rx="2"/>
+<text class="s-sm" x="360" y="114">綠：接收 32 格　紫：傳送 8 格</text>
+<text class="s-sm" x="20" y="150">一格 2048 bytes，放得下最大的 Ethernet 封包（1514 bytes），而且不會跨頁。</text>
+<text class="s-sm" x="20" y="174">環的長度要是 128 bytes 的倍數，也就是 8 格的倍數；32 與 8 都是。</text>
+<text class="s-sm" x="20" y="198">這些頁框從開機起就一直被佔著，不會還：網卡隨時可能寫進來。</text>
+</svg>
+<figcaption>@@FIG:f-frames@@ — 開機測試算過：不多不少 22 個。</figcaption>
+</figure>
+<!--/gen:f-frames-->
+<p>Step 10 把前 4 MB 映射成「虛擬等於實體」，本來只是為了打開分頁的那一瞬間不要當機。現在它又派上用場：<code>pmm_alloc_frame</code> 從最低的頁框配起，拿到的數字直接當指標可以用，直接給網卡也可以用。</p>
+<div class="ask"><p class="q">DMA 有什麼危險？現代的系統怎麼防？</p>
+<p><strong>裝置寫記憶體不經過頁表，所以驅動給錯位址、或裝置本身有問題，可以蓋掉任何東西，包括 kernel。另一種錯是太早還：緩衝區還給配置器了，網卡還在往裡面寫，壞的是下一個拿到它的人。現代的機器有 IOMMU，替裝置也查一次表，沒有准許的位址寫不進去。</strong></p>
+<p>myVibeOS：沒有 IOMMU，所以緩衝區開機時配好就永遠不還。</p>
+<p>延伸：以前插上 Thunderbolt 或 FireWire 的裝置就能讀走整台電腦的記憶體，就是因為 DMA 沒有人管。</p></div>
+
+<h2 id="rings">兩個環</h2>
+<h3>先跑一次：tail 等於 head</h3>
+<p>緩衝區有很多個，要有一個地方記著「哪些給網卡了、哪些做完了」。那就是<strong class="k">描述符環</strong>：一個陣列，用到尾巴再從頭來。先看最容易寫錯的一行，把一開始的 tail 設成 0，和 head 一樣：</p>
+@@C run=step30/tailhead@@
+@@O run=step30/tailhead lines=2-5 marks=4@@
+<ol class="marks">
+<li>驅動心裡想的是「從 0 開始，全部給你」，網卡理解成「一格都沒有給我」。兩邊都沒有錯誤，就這樣等下去。</li>
+</ol>
+<!--gen:f-full-->
+<figure class="fig" id="f-full">
+<svg viewBox="0 0 900 270" role="img" aria-label="為什麼要留一格。8 格的環，head 等於 tail 有兩種可能：全部給網卡了，或一格都沒給。規則選了後者，所以最多只能給 7 格">
+<defs><marker id="f-full-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">head = tail，網卡怎麼想？</text>
+<rect class="s-box" x="30" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="52" y="109" text-anchor="middle">0</text>
+<rect class="s-box" x="78" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="100" y="109" text-anchor="middle">1</text>
+<rect class="s-box" x="126" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="148" y="109" text-anchor="middle">2</text>
+<rect class="s-box" x="174" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="196" y="109" text-anchor="middle">3</text>
+<rect class="s-box" x="222" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="244" y="109" text-anchor="middle">4</text>
+<rect class="s-box" x="270" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="292" y="109" text-anchor="middle">5</text>
+<rect class="s-box" x="318" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="340" y="109" text-anchor="middle">6</text>
+<rect class="s-box" x="366" y="84" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="388" y="109" text-anchor="middle">7</text>
+<line x1="52" y1="62" x2="52" y2="81" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-full-ar)"/>
+<text class="s-key" x="52" y="57" text-anchor="middle">head</text>
+<line x1="52" y1="146" x2="52" y2="127" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-full-ar)"/>
+<text class="s-key" x="52" y="160" text-anchor="middle">tail</text>
+<text class="s-lbl" x="440" y="98">一格都沒有給我：先不收（硬體的規則）</text>
+<text class="s-sm" x="440" y="122">驅動如果以為「我全部給你了」，兩邊就一起等下去</text>
+<rect class="s-box r-dev" x="30" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="52" y="229" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="78" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="100" y="229" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="126" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="148" y="229" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="174" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="196" y="229" text-anchor="middle">3</text>
+<rect class="s-box r-dev" x="222" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="244" y="229" text-anchor="middle">4</text>
+<rect class="s-box r-dev" x="270" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="292" y="229" text-anchor="middle">5</text>
+<rect class="s-box r-dev" x="318" y="204" width="44" height="40" rx="3"/>
+<text class="s-mono" x="340" y="229" text-anchor="middle">6</text>
+<rect class="s-box" x="366" y="204" width="44" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="388" y="229" text-anchor="middle">7</text>
+<text class="s-lbl" x="440" y="218">給 7 格、留 1 格：tail 永遠追不上 head</text>
+<text class="s-sm" x="440" y="240">傳送環也一樣：8 格最多同時排 7 個</text>
+</svg>
+<figcaption>@@FIG:f-full@@ — 兩個數字相等只能有一個意思，所以犧牲一格。</figcaption>
+</figure>
+<!--/gen:f-full-->
+<!--gen:f-ring-->
+<figure class="fig" id="f-ring">
+<svg viewBox="0 0 900 420" role="img" aria-label="接收環 32 格的三個時刻。剛架好：head 在 0、tail 在 31，0 到 30 是網卡的。收了 3 個：head 到 3，0 到 2 是驅動的。處理完還回去：tail 到 2，31、0、1 又是網卡的">
+<defs><marker id="f-ring-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">① 剛架好：31 格都給網卡，第 31 格留著</text>
+<rect class="s-box r-dev" x="20" y="84" width="26" height="40" rx="3"/>
+<text class="s-mono" x="33" y="109" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="47" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="74" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="101" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="128" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="155" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="182" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="209" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="236" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="263" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="290" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="317" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="344" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="371" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="398" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="425" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="452" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="479" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="506" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="533" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="560" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="587" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="614" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="641" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="668" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="695" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="722" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="749" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="776" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="803" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="830" y="84" width="26" height="40" rx="3"/>
+<rect class="s-box" x="857" y="84" width="26" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="870" y="109" text-anchor="middle">31</text>
+<line x1="33" y1="62" x2="33" y2="81" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="33" y="57" text-anchor="middle">head</text>
+<line x1="870" y1="146" x2="870" y2="127" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="870" y="160" text-anchor="middle">tail</text>
+<text class="s-head" x="20" y="184">② 收到 3 個：網卡推 head，0 到 2 是驅動的了</text>
+<rect class="s-box r-c" x="20" y="238" width="26" height="40" rx="3"/>
+<text class="s-mono" x="33" y="263" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="47" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-c" x="74" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="101" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="128" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="155" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="182" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="209" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="236" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="263" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="290" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="317" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="344" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="371" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="398" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="425" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="452" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="479" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="506" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="533" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="560" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="587" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="614" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="641" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="668" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="695" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="722" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="749" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="776" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="803" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="830" y="238" width="26" height="40" rx="3"/>
+<rect class="s-box" x="857" y="238" width="26" height="40" rx="3" stroke-dasharray="5 4"/>
+<text class="s-mono" x="870" y="263" text-anchor="middle">31</text>
+<line x1="114" y1="216" x2="114" y2="235" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="114" y="211" text-anchor="middle">head</text>
+<line x1="870" y1="300" x2="870" y2="281" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="870" y="314" text-anchor="middle">tail</text>
+<text class="s-head" x="160" y="336">③ 處理完，一次還三格：tail 從 31 推到 2（繞過去了），現在留著的是第 2 格</text>
+<rect class="s-box r-dev" x="20" y="352" width="26" height="40" rx="3"/>
+<text class="s-mono" x="33" y="377" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="47" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box" x="74" y="352" width="26" height="40" rx="3" stroke-dasharray="5 4"/>
+<rect class="s-box r-dev" x="101" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="128" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="155" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="182" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="209" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="236" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="263" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="290" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="317" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="344" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="371" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="398" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="425" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="452" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="479" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="506" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="533" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="560" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="587" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="614" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="641" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="668" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="695" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="722" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="749" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="776" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="803" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="830" y="352" width="26" height="40" rx="3"/>
+<rect class="s-box r-dev" x="857" y="352" width="26" height="40" rx="3"/>
+<text class="s-mono" x="870" y="377" text-anchor="middle">31</text>
+<line x1="87" y1="412" x2="87" y2="395" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<text class="s-key" x="97" y="412">tail = 2，head 還是 3</text>
+</svg>
+<figcaption>@@FIG:f-ring@@ — 綠色是網卡的、紫色是等驅動處理的、虛線是永遠留著的那一格。兩個數字，誰都不用等誰。</figcaption>
+</figure>
+<!--/gen:f-ring-->
+<p>一個環靠兩個數字運作。head 由網卡推，表示它做到哪裡；tail 由驅動推，表示給到哪裡。兩邊各推各的，不用鎖，也不用問對方，這是它能很快的原因。Step 27 的 pipe 也是一個環、兩個位置，不同的是這裡的另一頭是硬體。</p>
+<!--gen:f-desc-->
+<figure class="fig" id="f-desc">
+<svg viewBox="0 0 900 290" role="img" aria-label="描述符的格式，各 16 bytes。接收：緩衝區位址 8 bytes、長度、檢查和、狀態、錯誤、special。傳送：緩衝區位址、長度、cso、命令、狀態、css、special。驅動寫位址與命令，網卡寫長度與狀態">
+<defs><marker id="f-desc-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="32">接收：驅動給位址，網卡填結果</text>
+<rect class="s-box r-c" x="20" y="40" width="427" height="58" rx="6"/>
+<text class="s-lbl" x="233.5" y="66" text-anchor="middle">緩衝區的實體位址</text>
+<text class="s-sm" x="233.5" y="83" text-anchor="middle">驅動寫</text>
+<rect class="s-box r-dev" x="450" y="40" width="104.5" height="58" rx="6"/>
+<text class="s-lbl" x="502.25" y="66" text-anchor="middle">長度</text>
+<text class="s-sm" x="502.25" y="83" text-anchor="middle">網卡寫</text>
+<rect class="s-box" x="557.5" y="40" width="104.5" height="58" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="609.75" y="66" text-anchor="middle">檢查和</text>
+<text class="s-sm" x="609.75" y="83" text-anchor="middle">不看</text>
+<rect class="s-box r-dev" x="665" y="40" width="50.75" height="58" rx="6"/>
+<text class="s-lbl" x="690.375" y="66" text-anchor="middle">狀態</text>
+<text class="s-sm" x="690.375" y="83" text-anchor="middle">DD</text>
+<rect class="s-box r-dev" x="718.75" y="40" width="50.75" height="58" rx="6"/>
+<text class="s-lbl" x="744.125" y="66" text-anchor="middle">錯誤</text>
+<text class="s-sm" x="744.125" y="83" text-anchor="middle">網卡</text>
+<rect class="s-box" x="772.5" y="40" width="104.5" height="58" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="824.75" y="66" text-anchor="middle">special</text>
+<text class="s-sm" x="824.75" y="83" text-anchor="middle">不用</text>
+<text class="s-head" x="20" y="138">傳送：驅動全部填好，網卡只寫 DD</text>
+<rect class="s-box r-c" x="20" y="146" width="427" height="58" rx="6"/>
+<text class="s-lbl" x="233.5" y="172" text-anchor="middle">緩衝區的實體位址</text>
+<text class="s-sm" x="233.5" y="189" text-anchor="middle">驅動寫</text>
+<rect class="s-box r-c" x="450" y="146" width="104.5" height="58" rx="6"/>
+<text class="s-lbl" x="502.25" y="172" text-anchor="middle">長度</text>
+<text class="s-sm" x="502.25" y="189" text-anchor="middle">驅動寫</text>
+<rect class="s-box" x="557.5" y="146" width="50.75" height="58" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="582.875" y="172" text-anchor="middle">cso</text>
+<text class="s-sm" x="582.875" y="189" text-anchor="middle">不用</text>
+<rect class="s-box r-c" x="611.25" y="146" width="50.75" height="58" rx="6"/>
+<text class="s-lbl" x="636.625" y="172" text-anchor="middle">命令</text>
+<text class="s-sm" x="636.625" y="189" text-anchor="middle">驅動</text>
+<rect class="s-box r-dev" x="665" y="146" width="50.75" height="58" rx="6"/>
+<text class="s-lbl" x="690.375" y="172" text-anchor="middle">狀態</text>
+<text class="s-sm" x="690.375" y="189" text-anchor="middle">DD</text>
+<rect class="s-box" x="718.75" y="146" width="50.75" height="58" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="744.125" y="172" text-anchor="middle">css</text>
+<text class="s-sm" x="744.125" y="189" text-anchor="middle">不用</text>
+<rect class="s-box" x="772.5" y="146" width="104.5" height="58" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="824.75" y="172" text-anchor="middle">special</text>
+<text class="s-sm" x="824.75" y="189" text-anchor="middle">不用</text>
+<text class="s-sm" x="20" y="238">DD（descriptor done）是交接的記號：1 = 網卡做完了，這一格是驅動的；0 = 還在網卡手上。</text>
+<text class="s-sm" x="20" y="260">格式是硬體規定的，差一個 byte 就全錯，所以結構加 packed。</text>
+<text class="s-sm" x="20" y="280">圖上的寬度就是真的比例：位址佔了一半。</text>
+</svg>
+<figcaption>@@FIG:f-desc@@ — 一格描述符 = 一張交貨單。</figcaption>
+</figure>
+<!--/gen:f-desc-->
+@@L path=kernel/e1000.c lines=67-82 hot=68,70,75,77,78 cap="兩種描述符：格式由網卡規定"@@
+<p>驅動其實不讀 head，它看的是每一格自己的 <strong class="k">DD</strong> 位元。理由很實際：讀暫存器要走過整條匯流排，讀記憶體快得多。</p>
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 220" role="img" aria-label="送一個封包的順序：抄內容進緩衝區、填描述符、最後才推 tail。推 tail 之後網卡馬上就來讀，順序反了會讀到舊的內容">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="95" y="67" text-anchor="middle">看下一格的 DD</text>
+<text class="s-sm" x="95" y="84" text-anchor="middle">環滿了嗎</text>
+<rect class="s-box r-asm" x="194" y="40" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="269" y="67" text-anchor="middle">抄進緩衝區</text>
+<text class="s-sm" x="269" y="84" text-anchor="middle">42 bytes</text>
+<line x1="170" y1="70" x2="192" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-asm" x="368" y="40" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="443" y="67" text-anchor="middle">填描述符</text>
+<text class="s-sm" x="443" y="84" text-anchor="middle">長度、命令、DD = 0</text>
+<line x1="344" y1="70" x2="366" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-bios" x="542" y="40" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="617" y="67" text-anchor="middle">推 tail</text>
+<text class="s-sm" x="617" y="84" text-anchor="middle">交給你了</text>
+<line x1="518" y1="70" x2="540" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-dev" x="716" y="40" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="791" y="67" text-anchor="middle">網卡讀走</text>
+<text class="s-sm" x="791" y="84" text-anchor="middle">寫 DD = 1</text>
+<line x1="692" y1="70" x2="714" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<line x1="531" y1="24" x2="531" y2="116" stroke="var(--amber)" stroke-width="2" stroke-dasharray="6 4"/>
+<text class="s-key" x="531" y="136" text-anchor="middle">這條線的左邊要先全部寫進記憶體</text>
+<text class="s-sm" x="20" y="172">x86 的 CPU 不會把前面的寫入排到這一筆後面，會調換的是編譯器：before_tail() 就是叫它不准跨過這條線。</text>
+<text class="s-sm" x="20" y="196">在 QEMU 裡網卡真的「馬上」來讀：寫 tail 那條指令還沒做完，封包已經送出去了。</text>
+</svg>
+<figcaption>@@FIG:f-order@@ — 推 tail 是交貨，交貨之後就不能再改。</figcaption>
+</figure>
+<!--/gen:f-order-->
+@@L path=kernel/e1000.c lines=246-271 hot=251,253,260,262,265,266,267 cap="e1000_send：抄進去、填好，最後才推 tail"@@
+<p>第 253 行看的不是現在這一格，而是<strong>下一格</strong>。我第一版看的是現在這一格，跑起來完全正常，自審時才被指出來：連送 8 個的話，第 8 次會把 tail 推到和 head 一樣，網卡以為環是空的，8 個封包卡在裡面，DD 永遠不會來，從此再也送不出去。QEMU 裡不會發生，因為它在推 tail 的那一刻就把封包送完了；真的網卡需要時間。檔案開頭的註解早就寫了「永遠留一格」，我只在接收的環做到。</p>
+
+<h2 id="batch">還格子要一次還</h2>
+<h3>先跑一次：60 個封包，兩秒都不收</h3>
+<p>系統忙的時候，沒有人來收封包。送 60 個詢問，兩秒之後才處理一次。前半是現在的寫法，後半改成每處理一格就推一次 tail：</p>
+@@C run=step30/flood@@
+@@O run=step30/flood lines=2-4,7-9 marks=3,7,9@@
+<ol class="marks">
+<li>31 個放在環裡，29 個在 QEMU 那邊排隊。一次 poll 全部處理完，60 個都在。</li>
+<li>同樣的 60 個，這時候也還沒有掉。</li>
+<li>一還格子就掉了 28 個，是網卡自己的計數器說的。</li>
+</ol>
+<!--gen:f-batch-->
+<figure class="fig" id="f-batch">
+<svg viewBox="0 0 900 300" role="img" aria-label="還格子的兩種方式，後面有 29 個封包排著。一格一格還：推一次 tail，網卡只有一格可用，1 個進來、28 個被丟掉。一批還：推一次 tail，31 格可用，29 個全部進來">
+<defs><marker id="f-batch-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">處理一格就推一次 tail：實測收 32、丟 28</text>
+<rect class="s-box r-c" x="30" y="46" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="130" y="71" text-anchor="middle">還 1 格</text>
+<text class="s-sm" x="130" y="88" text-anchor="middle">網卡有 1 格可用</text>
+<line x1="230" y1="74" x2="298" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<rect class="s-box r-dev" x="300" y="46" width="260" height="56" rx="6"/>
+<text class="s-lbl" x="430" y="78.5" text-anchor="middle">排著的 29 個一起過來</text>
+<line x1="560" y1="74" x2="628" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<rect class="s-box r-bios" x="630" y="46" width="240" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="71" text-anchor="middle">1 個進來，28 個丟掉</text>
+<text class="s-sm" x="750" y="88" text-anchor="middle">網卡的 MPC 數到 28</text>
+<rect x="10" y="138" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="156">整批處理完才推一次：實測收 60、丟 0</text>
+<rect class="s-box r-c" x="30" y="172" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="130" y="197" text-anchor="middle">一次還 31 格</text>
+<text class="s-sm" x="130" y="214" text-anchor="middle">網卡有 31 格可用</text>
+<line x1="230" y1="200" x2="298" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<rect class="s-box r-dev" x="300" y="172" width="260" height="56" rx="6"/>
+<text class="s-lbl" x="430" y="204.5" text-anchor="middle">排著的 29 個一起過來</text>
+<line x1="560" y1="200" x2="628" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<rect class="s-box r-c" x="630" y="172" width="240" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="204.5" text-anchor="middle">29 個都進來</text>
+<text class="s-sm" x="20" y="278">真的網路線上，封包也不會排隊等你：格子空出來的速度，要追得上封包來的速度。</text>
+</svg>
+<figcaption>@@FIG:f-batch@@ — 同樣的工作，少推幾次 tail，反而一個都不掉。</figcaption>
+</figure>
+<!--/gen:f-batch-->
+@@L path=kernel/e1000.c lines=277-300 hot=281,283,287,291,295,297 cap="e1000_poll：整批處理完，才推一次 tail"@@
+<p>一格一格還，邏輯上沒有錯，我原本也是這樣寫的，所有測試都過。是為了寫這一章去量「環滿了會怎樣」，才看到數字不對：送了 60 個，只處理到 32 個，再等也沒有。原因是每推一次 tail，網卡就把排著的全部拿來試一次，而那時只有一格是空的。</p>
+<h3>再跑一次：忘了清 DD</h3>
+@@C run=step30/nodd@@
+@@O run=step30/nodd lines=2-5 marks=4,5@@
+<ol class="marks">
+<li>到這裡為止都很正常，然後就停住了。</li>
+<li>線上的 101 組來回都在，封包沒有問題。</li>
+</ol>
+<p>繞完一圈回到第 0 格，DD 還是 1，那是上一圈的。poll 以為又有新的封包，再繞一圈，還是有，永遠跳不出來。DD 是網卡設的，但要由驅動清掉，不然「做完了」就只有第一圈有意義。</p>
+
+<h2 id="irq">中斷只負責叫人</h2>
+<h3>先跑一次：handler 不讀 ICR</h3>
+@@C run=step30/noicr@@
+@@O run=step30/noicr lines=2-5 marks=3@@
+<ol class="marks">
+<li>一個封包，幾十萬次中斷。每次 handler 一返回就又進來，其他程式一步都走不動，畫面看起來就像當機。</li>
+</ol>
+<!--gen:f-level-->
+<figure class="fig" id="f-level">
+<svg viewBox="0 0 900 300" role="img" aria-label="電位觸發的中斷。網卡收到封包，把線拉高；CPU 進 handler；讀 ICR，線放下；送 EOI，回去跑原本的程式。沒讀 ICR 的話線還是高的，EOI 一送又馬上進來">
+<defs><marker id="f-level-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">有讀 ICR</text>
+<path d="M120,80 L240,80 L240,44 L470,44 L470,80 L870,80" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="24" y="78">IRQ 11 的線</text>
+<rect class="s-box r-bios" x="250" y="92" width="100" height="36" rx="6"/>
+<text class="s-lbl" x="300" y="114.5" text-anchor="middle">進 handler</text>
+<rect class="s-box r-c" x="420" y="92" width="110" height="36" rx="6"/>
+<text class="s-lbl" x="475" y="114.5" text-anchor="middle">讀 ICR</text>
+<rect class="s-box r-c" x="560" y="92" width="90" height="36" rx="6"/>
+<text class="s-lbl" x="605" y="114.5" text-anchor="middle">EOI</text>
+<rect class="s-box r-dev" x="680" y="92" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="775" y="114.5" text-anchor="middle">回原本的程式</text>
+<text class="s-sm" x="246" y="38">收到封包</text>
+<text class="s-sm" x="478" y="60">放下</text>
+<text class="s-head" x="20" y="170">沒讀 ICR</text>
+<path d="M120,220 L240,220 L240,184 L870,184" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="24" y="218">IRQ 11 的線</text>
+<rect class="s-box r-bios" x="250" y="232" width="80" height="36" rx="6"/>
+<text class="s-lbl" x="290" y="254.5" text-anchor="middle">handler</text>
+<rect class="s-box r-c" x="334" y="232" width="62" height="36" rx="6"/>
+<text class="s-lbl" x="365" y="254.5" text-anchor="middle">EOI</text>
+<rect class="s-box r-bios" x="406" y="232" width="80" height="36" rx="6"/>
+<text class="s-lbl" x="446" y="254.5" text-anchor="middle">handler</text>
+<rect class="s-box r-c" x="490" y="232" width="62" height="36" rx="6"/>
+<text class="s-lbl" x="521" y="254.5" text-anchor="middle">EOI</text>
+<rect class="s-box r-bios" x="562" y="232" width="80" height="36" rx="6"/>
+<text class="s-lbl" x="602" y="254.5" text-anchor="middle">handler</text>
+<rect class="s-box r-c" x="646" y="232" width="62" height="36" rx="6"/>
+<text class="s-lbl" x="677" y="254.5" text-anchor="middle">EOI</text>
+<rect class="s-box r-bios" x="718" y="232" width="80" height="36" rx="6"/>
+<text class="s-lbl" x="758" y="254.5" text-anchor="middle">handler</text>
+<rect class="s-box r-c" x="802" y="232" width="62" height="36" rx="6"/>
+<text class="s-lbl" x="833" y="254.5" text-anchor="middle">EOI</text>
+<text class="s-sm" x="246" y="178">一直是高的</text>
+<text class="s-sm" x="20" y="292">鍵盤與計時器是邊緣觸發：線變高的那一下才算。電位觸發可以好幾個裝置共用一條線，一個都不會漏。</text>
+</svg>
+<figcaption>@@FIG:f-level@@ — 它不是「叫你一次」，是「按著電鈴不放」。</figcaption>
+</figure>
+<!--/gen:f-level-->
+<p>鍵盤和計時器的中斷是<strong>邊緣觸發</strong>：線變高的那一下算一次。PCI 用的是<strong class="k">電位觸發</strong>：線只要還是高的就算數。要讓它放下來，得去問網卡「你為什麼叫我」，也就是讀 ICR；這個暫存器讀了就清掉，線也跟著放開。</p>
+@@L path=kernel/e1000.c lines=116-123 hot=118,121 cap="e1000_irq：讀 ICR、叫醒，就這樣"@@
+<!--gen:f-wake-->
+<figure class="fig" id="f-wake">
+<svg viewBox="0 0 900 300" role="img" aria-label="收封包的分工。中斷 handler 只讀 ICR 與叫醒；處理封包的是 receiver 這個 task，開著中斷跑。睡著之前要關中斷再看一次環">
+<defs><marker id="f-wake-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="86" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">在中斷裡：關著中斷，越短越好</text>
+<rect class="s-box r-bios" x="30" y="40" width="190" height="46" rx="6"/>
+<text class="s-lbl" x="125" y="67.5" text-anchor="middle">讀 ICR</text>
+<line x1="220" y1="63" x2="278" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-bios" x="280" y="40" width="240" height="46" rx="6"/>
+<text class="s-key" x="400" y="67.5" text-anchor="middle">wake_all(&amp;e1000_rxq)</text>
+<line x1="520" y1="63" x2="578" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="580" y="40" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="680" y="67.5" text-anchor="middle">EOI，換 task</text>
+<rect x="10" y="112" width="880" height="86" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="130">receiver：一個普通的 kernel thread，開著中斷跑</text>
+<rect class="s-box" x="30" y="140" width="190" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="125" y="167.5" text-anchor="middle">睡在 e1000_rxq</text>
+<line x1="220" y1="163" x2="278" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="280" y="140" width="240" height="46" rx="6"/>
+<text class="s-lbl" x="400" y="167.5" text-anchor="middle">e1000_poll：整批處理</text>
+<line x1="520" y1="163" x2="578" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<rect class="s-box r-c" x="580" y="140" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="680" y="167.5" text-anchor="middle">還格子，再睡</text>
+<path d="M680,86 L680,105 L20,105 L20,163 L28,163" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wake-ar)"/>
+<text class="s-sm" x="20" y="226">睡之前：關中斷 → 環裡有嗎？→ 沒有才睡。這三步是一件事（Step 25 的 lost wakeup）。</text>
+<text class="s-sm" x="20" y="250">醒來是「可能有」，不是「一定有」：所以外面是 while。</text>
+<text class="s-sm" x="20" y="274">一次中斷可能對應好幾個封包，一次 poll 就全部拿完。</text>
+</svg>
+<figcaption>@@FIG:f-wake@@ — 中斷負責叫人，事情由被叫醒的人做。</figcaption>
+</figure>
+<!--/gen:f-wake-->
+<p>這也是第一個用到從 PIC（IRQ 8–15）的裝置。<code>irq.c</code> 在 Step 7 就寫了「兩顆 PIC 都要 EOI」，過了二十三步才第一次真的跑到，而且一次就對了。</p>
+<p>收封包的 thread 是 Step 25 的標準寫法：關中斷、看條件、沒有才睡、醒來再看一次。在測試裡它收滿 101 個就結束；下一步會有一個常駐的來接手。</p>
+<h3>再跑一次：第一個回覆要多久</h3>
+@@C run=step30/first@@
+@@O run=step30/first lines=2-3 marks=2,3@@
+<ol class="marks">
+<li>第一個將近一秒。</li>
+<li>之後一百次合起來才半秒，而且多半是測試自己每 10 毫秒看一次的時間。</li>
+</ol>
+<!--gen:f-first-->
+<figure class="fig" id="f-first">
+<svg viewBox="0 0 900 210" role="img" aria-label="第一個回覆為什麼要等將近一秒。寫 RCTL 之後 QEMU 有一秒鐘不交封包；回覆早就到了，排在那裡，一秒之後才交。之後 100 次來回一共 500 毫秒">
+<defs><marker id="f-first-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<line x1="60" y1="96" x2="870" y2="96" stroke="var(--muted)" stroke-width="2"/>
+<rect class="s-box r-bios" x="80" y="80" width="430" height="32" rx="3"/>
+<text class="s-lbl" x="295" y="101" text-anchor="middle">QEMU：接收剛打開，先等 1 秒</text>
+<rect class="s-box r-dev" x="516" y="80" width="210" height="32" rx="3"/>
+<text class="s-lbl" x="621" y="101" text-anchor="middle">100 次來回，500 ms</text>
+<line x1="80" y1="56" x2="80" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-first-ar)"/>
+<text class="s-key" x="84" y="48" text-anchor="middle">寫 RCTL</text>
+<line x1="510" y1="56" x2="510" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-first-ar)"/>
+<text class="s-key" x="510" y="48" text-anchor="middle">交出第一個</text>
+<line x1="106" y1="136" x2="106" y2="114" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-first-ar)"/>
+<text class="s-sm" x="98" y="152">送出詢問，回覆其實馬上就到了</text>
+<text class="s-sm" x="20" y="190">所以逾時不能設得比 1 秒短。真的網卡也要時間：剛插上線，兩邊要先談好速度。</text>
+</svg>
+<figcaption>@@FIG:f-first@@ — ROADMAP 是從原始碼讀到這件事的，這裡量到了：990 毫秒。</figcaption>
+</figure>
+<!--/gen:f-first-->
+<div class="ask"><p class="q">封包很多的時候，每個封包一次中斷會有什麼問題？怎麼解決？</p>
+<p><strong>中斷的開銷會把 CPU 吃光，機器一直在進出 handler，沒有時間真的處理封包，這叫 receive livelock。解法是忙的時候不要中斷：第一個封包用中斷通知，接著關掉這張網卡的中斷，改成輪詢，把環清空了才重新打開。Linux 的 NAPI 就是這樣。</strong></p>
+<p>myVibeOS：沒有關中斷，但一次 poll 會把環裡的全部拿完，所以忙的時候一次中斷可以處理很多個。</p>
+<p>延伸：網卡自己也幫忙，可以設定「累積幾個、或過了多久才中斷一次」，用一點延遲換 CPU 時間。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>沒開 bus master</h3><dl><dt>症狀</dt><dd>暫存器都正常，一個封包都沒有</dd><dt>後果</dt><dd>網卡讀不到描述符（@@S:map@@ 的實驗）</dd><dt>正解</dt><dd>命令暫存器的 bit 2，重置之後打開</dd></dl></div>
+<div class="pit"><h3>填了虛擬位址</h3><dl><dt>症狀</dt><dd>送出去的內容不對，或什麼都收不到</dd><dt>後果</dt><dd>網卡照實體位址寫，可能蓋到別人（@@S:dma@@）</dd><dt>正解</dt><dd>用 PMM 的頁框，不用 heap</dd></dl></div>
+<div class="pit"><h3>tail 等於 head</h3><dl><dt>症狀</dt><dd>收的環一個都收不到；送的環連送幾個之後卡死</dd><dt>後果</dt><dd>滿的和空的長得一樣（@@S:rings@@ 的實驗）</dd><dt>正解</dt><dd>兩個環都永遠留一格</dd></dl></div>
+<div class="pit"><h3>沒讀 ICR</h3><dl><dt>症狀</dt><dd>收到第一個封包就像當機</dd><dt>後果</dt><dd>中斷停不下來（@@S:irq@@ 的實驗）</dd><dt>正解</dt><dd>handler 第一件事就是讀它</dd></dl></div>
+<div class="pit"><h3>一格一格還</h3><dl><dt>症狀</dt><dd>平常都對，一忙就掉封包</dd><dt>後果</dt><dd>60 個掉了 28 個（@@S:batch@@ 的實驗）</dd><dt>正解</dt><dd>整批處理完再推 tail</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>暫存器用 MMIO：映射、不快取、volatile（@@S:map@@）。</li>
+<li>網卡自己讀寫記憶體，只認得實體位址（@@S:dma@@）。</li>
+<li>環靠 head 與 tail 分工，永遠留一格；DD 說明一格現在是誰的（@@S:rings@@）。</li>
+<li>格子整批還，不然一忙就掉（@@S:batch@@）。</li>
+<li>電位觸發的中斷要讀 ICR 才會停；handler 只叫醒人（@@S:irq@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：中斷線不能和別的裝置共用，已經有人用就放棄這張卡；傳送環滿了直接丟掉，不等；不處理網路線拔掉又插上；環滿時照樣掉封包，只是數得出來。</p>
+<p>線路通了，但送的還是 42 個寫死的數字。下一步把它們一個一個拆開：誰寄的、寄給誰、裡面是什麼，並且讓 kernel 自己用 IP 位址問出 MAC 位址。</p>
+
+<details class="quiz"><summary>自我測驗 1：接收環 32 格，網卡最多能在驅動完全沒反應的情況下收幾個封包？</summary><p>31 個。第 32 格永遠留著，不然 tail 會等於 head。再多的，真的網卡就丟掉；QEMU 會先在外面排隊。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼處理封包的函式返回之後，就不能再用那個指標？</summary><p>返回之後那一格會還給網卡，下一個封包隨時可能寫進去。要留的內容得自己抄走。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>e1000_send</code> 返回 0，封包一定到了嗎？</summary><p>不一定，連有沒有離開網卡都不知道。它只表示封包抄進環裡、交給網卡了。到了沒有，只有對方回覆才知道。</p></details>
+<details class="quiz"><summary>自我測驗 4：把 <code>IMS</code> 那一行移到 <code>irq_set_handler</code> 前面，會怎樣？</summary><p>多半沒事，因為那條線在 PIC 上還是遮著的，網卡拉著線等，handler 掛好、遮罩打開的那一刻就進來。但照「先有人接，才打開」的順序寫，不用去想這麼多。</p></details>
