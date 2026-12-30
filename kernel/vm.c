@@ -4,13 +4,15 @@
  *
  * 【#PF 時先問「是不是你的」，再配頁】順序反過來，任何野指標都會變成合法的記憶體。
  *
- * 【不多答應】kernel 記一個數字：答應了、還沒配的頁有幾頁（pmm.c 的 promised），它不能超過空的頁框。
+ * 【不多答應】kernel 記一個數字：答應了、還沒配的頁有幾頁（pmm.c 的 promised），它不能超過空的頁框
+ *  （Step 36 起：加上空的 swap 格）。
  *  所以 sbrk 成功之後，寫的時候一定配得到；配不到的事在 sbrk、fork 的當下就用 -12 說清楚。
  *  帳是這樣走的（Step 35 起每一段都算，text 也是用到才讀進來）：
  *      vm_add、vm_sbrk        n 頁                              +n
  *      vm_fault、COW          兌現一頁（pmm_alloc_promised）    −1
  *      vm_fork                子行程以後可能還要配的            +copies
  *      vm_munmap、vm_destroy  還沒兌現的不要了                  −owed
+ *  Step 36 起上限是「空的頁框＋空的 swap 格」。頁搬出去（頁框 +1、格子 −1）和讀回來（反過來）總和不變。
  *
  * 【頁的內容從哪裡來】（Step 35）一段 VMA 可以對到檔案的一段。#PF 時在檔案範圍裡的 bytes 從硬碟讀，其他的是 0。
  *  載入程式也是這件事：elf_load 只登記，跑到哪一頁才讀哪一頁。
@@ -23,6 +25,7 @@
 #include "io.h"
 #include "paging.h"
 #include "pmm.h"
+#include "swap.h"
 #include "syscall_nr.h"
 #include "task.h"
 
@@ -34,10 +37,11 @@ static uint32_t pages_of(const struct vm_area *a) {
     return (PAGE_UP(a->end) - a->start) / PAGE_SIZE;
 }
 
-/* 這一頁還欠一個頁框嗎。沒配過的都欠；配過、但是和別的行程共用的 COW 頁也欠：誰寫就要多一份 */
+/* 這一頁還欠一個頁框嗎。沒配過的都欠；配過、但是和別的行程共用的 COW 頁也欠：誰寫就要多一份。
+ * Step 36：搬到硬碟上的，佔著的是 swap 的一格，不欠；和別人指著同一格的，和 COW 一樣 */
 static int page_owed(const struct vm *vm, const struct vm_area *a, uint32_t v) {
     uint32_t pte = pd_lookup(vm->pd, v);
-    if (!(pte & PG_PRESENT)) return 1;
+    if (!(pte & PG_PRESENT)) return !(pte & PG_SWAPPED) || swap_shared(pte);
     return a->flags == VM_WRITE && pmm_frame_shared(PAGE_DOWN(pte));
 }
 
@@ -72,6 +76,7 @@ struct vm *vm_create(void) {
         kfree(vm);
         return 0;
     }
+    swap_add(vm);
     return vm;
 }
 
@@ -88,7 +93,9 @@ int vm_add(struct vm *vm, int slot, const struct vm_area *want) {
         return VM_NO_MEMORY;
     }
     if (a.file) file_hold(a.file);                 /* 之後 fd 關掉也沒關係，檔案也刪不掉（-EBUSY）*/
+    uint32_t irq = irq_save();                     /* pid 0 載入程式時中斷是開著的：別人這時可能沿著這張表挑頁 */
     vm->area[slot] = a;
+    irq_restore(irq);
     return 0;
 }
 
@@ -104,8 +111,12 @@ static int load_page(const struct vm_area *a, uint32_t virt) {
     return file_read_at(a->file, a->off + (lo - a->data), load_buf + (lo - virt), hi - lo) == (int)(hi - lo) ? 0 : VM_IO;
 }
 
+/* 剛弄進來的頁先算「用過」：不然還沒輪到那條指令重做，下一次騰位子就挑到它 */
+static uint32_t prot_of(const struct vm_area *a) {
+    return PG_USER | PG_ACCESSED | (a->flags & VM_WRITE ? PG_WRITE : 0) | (a->flags & VM_SHARED ? PG_SHARED : 0);
+}
+
 static int fill_page(struct vm *vm, const struct vm_area *a, uint32_t virt, const uint32_t *from) {
-    uint32_t prot = PG_USER | (a->flags & VM_WRITE ? PG_WRITE : 0) | (a->flags & VM_SHARED ? PG_SHARED : 0);
     uint32_t irq = irq_save();                     /* 映射好、還沒填好的時候不能被看到 */
     uint32_t frame = pmm_alloc_promised();
     int r = VM_NO_MEMORY;                          /* 答應過的一定有；下面那個是 page table 要的頁框 */
@@ -114,20 +125,52 @@ static int fill_page(struct vm *vm, const struct vm_area *a, uint32_t virt, cons
     } else if (frame) {
         uint32_t *w = (uint32_t *)virt;            /* 經過使用者的虛擬位址寫：頁框在 4 MB 以上，不能拿實體位址當指標 */
         for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = from ? from[i] : 0;   /* 不清的話，上一個行程留在裡面的東西就給人看到了 */
-        r = pd_map(vm->pd, virt, frame, prot);     /* 填好了才換成真正的權限：CR0.WP 開著，kernel 也寫不進唯讀的頁 */
+        r = pd_map(vm->pd, virt, frame, prot_of(a));   /* 填好了才換成真正的權限：CR0.WP 開著，kernel 也寫不進唯讀的頁 */
     }
     irq_restore(irq);
     return r;
 }
 
-int vm_fault(struct vm *vm, uint32_t virt, int write) {
-    const struct vm_area *a = 0;
-    virt = PAGE_DOWN(virt);
-    for (int i = 0; vm && i < VM_AREAS && !a; i++) {
-        if (virt >= vm->area[i].start && virt < PAGE_UP(vm->area[i].end)) a = &vm->area[i];
+/* Step 36：搬到硬碟上的一頁讀回來。那一格只有自己指著：用掉一個頁框、空出一格，承諾不變。
+ *  fork 之後還有別人指著：這是自己的那一份複本，兌現 fork 時答應的那一頁 */
+static int bring_back(struct vm *vm, const struct vm_area *a, uint32_t virt, uint32_t pte) {
+    uint32_t irq = irq_save();
+    int mine = !swap_shared(pte), r = VM_NO_MEMORY;
+    uint32_t frame = mine ? pmm_take_user_frame() : pmm_alloc_promised();
+    if (frame && swap_load(pte, frame) != 0) {
+        if (mine) pmm_free_frame(frame);
+        else      pmm_put_back(frame);
+        r = VM_IO;
+    } else if (frame) {
+        pd_set(vm->pd, virt, frame | prot_of(a) | PG_PRESENT);
+        swap_drop(pte);
+        r = 0;
     }
-    if (!a || (write && !(a->flags & VM_WRITE))) {
+    irq_restore(irq);
+    return r;
+}
+
+static const struct vm_area *find(const struct vm *vm, uint32_t virt, int write) {
+    for (int i = 0; vm && i < VM_AREAS; i++) {
+        const struct vm_area *a = &vm->area[i];
+        if (virt >= a->start && virt < PAGE_UP(a->end)) return write && !(a->flags & VM_WRITE) ? 0 : a;
+    }
+    return 0;
+}
+
+int vm_allows(const struct vm *vm, uint32_t virt, int write) {
+    return find(vm, virt, write) != 0;
+}
+
+int vm_fault(struct vm *vm, uint32_t virt, int write) {
+    virt = PAGE_DOWN(virt);
+    const struct vm_area *a = find(vm, virt, write);
+    if (!a) {
         return VM_NOT_MINE;                        /* 先查完才配頁 */
+    }
+    uint32_t pte = pd_lookup(vm->pd, virt);
+    if (!(pte & PG_PRESENT) && (pte & PG_SWAPPED)) {
+        return bring_back(vm, a, virt, pte);
     }
     if (!a->file || virt >= a->data_end || virt + PAGE_SIZE <= a->data) {
         return fill_page(vm, a, virt, 0);
@@ -174,6 +217,15 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
     }
     struct vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | (flags ? VM_SHARED : 0),
                          .file = f, .data = at, .data_end = at + (size < len ? size : len), .off = 0 };
+    /* 共用的頁不會被搬走。所以只給真的空著的頁框，而且之後還要留一些讓別人的頁輪流用（Step 36）*/
+    if (flags && pmm_free_count() + swap_free_slots() < pmm_promised() + pages_of(&a) + 2 * PMM_LOW_KEEP) {
+        return -ENOMEM;                            /* 全部搬走也不夠：先說，不要搬了一大堆才發現 */
+    }
+    while (flags && swap_total() && pmm_free_count() < pages_of(&a) + 2 * PMM_LOW_KEEP) {
+        if (swap_make_room() != 0) {
+            return -ENOMEM;
+        }
+    }
     if (vm_add(vm, slot, &a) != 0) {
         return -ENOMEM;
     }
@@ -237,6 +289,7 @@ struct vm *vm_fork(const struct vm *from) {
     for (int i = 0; i < VM_AREAS; i++) {
         if (vm->area[i].file) file_hold(vm->area[i].file);
     }
+    swap_add(vm);
     return vm;
 }
 
@@ -249,6 +302,7 @@ void vm_close_files(struct vm *vm) {
 
 void vm_destroy(struct vm *vm) {
     uint32_t irq = irq_save(), unused[VM_AREAS];   /* 數頁、還頁、改帳是同一件事：中間別的行程也可能放掉同一個共用的頁框 */
+    swap_remove(vm);
     for (int i = 0; i < VM_AREAS; i++) unused[i] = owed(vm, &vm->area[i]);
     pd_destroy(vm->pd);
     for (int i = 0; i < VM_AREAS; i++) forget(&vm->area[i], unused[i]);

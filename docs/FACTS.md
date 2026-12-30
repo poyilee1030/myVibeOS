@@ -433,3 +433,13 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 找一個檔案本身要讀 30 個左右的磁區：`fat_open` 每一項都從根目錄的頭走起，而目錄只快取一個磁區。
 - mem-check.py 比的是「空頁框－答應了的＋heap 頁」：shell 的 text 跑到才讀，空頁框會少，答應了的同時少一樣多。
 - 128 MB 的機器把記憶體全部 `mmap` 走，要 32 張 page table，剛好等於 kernel 留的 32 個頁框，看不到 page table 沒算進去的錯；256 MB 的看得到。
+
+## Step 36（2026-12-30，替身工具鏈、QEMU 8.2.2）
+
+- payload 105408 bytes，上限 131072。os.img 2360320 bytes（4610 個磁區）：swap 區 LBA 513–4608（4096 個磁區、512 格），測試用的磁區 LBA 4609。
+- 開機測試 478 行期望；128 MB 的機器 pid 沒有變（SWAP.ELF 只在 16 MB 以下的機器上跑），一頁都沒搬。`mem` 第二行：0 of 512 pages used, 0 out, 0 in, 0 text pages dropped。
+- 8 MB 的機器（沒有網卡）：pmm 1760 個空頁框；SWAP.ELF 跑完之後 `mem` 印 26905 out、23703 in、12 text pages dropped（數字會跟著時間差變）；整個開機測試約 25 秒。
+- 60 頁一直在用、另外 1936 頁繞五圈：看 A 位元讀回來 60 頁，不看 300 頁。
+- 5 個 `fork` 出來的小行程，每個要 5 個頁框（page directory、page table、堆疊）；一次騰一頁的話，第 5 個就 -12。
+- swap 滿了、頁框 0 個的時候讀不回任何一頁：`PMM_FLOOR` 8 個不給 kernel。
+- 檔案系統 249 個 cluster：真的工具鏈（CI）做出來的程式比替身大，SWAP.ELF 14660 bytes 時剩 16 個，MMAP.ELF 寫 9000 bytes（18 個）回 -28；改小之後剩 24 個。

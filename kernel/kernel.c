@@ -52,6 +52,7 @@
 #include "io.h"
 #include "wait.h"
 #include "file.h"
+#include "swap.h"
 #include "pci.h"
 #include "e1000.h"
 #include "net.h"
@@ -1662,6 +1663,63 @@ static int run_checked(const char *name) {
     return code == 0 && same;
 }
 
+/* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
+static uint32_t take_all(uint32_t *took) {
+    uint32_t n = 0;
+    while ((took[n] = pmm_alloc_frame()) != 0) n++;
+    return n;
+}
+
+#define SWAP_TEST 0x50000000u
+
+/* 頁框不夠時 kernel 要留幾個，兩種情形：有頁答應出去了、有頁在硬碟上。
+ *  第二種再試 fork：連 page table 都放不下，就要說 fork 失敗，不能少抄一段 */
+static int swap_floor_test(void) {
+    uint32_t *took = kmalloc(pmm_total_frames() * 4), promised = 99, onto_disk = 99, child = 1;
+    struct vm *vm = vm_create();
+    struct vm_area a = { .start = SWAP_TEST, .end = SWAP_TEST + PAGE_SIZE, .flags = VM_WRITE };
+    if (took && vm && pmm_promise(40) == 0) {
+        uint32_t irq = irq_save(), n = take_all(took);
+        promised = pmm_free_count();
+        while (n) pmm_free_frame(took[--n]);
+        pmm_unpromise(40);
+        paging_switch(vm->pd);
+        if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, SWAP_TEST, 1) == 0 && swap_make_room() == 0) {
+            n = take_all(took);
+            onto_disk = pmm_free_count();
+            pmm_free_frame(took[0]);           /* 剛好夠一張 page directory；最低的那一個，kernel 才碰得到 */
+            child = pd_fork(vm->pd);
+            if (child) pd_destroy(child);
+            while (n > 1) pmm_free_frame(took[--n]);
+        }
+        paging_switch(0);
+        irq_restore(irq);
+    }
+    if (vm) vm_destroy(vm);
+    kfree(took);
+    vga_write("[test] swap: the kernel takes all it can get, frames left: ");
+    print_dec(promised);
+    vga_write(" (40 pages promised), ");
+    print_dec(onto_disk);
+    vga_write(child ? " (one page on the disk), fork: a child WITHOUT that page\n" : " (one page on the disk), fork: refused\n");
+    return promised == PMM_FLOOR && onto_disk == 1 && child == 0;
+}
+
+/* Step 36：SWAP.ELF 要寫滿比全部的頁框還多的記憶體，只在記憶體少的機器上跑（tests/swap.expect 用 8 MB）。
+ *  一般的 128 MB：到這裡為止一頁都不該搬過 */
+static int swap_selftest(void) {
+    int quiet = swap_stats.out + swap_stats.dropped == 0;
+    if (pmm_total_frames() > 16 * 256) {
+        vga_write(quiet ? "[test] swap: enough memory, nothing was moved\n" : "[test] swap: enough memory, but pages WERE moved\n");
+        return quiet;
+    }
+    int floor = swap_floor_test();
+    uint32_t free0 = swap_free_slots();
+    int ok = run_checked("SWAP.ELF") && floor;
+    vga_write(swap_free_slots() == free0 ? "[test] swap: every slot is free again\n" : "[test] swap: some slots are still TAKEN\n");
+    return ok && swap_free_slots() == free0;
+}
+
 /* -----------------------------------------------------------------------------
  * Step 29：PCI。清單對不對由 scripts/pci-check.py 和 QEMU 的 info pci 比；這裡看 kernel 自己看得出來的
  * --------------------------------------------------------------------------- */
@@ -2327,10 +2385,12 @@ void kernel_main(void) {
     print_result("ip", ip_selftest());  /* Step 32：檢查和、回 ping、壞的封包 */
     print_result("udp", udp_selftest());   /* Step 33：假的標頭、0 送成 0xFFFF、壞的封包 */
     print_result("socket", !e1000_present() || run_checked("SOCK.ELF"));   /* Step 32：ring 3 用 socket 收送 */
+    swap_init();                        /* Step 36：之前的測試都在「沒有 swap」的機器上 */
     print_result("vm", run_checked("VM.ELF"));   /* Step 34：用到才配頁、會長的堆疊 */
     disk_set_probe(task_yield);         /* Step 35：每讀一次硬碟就讓出，等於「讀硬碟會睡」：該拿的鎖沒拿好、先算好再睡的，在這裡都會出事 */
     int mmap_ok = run_checked("MMAP.ELF");
     disk_set_probe(0);
     print_result("mmap", mmap_ok);
+    print_result("swap", swap_selftest());   /* Step 36 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

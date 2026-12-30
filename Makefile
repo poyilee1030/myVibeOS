@@ -64,7 +64,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/syscall.o build/process.o \
               build/ata.o build/disk.o build/fat.o build/elf.o \
               build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o \
-              build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/socket.o build/vm.o
+              build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/socket.o build/vm.o build/swap.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
@@ -73,8 +73,9 @@ HEADERS     = $(wildcard kernel/*.h)
 layout = $(shell sed -n 's/^.define $(1)  *\([0-9][0-9]*\).*/\1/p' kernel/layout.h)
 STAGE2_SECTORS  := $(call layout,KERNEL_SECTORS)
 FS_SECTORS      := $(call layout,FS_SECTORS)
-ifeq ($(and $(STAGE2_SECTORS),$(FS_SECTORS)),)
-$(error cannot read KERNEL_SECTORS / FS_SECTORS from kernel/layout.h)
+SWAP_SECTORS    := $(call layout,SWAP_SECTORS)
+ifeq ($(and $(STAGE2_SECTORS),$(FS_SECTORS),$(SWAP_SECTORS)),)
+$(error cannot read KERNEL_SECTORS / FS_SECTORS / SWAP_SECTORS from kernel/layout.h)
 endif
 
 # Step 16：fs/ 目錄 → FAT12 映像（scripts/mkfat.py，只用 Python 標準函式庫）
@@ -139,7 +140,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -198,11 +199,11 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf \
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
-		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf
+		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
-	head -c 512 /dev/zero >> $@          # Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
+	head -c $$(( ($(SWAP_SECTORS) + 1) * 512 )) /dev/zero >> $@   # Step 36：swap 區；Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
 	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
 
 # Step 29：網卡。pc 機型預設就會插一張 e1000，這裡明講：不靠預設值，而且 id 之後拿來接封包紀錄。

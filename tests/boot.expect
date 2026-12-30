@@ -91,20 +91,20 @@ ring 3 fault in pid 6: Page Fault (#PF), killed
 [test] read of kernel page in ring 3 -> #PF, pid 6 killed
 [test] PASS: user mode
 # Step 22：檔案系統不再由 Stage 1 讀進記憶體。kernel 自己用 ATA PIO 讀硬碟：IDENTIFY 拿到型號與磁區數
-# （os.img = 1 + 256 + 256 個磁區，再加 1 個測試用的空磁區 = 514；Step 34 起留給 kernel 的是 256 個）
-ata: primary master "QEMU HARDDISK", 514 sectors (257 KB), LBA28, polling
+# （os.img = 1 + 256 + 256 個磁區，再加 swap 區 4096 個、1 個測試用的空磁區 = 4610；Step 34 起留給 kernel 的是 256 個）
+ata: primary master "QEMU HARDDISK", 4610 sectors (2305 KB), LBA28, polling
 # 讀 LBA 257（檔案系統的第一個磁區，也就是 FAT 的 boot sector）：結尾是 55 aa，OEM 名稱是 mkfat 寫的 VIBEOS。
 # 兩個都對才做下面的寫入測試：認不出是 vibeOS 的硬碟就不寫（不能毀掉別人的資料）
 [test] ata: read LBA 257: boot sector signature 55 aa, OEM name VIBEOS
-# 寫最後一個磁區（LBA 513，檔案系統之外）、cache flush、讀回來比對；QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img 檢查
-[test] ata: wrote LBA 513 and read it back: 512 bytes match
+# 寫最後一個磁區（LBA 4609，檔案系統之外）、cache flush、讀回來比對；QEMU 結束之後 scripts/disk-check.py 在主機上讀 os.img 檢查
+[test] ata: wrote LBA 4609 and read it back: 512 bytes match
 [test] PASS: ata
 # block device：FAT 看到的是「從 LBA 257 起的 256 個磁區」，它的磁區 0 就是硬碟的 LBA 257
 disk: file system at LBA 257, 256 sectors (128 KB)
 # boot sector 的 BPB：FAT12、一個 cluster 一個磁區、兩份 FAT、根目錄 64 項，資料區從磁區 7 起
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 1 sector, 64 root entries, data from sector 7, 249 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -455,6 +455,8 @@ sock: UDP from a port we are not connected to: read = -110
 # 結束時還有兩個 socket 開著、佇列裡有封包：都要還回去
 [test] SOCK.ELF (pid 76) exited with code 0; frames and heap as before
 [test] PASS: socket
+# Step 36：從這裡起有 swap；之前的測試（Step 24、34 的「不夠就 -12」）都在沒有 swap 的機器上
+swap: 512 pages (2048 KB) at LBA 513
 # Step 34：用到才配頁（user/vm.c）。sbrk 之後空頁框一個都沒少，碰到哪一頁才配哪一頁，新的頁全是 0
 vm: sbrk(3.5 MB): 0 frames taken, 896 pages promised
 vm: wrote to 3 of them: 3 frames taken, 3 fewer promised
@@ -498,11 +500,14 @@ mmap: munmap = 0: 3 frames back, the same address reads as 0 next time; touched 
 mmap: length 0: -22, no such fd: -9, the console: -22, 512 MB: -12, a shared file: -22, munmap of the middle: -22
 mmap: 4 more, then no room in the table; unlink a running program = -16; unlink the file after munmap = 0
 # 答應了就一定給得出來，連放 page table 的頁框也算（256 MB 的機器：tests/big-memory.expect）
-mmap: all the memory there is: every page is there, 100 pages less: 0
+mmap: all the memory there is: no promise was broken, 100 pages less: 0
 # 執行中的程式檔不能寫；行程一結束，對到的檔案就放開，不用等 wait
 mmap: write to a running program = -16, to one that has ended = 4; unlink after the child that mapped it ended = 0
 [test] MMAP.ELF (pid 87) exited with code 0; frames and heap as before
 [test] PASS: mmap
+# Step 36：記憶體夠的機器上，到這裡為止一頁都沒有搬過。真的搬的測試在 tests/swap.expect（8 MB 的機器）
+[test] swap: enough memory, nothing was moved
+[test] PASS: swap
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
 init: started SHELL.ELF (pid 102)
@@ -545,6 +550,7 @@ uptime:
 vibeOS> mem
  free frames (126 MB), 
  promised; heap 18 pages, 8 blocks, 31632 bytes free
+swap: 0 of 512 pages used, 0 out, 0 in, 0 text pages dropped
 vibeOS> foo
 foo: unknown command (try help)
 # 參數最多 8 個（echo 加 8 個數字是 9 個）：太多就整行不執行，不默默丟掉後面的
@@ -603,7 +609,8 @@ vibeOS> ls
   VM.ELF
   SHARE.ELF
   MMAP.ELF
-26 files, 
+  SWAP.ELF
+27 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -645,7 +652,7 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-27 files, 
+28 files, 
 # Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
 vibeOS> cat notes.txt | wc
 30 335 1600
@@ -655,11 +662,11 @@ vibeOS> cat notes.txt|cat|wc
 vibeOS> cat notes.txt > copy.txt
 vibeOS> wc copy.txt
 30 335 1600 copy.txt
-# 內建指令也接得上：help 印 13 行；ls 是 28 個檔案（多了 KEEP.TXT、COPY.TXT）加最後的合計
+# 內建指令也接得上：help 印 13 行；ls 是 29 個檔案（多了 KEEP.TXT、COPY.TXT）加最後的合計
 vibeOS> help | wc
 14 
 vibeOS> ls | wc
-29 60 
+30 62 
 # 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
 vibeOS> cat nosuch.txt | wc
 cat: nosuch.txt: no such file

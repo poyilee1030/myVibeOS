@@ -19,8 +19,10 @@ int      pmm_free_frame(uint32_t addr);/* 還回一個頁框；0 = 成功，-1 =
 
 /* Step 34：先答應、用到才配。promised 是「答應了、還沒配」的頁數；上面兩個配頁框的函式都不會動到它們的份，
  *  所以答應過的一定配得到。 */
-int      pmm_promise(uint32_t n);      /* 答應 n 頁；0，或 -1 = 空的頁框不夠（什麼都沒變）*/
+int      pmm_promise(uint32_t n);      /* 答應 n 頁；0，或 -1 = 空的頁框加上空的 swap 格不夠（什麼都沒變）*/
 void     pmm_unpromise(uint32_t n);    /* 答應過、沒用到的 n 頁不要了 */
+uint32_t pmm_take_user_frame(void);    /* 不用承諾的一個：把搬到硬碟的頁讀回來時用（Step 36）。頁框不夠就先搬走一頁 */
+#define  PMM_FLOOR    8u               /* Step 36：kernel 自己拿的時候，至少留這麼多給答應過的頁輪流用 */
 uint32_t pmm_alloc_promised(void);     /* 兌現一頁：promised 少一，回傳頁框 */
 void     pmm_put_back(uint32_t frame); /* 剛兌現的一頁映射不進去：頁框還掉，承諾還在 */
 uint32_t pmm_promised(void);

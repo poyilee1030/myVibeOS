@@ -46,7 +46,7 @@ static uint32_t run_of(uint32_t pos, uint32_t n) {
 
 /* 【先把使用者的頁準備好，再看環】（Step 35）那些頁可能還在硬碟上，把它們弄進來要睡，睡的時候別人可以讀走環裡的東西。
  *  順序反過來（先算好有幾個、再抄）的話，醒來時算好的已經不對了：同一段資料交給兩個人。
- *  user_range_ok 之後到 tail 往前推為止，中間沒有會睡的事。一次最多準備 PIPE_SIZE：環裡也不會有更多。 */
+ *  user_pages_in 之後到 tail 往前推為止，中間沒有會睡的事。一次最多準備 PIPE_SIZE：環裡也不會有更多。 */
 int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
     if (copy_to_user(ubuf, "", 0) != 0) {
         return -EFAULT;                /* 指標先看過：不要睡了很久才發現它是壞的 */
@@ -54,7 +54,7 @@ int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
     uint32_t done = 0;                 /* 有多少拿多少，不等湊滿 */
     while (done < len) {
         uint32_t want = len - done < PIPE_SIZE ? len - done : PIPE_SIZE;
-        if (!user_range_ok(ubuf + done, want, 1)) {
+        if (user_pages_in(ubuf + done, want, 1) != 0) {
             if (done) break;           /* 沒交出去的還留在環裡 */
             return -EFAULT;
         }
@@ -87,7 +87,7 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
     uint32_t done = 0;
     while (done < len) {
         uint32_t want = len - done < PIPE_SIZE ? len - done : PIPE_SIZE;
-        if (!user_range_ok(ubuf + done, want, 0)) {   /* 也是先準備好，再看環 */
+        if (user_pages_in(ubuf + done, want, 0) != 0) {   /* 也是先準備好，再看環 */
             return done ? (int)done : -EFAULT;
         }
         if (!p->open[0]) {

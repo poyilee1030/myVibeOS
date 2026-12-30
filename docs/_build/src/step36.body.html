@@ -1,0 +1,583 @@
+<!--LEDE-->
+<p>前兩章把「看到的記憶體」和「用掉的頁框」分開了，但是頁框用完還是只能說不。這一章再退一步：頁框不夠時，把沒在用的頁寫到硬碟上，要用再讀回來。這就是 <strong class="k">swap</strong>。程式可以用比實體記憶體還多的記憶體，自己一點都不知道。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>頁框快用完時，kernel 挑一頁沒在用的搬走：可寫的寫到硬碟的 swap 區，唯讀的 text 直接丟掉。PTE 記著它去了哪裡，下次碰到就 #PF，讀回來。</dd>
+<dt>誰和誰互動</dt><dd>CPU：用到一頁就把 PTE 的 A 位元設成 1；P = 0 就 #PF。kernel：時鐘演算法看 A 挑一頁，用 ATA 寫到 swap 區，改 PTE、還頁框；#PF 時反過來。</dd>
+<dt>這一章不講</dt><dd>swap 區開在一般的檔案裡、背景先把頁寫出去的行程、挑一個行程結束（OOM killer）；搬頁的時候讓別人先跑（這裡全程關中斷）。</dd>
+<!--FILES-->
+kernel/swap.c | 新檔：挑一頁、搬走、讀回來 | who
+kernel/swap.h | swap 區的介面與 PTE 的格式 | out
+kernel/vm.c | 從 swap 讀回來、帳怎麼算 | out
+kernel/pmm.c | 頁框不夠先騰位子；能答應多少 | promise
+kernel/pmm.h | 新的下限 <code>PMM_FLOOR</code> | promise
+kernel/paging.c | <code>fork</code>、拆掉時認得硬碟上的頁 | fork
+kernel/paging.h | <code>PG_ACCESSED</code>、<code>PG_SWAPPED</code> | out
+kernel/uaccess.c | 一頁一頁抄 | page
+kernel/pipe.c | 整段弄進來，再看一遍 | page
+kernel/socket.c | 先從佇列拿下來再抄 | page
+kernel/ata.c | <code>ata_write_fast</code>：不 flush | out
+kernel/layout.h | swap 區在硬碟的哪裡 | out
+kernel/syscall.c | <code>sysinfo</code> 多五個數字 | out
+kernel/kernel.c | 開始用 swap、記憶體少的機器上的測試 | promise
+user/swap.c | 新檔：<code>SWAP.ELF</code> | out
+user/shell.c | <code>mem</code> 多一行 | out
+tests/swap.expect | 新檔：8 MB 的機器 | out
+tests/boot.expect | 128 MB 的機器一頁都不搬 | out
+<!--BODY-->
+<h2 id="out">比頁框多的記憶體</h2>
+<h3>先跑一次：8 MB 的機器</h3>
+<p>用 QEMU 的 <code>-m 8</code> 開機，空的頁框只有一千七百多個。<code>SWAP.ELF</code> 要的比全部還多 300 頁，每一頁寫上自己的號碼，再從頭讀一遍：</p>
+@@C run=step36/boot@@
+@@O run=step36/boot lines=141-146,158-160 marks=142,144,145,146,160@@
+<ol class="marks">
+<li>硬碟上多了 2 MB，一格放一頁，共 512 格。</li>
+<li>寫得下，讀回來每一頁都是自己的號碼。同樣的程式在沒有 swap 的機器上，<code>mmap</code> 會直接回 -12。</li>
+<li>有的頁寫出去又讀回來；有的 text 頁沒有寫，直接丟掉（@@S:who@@）。</li>
+<li><code>munmap</code> 之後格子就空出來了。</li>
+<li>測試全部跑完，前後搬了兩萬多次，現在一格都沒有人用。這一行是 shell 的 <code>mem</code> 新加的。</li>
+</ol>
+<!--gen:f-idea-->
+<figure class="fig" id="f-idea">
+<svg viewBox="0 0 900 300" role="img" aria-label="程式看到的記憶體比頁框多。放不下的頁在硬碟的 swap 區；碰到在硬碟上的頁就 #PF，先把一頁沒在用的搬走，再把要的那一頁讀回來">
+<defs><marker id="f-idea-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="32">程式看到的：都是普通的記憶體</text>
+<rect class="s-box r-dev" x="20" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="50" y="69.5" text-anchor="middle">頁 0</text>
+<rect class="s-box r-dev" x="86" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="116" y="69.5" text-anchor="middle">頁 1</text>
+<rect class="s-box r-dev" x="152" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="182" y="69.5" text-anchor="middle">頁 2</text>
+<rect class="s-box r-asm" x="218" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="248" y="69.5" text-anchor="middle">頁 3</text>
+<rect class="s-box r-dev" x="284" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="314" y="69.5" text-anchor="middle">頁 4</text>
+<rect class="s-box r-dev" x="350" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="380" y="69.5" text-anchor="middle">頁 5</text>
+<rect class="s-box r-asm" x="416" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="446" y="69.5" text-anchor="middle">頁 6</text>
+<rect class="s-box r-asm" x="482" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="512" y="69.5" text-anchor="middle">頁 7</text>
+<rect class="s-box r-dev" x="548" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="578" y="69.5" text-anchor="middle">頁 8</text>
+<rect class="s-box r-dev" x="614" y="44" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="644" y="69.5" text-anchor="middle">頁 9</text>
+<text class="s-lbl" x="700" y="70">10 頁</text>
+<text class="s-head" x="20" y="142">頁框：只有 7 個</text>
+<rect class="s-box r-dev" x="20" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="50" y="179.5" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="86" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="116" y="179.5" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="152" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="182" y="179.5" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="218" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="248" y="179.5" text-anchor="middle">4</text>
+<rect class="s-box r-dev" x="284" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="314" y="179.5" text-anchor="middle">5</text>
+<rect class="s-box r-dev" x="350" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="380" y="179.5" text-anchor="middle">8</text>
+<rect class="s-box r-dev" x="416" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="446" y="179.5" text-anchor="middle">9</text>
+<text class="s-head" x="560" y="142">硬碟的 swap 區</text>
+<rect class="s-box r-asm" x="560" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="590" y="179.5" text-anchor="middle">3</text>
+<rect class="s-box r-asm" x="626" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="656" y="179.5" text-anchor="middle">6</text>
+<rect class="s-box r-asm" x="692" y="154" width="60" height="42" rx="6"/>
+<text class="s-lbl" x="722" y="179.5" text-anchor="middle">7</text>
+<rect class="s-box" x="758" y="154" width="60" height="42" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="788" y="179.5" text-anchor="middle">空</text>
+<line x1="484" y1="166" x2="556" y2="166" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idea-ar)"/>
+<line x1="556" y1="186" x2="484" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idea-ar)"/>
+<text class="s-sm" x="492" y="158">搬走</text>
+<text class="s-sm" x="492" y="206">讀回</text>
+<text class="s-sm" x="20" y="250">程式碰頁 6：#PF。kernel 挑一頁沒在用的寫到硬碟，空出來的頁框拿來放頁 6，回去重做那條指令。</text>
+<text class="s-sm" x="20" y="272">程式完全不知道。差別只有一個：這一次慢了幾毫秒，不是幾奈秒。</text>
+</svg>
+<figcaption>@@FIG:f-idea@@ — 記憶體變成硬碟的快取：常用的放在快的地方。</figcaption>
+</figure>
+<!--/gen:f-idea-->
+<h3>PTE 記著它去了哪裡</h3>
+<p>頁搬走之後，PTE 的 P 要改成 0，程式再碰它才會 #PF。那「它在硬碟的第幾格」要記在哪裡？就記在同一個 PTE 裡。P = 0 的時候，CPU 其他 31 個位元一個都不看：</p>
+<!--gen:f-pte-->
+<figure class="fig" id="f-pte">
+<svg viewBox="0 0 900 300" role="img" aria-label="同一個 PTE 的兩種讀法。P = 1：bit 31 到 12 是頁框，CPU 看得懂。P = 0：CPU 一個位元都不看，kernel 拿 bit 31 到 12 記第幾格，bit 11 當記號">
+<defs><marker id="f-pte-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-key" x="20" y="74">P = 1</text>
+<rect class="s-box r-dev" x="100" y="40" width="400" height="56" rx="6"/>
+<text class="s-lbl" x="300" y="65" text-anchor="middle">頁框的位址</text>
+<text class="s-sm" x="300" y="82" text-anchor="middle">bit 31–12</text>
+<rect class="s-box r-dev" x="504" y="40" width="250" height="56" rx="6"/>
+<text class="s-lbl" x="629" y="65" text-anchor="middle">權限、A、D……</text>
+<text class="s-sm" x="629" y="82" text-anchor="middle">bit 11–1</text>
+<rect class="s-box r-dev" x="758" y="40" width="60" height="56" rx="6"/>
+<text class="s-lbl" x="788" y="65" text-anchor="middle">1</text>
+<text class="s-sm" x="788" y="82" text-anchor="middle">bit 0</text>
+<text class="s-sm" x="100" y="116">CPU 自己查：存取成功，順便把 A 設成 1</text>
+<text class="s-key" x="20" y="184">P = 0</text>
+<rect class="s-box r-asm" x="100" y="150" width="400" height="56" rx="6"/>
+<text class="s-lbl" x="300" y="175" text-anchor="middle">swap 區的第幾格</text>
+<text class="s-sm" x="300" y="192" text-anchor="middle">bit 31–12</text>
+<rect class="s-box r-asm" x="504" y="150" width="250" height="56" rx="6"/>
+<text class="s-lbl" x="629" y="175" text-anchor="middle">1 ← bit 11</text>
+<text class="s-sm" x="629" y="192" text-anchor="middle">bit 11–1</text>
+<rect class="s-box r-asm" x="758" y="150" width="60" height="56" rx="6"/>
+<text class="s-lbl" x="788" y="175" text-anchor="middle">0</text>
+<text class="s-sm" x="788" y="192" text-anchor="middle">bit 0</text>
+<text class="s-sm" x="100" y="226">CPU 只看 P，其他 31 個位元不看：直接 #PF</text>
+<text class="s-sm" x="20" y="262">整個 PTE 是 0：這一頁從來沒有過內容，照 VMA 說的補（上兩章）。</text>
+<text class="s-sm" x="20" y="284">P = 0 但是 bit 11 是 1：內容在硬碟上，去那一格讀。</text>
+</svg>
+<figcaption>@@FIG:f-pte@@ — CPU 不要的 31 個位元，剛好放得下「它去哪裡了」。</figcaption>
+</figure>
+<!--/gen:f-pte-->
+<p>這樣每一頁都不用另外的表。上兩章的 PTE 是 0 代表「還沒配過，照 VMA 補」，現在 P = 0 多了一種：<code>PG_SWAPPED</code> 是 1，內容在硬碟上。<code>vm_fault</code> 先看這個記號：</p>
+@@L path=kernel/vm.c lines=171-177 hot=172,173 cap="同一個 #PF 的第三種來源：不是 0、不是檔案，是自己之前寫的東西"@@
+<p>硬碟上的 swap 區夾在檔案系統與最後那個測試用的磁區之間：</p>
+<!--gen:f-disk-->
+<figure class="fig" id="f-disk">
+<svg viewBox="0 0 900 230" role="img" aria-label="硬碟的分配：開機程式與 kernel、檔案系統 128 KB、swap 區 2 MB 從 LBA 513 起、最後一個磁區給寫入測試">
+<defs><marker id="f-disk-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="170" height="60" rx="6"/>
+<text class="s-lbl" x="105" y="67" text-anchor="middle">Stage 1 + kernel</text>
+<text class="s-sm" x="105" y="84" text-anchor="middle">LBA 0–256</text>
+<rect class="s-box r-asm" x="196" y="40" width="150" height="60" rx="6"/>
+<text class="s-lbl" x="271" y="67" text-anchor="middle">FAT12</text>
+<text class="s-sm" x="271" y="84" text-anchor="middle">LBA 257–512</text>
+<rect class="s-box r-asm" x="352" y="40" width="400" height="60" rx="6"/>
+<text class="s-lbl" x="552" y="67" text-anchor="middle">swap 區：512 格</text>
+<text class="s-sm" x="552" y="84" text-anchor="middle">LBA 513–4608，2 MB</text>
+<rect class="s-box" x="758" y="40" width="90" height="60" rx="6"/>
+<text class="s-lbl" x="803" y="67" text-anchor="middle">測試</text>
+<text class="s-sm" x="803" y="84" text-anchor="middle">4609</text>
+<rect class="s-box r-asm" x="352" y="130" width="36" height="30" rx="6"/>
+<text class="s-lbl" x="370" y="149.5" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="392" y="130" width="36" height="30" rx="6"/>
+<text class="s-lbl" x="410" y="149.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="432" y="130" width="36" height="30" rx="6"/>
+<text class="s-lbl" x="450" y="149.5" text-anchor="middle">2</text>
+<rect class="s-box" x="472" y="130" width="36" height="30" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="490" y="149.5" text-anchor="middle">3</text>
+<rect class="s-box" x="512" y="130" width="36" height="30" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="530" y="149.5" text-anchor="middle">4</text>
+<rect class="s-box r-asm" x="552" y="130" width="36" height="30" rx="6"/>
+<text class="s-lbl" x="570" y="149.5" text-anchor="middle">5</text>
+<rect class="s-box" x="592" y="130" width="36" height="30" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="610" y="149.5" text-anchor="middle">6</text>
+<rect class="s-box" x="632" y="130" width="36" height="30" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="650" y="149.5" text-anchor="middle">7</text>
+<rect class="s-box" x="672" y="130" width="36" height="30" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="690" y="149.5" text-anchor="middle">8</text>
+<rect class="s-box" x="712" y="130" width="36" height="30" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="730" y="149.5" text-anchor="middle">…</text>
+<line x1="352" y1="104" x2="352" y2="126" stroke="var(--muted)" stroke-width="1.5"/>
+<line x1="746" y1="104" x2="746" y2="126" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-lbl" x="20" y="150">一格 = 8 個磁區 = 一頁</text>
+<text class="s-sm" x="20" y="196">哪一格有人用，只記在記憶體裡（users[512]）。關機之後那些頁的主人都不在了，所以開機時裡面是什麼都沒關係，</text>
+<text class="s-sm" x="20" y="216">寫的時候也不用等硬碟真的寫到碟片上（不 flush）。</text>
+</svg>
+<figcaption>@@FIG:f-disk@@ — swap 區不是檔案系統：沒有名字，也不用活過重開機。</figcaption>
+</figure>
+<!--/gen:f-disk-->
+<div class="ask"><p class="q">碰到一頁被 swap 出去的記憶體，從頭到尾發生什麼事？major 和 minor page fault 差在哪裡？</p>
+<p><strong>CPU 查頁表看到 present bit 是 0，丟出 page fault，把位址放在 CR2。kernel 查 VMA 確認位址合法，看 PTE 知道內容在 swap 的哪一格；找一個空的頁框（沒有就先趕走別人），發出磁碟讀取，把行程排去睡，換別人跑。讀完之後把 PTE 改成 present，行程醒來重做同一條指令。要等磁碟的叫 major fault，是毫秒等級；不用等磁碟的（第一次碰 heap、copy-on-write）叫 minor fault，是微秒等級。</strong></p>
+<p>myVibeOS：步驟一樣，只有「去睡」不同。ATA 是輪詢的，讀的時候整台機器都在等。</p>
+<p>延伸：在 Linux 上用 <code>/usr/bin/time -v</code> 可以看到一個程式各有幾次 major 與 minor。</p></div>
+
+<h2 id="who">挑誰出去</h2>
+<h3>先跑一次：看不看 A 位元</h3>
+<p>挑錯了，剛搬走的馬上又要讀回來。寫一支程式：一塊比頁框還多的記憶體從頭到尾繞五圈，同時有 60 頁每隔一下子就用一次。看這 60 頁被趕走過幾次。第二次把「看 A 位元」那一行拿掉：</p>
+@@C run=step36/clock@@
+@@O run=step36/clock lines=1-2 marks=1,2@@
+<ol class="marks">
+<li>用了 323 輪，只讀回來 60 頁：每一頁一次，之後就留在記憶體裡了。</li>
+<li>不看 A，繞到誰就是誰：每繞一圈，60 頁全部出去一次，五圈 300 頁。</li>
+</ol>
+<p>理想是搬走「之後最久不會用到」的，但沒有人知道以後。退一步，猜「最近沒用的，接下來也不會用」。連這個都不便宜：要知道每一頁上次什麼時候用的，就得每次存取都記一筆。CPU 只願意幫一點點忙：用到一頁，就把 PTE 的 <strong class="k">A</strong>（accessed）位元設成 1。只有一個位元，沒有時間。</p>
+<!--gen:f-clock-->
+<figure class="fig" id="f-clock">
+<svg viewBox="0 0 900 330" role="img" aria-label="時鐘演算法。指針繞著全部的頁走：A 是 1 就清成 0、放過它；A 是 0 就搬走它。常用的頁在指針再繞回來之前又被用到，A 又是 1">
+<defs><marker id="f-clock-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="130" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">指針走過去</text>
+<rect x="10" y="156" width="880" height="130" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="174">繞一圈回來</text>
+<rect class="s-box r-dev" x="150" y="56" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="202" y="78" text-anchor="middle">甲</text>
+<text class="s-sm" x="202" y="95" text-anchor="middle">A = 1</text>
+<rect class="s-box r-dev" x="268" y="56" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="320" y="78" text-anchor="middle">乙</text>
+<text class="s-sm" x="320" y="95" text-anchor="middle">A = 1</text>
+<rect class="s-box r-dev" x="386" y="56" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="438" y="78" text-anchor="middle">丙</text>
+<text class="s-sm" x="438" y="95" text-anchor="middle">A = 1</text>
+<rect class="s-box r-bios" x="504" y="56" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="556" y="78" text-anchor="middle">丁</text>
+<text class="s-sm" x="556" y="95" text-anchor="middle">A = 0</text>
+<rect class="s-box r-dev" x="622" y="56" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="674" y="78" text-anchor="middle">戊</text>
+<text class="s-sm" x="674" y="95" text-anchor="middle">A = 1</text>
+<rect class="s-box r-dev" x="740" y="56" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="792" y="78" text-anchor="middle">己</text>
+<text class="s-sm" x="792" y="95" text-anchor="middle">A = 1</text>
+<text class="s-lbl" x="556" y="128" text-anchor="middle">▲ 搬走這一頁</text>
+<rect class="s-box r-dev" x="150" y="200" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="202" y="222" text-anchor="middle">甲</text>
+<text class="s-sm" x="202" y="239" text-anchor="middle">A = 1</text>
+<rect class="s-box r-bios" x="268" y="200" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="320" y="222" text-anchor="middle">乙</text>
+<text class="s-sm" x="320" y="239" text-anchor="middle">A = 0</text>
+<rect class="s-box r-dev" x="386" y="200" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="438" y="222" text-anchor="middle">丙</text>
+<text class="s-sm" x="438" y="239" text-anchor="middle">A = 1</text>
+<rect class="s-box r-dev" x="504" y="200" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="556" y="222" text-anchor="middle">（新的頁）</text>
+<text class="s-sm" x="556" y="239" text-anchor="middle">A = 1</text>
+<rect class="s-box r-dev" x="622" y="200" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="674" y="222" text-anchor="middle">戊</text>
+<text class="s-sm" x="674" y="239" text-anchor="middle">A = 0</text>
+<rect class="s-box r-dev" x="740" y="200" width="104" height="50" rx="6"/>
+<text class="s-lbl" x="792" y="222" text-anchor="middle">己</text>
+<text class="s-sm" x="792" y="239" text-anchor="middle">A = 0</text>
+<text class="s-lbl" x="320" y="272" text-anchor="middle">▲ 搬走這一頁</text>
+<text class="s-sm" x="150" y="46">甲、乙、丙：A 是 1，清成 0，放過</text>
+<text class="s-sm" x="150" y="190">甲、丙又被用過，A 又是 1；乙從上次清掉到現在都沒有人碰，還是 0</text>
+<text class="s-sm" x="20" y="310">A 是 CPU 設的，每次用到那一頁都會設；kernel 只負責看和清。不用排序，不用記時間。</text>
+</svg>
+<figcaption>@@FIG:f-clock@@ — 不找「最久沒用」的，找「繞一圈都沒用」的。</figcaption>
+</figure>
+<!--/gen:f-clock-->
+<p>這就是 <strong class="k">時鐘演算法</strong>。指針停在上次的地方，往前走；A 是 1 就清成 0，看下一頁；A 是 0 就是它。從上次清掉到現在，指針繞了一整圈，這段時間都沒有人碰過它。</p>
+@@L path=kernel/swap.c lines=152-164 hot=156,159,160,162 cap="看一頁、走一步；最多三圈，還是沒有就說沒有"@@
+<p>剛開始每一頁都剛用過，A 全是 1，第一圈等於沒看；所以常用的那 60 頁也出去過一次。之後它們一直被碰，指針每次來都看到 1。</p>
+<h3>有的頁不用寫，有的頁不能搬</h3>
+<!--gen:f-kinds-->
+<figure class="fig" id="f-kinds">
+<svg viewBox="0 0 900 330" role="img" aria-label="每一種頁怎麼騰出來。唯讀的 text 直接丟；私有可寫的頁寫到 swap；COW 與共用的頁不搬；page table 與 kernel 自己的頁不搬">
+<defs><marker id="f-kinds-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="32">哪一種</text>
+<text class="s-head" x="290" y="32">怎麼辦</text>
+<text class="s-head" x="560" y="32">要用的時候</text>
+<rect class="s-box" x="20" y="44" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="145" y="69.5" text-anchor="middle">唯讀的 text</text>
+<rect class="s-box r-dev" x="290" y="44" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="415" y="69.5" text-anchor="middle">直接丟掉</text>
+<rect class="s-box" x="560" y="44" width="320" height="42" rx="6"/>
+<text class="s-lbl" x="720" y="69.5" text-anchor="middle">從檔案再讀一次</text>
+<rect class="s-box" x="20" y="94" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="145" y="119.5" text-anchor="middle">heap、堆疊、.data</text>
+<rect class="s-box r-asm" x="290" y="94" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="415" y="119.5" text-anchor="middle">寫到 swap 的一格</text>
+<rect class="s-box" x="560" y="94" width="320" height="42" rx="6"/>
+<text class="s-lbl" x="720" y="119.5" text-anchor="middle">從那一格讀回來</text>
+<rect class="s-box" x="20" y="144" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="145" y="169.5" text-anchor="middle">fork 之後還共用的（COW）</text>
+<rect class="s-box r-bios" x="290" y="144" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="415" y="169.5" text-anchor="middle">不搬</text>
+<rect class="s-box" x="560" y="144" width="320" height="42" rx="6"/>
+<text class="s-lbl" x="720" y="169.5" text-anchor="middle">一直在頁框裡，分開之後才會搬</text>
+<rect class="s-box" x="20" y="194" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="145" y="219.5" text-anchor="middle">MAP_SHARED</text>
+<rect class="s-box r-bios" x="290" y="194" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="415" y="219.5" text-anchor="middle">不搬</text>
+<rect class="s-box" x="560" y="194" width="320" height="42" rx="6"/>
+<text class="s-lbl" x="720" y="219.5" text-anchor="middle">一直在頁框裡</text>
+<rect class="s-box" x="20" y="244" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="145" y="269.5" text-anchor="middle">page table、kernel 自己的</text>
+<rect class="s-box r-bios" x="290" y="244" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="415" y="269.5" text-anchor="middle">不搬</text>
+<rect class="s-box" x="560" y="244" width="320" height="42" rx="6"/>
+<text class="s-lbl" x="720" y="269.5" text-anchor="middle">一直在頁框裡</text>
+<text class="s-sm" x="20" y="314">共用的：指著那個頁框的不只一個 PTE，而指針手上只有一個。kernel 的：它自己的 #PF 沒有人修。</text>
+</svg>
+<figcaption>@@FIG:f-kinds@@ — 最便宜的一種是「硬碟上本來就有一份」的頁。</figcaption>
+</figure>
+<!--/gen:f-kinds-->
+<p>text 是唯讀的，硬碟上的檔案裡本來就有一份。丟掉它一次磁碟都不用碰，PTE 清成 0，就回到「還沒讀過」的狀態，上一章的 <code>load_page</code> 會再讀一次。</p>
+<p>和別人共用的頁不搬。要搬走一個頁框，得把每一個指著它的 PTE 都改掉；我們的指針是沿著行程走的，手上只有一個。真的要做，得從頁框反過來找 PTE，Linux 叫它 rmap。</p>
+<div class="ask"><p class="q">為什麼作業系統不用真正的 LRU，而用 clock？</p>
+<p><strong>真正的 LRU 要在每一次記憶體存取時更新順序，用軟體做不到，用硬體太貴。CPU 只給一個 accessed bit。clock（second chance）就用這一個位元：繞著走，是 1 就清掉、給第二次機會，是 0 就換掉。成本只有掃描，效果接近 LRU。先進先出更簡單，但是它會把一直在用的頁也趕走，甚至頁框變多了 page fault 反而更多（Belady's anomaly）。</strong></p>
+<p>myVibeOS：一根指針，只看 A，不看 D（有沒有寫過）。</p>
+<p>延伸：Linux 分成 active 與 inactive 兩條名單，用過兩次以上的才進 active，大檔案讀一遍就不會把常用的全部擠掉。</p></div>
+
+<h2 id="order">搬走一頁的順序</h2>
+<h3>先跑一次：少一行</h3>
+<p>改了 PTE，但是不清 TLB。只少一條 <code>invlpg</code>：</p>
+@@C run=step36/notlb@@
+@@O run=step36/notlb lines=3-7 marks=3,4@@
+<ol class="marks">
+<li>程式去讀一個奇怪的位址 0xa8c。它沒有寫錯，是放指標的那一頁被換掉了。</li>
+<li>第一個測試都還沒印完，就被結束了。</li>
+</ol>
+<p>TLB 是 CPU 記住的翻譯。PTE 說「不在了」，CPU 卻還記得舊的頁框，就照舊用下去，而那個頁框已經給了別的頁。對程式來說，資料忽然變成別的東西。搬一頁有四步，順序不能換：</p>
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 300" role="img" aria-label="搬走一頁的四步：寫硬碟、改 PTE、清 TLB、還頁框。每一步停下來看，都沒有人會讀到錯的東西">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="190" height="62" rx="6"/>
+<text class="s-key" x="115" y="68" text-anchor="middle">① 寫硬碟</text>
+<text class="s-sm" x="115" y="85" text-anchor="middle">還是原本的主人在用</text>
+<line x1="210" y1="71" x2="238" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-c" x="240" y="40" width="190" height="62" rx="6"/>
+<text class="s-key" x="335" y="68" text-anchor="middle">② 改 PTE</text>
+<text class="s-sm" x="335" y="85" text-anchor="middle">P = 0，記第幾格</text>
+<line x1="430" y1="71" x2="458" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-c" x="460" y="40" width="190" height="62" rx="6"/>
+<text class="s-key" x="555" y="68" text-anchor="middle">③ 清 TLB</text>
+<text class="s-sm" x="555" y="85" text-anchor="middle">CPU 忘掉舊的翻譯</text>
+<line x1="650" y1="71" x2="678" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-dev" x="680" y="40" width="190" height="62" rx="6"/>
+<text class="s-key" x="775" y="68" text-anchor="middle">④ 還頁框</text>
+<text class="s-sm" x="775" y="85" text-anchor="middle">現在可以給別人</text>
+<rect class="s-box r-bios" x="20" y="130" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="115" y="152.5" text-anchor="middle">④ 跑到 ① 前面</text>
+<text class="s-lbl" x="230" y="153">別人把那個頁框清成 0 了，寫到硬碟的是別人的內容</text>
+<rect class="s-box r-bios" x="20" y="176" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="115" y="198.5" text-anchor="middle">② 跑到 ① 前面</text>
+<text class="s-lbl" x="230" y="199">寫失敗的時候，PTE 指著一格垃圾，原本的內容沒有人找得到</text>
+<rect class="s-box r-bios" x="20" y="222" width="190" height="36" rx="6"/>
+<text class="s-lbl" x="115" y="244.5" text-anchor="middle">少了 ③</text>
+<text class="s-lbl" x="230" y="245">主人照舊的翻譯繼續讀寫，那個頁框已經是別人的</text>
+<text class="s-sm" x="20" y="288">反過來讀回來的時候：先配頁框、讀好，再改 PTE，最後才放掉那一格。</text>
+</svg>
+<figcaption>@@FIG:f-order@@ — 任何一步之前，前一個人都還拿得到對的內容。</figcaption>
+</figure>
+<!--/gen:f-order-->
+@@L path=kernel/swap.c lines=137-145 hot=138,143,144 cap="寫硬碟 → 改 PTE（pd_set 順便清 TLB）→ 還頁框"@@
+<p>寫硬碟失敗就直接回去，什麼都還沒改。這時不能搬可寫的頁，但是 text 還是可以丟。</p>
+<p>還有一個小問題：要搬的頁是別的行程的，現在的 CR3 看不到它；頁框多半在 4 MB 以上，kernel 也不能拿實體位址當指標（Step 24）。所以在 kernel 區留一頁虛擬位址，要看哪個頁框，就把它映射到那裡：</p>
+<!--gen:f-window-->
+<figure class="fig" id="f-window">
+<svg viewBox="0 0 900 260" role="img" aria-label="用窗口看別人的頁框。要搬的頁屬於行程 B，現在的 CR3 是 A 的，看不到它；頁框在 6 MB，也不能拿實體位址當指標。kernel 區留一頁虛擬位址，臨時映射到那個頁框">
+<defs><marker id="f-window-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="40" width="210" height="60" rx="6"/>
+<text class="s-lbl" x="125" y="67" text-anchor="middle">A 的位址空間</text>
+<text class="s-sm" x="125" y="84" text-anchor="middle">現在的 CR3</text>
+<rect class="s-box" x="20" y="150" width="210" height="60" rx="6"/>
+<text class="s-lbl" x="125" y="177" text-anchor="middle">B 的位址空間</text>
+<text class="s-sm" x="125" y="194" text-anchor="middle">CR3 不是它：看不到</text>
+<rect class="s-box r-c" x="330" y="40" width="230" height="60" rx="6"/>
+<text class="s-lbl" x="445" y="67" text-anchor="middle">0xF4000000</text>
+<text class="s-sm" x="445" y="84" text-anchor="middle">kernel 留的一頁：窗口</text>
+<rect class="s-box r-dev" x="660" y="92" width="210" height="66" rx="6"/>
+<text class="s-lbl" x="765" y="122" text-anchor="middle">頁框 0x612000</text>
+<text class="s-sm" x="765" y="139" text-anchor="middle">B 的一頁，在 4 MB 以上</text>
+<line x1="230" y1="70" x2="328" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-window-ar)"/>
+<text class="s-sm" x="238" y="62">每個人都有</text>
+<path d="M560,70 L610,70 L658,112" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-window-ar)"/>
+<path d="M230,180 L610,180 L658,142" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-window-ar)"/>
+<text class="s-sm" x="300" y="172">B 自己的翻譯：換成 B 才用得到</text>
+<text class="s-sm" x="20" y="246">要讀寫哪個頁框，就把窗口映射到那裡。一次只有一個人用：全程關著中斷。</text>
+</svg>
+<figcaption>@@FIG:f-window@@ — 頁框本身沒有名字，要先給它一個位址才碰得到。</figcaption>
+</figure>
+<!--/gen:f-window-->
+<p>這整段都關著中斷。硬碟是輪詢的，不會睡，所以從挑到還，那一頁的主人沒有機會跑到一半。代價是搬一頁的那幾毫秒，整台機器都在等。</p>
+
+<h2 id="fork">fork：硬碟上的也要給</h2>
+<h3>先跑一次：P = 0 就跳過</h3>
+<p><code>pd_fork</code> 一直以來的第一個判斷是「P = 0 就看下一格」。以前這是對的：沒有頁框，就沒有東西要給。現在照舊的話：</p>
+@@C run=step36/forkskip@@
+@@O run=step36/forkskip lines=4-4 marks=4@@
+<ol class="marks">
+<li>父行程 200 頁都對。子行程看到的不是父行程的資料。</li>
+</ol>
+<p>子行程的 PTE 是 0，碰到時 kernel 照 VMA 補了一頁 0。沒有例外，沒有錯誤訊息，只是資料不見了。這一類錯誤很難找：<strong class="k">改了一個值的意思，每一個看過它的地方都要重看一遍</strong>。除了 <code>fork</code>，還有拆掉位址空間、<code>munmap</code>、算承諾的地方。</p>
+<!--gen:f-fork-->
+<figure class="fig" id="f-fork">
+<svg viewBox="0 0 900 310" role="img" aria-label="fork 的時候頁在硬碟上。兩邊的 PTE 指著同一格，那一格記著有兩個人。先用到的人讀一份自己的，人數減一；最後一個人讀回來之後那一格才空出來">
+<defs><marker id="f-fork-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="128" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">fork 剛做完</text>
+<rect x="10" y="154" width="880" height="128" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="172">子行程碰了那一頁</text>
+<rect class="s-box r-asm" x="150" y="44" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="250" y="67.5" text-anchor="middle">父行程的 PTE：第 7 格</text>
+<rect class="s-box r-asm" x="150" y="90" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="250" y="113.5" text-anchor="middle">子行程的 PTE：第 7 格</text>
+<rect class="s-box r-asm" x="480" y="54" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="570" y="76" text-anchor="middle">swap 第 7 格</text>
+<text class="s-sm" x="570" y="93" text-anchor="middle">2 個人</text>
+<line x1="350" y1="63" x2="478" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<line x1="350" y1="109" x2="478" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<rect class="s-box r-asm" x="150" y="186" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="250" y="209.5" text-anchor="middle">父行程的 PTE：第 7 格</text>
+<rect class="s-box r-dev" x="150" y="232" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="250" y="255.5" text-anchor="middle">子行程的 PTE：頁框</text>
+<rect class="s-box r-asm" x="480" y="196" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="570" y="218" text-anchor="middle">swap 第 7 格</text>
+<text class="s-sm" x="570" y="235" text-anchor="middle">1 個人</text>
+<line x1="350" y1="205" x2="478" y2="216" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<rect class="s-box r-dev" x="720" y="226" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="795" y="250.5" text-anchor="middle">新的頁框</text>
+<path d="M350,258 L700,258 L718,252" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<text class="s-sm" x="20" y="304">這是硬碟上的 copy-on-write。不同的是連讀都要分開：讀回來總得有個頁框放。</text>
+</svg>
+<figcaption>@@FIG:f-fork@@ — 一格也可以有兩個主人，數人數就好。</figcaption>
+</figure>
+<!--/gen:f-fork-->
+<p>不用替子行程多寫一份到硬碟。兩個 PTE 指著同一格，<code>users[]</code> 記著有兩個人；誰先碰到，誰讀一份自己的。這和 Step 26 的頁框計數一模一樣，只是搬到了硬碟上：</p>
+@@L path=kernel/vm.c lines=138-148 hot=138,139,145,146 cap="自己一個人的：換回來，格子還掉。還有別人的：多一份，兌現 fork 時答應的那一頁"@@
+
+<h2 id="page">一次只碰一頁</h2>
+<h3>先跑一次：緩衝區不在記憶體裡</h3>
+<p>先把程式的頁都擠到硬碟上，再叫 kernel 從那裡面讀、往那裡面寫。緩衝區都跨了好幾頁，每一頁都不在：</p>
+@@O run=step36/boot lines=149-150 marks=149,150@@
+<ol class="marks">
+<li><code>write</code> 和 <code>read</code> 各 9000 bytes，中間換了一塊緩衝區，內容一樣。</li>
+<li>pipe 也是，400 bytes 跨在兩頁中間。</li>
+</ol>
+<p>kernel 替程式搬資料也要改。<code>copy_to_user</code> 以前是先檢查整段，把缺的頁都弄進來，再一口氣抄過去。頁不會離開的時候，這樣沒問題。現在弄第二頁的時候可能要騰位子，而騰走的可能正好是第一頁：</p>
+<!--gen:f-range-->
+<figure class="fig" id="f-range">
+<svg viewBox="0 0 900 320" role="img" aria-label="緩衝區跨兩頁、兩頁都在硬碟上。全部弄進來再抄：弄第二頁時要騰位子，可能把第一頁搬走。一頁一頁做：第一頁弄進來就抄完，之後被搬走也沒關係">
+<defs><marker id="f-range-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="124" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">全部弄進來，再抄</text>
+<rect x="10" y="150" width="880" height="124" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="168">弄一頁，抄一頁</text>
+<rect class="s-box r-asm" x="24" y="52" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="119" y="80.5" text-anchor="middle">弄進第一頁</text>
+<line x1="214" y1="76" x2="240" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-range-ar)"/>
+<rect class="s-box r-asm" x="242" y="52" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="337" y="80.5" text-anchor="middle">弄進第二頁</text>
+<line x1="432" y1="76" x2="458" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-range-ar)"/>
+<rect class="s-box r-bios" x="460" y="52" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="555" y="80.5" text-anchor="middle">第一頁被搬走</text>
+<line x1="650" y1="76" x2="676" y2="76" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-range-ar)"/>
+<rect class="s-box r-bios" x="678" y="52" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="773" y="80.5" text-anchor="middle">抄：ring 0 的 #PF</text>
+<rect class="s-box r-c" x="24" y="190" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="119" y="218.5" text-anchor="middle">先看位址對不對</text>
+<line x1="214" y1="214" x2="240" y2="214" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-range-ar)"/>
+<rect class="s-box r-dev" x="242" y="190" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="337" y="218.5" text-anchor="middle">弄進第一頁、抄完</text>
+<line x1="432" y1="214" x2="458" y2="214" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-range-ar)"/>
+<rect class="s-box r-dev" x="460" y="190" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="555" y="218.5" text-anchor="middle">弄進第二頁、抄完</text>
+<line x1="650" y1="214" x2="676" y2="214" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-range-ar)"/>
+<rect class="s-box" x="678" y="190" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="773" y="218.5" text-anchor="middle">好了</text>
+<text class="s-sm" x="24" y="122">kernel 自己的 #PF 沒有人修：整台停下。機率很低，頁框少的時候才會發生。</text>
+<text class="s-sm" x="24" y="260">「有一頁不對，就一個 byte 都不碰」還在：看位址只查 VMA，不用把頁弄進來。</text>
+<text class="s-sm" x="20" y="304">pipe 不能這樣切（一段資料要連著放），所以它弄完之後再看一遍：少了哪一頁就重來。</text>
+</svg>
+<figcaption>@@FIG:f-range@@ — 檢查和使用之間，不要做會讓檢查作廢的事。</figcaption>
+</figure>
+<!--/gen:f-range-->
+<p>所以拆成兩件事。檢查只問 VMA「這段位址是不是你的」，不動任何頁；抄的時候一頁一頁來，弄進來就馬上抄完：</p>
+@@L path=kernel/uaccess.c lines=54-73 hot=55,61 cap="先整段檢查，再一頁一頁做"@@
+<p>從弄進來到抄完，中間沒有會睡的事，也沒有人要頁框，所以那一頁一定還在。</p>
+<div class="ask"><p class="q">什麼是 pinned memory？為什麼 DMA 的緩衝區不能被 swap 出去？</p>
+<p><strong>pin 住就是告訴 kernel「這一頁不准搬」。DMA 是裝置直接用實體位址讀寫記憶體，不經過頁表，也不會 page fault。如果那個頁框中途被搬走、給了別人，裝置會寫進別人的資料裡。所以送出 DMA 之前要先把頁 pin 住，做完再放開。對延遲很敏感的程式也會用 <code>mlock</code>，避免關鍵的時候要等磁碟；存密碼的程式也會，避免密碼被寫到磁碟上。</strong></p>
+<p>myVibeOS：網卡的緩衝區是 kernel 自己的頁框，指針只走使用者的頁，所以本來就不會被挑到。</p>
+<p>延伸：GPU 與 RDMA 傳大量資料時，pin 住的記憶體太多，會讓其他程式沒有頁框可以用。</p></div>
+
+<h2 id="promise">還是不多答應</h2>
+<h3>先跑一次：有硬碟，但是不用</h3>
+<p>把 swap 關掉，同一支程式、同一台 8 MB 的機器：</p>
+@@C run=step36/off@@
+@@O run=step36/off lines=4-4 marks=4@@
+<ol class="marks">
+<li>第一個 <code>mmap</code> 就回 -12。上兩章的規則：答應的不超過空的頁框。</li>
+</ol>
+<p>規則沒有換，只是「放得下的地方」變多了：</p>
+<!--gen:f-promise-->
+<figure class="fig" id="f-promise">
+<svg viewBox="0 0 900 270" role="img" aria-label="kernel 能答應多少。上一章：答應的不超過空的頁框。現在：空的頁框加上空的 swap 格。兩邊都要扣掉留給 kernel 的 32 個">
+<defs><marker id="f-promise-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-key" x="20" y="40">以前</text>
+<rect class="s-box r-c" x="100" y="18" width="60" height="36" rx="6"/>
+<text class="s-lbl" x="130" y="40.5" text-anchor="middle">32</text>
+<rect class="s-box r-dev" x="164" y="18" width="380" height="36" rx="6"/>
+<text class="s-lbl" x="354" y="40.5" text-anchor="middle">空的頁框：可以答應</text>
+<text class="s-key" x="20" y="100">現在</text>
+<rect class="s-box r-c" x="100" y="78" width="60" height="36" rx="6"/>
+<text class="s-lbl" x="130" y="100.5" text-anchor="middle">32</text>
+<rect class="s-box r-dev" x="164" y="78" width="380" height="36" rx="6"/>
+<text class="s-lbl" x="354" y="100.5" text-anchor="middle">空的頁框</text>
+<rect class="s-box r-asm" x="548" y="78" width="300" height="36" rx="6"/>
+<text class="s-lbl" x="698" y="100.5" text-anchor="middle">空的 swap 格</text>
+<line x1="164" y1="128" x2="848" y2="128" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-lbl" x="506" y="148" text-anchor="middle">加起來才是可以答應的</text>
+<text class="s-sm" x="20" y="186">搬走一頁：頁框多一個、swap 格少一個，總數不變。丟掉一頁 text：頁框多一個，答應的也多一頁。</text>
+<text class="s-sm" x="20" y="208">所以搬來搬去，帳都是平的：答應了的一定給得出來。兩邊都滿了，就是 -12。</text>
+<text class="s-sm" x="20" y="246">Linux 預設會答應得比這多，真的不夠時挑一個行程結束（OOM killer）。</text>
+</svg>
+<figcaption>@@FIG:f-promise@@ — 承諾從「有沒有頁框」變成「有沒有地方放」。</figcaption>
+</figure>
+<!--/gen:f-promise-->
+@@L path=kernel/pmm.c lines=273-283 hot=275,277 cap="一個數字從「空的頁框」換成「空的頁框 + 空的 swap 格」"@@
+<p>跑到最滿的時候，多要一頁就是 -12，<code>fork</code> 也是；而答應了的那一大塊，每一頁都寫得進去、讀得回來：</p>
+@@O run=step36/boot lines=155-157 marks=155,156,157@@
+<ol class="marks">
+<li>兩個行程一起跑，加起來比頁框多，互相把對方的頁擠出去，結果都對。</li>
+<li>多一頁不行；剛好全部可以。</li>
+<li>行程在 swap 全滿的時候結束，512 格全部空出來。</li>
+</ol>
+<h3>留幾個空的頁框</h3>
+<p>帳平了還不夠。kernel 自己也要頁框（page table、行程的堆疊、pipe）。要是它把最後幾個也拿走，swap 又剛好全滿，就卡住了：</p>
+@@O run=step36/boot lines=143-143 marks=143@@
+<ol class="marks">
+<li>有 40 頁答應出去的時候，kernel 拿到剩 8 個就拿不到了；只有一頁在硬碟上，就留一個給它。</li>
+</ol>
+<!--gen:f-floor-->
+<figure class="fig" id="f-floor">
+<svg viewBox="0 0 900 300" role="img" aria-label="為什麼不能讓 kernel 把頁框拿光。頁框 0 個、swap 全滿：要讀回一頁沒有地方放，要搬走一頁也沒有格子，兩邊互相等。留幾個空的頁框就轉得動">
+<defs><marker id="f-floor-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">kernel 拿光</text>
+<rect x="10" y="138" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="156">留 8 個</text>
+<rect class="s-box r-bios" x="150" y="44" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="250" y="69" text-anchor="middle">空的頁框：0</text>
+<text class="s-sm" x="250" y="86" text-anchor="middle">讀回來沒地方放</text>
+<rect class="s-box r-bios" x="480" y="44" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="580" y="69" text-anchor="middle">空的 swap 格：0</text>
+<text class="s-sm" x="580" y="86" text-anchor="middle">搬走沒地方放</text>
+<line x1="350" y1="62" x2="478" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-floor-ar)"/>
+<line x1="480" y1="82" x2="352" y2="82" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-floor-ar)"/>
+<text class="s-sm" x="415" y="116" text-anchor="middle">互相等</text>
+<rect class="s-box r-dev" x="150" y="170" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="250" y="202.5" text-anchor="middle">空的頁框：8</text>
+<rect class="s-box" x="480" y="170" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="580" y="202.5" text-anchor="middle">空的 swap 格：0</text>
+<rect class="s-box r-asm" x="720" y="170" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="800" y="202.5" text-anchor="middle">讀完就空一格</text>
+<line x1="350" y1="198" x2="478" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-floor-ar)"/>
+<line x1="680" y1="198" x2="718" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-floor-ar)"/>
+<text class="s-sm" x="20" y="280">讀回一頁 → 那一格空了 → 可以搬走別的一頁 → 又有空的頁框。一直換得下去，只是慢。</text>
+</svg>
+<figcaption>@@FIG:f-floor@@ — 像推盤遊戲：要有一格空的，其他的才動得了。</figcaption>
+</figure>
+<!--/gen:f-floor-->
+@@L path=kernel/pmm.c lines=246-250 hot=248,249,250 cap="答應過的、在硬碟上的，都還會來要頁框：至少留 8 個給它們輪流用"@@
+<p><code>MAP_SHARED</code> 的頁不會被搬走，所以更小心：真的有空的頁框才給，而且先算過「全部搬走夠不夠」，不夠就馬上說，不會先把大家的頁搬光才發現。</p>
+<div class="ask"><p class="q">有了 swap，記憶體是不是越大越好、開越多程式越好？什麼是 thrashing？</p>
+<p><strong>swap 只在「大部分的頁暫時沒在用」的時候划算。每個程式都有一組正在用的頁，叫 working set；全部的 working set 加起來比實體記憶體大的時候，每讀回一頁就擠掉另一頁馬上要用的，CPU 幾乎都在等磁碟，這就是 thrashing。磁碟比記憶體慢幾萬倍，所以整台看起來像當掉。解法是少跑幾個程式、加記憶體，或結束一個。</strong></p>
+<p>myVibeOS：那支繞五圈的程式就是。每一頁都要等硬碟，只有常用的 60 頁不用。</p>
+<p>延伸：伺服器常常把 swap 關掉或開很小，寧可讓一個程式直接失敗，也不要整台一起變慢；手機多半是把頁壓縮後留在記憶體裡（zram）。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>改了 PTE，沒清 TLB</h3><dl><dt>症狀</dt><dd>程式的資料忽然變成別的東西，讀到奇怪的位址</dd><dt>後果</dt><dd>還在用已經給了別人的頁框（@@S:order@@ 的實驗）</dd><dt>正解</dt><dd>改 PTE、<code>invlpg</code>，然後才還頁框</dd></dl></div>
+<div class="pit"><h3><code>fork</code> 把 P = 0 當成沒有</h3><dl><dt>症狀</dt><dd>子行程有些頁變成 0</dd><dt>後果</dt><dd>沒有任何錯誤訊息（@@S:fork@@ 的實驗）</dd><dt>正解</dt><dd>抄 PTE，格子的人數加一</dd></dl></div>
+<div class="pit"><h3><code>fork</code> 放不下 page table，跳過那一張</h3><dl><dt>症狀</dt><dd>頁框很少的時候，子行程少了一整段</dd><dt>後果</dt><dd>4 MB 的資料變成 0，<code>fork</code> 卻說成功</dd><dt>正解</dt><dd>做不到就整個不算，回 -12</dd></dl></div>
+<div class="pit"><h3>結束時沒還格子</h3><dl><dt>症狀</dt><dd>跑幾次之後，<code>mmap</code> 開始回 -12</dd><dt>後果</dt><dd>swap 區被已經不在的行程佔滿</dd><dt>正解</dt><dd>拆 page table 時，P = 0 的也要看</dd></dl></div>
+<div class="pit"><h3>剛讀回來的頁 A 是 0</h3><dl><dt>症狀</dt><dd>頁框很少時，程式一直 #PF，跑不下去</dd><dt>後果</dt><dd>還沒輪到它重做指令，又被挑走</dd><dt>正解</dt><dd>弄進來的時候就把 A 設成 1</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>P = 0 的 PTE，CPU 只看 P；其他位元拿來記「在硬碟的第幾格」（@@S:out@@）。</li>
+<li>時鐘演算法用一個 A 位元挑「繞一圈都沒用」的；text 直接丟掉，不用寫（@@S:who@@）。</li>
+<li>寫硬碟 → 改 PTE → 清 TLB → 還頁框，順序不能換（@@S:order@@）。</li>
+<li>P = 0 不再等於「沒有」：<code>fork</code>、<code>munmap</code>、拆位址空間都要重看（@@S:fork@@）。</li>
+<li>能答應的 = 空的頁框 + 空的 swap 格；另外留幾個頁框讓它們轉得動（@@S:promise@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：swap 固定 2 MB；搬一頁時整台都在等硬碟；和別人共用的頁不搬，父子都不寫的話，那些頁框一直佔著；沒寫過的頁也照樣再寫一次（不看 D 位元）；kernel 自己的記憶體不搬；swap 的磁區讀不出來，碰到它的程式就被結束。</p>
+<p>階段九到這裡結束：程式看到的記憶體、真的用掉的頁框、硬碟上的檔案，三件事用同一個 #PF 串在一起。下一章回到檔案系統，讓檔案可以接在後面寫。</p>
+
+<details class="quiz"><summary>自我測驗 1：text 頁被丟掉之後，PTE 是什麼？為什麼不用記第幾格？</summary><p>是 0，和從來沒讀過一樣。內容在程式的檔案裡，VMA 知道是哪一段，再讀一次就好。</p></details>
+<details class="quiz"><summary>自我測驗 2：128 MB 的機器正常開機，會搬幾頁？</summary><p>0 頁。空的頁框只剩 32 個才會開始搬；記憶體夠的時候，這一章的程式完全沒有跑到。</p></details>
+<details class="quiz"><summary>自我測驗 3：搬走別的行程的頁，為什麼不用清 TLB？</summary><p>TLB 裡只有現在這個 CR3 的翻譯。換到那個行程時會寫 CR3，使用者的翻譯整個都清掉。有兩顆 CPU 的話就不一樣了：它可能正在另一顆上跑。</p></details>
+<details class="quiz"><summary>自我測驗 4：寫 swap 區為什麼不用 flush，寫檔案卻要？</summary><p>檔案要活過斷電；swap 裡的頁屬於正在跑的行程，斷電之後行程也不在了，寫到哪裡都沒有差別。</p></details>

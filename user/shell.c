@@ -124,6 +124,17 @@ static void cmd_mem(int argc, char **argv) {
     puts(si.heap_blocks == 1 ? " block, " : " blocks, ");
     putd((int)si.heap_free);
     puts(si.heap_ok ? " bytes free\n" : " bytes free (heap corrupted!)\n");
+    puts("swap: ");                    /* Step 36 */
+    putd((int)si.swap_used);
+    puts(" of ");
+    putd((int)si.swap_pages);
+    puts(" pages used, ");
+    putd((int)si.swapped_out);
+    puts(" out, ");
+    putd((int)si.swapped_in);
+    puts(" in, ");
+    putd((int)si.text_dropped);
+    puts(" text pages dropped\n");
 }
 
 /* sleep N：N 秒不讀鍵盤。Step 25 起是真的睡著（sleep 的 system call），不佔 CPU；
