@@ -1089,13 +1089,16 @@ static int fatw_selftest(void) {
     int twins = 0;                               /* 清空一個已經有的檔：讀不出目錄時也不能再建一個同名的 */
     fat_create("pad.txt", &f);                   /* 佔掉第一個磁區裡刪掉的那一格，twin.txt 才會在第二個磁區 */
     fat_create("twin.txt", &f);
-    for (uint32_t nth = 1; nth <= 6; nth++) {
+    for (uint32_t nth = 1; nth <= 80; nth++) {   /* fat_open 每一項都從頭找起，所以一次開檔要讀好幾十次 */
         int err;
         fat_read(&notes, 0, fw_back, 100);
         disk_fail_read(nth);
         struct file *h = file_new("twin.txt", O_CREATE | O_TRUNC, &err);
         disk_fail_read(0);
-        if (h) file_put(h);
+        if (h) {                                 /* 開成了：後面不會再有讀取可以失敗。每次都清空的話，慢硬碟的測試跑不完 */
+            file_put(h);
+            break;
+        }
     }
     while (twins < 8 && fat_unlink("twin.txt") == 0) twins++;
     fat_unlink("pad.txt");

@@ -43,9 +43,8 @@ static uint8_t open_count[MAX_ENTRIES];
 /* Step 35：這個檔案正在被幾個行程執行。text 是跑到才讀進來的，這時改檔案等於改執行中的程式，所以不准寫 */
 static uint8_t run_count[MAX_ENTRIES];
 
-static int is_open(const char *name) {
-    struct fat_file ff;
-    return fat_open(name, &ff) == 0 && ff.entry < MAX_ENTRIES && open_count[ff.entry];
+static int is_open(const struct fat_file *ff) {
+    return ff->entry < MAX_ENTRIES && open_count[ff->entry];
 }
 
 /* 主控台：大家共用這一個，從不釋放（refs 從 1 起，那一個是 kernel 自己的）*/
@@ -82,7 +81,7 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         err = -EIO;                    /* 讀不出目錄：說不定有這個檔，不能去建一個、順便把它清空 */
     } else if (!there && !(flags & O_CREATE)) {
         err = -ENOENT;
-    } else if (there && (flags & O_TRUNC) && is_open(name)) {
+    } else if (there && (flags & O_TRUNC) && is_open(&ff)) {
         err = -EBUSY;                  /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
     } else if (!there || (flags & O_TRUNC)) {
         int r = fat_create(name, &ff); /* 沒有就建，有就清空 */
@@ -131,8 +130,9 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
 
 int file_unlink(const char *name) {
     mutex_lock(&fat_lock);
-    int busy = is_open(name);
-    int r = busy ? 0 : fat_unlink(name);
+    struct fat_file ff;
+    int r = fat_open(name, &ff), busy = r == 0 && is_open(&ff);
+    if (r == 0 && !busy) r = fat_unlink(name);
     mutex_unlock(&fat_lock);
     return busy ? -EBUSY : r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
 }
