@@ -125,7 +125,7 @@ CHAPTERS = [
          title="PCI 掃描：讓 kernel 自己找到網卡", rev="105310c", tools=TOOLS_SHIM),
     dict(key="step30", file="step30.html", num="30", badge="STEP 30", phase=PHASE8,
          label="Step 30", short="e1000 網卡驅動",
-         title="e1000 網卡驅動：讓網卡自己搬封包", rev="aab9f84", tools=TOOLS_SHIM),
+         title="e1000 網卡驅動：讓網卡自己搬封包", rev="ae20750", tools=TOOLS_SHIM),
     dict(key="step31", file="step31.html", num="31", badge="STEP 31", phase=PHASE8,
          label="Step 31", short="Ethernet 與 ARP",
          title="Ethernet 與 ARP：用 IP 位址問出 MAC 位址", rev="749e398", tools=TOOLS_SHIM),
