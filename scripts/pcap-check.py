@@ -110,8 +110,8 @@ def check_arp(pkts, lost_times):
     # 第二個是自稱 10.0.2.2 的人（自我測試塞的）：照樣回答他，但是沒有把閘道換掉
     if ours != [("10.0.2.77", "02:00:00:00:00:77"), ("10.0.2.2", "02:00:00:00:00:77")]:
         bad.append(f"我們應該只回答過 10.0.2.77 與自稱 10.0.2.2 的人，實際 {ours}")
-    if len(asks.get("10.0.2.88", [])) != 1:
-        bad.append(f"10.0.2.88 ping 我們、我們不知道他是誰：應該問一次，實際 {len(asks.get('10.0.2.88', []))} 次")
+    if len(asks.get("10.0.2.88", [])) != 2:
+        bad.append(f"10.0.2.88 ping 我們：不知道他是誰問一次、答案太舊再問一次，實際 {len(asks.get('10.0.2.88', []))} 次")
     return bad, f"10.0.2.2 與 .3 都問到了，.99 問 {len(lost)} 次沒有人答，回答了 .77"
 
 
@@ -180,8 +180,8 @@ def check_ping(pkts):
         bad.append(f"有 {len(left)} 個 ping 沒有回應：{sorted(set(left))}")
     if not any(k[0] == "192.0.2.1" for k in open_):
         bad.append("沒有看到送給 192.0.2.1（外面的網段）的封包")
-    if [who for who, _ in ours] != ["10.0.2.77", "10.0.2.88"] or any(d[:1] + d[4:] != b"\0\x77\x77\0\3abcde" for _, d in ours):
-        bad.append(f"我們應該回答 10.0.2.77 與 .88 各一次，內容照抄，實際 {ours}")
+    if [who for who, _ in ours] != ["10.0.2.77", "10.0.2.88", "10.0.2.88"] or any(d[:1] + d[4:] != b"\0\x77\x77\0\3abcde" for _, d in ours):
+        bad.append(f"我們應該回答 10.0.2.77 一次、.88 兩次，內容照抄，實際 {ours}")
     return bad, f"ping：{asked} 問 {answered} 答，回答了 .77 與 .88", runs
 
 

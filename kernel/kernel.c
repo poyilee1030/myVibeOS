@@ -1870,6 +1870,9 @@ static int show_resolve(uint32_t ip, const char *want) {
 }
 
 static int lost_ok(void) {
+    uint8_t mac[6];                        /* 階段八補審：表先塞滿問了沒有人答的，閘道又最久沒用。要趕走的是它們，不是閘道 */
+    for (uint32_t i = 0; i < 6; i++) arp_lookup(IP4(10, 0, 2, 100) + i, mac);
+    run_others(PIT_HZ + 2);
     uint32_t pid[2], sent = packets_sent(), t0 = pit_ticks();
     int blocked = 1;
     struct task *t[2];
@@ -2152,6 +2155,18 @@ static int ip_selftest(void) {
     vga_write(second ? "[test] icmp: 10.0.2.88 was a stranger: we asked for its MAC and answered its second ping\n"
                      : "[test] icmp: 10.0.2.88 was a stranger: its second ping is NOT answered either\n");
     ok &= second;
+
+    /* 他換了網卡：答案太舊之後，回他的時候順便重新問（假裝 60 秒過了）*/
+    arp_ttl = 0;
+    net_input(f, sizeof f);
+    arp[11] = arp[27] = 0x89;
+    net_input(arp, sizeof arp);
+    arp_ttl = ARP_TTL;
+    uint8_t mac[6];
+    int moved = packets_sent() == sent + 5 && arp_lookup(IP4(10, 0, 2, 88), mac) && mac[5] == 0x89;
+    vga_write(moved ? "[test] arp: 10.0.2.88 has a new card: we asked again once the answer was old\n"
+                    : "[test] arp: 10.0.2.88 has a new card: we did NOT notice\n");
+    ok &= moved;
 
     /* 開機後的第一個 socket，識別碼是 1。回答的識別碼對、寄的人不對：不收 */
     struct socket *s;

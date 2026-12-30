@@ -28,9 +28,6 @@
 
 #define NARP      8
 #define ARP_TRIES 3u
-#ifndef ARP_TTL
-#define ARP_TTL   (60 * PIT_HZ)       /* 答案用多久；實驗可以用 -D 改短 */
-#endif
 #define ARP_ASK   1
 #define ARP_REPLY 2
 
@@ -43,6 +40,8 @@ struct arp_pkt {
     uint8_t  target_mac[6];
     uint32_t target_ip;
 } __attribute__((packed));
+
+uint32_t arp_ttl = ARP_TTL;
 
 enum { FREE, ASKING, KNOWN };
 
@@ -70,7 +69,7 @@ static struct arp_entry *find(uint32_t ip) {
 
 /* 沒有用了：過期的答案，或 netd 問了一秒、沒有人回的（有人在等的那種先看 waiters）*/
 static int stale(const struct arp_entry *e) {
-    return tick_due(e->state == KNOWN ? e->learned + ARP_TTL : e->ask_again);
+    return tick_due(e->state == KNOWN ? e->learned + arp_ttl : e->ask_again);
 }
 
 /* 找一格給 ip：空的；再來是最久沒用的，但是還有用的那些，evict = 1 才准趕走。找不到回 0 */
@@ -228,7 +227,7 @@ void arp_count(uint32_t *known, uint32_t *asking) {
     uint32_t flags = irq_save();
     for (int i = 0; i < NARP; i++) {
         *known  += table[i].state == KNOWN;
-        *asking += table[i].state == ASKING;
+        *asking += table[i].state == ASKING && (table[i].waiters || !stale(&table[i]));
     }
     irq_restore(flags);
 }

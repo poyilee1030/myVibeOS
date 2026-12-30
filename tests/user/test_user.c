@@ -21,6 +21,8 @@ static struct {
     int busy_from, busy_count;         /* 第幾次送開始、連續幾次送不出去（-ENOBUFS）*/
     int unreachable_from;              /* 第幾次送起回 -EHOSTUNREACH；0 = 不會 */
     int echo_delay;                    /* ping 的回應多久才到 */
+    int echo_broken;                   /* 回應的內容被改過 */
+    int echo_wrong;                    /* 一直來序號不對的回應，每隔這麼久一個 */
     int stray_every;                   /* DNS：真的回答不來，每隔這麼久來一個識別碼不對的 */
     int disk_full;                     /* 寫 fd 1 都失敗 */
     void (*answer)(unsigned char *msg, int *len);   /* DNS：把問題改成回答 */
@@ -46,6 +48,9 @@ static int sock_write(const unsigned char *p, int len) {
     memcpy(m, p, (size_t)len);
     if (kind == SOCK_PING) {
         m[0] = 0;
+        if (k.echo_broken) m[20] ^= 1;
+        if (k.echo_wrong) m[7] = 99;
+        for (int i = 1; k.echo_wrong && i < 15; i++) deliver((unsigned)(i * k.echo_wrong), m, len);
         deliver((unsigned)k.echo_delay, m, len);
     } else if (k.stray_every) {
         m[0] ^= 1;
@@ -155,7 +160,17 @@ int main(void) {
     reset();
     k.echo_delay = 1200;
     r = ping();
-    check("ping: every answer takes 1.2 s: the late ones count", r == 0 && strstr(out, "10.0.2.2: 4 sent, 4 answered"));
+    check("ping: every answer takes 1.2 s: the late ones count", r == 0 && strstr(out, "10.0.2.2: 4 sent, 3 answered"));
+
+    reset();
+    k.echo_delay = 1200, k.echo_broken = 1;
+    r = ping();
+    check("ping: late and not what we sent: does not count", r == 1 && strstr(out, "10.0.2.2: 4 sent, 0 answered"));
+
+    reset();
+    k.echo_wrong = 500;
+    r = ping();
+    check("ping: wrong ones keep coming: still one second each", r == 1 && k.now - 1000 <= 4500);
 
     reset();
     k.answer = good;
@@ -181,7 +196,15 @@ int main(void) {
     reset();
     k.stray_every = 1900;
     r = resolve("a.test", &ip);
-    check("dns: wrong answers do not put off asking again", r != 0 && on_wire == 3 && k.now - 1000 <= 12000);
+    check("dns: wrong answers do not put off asking again", r != 0 && on_wire == 3 && k.now - 1000 <= 6500);
+
+    reset();
+    k.answer = good;
+    r = host("10.0.2.2");
+    check("host: an address is not a name, and nothing is asked", r == 1 && on_wire == 0 && strstr(err, "only numbers: not a name"));
+    reset();
+    r = host(".");
+    check("host: a dot alone is not a number", r == 1 && on_wire == 0 && strstr(err, "no such name"));
 
     reset();
     k.answer = chaos;
