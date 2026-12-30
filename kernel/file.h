@@ -21,6 +21,7 @@ struct socket;
 struct file {                          /* 開檔物件，從 heap 拿（主控台那一個是靜態的）*/
     enum file_kind kind;               /* Step 27：fd 指到哪一種東西；讀寫照它分派 */
     int running;                       /* 1 = 有行程在執行它（file_run；Step 35）*/
+    int append;                        /* 1 = 每次 write 都從檔尾寫起（O_APPEND；Step 37）*/
     uint32_t refs;                     /* 幾個人在用：fd（fork、dup2 之後共用同一個；Step 26），與對到它的 VMA（Step 35）*/
     struct fat_file f;                 /* FAT：哪一個檔案（名字、大小、第一個 cluster）*/
     uint32_t off;                      /* FAT：目前讀到哪裡，read 讀多少就往前推多少 */
@@ -34,9 +35,10 @@ struct file {                          /* 開檔物件，從 heap 拿（主控�
 struct task;
 
 /* 下面三個回傳 0 以上 = 成功（open 回 fd、read 回讀了幾個 byte）；負數 = -errno */
-int  file_open(struct task *t, const char *name, uint32_t flags); /* name 已經在 kernel 裡；Step 23：flags 可以是 O_CREATE */
+int  file_open(struct task *t, const char *name, uint32_t flags); /* name 已經在 kernel 裡；flags：O_CREATE、O_TRUNC、O_APPEND（Step 23、37）*/
 int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf 是使用者的位址 */
 int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
+int  file_lseek(struct task *t, int fd, int32_t off, uint32_t whence);  /* Step 37：移動位移；回新的位移 */
 int  file_unlink(const char *name);                                     /* Step 23：開著的不准刪（-EBUSY）*/
 int  file_close(struct task *t, int fd);
 void file_share(struct task *to, const struct task *from, int n);   /* 抄前 n 個 fd：同一個開檔物件，多一個人用。fork 全部，spawn 只有 0–2（Step 27）*/

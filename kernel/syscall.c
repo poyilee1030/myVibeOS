@@ -68,6 +68,10 @@ static int32_t sys_open(struct regs *r) {
     return file_open(task_current(), name, r->ecx);   /* Step 23：第二個參數是 flags */
 }
 
+static int32_t sys_lseek(struct regs *r) {
+    return file_lseek(task_current(), (int)r->ebx, (int32_t)r->ecx, r->edx);
+}
+
 static int32_t sys_read(struct regs *r) {
     return file_read(task_current(), (int)r->ebx, r->ecx, r->edx);
 }
@@ -348,6 +352,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_CLOSE]  = sys_close,
     [SYS_SPAWN]  = sys_spawn,
     [SYS_WAIT]   = sys_wait,
+    [SYS_LSEEK]  = sys_lseek,
     [SYS_READDIR] = sys_readdir,
     [SYS_SYSINFO] = sys_sysinfo,
     [SYS_PS]     = sys_ps,

@@ -30,6 +30,7 @@ struct mutex    fat_lock;
 static uint32_t spc;                   /* sectors per cluster */
 static uint32_t root_start, root_entries, data_start, nclusters;
 static uint32_t fat_start, fat_count, fat_sectors;   /* Step 23：寫 FAT 時要知道每一份在哪、有幾份 */
+static uint32_t fat_dirty;             /* 記憶體裡的 FAT 哪幾個磁區改過、還沒寫回去（第 i 個 bit = 第 i 個磁區；Step 37）*/
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)rd16(p) | ((uint32_t)rd16(p + 2) << 16); }
@@ -83,6 +84,7 @@ int fat_mount(void) {
     fat_start = reserved;
     fat_count = nfats;
     fat_sectors = fatsz;
+    fat_dirty = 0;
     mounted = 1;
 
     vga_write("fat: FAT12, ");
@@ -214,15 +216,20 @@ static void fat_set(uint16_t n, uint16_t v) {
         w = (uint16_t)((w & 0xF000) | (v & 0x0FFF));
     }
     wr16(fat_buf + off, w);
+    fat_dirty |= 1u << (off / SECTOR_SIZE) | 1u << ((off + 1) / SECTOR_SIZE);   /* 一項可能跨在兩個磁區上 */
 }
 
-/* 記憶體裡的 FAT 寫回硬碟：每一份都寫（只寫第一份，別的系統讀第二份就會看到舊的）*/
+/* 記憶體裡的 FAT 寫回硬碟：每一份都寫（只寫第一份，別的系統讀第二份就會看到舊的）。
+ *  Step 37 起 FAT 不只一個磁區：只寫改過的。寫失敗就留著記號，下次再寫 */
 static int fat_flush(void) {
     for (uint32_t k = 0; k < fat_count; k++) {
-        if (disk_write(fat_start + k * fat_sectors, fat_sectors, fat_buf) != 0) {
-            return -1;
+        for (uint32_t i = 0; i < fat_sectors; i++) {
+            if ((fat_dirty >> i & 1) && disk_write(fat_start + k * fat_sectors + i, 1, fat_buf + i * SECTOR_SIZE) != 0) {
+                return -1;
+            }
         }
     }
+    fat_dirty = 0;
     return 0;
 }
 

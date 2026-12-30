@@ -9,6 +9,7 @@
  *    run         spawnv + wait    Step 20（Step 24 起可以帶參數）
  *    其他名字    fork + exec      不在指令表裡就補上 .ELF、從磁碟執行（Step 24；Step 27 起用 fork、exec）
  *    a | b、> 檔名  fork、pipe、dup2、exec   Step 27：每一段一個子行程，在 exec 之前換好 fd 0、1
+ *    >> 檔名     open 加 O_APPEND  Step 37：接在後面，不清空
  *    uptime、mem、sleep  sysinfo  tick、空頁框、heap、丟掉的 scancode
  *    ps          ps               task 的快照
  *    kill        kill             送 SIGTERM（Step 28）
@@ -62,7 +63,7 @@ static int dec_len(unsigned v) {
 
 static void cmd_help(int argc, char **argv);
 
-/* echo：印出參數。「> 檔名」不歸它管：shell 在它開始之前就把 fd 1 換成檔案了（Step 27）*/
+/* echo：印出參數。「> 檔名」與「>> 檔名」不歸它管：shell 在它開始之前就把 fd 1 換成檔案了（Step 27）*/
 static void cmd_echo(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (i > 1) putc(' ');
@@ -385,10 +386,11 @@ struct stage {
     int argc;
     char *argv[ARGS_MAX + 1];              /* 多一格放結尾的 0：exec 靠它知道 argv 到哪裡為止 */
     char *out;                             /* 「> 檔名」；0 = 沒有 */
+    int append;                            /* 是「>>」：接在後面（Step 37）*/
 };
 static struct stage stages[STAGES_MAX];
 
-/* split：一行切成好幾段。先照「|」切，每一段再找「>」，剩下的照空白切。
+/* split：一行切成好幾段。先照「|」切，每一段再找「>」或「>>」，剩下的照空白切。
  *  記號直接改成 0，所以 a|b 前後沒有空白也切得開。回傳幾段；-1 = 寫錯了（已經印出原因）*/
 static int split(char *s) {
     int n = 0;
@@ -409,7 +411,9 @@ static int split(char *s) {
             }
             if (*p == '>') {
                 *p = 0;
-                bad |= out != 0;           /* 一段只能有一個 > */
+                bad |= out != 0;           /* 一段只能有一個 > 或 >> */
+                g->append = p[1] == '>';   /* Step 37：連在一起的兩個。中間有空白的 > > 是寫錯了 */
+                if (g->append) *++p = 0;
                 out = p + 1;
             }
         }
@@ -423,7 +427,7 @@ static int split(char *s) {
         if (out) {
             char *words[ARGS_MAX];
             if (parse(out, words) != 1 || bad) {
-                puts("syntax: command > file\n");
+                puts("syntax: command > file, command >> file\n");
                 return -1;
             }
             g->out = words[0];
@@ -446,7 +450,7 @@ static const struct command *builtin(const char *name) {
 /* 子行程：fd 0、1 換好之後變成那個程式。不會返回 */
 static void run_stage(struct stage *g) {
     if (g->out) {
-        int fd = creat(g->out);
+        int fd = g->append ? append(g->out) : creat(g->out);
         if (fd < 0) {
             eputs("shell: cannot create ");
             err_num(g->out, " (", fd);

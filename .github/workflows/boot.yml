@@ -108,7 +108,10 @@ jobs:
 
       # Step 23：同一份 disk.img 再開一次：第一次在 shell 裡寫的 KEEP.TXT 還在
       - name: Boot the same disk image again and read the file written before
-        run: scripts/qemu-check.sh -r -t 40 -k tests/reboot.keys -l build/serial-reboot.log tests/reboot.expect
+        run: |
+          python3 scripts/fsck.py build/disk.img               # Step 37：硬碟上的 FAT 從外面看也是好的
+          scripts/qemu-check.sh -r -t 40 -k tests/reboot.keys -l build/serial-reboot.log tests/reboot.expect
+          python3 scripts/fsck.py build/disk.img
 
       # Step 28：Ctrl+C 與 kill。waitfor 等畫面出現才按，所以機器快就提早結束，90 秒只是上限
       - name: Press Ctrl+C in the shell
@@ -131,6 +134,13 @@ jobs:
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
+
+      # 階段十：在 shell 裡用檔案系統（Step 37：>>、lseek）
+      - name: Use the file system from the shell
+        run: |
+          python3 scripts/test_fsck.py build/fs.img            # 把映像改壞，檢查器自己要抓得到
+          scripts/qemu-check.sh -t 90 -n none -k tests/files.keys -l build/serial-files.log tests/files.expect
+          python3 scripts/fsck.py build/disk.img
 
       # Step 36：記憶體少，程式要的比全部的頁框還多：搬到硬碟上
       - name: Boot with 8 MB of memory and swap

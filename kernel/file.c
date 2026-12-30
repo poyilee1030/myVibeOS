@@ -75,15 +75,16 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         return 0;
     }
     mutex_lock(&fat_lock);             /* Step 25：到 open_count 加一為止是同一件事：中間不能有別人來刪這個檔 */
-    if (flags & O_CREATE) {
-        if (is_open(name)) {
-            err = -EBUSY;              /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
-        } else {
-            int r = fat_create(name, &ff);
-            err = r == 0 ? 0 : r == -2 ? -EINVAL : r == -3 ? -ENOSPC : -EIO;
-        }
-    } else if (fat_open(name, &ff) != 0) {
+    int there = fat_open(name, &ff) == 0;
+    if (flags & ~(uint32_t)(O_CREATE | O_TRUNC | O_APPEND)) {
+        err = -EINVAL;
+    } else if (!there && !(flags & O_CREATE)) {
         err = -ENOENT;
+    } else if (there && (flags & O_TRUNC) && is_open(name)) {
+        err = -EBUSY;                  /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
+    } else if (!there || (flags & O_TRUNC)) {
+        int r = fat_create(name, &ff); /* 沒有就建，有就清空 */
+        err = r == 0 ? 0 : r == -2 ? -EINVAL : r == -3 ? -ENOSPC : -EIO;
     }
     if (err == 0 && ff.entry >= MAX_ENTRIES) {
         err = -EIO;
@@ -104,6 +105,7 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
     f->pos = (struct mutex){ .owner = 0 };
     f->pipe = 0;
     f->running = 0;
+    f->append = (flags & O_APPEND) != 0;
     return f;
 }
 
@@ -211,7 +213,11 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
             return done ? (int)done : -EBUSY;    /* Linux 是 ETXTBSY */
         }
         mutex_lock(&fat_lock);
-        int fresh = fat_refresh(&f->f), put = fresh == 0 ? fat_write(&f->f, f->off, buf, n) : -1;
+        int fresh = fat_refresh(&f->f);
+        if (f->append) {
+            f->off = f->f.size;        /* Step 37：看檔尾在哪裡、寫下去，中間不能放掉鎖，不然兩個人會看到同一個檔尾 */
+        }
+        int put = fresh == 0 ? fat_write(&f->f, f->off, buf, n) : -1;
         int full = put != (int)n && fat_free_clusters() == 0;   /* 要在放掉鎖之前看：別人可能剛好刪掉一個檔 */
         mutex_unlock(&fat_lock);
         if (fresh != 0) {
@@ -263,6 +269,31 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     }
     mutex_lock(&f->pos);
     int r = do_write(f, ubuf, len);
+    mutex_unlock(&f->pos);
+    return r;
+}
+
+/* lseek（Step 37）：只改 off 這個數字，不碰檔案。大小要問目錄項：別的 fd 可能剛把它寫長了。
+ *  超過檔尾不行：fat_write 不能在檔尾之後留一個洞（Linux 可以，洞讀起來是 0）*/
+int file_lseek(struct task *t, int fd, int32_t off, uint32_t whence) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    if (f->kind != FILE_FAT) {
+        return -ESPIPE;
+    }
+    if (whence > SEEK_END) {
+        return -EINVAL;
+    }
+    mutex_lock(&f->pos);               /* 別人正在用這個 fd 讀寫的話，等他推完位移 */
+    int r = refresh(f) != 0 ? -EIO : -EINVAL;
+    uint32_t size = f->f.size, from = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f->off : size;
+    /* 不先加起來再比：off 是使用者給的，加起來可能繞回去 */
+    if (r == -EINVAL && from <= size && (off < 0 ? 0u - (uint32_t)off <= from : (uint32_t)off <= size - from)) {
+        f->off = from + (uint32_t)off;
+        r = (int)f->off;
+    }
     mutex_unlock(&f->pos);
     return r;
 }

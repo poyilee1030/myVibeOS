@@ -40,7 +40,8 @@
 #define SYS_CONNECT 26    /* connect(fd, ip, port)   決定跟誰說話，回傳 0（Step 32）*/
 #define SYS_MMAP    27    /* mmap(fd, len, flags)    檔案或一塊空的記憶體，變成一段位址；回傳位址（Step 35）*/
 #define SYS_MUNMAP  28    /* munmap(addr)            拿掉 mmap 給的那一整段，回傳 0（Step 35）*/
-#define SYS_COUNT   29
+#define SYS_LSEEK   29    /* lseek(fd, off, whence)  移動這個 fd 的位移，回傳新的位移（Step 37）*/
+#define SYS_COUNT   30
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -50,7 +51,14 @@
 #define SIG_DFL     0     /* 預設：結束，結束碼 128 + 號碼 */
 #define SIG_IGN     1     /* 忽略 */
 
-#define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
+/* open 的 flags：三件事，各自一個（Step 23 只有第一個，而且順便清空；Step 37 拆開）*/
+#define O_CREATE    1     /* 沒有就建；有就照原樣打開 */
+#define O_TRUNC     2     /* 有就清成 0 bytes。別人開著的時候不行（-EBUSY）*/
+#define O_APPEND    4     /* 每次 write 都從「現在的」檔尾寫起，不管位移在哪裡 */
+
+#define SEEK_SET    0     /* lseek 的 whence（Step 37）：從頭算 */
+#define SEEK_CUR    1     /* 從目前的位移算 */
+#define SEEK_END    2     /* 從檔尾算 */
 
 #define MAP_SHARED  1     /* mmap 的 flags（Step 35）：fork 之後兩邊看到同一份。只有空的記憶體（fd = -1）可以；不給就是各寫各的 */
 
@@ -73,6 +81,7 @@
 #define EINVAL      22    /* 參數不合理 */
 #define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/
 #define ENOSPC      28    /* 磁碟滿了：沒有空的 cluster 或目錄項（Step 23）*/
+#define ESPIPE      29    /* pipe、socket、主控台沒有「第幾個 byte」，不能 lseek（Step 37）*/
 #define EPIPE       32    /* 寫進沒有人會讀的 pipe（Step 27）*/
 #define ENAMETOOLONG 36   /* 檔名太長（Step 19）*/
 #define ENOSYS      38    /* 沒有這個 system call */
