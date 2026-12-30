@@ -62,8 +62,6 @@ def record(image, log, serial, keys, wait, limit):
     finally:
         if q.poll() is None:
             q.kill()
-    if wait not in text:
-        sys.exit(f"FAIL: 沒有等到 {wait!r}。{q.stderr.read()}\n{text[-1500:]}")
     return text, mark
 
 
@@ -125,8 +123,8 @@ def run(tmp, opt):
     fs = fsck.find_fs(base)
     size = struct.unpack("<H", base[fs * SECTOR + 19:fs * SECTOR + 21])[0]
     text, mark = record(disk, f"{tmp}/log", f"{tmp}/serial", ("vibeOS> ", ["c", "r", "a", "s", "h", "ret"]), "crash: done", 90)
-    if "FAILED" in text[text.index("vibeOS> "):]:
-        sys.exit("FAIL: CRASH.ELF 自己就失敗了：\n" + text[text.index("vibeOS> "):])
+    if "crash: done" not in text or "FAILED" in text[text.index("vibeOS> "):]:
+        sys.exit("FAIL: CRASH.ELF 沒有做完：\n" + text[-1500:])
     for w in entries(f"{tmp}/log")[0:mark]:             # 開機測試的寫入：全部算數，這是一開始的硬碟
         if w:
             put(base, w)
@@ -159,6 +157,11 @@ def run(tmp, opt):
             seen.add(key)
             jobs.append((f"第 {k} 次寫入之後斷電（{kind}）", img, allowed))
     print(f"crash: {len(jobs)} 種斷電後的硬碟")
+    if has_log:                                        # 檢查和對、位置卻是 boot sector 的標記：不能照做
+        img = bytearray(base)
+        forged = struct.pack("<16I", 1, *[0] * 15).ljust(SECTOR - 8, b"\0")
+        put(img, (fsck.log_area(base)[0], struct.pack("<2I", fsck.MAGIC, fsck.fnv(forged + bytes(SECTOR))) + forged + bytes(SECTOR)))
+        jobs.append(("假的日誌，要寫到 boot sector", img, [0]))
 
     def one(job, name):
         """開機、重做、檢查。回傳（問題的清單, 開機時的寫入）"""
@@ -169,8 +172,8 @@ def run(tmp, opt):
             open(path + ".img", "wb").write(img)
             text, _ = record(path + ".img", path + ".log", path + ".serial", None, OK, 60)
             said = f"journal: redid {len(redo)} sector" if redo else "journal: nothing to redo"
-            if said not in text:
-                return [f"{what}：kernel 應該說「{said}」"], []
+            if said not in text or OK not in text:
+                return [f"{what}：kernel 應該說「{said}」，然後掛得起來"], []
             for w in entries(path + ".log"):
                 if redo and (w is None or fs <= w[0] < fs + size):
                     replay.append(w)

@@ -55,6 +55,9 @@ def journal(img):
     if fnv(head[8:] + body) != total:
         return []
     fs = find_fs(img)
+    total = struct.unpack("<H", img[fs * SECTOR + 19:fs * SECTOR + 21])[0]
+    if not all(room + 1 < lba < total for lba in struct.unpack(f"<{n}I", head[12:12 + 4 * n])):
+        return []                             # 不准寫到 boot sector、日誌自己、檔案系統外面
     return [(fs + lba, body[i * SECTOR:(i + 1) * SECTOR]) for i, lba in enumerate(struct.unpack(f"<{n}I", head[12:12 + 4 * n]))]
 
 

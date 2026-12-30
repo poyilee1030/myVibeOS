@@ -16,6 +16,7 @@
 static int ready;
 static void (*probe)(void);
 static uint32_t nread, fail_in, fail_out, fail_times;
+static int fail_done;
 
 void disk_set_probe(void (*fn)(void)) {
     probe = fn;
@@ -25,9 +26,10 @@ void disk_fail_read(uint32_t nth) {
     fail_in = nth;
 }
 
-void disk_fail_write(uint32_t nth, uint32_t times) {
+void disk_fail_write(uint32_t nth, uint32_t times, int done) {
     fail_out = nth;
     fail_times = times;
+    fail_done = done;
 }
 
 int disk_init(void) {
@@ -73,22 +75,29 @@ int disk_read(uint32_t lba, uint32_t count, void *buf) {
     return r;
 }
 
-/* 做是做了，卻說失敗：和 flush 逾時一樣（測試用）*/
-static int fails(int r) {
+/* 這一次要不要說失敗（測試用）*/
+static int should_fail(void) {
     if (fail_out == 0 || --fail_out != 0) {
-        return r;
+        return 0;
     }
     fail_out = --fail_times ? 1 : 0;
-    return -1;
+    return 1;
 }
 
 int disk_write_fast(uint32_t lba, uint32_t count, const void *buf) {
     if (!in_range(lba, count)) {
         return -1;
     }
-    return fails(ata_write_fast(FS_LBA + lba, count, buf));
+    int fail = should_fail();
+    int r = fail && !fail_done ? -1 : ata_write_fast(FS_LBA + lba, count, buf);
+    return fail ? -1 : r;
 }
 
 int disk_flush(void) {
-    return ready ? fails(ata_flush()) : -1;
+    if (!ready) {
+        return -1;
+    }
+    int fail = should_fail();
+    int r = ata_flush();
+    return fail ? -1 : r;
 }
