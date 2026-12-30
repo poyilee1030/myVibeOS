@@ -92,6 +92,10 @@ jobs:
       - name: Check on the host that the kernel wrote to the disk image
         run: python3 scripts/disk-check.py build/disk.img
 
+      # Step 29：kernel 掃到的 PCI 裝置和 QEMU 自己說的（info pci，在 monitor 的紀錄裡）一樣
+      - name: Compare the PCI devices the kernel found with QEMU's own list
+        run: python3 scripts/pci-check.py build/serial.log
+
       # Step 23：同一份 disk.img 再開一次：第一次在 shell 裡寫的 KEEP.TXT 還在
       - name: Boot the same disk image again and read the file written before
         run: scripts/qemu-check.sh -r -t 40 -k tests/reboot.keys -l build/serial-reboot.log tests/reboot.expect
@@ -99,6 +103,10 @@ jobs:
       # Step 28：Ctrl+C 與 kill。waitfor 等畫面出現才按，所以機器快就提早結束，90 秒只是上限
       - name: Press Ctrl+C in the shell
         run: scripts/qemu-check.sh -t 90 -k tests/signal.keys -l build/serial-signal.log tests/signal.expect
+
+      # Step 29：沒有網卡的機器也要開得了機
+      - name: Boot without a network card
+        run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
 
       # 一秒只准寫 2 次的硬碟：kernel 等得夠久才不會把「慢」當成「壞」（見 tests/slow-disk.expect 的說明）。
       - name: Boot with a very slow disk
