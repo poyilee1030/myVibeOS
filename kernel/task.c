@@ -305,6 +305,9 @@ int task_wait(uint32_t pid, int32_t *code) {
 void task_exit(void) {
     irq_save();                          /* 不還原：這個 task 不會再回來 */
     file_close_all(current);             /* Step 19：開著的檔案現在就還，不等結束碼被收走 */
+    if (current->vm) {
+        vm_close_files(current->vm);     /* Step 35：對到記憶體裡的也是，不然父行程 wait 之前都刪不掉 */
+    }
     process_exited(current->pid);        /* Step 20：還沒結束的子行程交給 pid 0 */
     current->state = TASK_ZOMBIE;
     wake_all(&current->exited);          /* Step 25：叫醒在等它的人 */

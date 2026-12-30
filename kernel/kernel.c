@@ -803,13 +803,17 @@ static void print_pte_bits(uint32_t pte) {
     vga_write(pte & PG_WRITE ? "W" : "-");
 }
 
-/* ⓪ loader 讀完之後有沒有把 text 收回：回 1 = text 唯讀、data 與堆疊可寫 */
+/* ⓪ 載入之後每一段的權限：回 1 = text 唯讀、data 與堆疊可寫。
+ *  Step 35 起 text 與 data 用到才讀：替程式碰一下（讀一個 byte），頁才會在 */
 static int loader_protects_text(void) {
-    struct fat_file f;
+    int err;
+    struct file *f = file_new("COUNTER.ELF", 0, &err);
     struct elf_image img;
     static const struct exec_args none;              /* 沒有參數（Step 24）：只載入、不執行 */
     struct vm *vm = vm_create();
-    if (!vm || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, vm, &none, &img) != 0) {
+    int loaded = vm && f && elf_load(f, vm, &none, &img) == 0;
+    if (f) file_put(f);
+    if (!loaded) {
         vga_write("[test] cannot load COUNTER.ELF\n");
         if (vm) vm_destroy(vm);
         return 0;
@@ -817,9 +821,14 @@ static int loader_protects_text(void) {
     const uint32_t addr[3] = { 0x40000000u, 0x40001000u, 0x403FF000u };
     const char *name[3] = { "text ", ", data ", ", stack " };
     const uint32_t want[3] = { PG_PRESENT | PG_USER, PG_PRESENT | PG_USER | PG_WRITE, PG_PRESENT | PG_USER | PG_WRITE };
-    int ok = 1;
+    int ok = !(pd_lookup(vm->pd, addr[0]) & PG_PRESENT);     /* 還沒碰：不該在 */
     vga_write("[test] COUNTER.ELF after loading: ");
     for (int i = 0; i < 3; i++) {
+        uint32_t irq = irq_save();
+        paging_switch(vm->pd);
+        if (i < 2) ok &= vm_fault(vm, addr[i], 0) == 0;
+        paging_switch(task_current()->cr3);
+        irq_restore(irq);
         uint32_t pte = pd_lookup(vm->pd, addr[i]);
         vga_write(name[i]);
         print_hex32(addr[i]);
@@ -1139,12 +1148,13 @@ static int promise_ok(void) {
     uint32_t *taken = kmalloc(bytes);
     uint32_t start = memory_left();
     struct vm *vm = vm_create();
+    const struct vm_area heap = { .start = USER_SPACE_START, .end = USER_SPACE_START, .flags = VM_WRITE };
     uint32_t brk0 = USER_SPACE_START, kept = 0, left = 0, mapped = 0, spent = 0, held = 0, grabbed = 0, wrote = 0, end = 0;
     int32_t r = 0, r5 = 0;
     int refused = 0;
     /* 先長一頁、寫它：把這一區的 page table 配好，下面量到的就只有資料頁 */
     uint32_t irq = irq_save();
-    int ready = taken && vm && vm_add(vm, VM_HEAP, brk0, brk0, VM_WRITE) == 0;
+    int ready = taken && vm && vm_add(vm, VM_HEAP, &heap) == 0;
     if (ready) {
         task_current()->vm = vm;
         paging_switch(vm->pd);
@@ -2318,5 +2328,9 @@ void kernel_main(void) {
     print_result("udp", udp_selftest());   /* Step 33：假的標頭、0 送成 0xFFFF、壞的封包 */
     print_result("socket", !e1000_present() || run_checked("SOCK.ELF"));   /* Step 32：ring 3 用 socket 收送 */
     print_result("vm", run_checked("VM.ELF"));   /* Step 34：用到才配頁、會長的堆疊 */
+    disk_set_probe(task_yield);         /* Step 35：每讀一次硬碟就讓出，等於「讀硬碟會睡」：該拿的鎖沒拿好、先算好再睡的，在這裡都會出事 */
+    int mmap_ok = run_checked("MMAP.ELF");
+    disk_set_probe(0);
+    print_result("mmap", mmap_ok);
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

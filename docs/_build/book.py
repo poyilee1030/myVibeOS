@@ -139,11 +139,13 @@ CHAPTERS = [
     dict(key="step34", file="step34.html", num="34", badge="STEP 34", phase=PHASE9,
          label="Step 34", short="用到才配頁",
          title="用到才配頁：VMA、會長的堆疊與不多答應", rev="44be935", tools=TOOLS_SHIM),
+    dict(key="step35", file="step35.html", num="35", badge="STEP 35", phase=PHASE9,
+         label="Step 35", short="mmap",
+         title="mmap：把檔案當記憶體，也共用記憶體", rev="f53be1a", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 35", "Step 35", "mmap：把檔案當記憶體"),
     ("STEP 36", "Step 36", "swap：頁框不夠時搬到硬碟"),
     ("STEP 37", "Step 37", "接在檔尾寫：lseek 與附加重導向"),
     ("STEP 38", "Step 38", "子目錄與路徑"),

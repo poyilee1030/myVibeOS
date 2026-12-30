@@ -3,7 +3,7 @@
 # qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -20,6 +20,7 @@
 #   -d 選項：加在 QEMU 的 -drive 後面，例如 throttling.iops-write=2（一秒只准寫 2 次，模擬很慢的硬碟）。
 #   -n 網卡：user（預設）= 一張 e1000 接 QEMU 內建的 user 網路；none = 沒有網卡（Step 29）；
 #     crowded = 網卡插在 00:1e，前面有 32 個別的功能，00:1f 也有東西（階段八補審：掃描的表不能太小）。
+#   -m MB：記憶體多大（預設 QEMU 自己的 128 MB；Step 35）。
 #   -p 檔：把網路線上的每個封包存成 pcap（Step 30：QEMU 的 filter-dump），給 scripts/pcap-check.py 或 Wireshark 看。
 #
 # 為什麼這樣接：
@@ -41,7 +42,8 @@ REUSE=0
 DRIVE=""
 NIC="user"
 PCAP=""
-while getopts "t:k:l:rd:n:p:" opt; do
+MEM=()
+while getopts "t:k:l:rd:n:p:m:" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
@@ -50,7 +52,8 @@ while getopts "t:k:l:rd:n:p:" opt; do
     d) DRIVE=",$OPTARG" ;;
     n) NIC="$OPTARG" ;;
     p) PCAP="$OPTARG" ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|crowded] [-p 封包檔] <期望檔>" >&2; exit 2 ;;
+    m) MEM=(-m "$OPTARG") ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|crowded] [-p 封包檔] [-m MB] <期望檔>" >&2; exit 2 ;;
   esac
 done
 case "$NIC" in
@@ -140,7 +143,7 @@ trap 'exit 130' INT TERM
 
 feed > "$FIFO" 2>/dev/null &     # 2>/dev/null：收掉它的 sleep 時，bash 會印 "Terminated"
 FPID=$!
-setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE" "${NET[@]}" \
+setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE" "${NET[@]}" "${MEM[@]}" \
     -display none -serial file:"$LOG" -monitor stdio < "$FIFO" > "${LOG%.log}.monitor.log" 2>&1 &
 QPID=$!
 wait "$QPID" 2>/dev/null

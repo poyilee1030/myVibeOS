@@ -38,7 +38,9 @@
 #define SYS_TCSETPGRP 24  /* tcsetpgrp(pgid)         Ctrl+C 從現在起送給這一組，回傳 0（Step 28）*/
 #define SYS_SOCKET  25    /* socket(kind, timeout)   開一扇通到網路的門，回傳 fd；之後用 read、write、close（Step 32）*/
 #define SYS_CONNECT 26    /* connect(fd, ip, port)   決定跟誰說話，回傳 0（Step 32）*/
-#define SYS_COUNT   27
+#define SYS_MMAP    27    /* mmap(fd, len, flags)    檔案或一塊空的記憶體，變成一段位址；回傳位址（Step 35）*/
+#define SYS_MUNMAP  28    /* munmap(addr)            拿掉 mmap 給的那一整段，回傳 0（Step 35）*/
+#define SYS_COUNT   29
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -49,6 +51,8 @@
 #define SIG_IGN     1     /* 忽略 */
 
 #define O_CREATE    1     /* open 的 flags（Step 23）：沒有就建、有就清成 0 bytes（像 creat）*/
+
+#define MAP_SHARED  1     /* mmap 的 flags（Step 35）：fork 之後兩邊看到同一份。只有空的記憶體（fd = -1）可以；不給就是各寫各的 */
 
 /* socket 的種類（Step 32）。timeout 是 read 最多等幾毫秒，0 = 一直等。位址是平常的數字：10.0.2.2 就是 0x0A000202 */
 #define SOCK_PING   1     /* 收送 ICMP echo：程式寫 8 bytes 標頭與內容，kernel 填識別碼與檢查和；port 用不到 */
@@ -64,7 +68,7 @@
 #define EBADF       9     /* 沒有這個 fd */
 #define ECHILD      10    /* 不是自己的子行程（Step 20）*/
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
-#define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）*/
+#define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）；正在執行，不能寫（Step 35）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EINVAL      22    /* 參數不合理 */
 #define EMFILE      24    /* 這個行程的 fd 表滿了（Step 19）*/
@@ -101,6 +105,7 @@ struct sysinfo {
     unsigned int heap_ok;           /* heap 走得完：1；壞了：0 */
     unsigned int kbd_dropped;       /* 鍵盤緩衝區滿了、丟掉的 scancode 總數 */
     unsigned int promised;          /* 答應了、還沒配的頁（Step 34）*/
+    unsigned int disk_reads;        /* 開機以來從檔案系統讀了幾個磁區（Step 35）*/
 };
 
 struct psent {

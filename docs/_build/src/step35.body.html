@@ -1,0 +1,530 @@
+<!--LEDE-->
+<p>上一章的 #PF 只會做一件事：配一頁，清成 0。這一章讓它多問一句「這一頁本來該有什麼」。答案可以是檔案的某一段，這就是 <strong class="k">mmap</strong>。改完之後會發現，把程式載進記憶體其實是同一件事，跑到哪一頁，讀到哪一頁。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>mmap(fd, len, 0)</code> 讓檔案變成一段位址，碰一個 byte 才讀一頁；<code>mmap(-1, len, MAP_SHARED)</code> 是父子共用的記憶體；執行程式也只讀跑到的頁。</dd>
+<dt>誰和誰互動</dt><dd>ring 3：用指標碰一個位址。CPU：#PF。kernel：<code>vm_fault</code> 查 VMA，是檔案就經過 <code>file_read_at</code> 讀進 <code>load_buf</code>，再配頁、填進去。VMA 握著開檔物件的一份參考。</dd>
+<dt>這一章不講</dt><dd>把改過的內容寫回檔案、兩個行程共用同一份檔案的頁（都要先有 page cache）；頁框不夠時把頁搬走（下一章）。</dd>
+<!--FILES-->
+kernel/vm.c | 從檔案補一頁、<code>vm_mmap</code>、<code>vm_munmap</code> | touch
+kernel/vm.h | VMA 多四欄：檔案的哪一段 | touch
+kernel/elf.c | 載入變成登記，少了「第二趟」 | load
+kernel/process.c | 不再整段拿著 <code>fat_lock</code> | load
+kernel/paging.c | <code>PG_SHARED</code>：<code>fork</code> 不標 COW | share
+kernel/file.c | 兩把鎖、檔案的參考、執行中不准寫 | lock
+kernel/pipe.c | 先準備好頁，再看環 | order
+kernel/task.c | 行程結束就放開對到的檔案 | keep
+kernel/syscall.c | <code>mmap</code>、<code>munmap</code> | touch
+kernel/syscall_nr.h | 兩個號碼、<code>MAP_SHARED</code> | touch
+kernel/disk.c | 數讀了幾個磁區 | load
+kernel/kernel.c | 每讀一個磁區就讓別人先跑 | order
+user/mmap.c | 新檔：<code>MMAP.ELF</code> | touch
+user/ulib.h | <code>mmap</code>、<code>munmap</code>、<code>touch_all</code> | touch
+scripts/qemu-check.sh | <code>-m</code>：記憶體多大 | tables
+scripts/mem-check.py | 空頁框先扣掉答應了的 | load
+tests/boot.expect | 這一章的期望 | touch
+tests/big-memory.expect | 新檔：256 MB 的機器 | tables
+<!--BODY-->
+<h2 id="touch">碰一個 byte，讀一頁</h2>
+<h3>先跑一次：看讀了幾個磁區</h3>
+<p><code>MMAP.ELF</code> 先寫一個 9000 bytes 的檔案，對到記憶體裡，再用指標去讀。它看的數字除了空頁框，還有「從檔案系統讀了幾個磁區」。</p>
+@@C run=step35/boot@@
+@@O run=step35/boot lines=139-142 marks=139,140,141,142@@
+<ol class="marks">
+<li><code>fd = -1</code> 不是檔案，是一塊空的記憶體。位址由 kernel 挑，從 0x50000000 起。</li>
+<li>對上去的時候什麼都沒讀。碰其中一個 byte，配了一個頁框、讀了 8 個磁區，剛好一頁。</li>
+<li>內容和 <code>read</code> 拿到的一樣，檔尾之後是 0。關掉 fd 照樣讀得到（@@S:keep@@）。</li>
+<li>往裡面寫，改的是自己的那一頁，檔案沒有變。</li>
+</ol>
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 290" role="img" aria-label="用 read 與用 mmap 讀同一個檔案。read：程式先準備緩衝區，system call 把整段抄過來。mmap：先說好這段位址是那個檔案，碰到哪一頁，#PF 才讀哪一頁">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="110" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">read：現在抄給我</text>
+<rect x="10" y="136" width="880" height="110" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="154">mmap：這段位址就是它</text>
+<rect class="s-box" x="200" y="42" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="290" y="67" text-anchor="middle">read(fd, buf, 9000)</text>
+<text class="s-sm" x="290" y="84" text-anchor="middle">一次 system call</text>
+<line x1="380" y1="70" x2="418" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="420" y="42" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="520" y="67" text-anchor="middle">讀 18 個磁區</text>
+<text class="s-sm" x="520" y="84" text-anchor="middle">整段，用不用得到都讀</text>
+<line x1="620" y1="70" x2="658" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="660" y="42" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="765" y="74.5" text-anchor="middle">抄進 buf</text>
+<rect class="s-box" x="200" y="166" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="290" y="191" text-anchor="middle">mmap(fd, 9000, 0)</text>
+<text class="s-sm" x="290" y="208" text-anchor="middle">登記一格，不讀</text>
+<line x1="380" y1="194" x2="418" y2="194" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box" x="420" y="166" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="520" y="191" text-anchor="middle">x = p[5000]</text>
+<text class="s-sm" x="520" y="208" text-anchor="middle">碰到第二頁：#PF</text>
+<line x1="620" y1="194" x2="658" y2="194" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="660" y="166" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="765" y="191" text-anchor="middle">讀 8 個磁區</text>
+<text class="s-sm" x="765" y="208" text-anchor="middle">只有那一頁</text>
+<text class="s-sm" x="20" y="274">之後再碰同一頁，就是普通的記憶體，kernel 完全不知道。</text>
+</svg>
+<figcaption>@@FIG:f-path@@ — 一個是搬資料，一個是約定；約定好了，用到才搬。</figcaption>
+</figure>
+<!--/gen:f-path-->
+<h3>一格 VMA 多四欄</h3>
+<p>上一章的 VMA 只說「這段位址是你的、可不可以寫」。現在再多說一件事：內容從哪裡來。</p>
+@@L path=kernel/vm.h lines=26-32 hot=29,30,31 cap="[data, data_end) 是檔案的，其他地方是 0"@@
+<p>為什麼不是「整段都是檔案」？因為一頁裡面常常只有一部分是。檔案的最後一頁後面要補 0；程式的 <code>.data</code> 結尾和 <code>.bss</code> 的開頭也常常擠在同一頁：</p>
+<!--gen:f-page-->
+<figure class="fig" id="f-page">
+<svg viewBox="0 0 900 300" role="img" aria-label="一頁裡只有一段是檔案的。text 的最後一頁：前面是檔案，後面是 0。data 與 bss 同一頁：data 從檔案來，bss 是 0。完全落在檔案範圍之外的頁整頁是 0，不讀硬碟">
+<defs><marker id="f-page-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="68">檔案的最後一頁</text>
+<rect class="s-box r-asm" x="220" y="40" width="220" height="46" rx="6"/>
+<text class="s-lbl" x="330" y="67.5" text-anchor="middle">檔案的 808 bytes</text>
+<rect class="s-box" x="444" y="40" width="420" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="654" y="67.5" text-anchor="middle">0</text>
+<text class="s-lbl" x="20" y="144">.data 接著 .bss</text>
+<rect class="s-box r-asm" x="220" y="116" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="295" y="143.5" text-anchor="middle">.data：檔案</text>
+<rect class="s-box" x="374" y="116" width="490" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="619" y="143.5" text-anchor="middle">.bss：0</text>
+<text class="s-lbl" x="20" y="220">整頁都在檔尾之後</text>
+<rect class="s-box" x="220" y="192" width="644" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="542" y="219.5" text-anchor="middle">0：不用讀硬碟</text>
+<text class="s-sm" x="220" y="30">一頁 4096 bytes</text>
+<text class="s-sm" x="20" y="270">[lo, hi) = 這一頁和 [data, data_end) 重疊的部分。先整頁清 0，再把重疊的讀進來，三種情況用同一段程式。</text>
+</svg>
+<figcaption>@@FIG:f-page@@ — 先清 0，再蓋上檔案的部分；順序反過來會把 .data 清掉。</figcaption>
+</figure>
+<!--/gen:f-page-->
+@@L path=kernel/vm.c lines=100-105 hot=101,102,103,104 cap="load_page：先整頁清 0，再把屬於檔案的那一段讀進來"@@
+<p>讀進來的地方是 kernel 自己的 <code>load_buf</code>，不是使用者的那一頁。讀硬碟可能要睡，也可能失敗；這時頁框還沒配、頁表也還沒動，失敗就直接回去，什麼都不用收。</p>
+<!--gen:f-source-->
+<figure class="fig" id="f-source">
+<svg viewBox="0 0 900 300" role="img" aria-label="vm_fault 的三種來源。查 VMA：沒有檔案，或這一頁在檔案範圍之外，給一頁 0；在檔案範圍裡，先讀進 load_buf 再填進新的頁框；共用的頁登記時就配好，不會再走到這裡">
+<defs><marker id="f-source-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="110" width="150" height="60" rx="6"/>
+<text class="s-key" x="95" y="137" text-anchor="middle">#PF</text>
+<text class="s-sm" x="95" y="154" text-anchor="middle">或 kernel 替它碰</text>
+<line x1="170" y1="140" x2="208" y2="140" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<rect class="s-box r-c" x="210" y="104" width="170" height="72" rx="6"/>
+<text class="s-lbl" x="295" y="137" text-anchor="middle">查 VMA</text>
+<text class="s-sm" x="295" y="154" text-anchor="middle">是你的嗎？內容從哪來？</text>
+<path d="M380,126 L420,126 L420,56 L458,56" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<line x1="380" y1="140" x2="458" y2="140" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<path d="M380,156 L420,156 L420,226 L458,226" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<rect class="s-box r-c" x="460" y="28" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="555" y="53" text-anchor="middle">沒有檔案</text>
+<text class="s-sm" x="555" y="70" text-anchor="middle">heap、堆疊、.bss</text>
+<rect class="s-box r-asm" x="460" y="112" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="555" y="137" text-anchor="middle">檔案的一段</text>
+<text class="s-sm" x="555" y="154" text-anchor="middle">讀進 load_buf</text>
+<rect class="s-box r-bios" x="460" y="198" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="555" y="223" text-anchor="middle">不是你的</text>
+<text class="s-sm" x="555" y="240" text-anchor="middle">或寫了唯讀的</text>
+<line x1="650" y1="56" x2="698" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<line x1="650" y1="140" x2="698" y2="140" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<line x1="650" y1="226" x2="698" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-source-ar)"/>
+<rect class="s-box r-dev" x="700" y="28" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="60.5" text-anchor="middle">新的一頁：0</text>
+<rect class="s-box r-dev" x="700" y="112" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="144.5" text-anchor="middle">新的一頁：檔案</text>
+<rect class="s-box r-bios" x="700" y="198" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="790" y="230.5" text-anchor="middle">結束這個行程</text>
+<text class="s-sm" x="20" y="288">上一章只有第一條和第三條。COW 不在這裡：那時頁是在的，只是不能寫。</text>
+</svg>
+<figcaption>@@FIG:f-source@@ — 同一個例外，多問一句「本來該有什麼」。</figcaption>
+</figure>
+<!--/gen:f-source-->
+<div class="ask"><p class="q">mmap 和 read 差在哪裡？什麼時候用哪一個？</p>
+<p><strong>read 是「現在把這一段抄給我」，一次 system call 抄一次。mmap 是「這段位址就是那個檔案」，之後碰到哪一頁才讀哪一頁，用不到的不讀，也少抄一次。大檔案裡跳著讀、或很多行程讀同一個檔案，mmap 划算；從頭到尾讀一遍、檔案很小、或會被別人截短，read 比較簡單也比較安全。</strong></p>
+<p>myVibeOS：讀硬碟的次數省了，抄的次數沒有省（硬碟 → <code>load_buf</code> → 那一頁），因為沒有 page cache。</p>
+<p>延伸：檔案被別的行程截短之後再碰後面的頁，Linux 會送 SIGBUS。我們開著的檔案不准清空，所以碰不到這件事。</p></div>
+
+<h2 id="load">載入程式，就是 mmap</h2>
+<h3>先跑一次：跑起來要讀幾個磁區</h3>
+<p>寫一支小程式，把三個程式各跑一次，看各讀了幾個磁區（找到檔案要讀的目錄已經扣掉）。<code>MMAP.ELF</code> 在這裡一啟動就結束：</p>
+@@C run=step35/sectors@@
+@@O run=step35/sectors lines=2-4 marks=2,3,4@@
+<ol class="marks">
+<li>三個磁區裡，最後一個是符號表，執行用不到，所以從來沒讀過。</li>
+<li>shell 讀到檔尾就結束，有些指令的程式碼沒有跑到。</li>
+<li>34 個磁區只讀了 9 個。它有兩頁的表格，沒有人碰，就沒有人讀。</li>
+</ol>
+<!--gen:f-load-->
+<figure class="fig" id="f-load">
+<svg viewBox="0 0 900 300" role="img" aria-label="載入 MMAP.ELF。以前：34 個磁區全部讀進來、配好全部的頁，才開始跑。現在：讀標頭、登記兩格 VMA 就開始跑，碰到的頁才讀，表格的兩頁從頭到尾沒有讀">
+<defs><marker id="f-load-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">以前：整個讀進來</text>
+<rect x="10" y="126" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="144">現在：登記，跑到才讀</text>
+<text class="s-sm" x="170" y="38">檔案裡的頁</text>
+<rect class="s-box r-asm" x="170" y="46" width="52" height="40" rx="4"/>
+<rect class="s-box r-asm" x="226" y="46" width="52" height="40" rx="4"/>
+<rect class="s-box r-asm" x="282" y="46" width="52" height="40" rx="4"/>
+<rect class="s-box r-asm" x="338" y="46" width="52" height="40" rx="4"/>
+<rect class="s-box r-asm" x="394" y="46" width="52" height="40" rx="4"/>
+<text class="s-sm" x="490" y="38">.bss</text>
+<rect class="s-box r-dev" x="490" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="522" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="554" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="586" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="618" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="650" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="682" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="714" y="46" width="28" height="40" rx="4"/>
+<rect class="s-box r-dev" x="746" y="46" width="28" height="40" rx="4"/>
+<text class="s-sm" x="790" y="72">……75 頁</text>
+<text class="s-sm" x="170" y="152">檔案裡的頁</text>
+<rect class="s-box r-asm" x="170" y="160" width="52" height="40" rx="4"/>
+<rect class="s-box" x="226" y="160" width="52" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="282" y="160" width="52" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="338" y="160" width="52" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box r-asm" x="394" y="160" width="52" height="40" rx="4"/>
+<text class="s-sm" x="490" y="152">.bss</text>
+<rect class="s-box" x="490" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="522" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="554" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="586" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="618" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="650" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="682" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="714" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<rect class="s-box" x="746" y="160" width="28" height="40" rx="4" stroke-dasharray="5 4"/>
+<text class="s-sm" x="790" y="186">……75 頁</text>
+<text class="s-sm" x="20" y="254">有顏色 = 有頁框。虛線的頁也是答應過的，程式隨時可以碰；只是這一次沒有。</text>
+<text class="s-sm" x="20" y="276">讀進來的也只到 .data 的結尾：符號表不屬於任何一段，從來不會被讀到。</text>
+</svg>
+<figcaption>@@FIG:f-load@@ — exec 變成幾筆登記；真正的讀取分散到執行的途中。</figcaption>
+</figure>
+<!--/gen:f-load-->
+<p>想一下「把程式放進記憶體」是什麼意思：這段位址的內容，是檔案的那一段。這正是一格檔案 VMA。所以 <code>elf_load</code> 檢查完標頭之後，剩下的只有登記：</p>
+@@L path=kernel/elf.c lines=106-112 hot=109,110,111 cap="每個 PT_LOAD 段登記一格，一頁都不讀"@@
+<p>以前這裡有「第二趟」：關中斷、切到新的 CR3、把整個檔案讀進去、再把 text 改回唯讀，還有一張最多 64 頁的清單。現在全部不見了。<code>MMAP.ELF</code> 的 .bss 有 75 頁，以前載不進來，現在什麼都不用改。</p>
+<div class="ask"><p class="q">執行一個 100 MB 的程式，要先讀 100 MB 嗎？</p>
+<p><strong>不用。exec 只看標頭，把每一段對到檔案，就跳到進入點。第一條指令就會 page fault，讀進第一頁，之後跑到哪裡讀到哪裡。同一個程式開很多份時，唯讀的 text 在記憶體裡只有一份，大家共用。</strong></p>
+<p>myVibeOS：一頁一頁讀有了；只有 <code>fork</code> 出來的會共用 text，分別啟動的兩份各讀各的。</p>
+<p>延伸：Linux 會順便多讀後面幾頁（readahead），因為程式多半接著往下跑。</p></div>
+
+<h2 id="share">兩個行程看到同一頁</h2>
+<h3>先跑一次：等碰到才配，會怎樣</h3>
+<p><code>MAP_SHARED</code> 的記憶體，<code>fork</code> 之後父子要看到同一份。用到才配頁是好習慣，那共用的頁也等碰到才配，可以嗎？</p>
+@@C run=step35/late@@
+@@O run=step35/late lines=4-4 marks=4@@
+<ol class="marks">
+<li>子行程寫了 42 和 43，父行程讀到 0 和 0。</li>
+</ol>
+<!--gen:f-late-->
+<figure class="fig" id="f-late">
+<svg viewBox="0 0 900 310" role="img" aria-label="共用的頁什麼時候配。碰到才配：fork 時兩邊都沒有頁框，之後各配各的，兩個不同的頁框。登記就配：fork 抄頁表時抄到同一個頁框，兩邊寫的是同一份">
+<defs><marker id="f-late-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="124" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">碰到才配</text>
+<rect x="10" y="150" width="880" height="124" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="168">登記就配</text>
+<rect class="s-box" x="150" y="40" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="235" y="64.5" text-anchor="middle">父行程的頁表</text>
+<rect class="s-box" x="150" y="88" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="235" y="112.5" text-anchor="middle">子行程的頁表</text>
+<rect class="s-box r-c" x="420" y="69" width="130" height="30" rx="6"/>
+<text class="s-key" x="485" y="88.5" text-anchor="middle">fork</text>
+<rect class="s-box r-bios" x="690" y="40" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="780" y="64.5" text-anchor="middle">頁框 A：0</text>
+<rect class="s-box r-bios" x="690" y="88" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="780" y="112.5" text-anchor="middle">頁框 B：42</text>
+<line x1="320" y1="60" x2="688" y2="60" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-late-ar)"/>
+<line x1="320" y1="108" x2="688" y2="108" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-late-ar)"/>
+<rect class="s-box" x="150" y="178" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="235" y="202.5" text-anchor="middle">父行程的頁表</text>
+<rect class="s-box" x="150" y="226" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="235" y="250.5" text-anchor="middle">子行程的頁表</text>
+<rect class="s-box r-c" x="420" y="207" width="130" height="30" rx="6"/>
+<text class="s-key" x="485" y="226.5" text-anchor="middle">fork</text>
+<rect class="s-box r-dev" x="690" y="202" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="780" y="226.5" text-anchor="middle">頁框 A：42</text>
+<path d="M320,190 L640,190 L688,214" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-late-ar)"/>
+<path d="M320,254 L640,254 L688,230" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-late-ar)"/>
+<text class="s-sm" x="20" y="298">fork 抄的是頁表。頁表裡還沒有東西，就抄不到「同一個」。</text>
+</svg>
+<figcaption>@@FIG:f-late@@ — 要共用一樣東西，那樣東西得先存在。</figcaption>
+</figure>
+<!--/gen:f-late-->
+<p>「同一份」的意思是兩邊的頁表指到同一個頁框。<code>fork</code> 的時候還沒有頁框，就沒有東西可以指。所以共用的頁在 <code>mmap</code> 的當下就全部配好，另外在 PTE 上做一個記號 <code>PG_SHARED</code>，讓 <code>fork</code> 不要把它標成 COW：</p>
+@@O run=step35/boot lines=145-145 marks=145@@
+<ol class="marks">
+<li>一要就是兩個頁框。子行程寫的，父行程看得到；同一個子行程寫自己私有的頁，看不到。</li>
+</ol>
+<!--gen:f-three-->
+<figure class="fig" id="f-three">
+<svg viewBox="0 0 900 300" role="img" aria-label="fork 之後三種頁怎麼辦。匿名私有：標 COW，誰寫誰複製。匿名共用：照樣可寫，兩邊同一個頁框。檔案私有：讀進來的標 COW，還沒讀的各讀各的">
+<defs><marker id="f-three-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="32">哪一種</text>
+<text class="s-head" x="260" y="32">fork 做什麼</text>
+<text class="s-head" x="480" y="32">子行程寫了</text>
+<text class="s-head" x="700" y="32">父行程看得到嗎</text>
+<rect class="s-box" x="20" y="46" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="130" y="72.5" text-anchor="middle">空的、私有</text>
+<rect class="s-box r-c" x="260" y="46" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="360" y="72.5" text-anchor="middle">標成 COW</text>
+<rect class="s-box" x="480" y="46" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="580" y="72.5" text-anchor="middle">自己多一份</text>
+<rect class="s-box" x="700" y="46" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="790" y="72.5" text-anchor="middle">看不到</text>
+<rect class="s-box" x="20" y="100" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="130" y="126.5" text-anchor="middle">空的、共用</text>
+<rect class="s-box r-c" x="260" y="100" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="360" y="126.5" text-anchor="middle">照抄，還是可寫</text>
+<rect class="s-box" x="480" y="100" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="580" y="126.5" text-anchor="middle">寫在同一個頁框</text>
+<rect class="s-box r-dev" x="700" y="100" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="790" y="126.5" text-anchor="middle">看得到</text>
+<rect class="s-box" x="20" y="154" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="130" y="180.5" text-anchor="middle">檔案、私有</text>
+<rect class="s-box r-c" x="260" y="154" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="360" y="180.5" text-anchor="middle">讀進來的標 COW</text>
+<rect class="s-box" x="480" y="154" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="580" y="180.5" text-anchor="middle">自己多一份</text>
+<rect class="s-box" x="700" y="154" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="790" y="180.5" text-anchor="middle">看不到，檔案也不變</text>
+<rect class="s-box" x="20" y="208" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="130" y="234.5" text-anchor="middle">唯讀的 text</text>
+<rect class="s-box r-c" x="260" y="208" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="360" y="234.5" text-anchor="middle">照抄</text>
+<rect class="s-box r-bios" x="480" y="208" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="580" y="234.5" text-anchor="middle">被結束</text>
+<rect class="s-box r-asm" x="700" y="208" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="790" y="234.5" text-anchor="middle">永遠是同一份</text>
+<text class="s-sm" x="20" y="282">還沒有頁框的頁，fork 只抄 VMA 那一格：之後兩邊各自去拿 0 或去讀檔案。</text>
+</svg>
+<figcaption>@@FIG:f-three@@ — 「共用」有兩種：看起來分開的，和真的同一份的。</figcaption>
+</figure>
+<!--/gen:f-three-->
+<div class="ask"><p class="q">MAP_PRIVATE 和 MAP_SHARED 差在哪裡？行程之間要傳很多資料，為什麼常用共用記憶體？</p>
+<p><strong>private 的頁，誰寫誰就多一份（copy-on-write），別人看不到，檔案也不變；shared 的頁，大家寫的是同一份，對到檔案的話之後會寫回去。共用記憶體是行程之間最快的方法：pipe 要抄兩次（寫的人 → kernel → 讀的人），共用記憶體一次都不用抄。代價是 kernel 不管順序，誰先寫、寫好了沒，要自己用鎖或 semaphore 講好。</strong></p>
+<p>myVibeOS：共用的只有空的記憶體，而且只能靠 <code>fork</code> 傳下去；沒有給 ring 3 用的鎖，測試程式是用 <code>wait</code> 等對方結束。</p>
+<p>延伸：Linux 的 <code>shm_open</code> 給共用記憶體一個名字，不是親戚的行程也能一起用；瀏覽器的分頁之間傳畫面就是這樣。</p></div>
+
+<h2 id="lock">拿著鎖，不要碰使用者的記憶體</h2>
+<h3>先跑一次：換回以前的鎖</h3>
+<p>以前 <code>read</code> 從頭到尾拿著 <code>fat_lock</code>。把這一點換回去，開機：</p>
+@@C run=step35/oldlock@@
+@@O run=step35/oldlock lines=2-4 marks=4@@
+<ol class="marks">
+<li>不用等到 <code>mmap</code> 的測試。一個普通的 <code>read</code>，緩衝區在還沒讀進來的 <code>.data</code> 頁裡，整台就停了。</li>
+</ol>
+<!--gen:f-dead-->
+<figure class="fig" id="f-dead">
+<svg viewBox="0 0 900 300" role="img" aria-label="自己等自己。read 拿著 fat_lock，抄給使用者；那一頁還在硬碟上，要去讀檔案，又要拿 fat_lock。鎖在自己手上，永遠等不到">
+<defs><marker id="f-dead-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="180" height="60" rx="6"/>
+<text class="s-key" x="110" y="67" text-anchor="middle">read</text>
+<text class="s-sm" x="110" y="84" text-anchor="middle">拿 fat_lock</text>
+<line x1="200" y1="70" x2="238" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<rect class="s-box r-asm" x="240" y="40" width="190" height="60" rx="6"/>
+<text class="s-lbl" x="335" y="67" text-anchor="middle">讀 512 bytes</text>
+<text class="s-sm" x="335" y="84" text-anchor="middle">硬碟 → kernel</text>
+<line x1="430" y1="70" x2="468" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<rect class="s-box r-c" x="470" y="40" width="190" height="60" rx="6"/>
+<text class="s-lbl" x="565" y="67" text-anchor="middle">抄給使用者</text>
+<text class="s-sm" x="565" y="84" text-anchor="middle">目的地還沒讀進來</text>
+<line x1="660" y1="70" x2="698" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<rect class="s-box r-c" x="700" y="40" width="180" height="60" rx="6"/>
+<text class="s-key" x="790" y="67" text-anchor="middle">vm_fault</text>
+<text class="s-sm" x="790" y="84" text-anchor="middle">這一頁在檔案裡</text>
+<path d="M790,100 L790,150 L112,150 L112,104" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<text class="s-lbl" x="330" y="142">要讀檔案，拿 fat_lock：在自己手上</text>
+<rect x="20" y="178" width="410" height="12" rx="3" fill="var(--amber)" fill-opacity="0.75"/>
+<text class="s-sm" x="20" y="210">這一段拿著鎖才對：硬碟 → kernel 的緩衝區</text>
+<rect x="470" y="178" width="410" height="12" rx="3" fill="var(--muted)" fill-opacity="0.35"/>
+<text class="s-sm" x="470" y="210">這一段要先放掉</text>
+<text class="s-sm" x="20" y="250">以前沒事，是因為以前程式的每一頁在開始跑之前就全部讀好了。</text>
+<text class="s-sm" x="20" y="272">規則沒有寫在鎖上，只能寫在註解裡：fat.h 說「拿著它的時候不可以碰使用者的記憶體」。</text>
+</svg>
+<figcaption>@@FIG:f-dead@@ — 死結不一定要兩個人。</figcaption>
+</figure>
+<!--/gen:f-dead-->
+<p>「抄給使用者」看起來只是搬幾個 byte，但是目的地那一頁可能還在硬碟上。這條規則每個 kernel 都有：<strong class="k">拿著 page fault 也會用到的鎖時，不可以碰使用者的記憶體</strong>。</p>
+@@L path=kernel/file.c lines=143-148 hot=144,146 cap="fat_lock 只包住「硬碟 → kernel 的緩衝區」"@@
+<p>可是以前那把鎖還順便做了另一件事：一次 <code>read</code> 分好幾段，中間不會有人插隊。兩個行程共用一個 fd 時，這很重要。所以每個開檔物件多一把自己的鎖 <code>pos</code>，管的是「讀到哪裡」：</p>
+<!--gen:f-locks-->
+<figure class="fig" id="f-locks">
+<svg viewBox="0 0 900 290" role="img" aria-label="一次 read 1000 bytes 的兩把鎖。pos 從頭到尾拿著；fat_lock 只在每一段讀硬碟的時候拿，抄給使用者的時候放掉，別的行程這時可以讀別的檔案">
+<defs><marker id="f-locks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="44">做什麼</text>
+<rect class="s-box r-asm" x="130" y="22" width="182" height="44" rx="6"/>
+<text class="s-lbl" x="221" y="48.5" text-anchor="middle">讀 512</text>
+<rect class="s-box r-c" x="316" y="22" width="182" height="44" rx="6"/>
+<text class="s-lbl" x="407" y="48.5" text-anchor="middle">抄給使用者</text>
+<rect class="s-box r-asm" x="502" y="22" width="182" height="44" rx="6"/>
+<text class="s-lbl" x="593" y="48.5" text-anchor="middle">讀 488</text>
+<rect class="s-box r-c" x="688" y="22" width="182" height="44" rx="6"/>
+<text class="s-lbl" x="779" y="48.5" text-anchor="middle">抄給使用者</text>
+<text class="s-key" x="20" y="110">pos</text>
+<rect class="s-box r-c" x="130" y="88" width="740" height="38" rx="6"/>
+<text class="s-lbl" x="500" y="111.5" text-anchor="middle">這個 fd 讀到哪裡：別人不能插隊</text>
+<text class="s-key" x="20" y="164">fat_lock</text>
+<rect class="s-box r-asm" x="130" y="142" width="182" height="38" rx="6"/>
+<text class="s-lbl" x="221" y="165.5" text-anchor="middle">FAT 的緩衝區</text>
+<rect class="s-box r-asm" x="502" y="142" width="182" height="38" rx="6"/>
+<text class="s-lbl" x="593" y="165.5" text-anchor="middle">FAT 的緩衝區</text>
+<text class="s-sm" x="330" y="166">放掉：會睡的事在這裡</text>
+<text class="s-sm" x="20" y="224">只有 fat_lock 的話，縮短它之後，共用 fd 的兩個行程會讀到同一段、又一起把位移往前推。</text>
+<text class="s-sm" x="20" y="246">只有 pos 的話，兩個行程開不同的檔案，會同時去改 fat.c 那一個共用的緩衝區。</text>
+<text class="s-sm" x="20" y="272">順序固定：pos → load_lock → fat_lock。每個人都照這個順序拿，就不會互相等。</text>
+</svg>
+<figcaption>@@FIG:f-locks@@ — 一把鎖順便做兩件事，拆開時兩件都要記得。</figcaption>
+</figure>
+<!--/gen:f-locks-->
+
+<h2 id="order">先準備好，再看</h2>
+<h3>先跑一次：兩個人同時寫一條 pipe</h3>
+<p>碰使用者的記憶體會睡，還有第二個後果。拿掉 <code>pipe_write</code> 裡先準備頁的那三行，讓兩個行程同時寫：</p>
+@@C run=step35/order@@
+@@O run=step35/order lines=2-2 marks=2@@
+<ol class="marks">
+<li>各寫 100 bytes，總數是對的，內容混在一起。</li>
+</ol>
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 320" role="img" aria-label="兩個人同時寫 pipe。先算好再抄：A 算出寫在第 0 格，抄到一半睡著；B 看到環是空的，也算出第 0 格，兩份混在一起。先準備好再看：A 先把頁弄進來，之後看環、抄、往前推一口氣做完">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="128" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">先看環，再碰使用者的頁</text>
+<rect x="10" y="152" width="880" height="128" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="170">先碰使用者的頁，再看環</text>
+<text class="s-key" x="20" y="64">A</text>
+<text class="s-key" x="20" y="112">B</text>
+<rect class="s-box" x="50" y="42" width="170" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="65.5" text-anchor="middle">寫在第 0 格</text>
+<rect class="s-box r-bios" x="224" y="42" width="130" height="38" rx="6"/>
+<text class="s-lbl" x="289" y="65.5" text-anchor="middle">抄一半：睡</text>
+<rect class="s-box r-bios" x="358" y="90" width="170" height="38" rx="6"/>
+<text class="s-lbl" x="443" y="113.5" text-anchor="middle">寫在第 0 格</text>
+<rect class="s-box" x="532" y="90" width="130" height="38" rx="6"/>
+<text class="s-lbl" x="597" y="113.5" text-anchor="middle">抄</text>
+<rect class="s-box r-bios" x="666" y="42" width="210" height="38" rx="6"/>
+<text class="s-lbl" x="771" y="65.5" text-anchor="middle">醒來，接著抄</text>
+<text class="s-key" x="20" y="204">A</text>
+<text class="s-key" x="20" y="252">B</text>
+<rect class="s-box r-asm" x="50" y="182" width="170" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="205.5" text-anchor="middle">弄頁進來：睡</text>
+<rect class="s-box r-asm" x="224" y="230" width="170" height="38" rx="6"/>
+<text class="s-lbl" x="309" y="253.5" text-anchor="middle">弄頁進來：睡</text>
+<rect class="s-box r-dev" x="398" y="182" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="513" y="205.5" text-anchor="middle">第 0 格、抄、往前推</text>
+<rect class="s-box r-dev" x="632" y="230" width="244" height="38" rx="6"/>
+<text class="s-lbl" x="754" y="253.5" text-anchor="middle">第 100 格、抄、往前推</text>
+<text class="s-sm" x="20" y="306">綠色那一塊裡沒有會睡的事，所以不會被別人切開。要睡的全部排到前面去。</text>
+</svg>
+<figcaption>@@FIG:f-order@@ — 看到的東西，睡一覺起來就不算數了。</figcaption>
+</figure>
+<!--/gen:f-order-->
+<p>第一個人算好「寫在環的第 0 格」，抄到一半睡著了。第二個人來看，環還是空的，也算出第 0 格。所以順序要反過來：先把會睡的事做完，再看環，從看到動手之間不能睡。</p>
+@@L path=kernel/pipe.c lines=55-75 hot=57,61,68,72,73 cap="pipe_read：先準備好頁（可能睡），再看環（之後不會睡）"@@
+<p>這種錯平常幾乎不會發生，因為我們的硬碟是一直問到好為止，不會真的睡。測試時 kernel 在每讀完一個磁區就讓別人先跑，等於換上一顆「讀的時候會睡」的硬碟，每一個空隙都會走到。</p>
+
+<h2 id="keep">檔案被誰拿著</h2>
+<p>關掉 fd 之後映射還在，那檔案什麼時候才能刪？開檔物件本來就有「幾個人在用」的計數（<code>fork</code> 與 <code>dup2</code> 要用），現在每一格 VMA 也算一個人：</p>
+<!--gen:f-refs-->
+<figure class="fig" id="f-refs">
+<svg viewBox="0 0 900 310" role="img" aria-label="開檔物件的參考。fd 一份，父行程的 VMA 一份，fork 之後子行程各再一份。關掉 fd 少一份，檔案還在用；最後一份放掉才真的關，之後才刪得掉">
+<defs><marker id="f-refs-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="330" y="110" width="240" height="70" rx="6"/>
+<text class="s-key" x="450" y="142" text-anchor="middle">開檔物件</text>
+<text class="s-sm" x="450" y="159" text-anchor="middle">記著幾個人在用</text>
+<rect class="s-box" x="20" y="30" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="120" y="59.5" text-anchor="middle">父行程的 fd</text>
+<rect class="s-box r-dev" x="20" y="116" width="200" height="58" rx="6"/>
+<text class="s-lbl" x="120" y="142" text-anchor="middle">父行程的 VMA</text>
+<text class="s-sm" x="120" y="159" text-anchor="middle">mmap 的，或自己的 text</text>
+<rect class="s-box" x="680" y="30" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="780" y="59.5" text-anchor="middle">子行程的 fd</text>
+<rect class="s-box r-dev" x="680" y="116" width="200" height="58" rx="6"/>
+<text class="s-lbl" x="780" y="142" text-anchor="middle">子行程的 VMA</text>
+<text class="s-sm" x="780" y="159" text-anchor="middle">fork 時多拿一份</text>
+<path d="M220,55 L280,55 L328,124" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<line x1="220" y1="145" x2="328" y2="145" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<path d="M680,55 L620,55 L572,124" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<line x1="680" y1="145" x2="572" y2="145" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<rect class="s-box r-bios" x="330" y="214" width="240" height="50" rx="6"/>
+<text class="s-lbl" x="450" y="236" text-anchor="middle">unlink、creat、write</text>
+<text class="s-sm" x="450" y="253" text-anchor="middle">看計數，不是看 fd</text>
+<line x1="450" y1="182" x2="450" y2="212" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<text class="s-sm" x="20" y="296">close(fd) 少一份，munmap 少一份，行程結束把剩下的全部放開。最後一份走了，檔案才算沒有人用。</text>
+</svg>
+<figcaption>@@FIG:f-refs@@ — fd 只是拿著檔案的其中一種方法。</figcaption>
+</figure>
+<!--/gen:f-refs-->
+@@O run=step35/boot lines=153-153,155-155 marks=153,155@@
+<ol class="marks">
+<li>執行中的程式刪不掉，因為它的 text 還對著那個檔案。</li>
+<li>也不能寫：text 是跑到才讀的，現在改檔案，就是改一個正在跑的程式。跑完就可以寫了。</li>
+</ol>
+<p>行程一結束就放開，不等父行程來 <code>wait</code>。位址空間要晚一點才拆（上一章），但是它不會再讀檔案了。</p>
+
+<h2 id="tables">答應的時候，page table 也要算</h2>
+<h3>先跑一次：把記憶體要光</h3>
+@@O run=step35/boot lines=154-154 marks=154@@
+<ol class="marks">
+<li>kernel 肯給多少就要多少，每 4 MB 碰一頁，都拿得到。</li>
+</ol>
+<p>上一章說「答應過的一定給得出來」，但是只算了資料頁。以前這樣就夠，因為整個程式都在同一個 4 MB 裡，只要一張 page table。<code>mmap</code> 可以要 200 MB，那就要 50 張，它們也是頁框：</p>
+<!--gen:f-tables-->
+<figure class="fig" id="f-tables">
+<svg viewBox="0 0 900 290" role="img" aria-label="256 MB 的機器要一大塊記憶體。資料頁都答應好了，但是 60 幾張 page table 沒有算進去，kernel 只留 32 個頁框：寫到第 33 個 4 MB 時沒有地方放 page table。現在 mmap 當場就把 page table 配好，不夠就說不夠">
+<defs><marker id="f-tables-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="104" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">只答應資料頁</text>
+<rect x="10" y="130" width="880" height="104" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="148">page table 當場配好</text>
+<rect class="s-box r-dev" x="190" y="40" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="285" y="65" text-anchor="middle">mmap 說好</text>
+<text class="s-sm" x="285" y="82" text-anchor="middle">資料頁都算過了</text>
+<line x1="380" y1="68" x2="418" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tables-ar)"/>
+<rect class="s-box" x="420" y="40" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="520" y="65" text-anchor="middle">寫了 32 個 4 MB</text>
+<text class="s-sm" x="520" y="82" text-anchor="middle">用掉 32 張 page table</text>
+<line x1="620" y1="68" x2="658" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tables-ar)"/>
+<rect class="s-box r-bios" x="660" y="40" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="765" y="65" text-anchor="middle">下一個：沒有頁框</text>
+<text class="s-sm" x="765" y="82" text-anchor="middle">程式被結束</text>
+<rect class="s-box r-c" x="190" y="158" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="285" y="183" text-anchor="middle">mmap 先配 64 張</text>
+<text class="s-sm" x="285" y="200" text-anchor="middle">拿不到第 33 張</text>
+<line x1="380" y1="186" x2="418" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tables-ar)"/>
+<rect class="s-box r-c" x="420" y="158" width="200" height="56" rx="6"/>
+<text class="s-lbl" x="520" y="190.5" text-anchor="middle">收回，回 -12</text>
+<line x1="620" y1="186" x2="658" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tables-ar)"/>
+<rect class="s-box r-dev" x="660" y="158" width="210" height="56" rx="6"/>
+<text class="s-lbl" x="765" y="183" text-anchor="middle">程式少要一點</text>
+<text class="s-sm" x="765" y="200" text-anchor="middle">或換別的辦法</text>
+<text class="s-sm" x="20" y="268">128 MB 的機器剛好差一點點不會出事，所以這個錯在平常的機器上看不到。</text>
+</svg>
+<figcaption>@@FIG:f-tables@@ — 承諾要算進全部的成本，不是只算看得到的那一部分。</figcaption>
+</figure>
+<!--/gen:f-tables-->
+@@L path=kernel/vm.c lines=182-190 hot=184,185,188 cap="page table 當場配好；共用的連頁也是。做不到就整段收回，回 -12"@@
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>共用的頁等碰到才配</h3><dl><dt>症狀</dt><dd>父行程永遠讀到 0</dd><dt>後果</dt><dd>父子各配了一頁（@@S:share@@ 的實驗）</dd><dt>正解</dt><dd>登記時就配好，<code>fork</code> 才有同一個頁框可以指</dd></dl></div>
+<div class="pit"><h3>共用的頁也標成 COW</h3><dl><dt>症狀</dt><dd><code>fork</code> 之前寫的看得到，之後寫的看不到</dd><dt>後果</dt><dd>誰先寫，誰就多一份</dd><dt>正解</dt><dd>PTE 上留一個記號，<code>pd_fork</code> 看到就照抄</dd></dl></div>
+<div class="pit"><h3>檔尾後面沒清 0</h3><dl><dt>症狀</dt><dd><code>.bss</code> 的變數一開始就有值</dd><dt>後果</dt><dd>上一次讀的別的檔案留在 <code>load_buf</code> 裡</dd><dt>正解</dt><dd>每次先整頁清 0，再讀屬於檔案的那一段</dd></dl></div>
+<div class="pit"><h3>拿著鎖抄給使用者</h3><dl><dt>症狀</dt><dd><code>locked twice by the same task</code>，停機</dd><dt>後果</dt><dd>#PF 回頭來拿自己手上的鎖（@@S:lock@@ 的實驗）</dd><dt>正解</dt><dd>鎖只包住硬碟到 kernel 緩衝區</dd></dl></div>
+<div class="pit"><h3><code>munmap</code> 沒清 TLB</h3><dl><dt>症狀</dt><dd>同一個位址再要一次，看得到上一塊的內容</dd><dt>後果</dt><dd>頁框已經是別人的了，還讀寫得到</dd><dt>正解</dt><dd>清 PTE、<code>invlpg</code>，才還頁框</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>#PF 補的頁可以是 0，也可以是檔案的一段；VMA 說是哪一種（@@S:touch@@）。</li>
+<li>載入程式 = 每一段登記一格檔案 VMA，跑到哪裡讀到哪裡（@@S:load@@）。</li>
+<li>私有的寫了只有自己看得到；共用的要在 <code>fork</code> 之前就有頁框（@@S:share@@）。</li>
+<li>碰使用者的記憶體會睡：不能拿著 page fault 要的鎖（@@S:lock@@），也不能先算好再睡（@@S:order@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：寫私有映射不會回到檔案，共用的檔案映射也沒有做；一個行程最多同時 8 段；<code>munmap</code> 只能整段拿掉；兩個行程對到同一個檔案，各有各的一份；讀不出來的磁區，程式碰到就被結束，沒有 SIGBUS；別的行程用另一個 fd 改了檔案，還沒讀進來的頁會看到新的內容。</p>
+<p>下一章是頁框真的不夠的時候。text 可以直接丟掉，要用再從檔案讀，這一章已經準備好了；heap 和堆疊沒有檔案可以回去讀，要另外找地方放。</p>
+
+<details class="quiz"><summary>自我測驗 1：對一個 1600 bytes 的檔案 <code>mmap</code> 兩頁，讀第二頁會看到什麼？讀了幾個磁區？</summary><p>全是 0，一個磁區都沒讀。那一頁沒有任何 byte 屬於檔案，<code>vm_fault</code> 直接給一頁 0。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>.data</code> 是可寫的，兩個行程分別執行同一個程式，會互相影響嗎？</summary><p>不會。各自第一次碰到時各讀一頁進自己的頁框，之後寫的是自己的那一頁，和檔案沒有關係。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼讀硬碟之前不先把頁框配好？</summary><p>讀硬碟會睡、也會失敗。先配的話，睡的時候那一頁是配了但內容不對的，失敗時還要記得還。先讀好再配，中間就沒有這種狀態。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>mmap</code> 一個檔案之後 <code>fork</code>，子行程碰到一頁還沒讀進來的，會怎樣？</summary><p>子行程自己讀一份。<code>fork</code> 抄了 VMA 表，也替它多拿了一份檔案的參考，所以父行程先結束也沒關係。</p></details>

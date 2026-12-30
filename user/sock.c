@@ -262,6 +262,7 @@ static void datagrams(void) {
 }
 
 int main(void) {
+    touch_all();                       /* Step 35：下面要數頁框 */
     wrong_use();
     talk();
     several();

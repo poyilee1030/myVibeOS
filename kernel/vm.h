@@ -14,16 +14,21 @@
 
 #include "types.h"
 
-#define VM_WRITE     1u          /* 可寫：每一頁都算「答應過」，不管配了沒 */
+#define VM_WRITE     1u          /* 可寫 */
+#define VM_SHARED    2u          /* fork 之後父子看到同一份；登記時就全部配好（Step 35）*/
 
 #define VM_HEAP      0           /* 固定的格子：heap（終點就是 break）、堆疊，再來是每個 ELF 段一格 */
 #define VM_STACK     1
 #define VM_SEGMENTS  2
-#define VM_AREAS     (VM_SEGMENTS + 8)
+#define VM_MAPS      (VM_SEGMENTS + 8)      /* mmap 給的（Step 35）*/
+#define VM_AREAS     (VM_MAPS + 8)
 
 struct vm_area {
     uint32_t start, end;         /* [start, end)；一樣就是空的。start 對齊一頁，end 不用（break 可以在一頁的中間）*/
     uint32_t flags;
+    struct file *file;           /* Step 35：[data, data_end) 的內容是這個檔案從 off 起的那一段；0 = 沒有檔案 */
+    uint32_t data, data_end;     /* 其他地方都是 0：.bss、檔尾之後、一塊空的記憶體 */
+    uint32_t off;
 };
 
 struct vm {
@@ -31,15 +36,21 @@ struct vm {
     struct vm_area area[VM_AREAS];
 };
 
+#define USER_MMAP_LOW 0x50000000u               /* mmap 從這裡往上找位子（Step 35）*/
+
 #define VM_OVERLAP    (-1)       /* 和別的一段用到同一頁 */
 #define VM_NO_MEMORY  (-2)       /* 答應不起：會超過空的頁框 */
 #define VM_NOT_MINE   (-3)       /* 不在任何一段裡，或那一段不能寫 */
+#define VM_IO         (-4)       /* 是檔案的一頁，但是硬碟讀不出來 */
 
 struct vm *vm_create(void);                     /* 一段都沒有的位址空間；沒記憶體回 0 */
-int  vm_add(struct vm *vm, int slot, uint32_t start, uint32_t end, uint32_t flags);   /* 登記一段；可寫的先答應下來。0 或上面的負數 */
-int  vm_fault(uint32_t virt, int write);        /* 目前這個行程碰到還沒有頁框的 virt：在答應過的範圍裡就配一頁清 0。0 或負數 */
+int  vm_add(struct vm *vm, int slot, const struct vm_area *a);   /* 登記一段（start 會往下對齊一頁）：先答應下來；有檔案就多拿一份參考。0 或上面的負數 */
+int  vm_fault(struct vm *vm, uint32_t virt, int write);   /* 碰到還沒有頁框的 virt：在登記過的範圍裡就配一頁、填好內容。CR3 要正是 vm 的。0 或負數；檔案的頁可能要睡 */
 int32_t vm_sbrk(struct vm *vm, uint32_t n);     /* break 往上推 n bytes：只答應，不配。回傳原本的 break，或 -ENOMEM（什麼都沒變）*/
+int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags);   /* f = 0：空的記憶體；size 是檔案的大小。回傳位址或 -errno */
+int32_t vm_munmap(struct vm *vm, uint32_t addr);   /* addr 是 mmap 給的起點：整段拿掉。0 或 -EINVAL */
 struct vm *vm_fork(const struct vm *from);      /* 抄一份：頁框共用（COW），可寫的每一頁再答應一次；不夠回 0 */
+void vm_close_files(struct vm *vm);             /* 行程結束了，不會再讀檔案：對到的檔案現在就放開，不等 wait（Step 35）*/
 void vm_destroy(struct vm *vm);                 /* 還掉頁框、page table 與沒用到的承諾 */
 
 #endif /* VM_H */
