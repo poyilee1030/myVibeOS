@@ -40,6 +40,9 @@ static struct file *lookup(struct task *t, int fd) {
 #define MAX_ENTRIES 512
 static uint8_t open_count[MAX_ENTRIES];
 
+/* Step 35：這個檔案正在被幾個行程執行。text 是跑到才讀進來的，這時改檔案等於改執行中的程式，所以不准寫 */
+static uint8_t run_count[MAX_ENTRIES];
+
 static int is_open(const char *name) {
     struct fat_file ff;
     return fat_open(name, &ff) == 0 && ff.entry < MAX_ENTRIES && open_count[ff.entry];
@@ -100,7 +103,13 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
     f->refs = 1;
     f->pos = (struct mutex){ .owner = 0 };
     f->pipe = 0;
+    f->running = 0;
     return f;
+}
+
+void file_run(struct file *f) {
+    f->running = 1;
+    run_count[f->f.entry]++;
 }
 
 int file_open(struct task *t, const char *name, uint32_t flags) {
@@ -126,6 +135,7 @@ int file_unlink(const char *name) {
 
 /* 【兩把鎖，各管一件事】（Step 35）
  *    f->pos    一次 read / write 從頭到尾拿著：位移只有一個，兩個行程共用這個 fd 時不會插隊。
+ *              不同的 fd 之間不保證：別人可以在兩段之間寫同一個檔案（Linux 的 ext4 也是這樣）。
  *    fat_lock  只在「硬碟 ↔ kernel 的緩衝區」那一小段拿著，碰使用者的記憶體時一定已經放掉。
  *  使用者的緩衝區可能是一頁還沒讀進來的檔案（mmap）：抄過去的時候會 #PF、去讀硬碟、去拿 fat_lock。
  *  那時自己還拿著它的話，就是自己等自己。
@@ -197,8 +207,12 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
         if (copy_from_user(buf, ubuf + done, n) != 0) {
             return done ? (int)done : -EFAULT;
         }
+        if (run_count[f->f.entry]) {
+            return done ? (int)done : -EBUSY;    /* Linux 是 ETXTBSY */
+        }
         mutex_lock(&fat_lock);
         int fresh = fat_refresh(&f->f), put = fresh == 0 ? fat_write(&f->f, f->off, buf, n) : -1;
+        int full = put != (int)n && fat_free_clusters() == 0;   /* 要在放掉鎖之前看：別人可能剛好刪掉一個檔 */
         mutex_unlock(&fat_lock);
         if (fresh != 0) {
             return done ? (int)done : -EIO;
@@ -211,7 +225,7 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
             if (done) {
                 return (int)done;
             }
-            return fat_free_clusters() == 0 ? -ENOSPC : -EIO;
+            return full ? -ENOSPC : -EIO;
         }
     }
     return (int)done;
@@ -288,6 +302,7 @@ void file_put(struct file *f) {
     case FILE_FAT:
         if (f->f.entry < MAX_ENTRIES && open_count[f->f.entry]) {
             open_count[f->f.entry]--;
+            run_count[f->f.entry] -= f->running;
         }
     }
     kfree(f);

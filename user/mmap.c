@@ -186,6 +186,27 @@ int main(int argc, char **argv) {
     puts(c1 == 0 && c2 == 0 ? "\n" : "; the pages they read into are WRONG\n");
     check(sh[1] == 512 && sh[0] == sum && c1 == 0 && c2 == 0);
 
+    /* 反過來：兩個子行程同時寫，各自的 100 個 byte 要連在一起 */
+    sh[0] = 0;
+    pipe(p);
+    for (int k = 0; k < 2; k++) {
+        if ((kid[k] = fork()) == 0) {
+            char *from = (char *)mmap(fd, 3 * PAGE, 0) + (k + 1) * PAGE - 50;
+            from[-1] = 0;                           /* 理由同上：第一頁先進來 */
+            together(sh, 2);
+            return write(p[1], from, 100) == 100 ? 0 : 1;
+        }
+    }
+    code_of(kid[0]);
+    code_of(kid[1]);
+    n = read(p[0], back, 512);
+    close(p[0]);
+    close(p[1]);
+    int one = back[0] == byte(PAGE - 50) ? 0 : 1;   /* 誰先都可以 */
+    int whole2 = n == 200 && same(back, (one + 1) * PAGE - 50, 100) && same(back + 100, (2 - one) * PAGE - 50, 100);
+    puts("mmap: two writers into one pipe: "); putd(n); puts(whole2 ? " bytes, both in one piece\n" : " bytes, MIXED UP\n");
+    check(whole2);
+
     /* 兩個子行程從同一個 fd 讀：一次 read 是連續的一段。第三個只碰一頁檔案：
      * 讀的人抄到一半，要等它把那一頁讀完，位移還沒往前推的時候就輪到另一個人 */
     close(fd);
@@ -239,6 +260,40 @@ int main(int argc, char **argv) {
     puts("mmap: "); putd(more); puts(" more, then no room in the table; unlink a running program = "); putd(self);
     puts("; unlink the file after munmap = "); putd(gone); puts("\n");
     check(more == 4 && self == -EBUSY && u == 0 && gone == 0);
+
+    /* 答應了就一定給得出來：連放 page table 的頁框也要算。一次要走 kernel 肯給的全部，每 4 MB 就要一張 page table。
+     * 可以說好、可以說不夠，不可以說好了又給不出來（256 MB 的機器才試得出來：tests/big.expect）*/
+    int codes[2];
+    for (int k = 0; k < 2; k++) {
+        if ((pid = fork()) == 0) {
+            sysinfo(&now);
+            int len = (int)(now.free_frames - now.promised - 32 - k * 100) * PAGE;   /* 32：kernel 自己留的 */
+            char *all = (char *)mmap(-1, len, 0);
+            if ((int)all < 0) return -(int)all;
+            for (int at = 0; at < len; at += 1 << 22) all[at] = 1;
+            return 0;
+        }
+        codes[k] = code_of(pid);
+    }
+    puts("mmap: all the memory there is: "); puts(codes[0] < 0 ? "PROMISED, but not there" : codes[0] ? "refused" : "every page is there"); puts(", 100 pages less: "); putd(codes[1]); puts("\n");
+    check((codes[0] == 0 || codes[0] == ENOMEM) && codes[1] == 0);
+
+    /* 執行中的程式檔不能改；行程一結束（還沒有人 wait）檔案就放開了 */
+    fd = open("mmap.elf");
+    int text = write(fd, "x", 1);
+    close(fd);
+    fd = open("hello.elf");                     /* 開機時跑過、早就結束了 */
+    int idle = write(fd, "\177ELF", 4);         /* 一樣的內容 */
+    close(fd);
+    fd = creat("small.tmp");
+    write(fd, "x", 1);
+    if ((pid = fork()) == 0) return mmap(fd, 1, 0) > 0 ? 0 : 1;
+    close(fd);
+    sleep(50);
+    gone = unlink("small.tmp");
+    c = code_of(pid);
+    puts("mmap: write to a running program = "); putd(text); puts(", to one that has ended = "); putd(idle); puts("; unlink after the child that mapped it ended = "); putd(gone); puts("\n");
+    check(text == -EBUSY && idle == 4 && gone == 0 && c == 0);
     int notes = open("notes.txt");
     mmap(notes, 1600, 0);                       /* 結束時還有檔案映射、fd 也開著 */
     return ok ? 0 : 1;

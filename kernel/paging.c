@@ -238,6 +238,10 @@ int pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags) {
     return 0;
 }
 
+int pd_table(uint32_t pd, uint32_t virt) {
+    return get_table_in((uint32_t *)pd, virt, 1) ? 0 : -1;
+}
+
 uint32_t pd_lookup(uint32_t pd, uint32_t virt) {
     uint32_t *table = get_table_in((uint32_t *)pd, virt, 0);
     return table ? table[PT_INDEX(virt)] : 0;

@@ -50,6 +50,7 @@ int32_t vm_sbrk(struct vm *vm, uint32_t n);     /* break 往上推 n bytes：只
 int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags);   /* f = 0：空的記憶體；size 是檔案的大小。回傳位址或 -errno */
 int32_t vm_munmap(struct vm *vm, uint32_t addr);   /* addr 是 mmap 給的起點：整段拿掉。0 或 -EINVAL */
 struct vm *vm_fork(const struct vm *from);      /* 抄一份：頁框共用（COW），可寫的每一頁再答應一次；不夠回 0 */
+void vm_close_files(struct vm *vm);             /* 行程結束了，不會再讀檔案：對到的檔案現在就放開，不等 wait（Step 35）*/
 void vm_destroy(struct vm *vm);                 /* 還掉頁框、page table 與沒用到的承諾 */
 
 #endif /* VM_H */

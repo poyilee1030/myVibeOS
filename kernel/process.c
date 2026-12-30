@@ -85,6 +85,7 @@ static int load_image(const char *name, const struct exec_args *args, struct fat
         return err == -ENOMEM ? PROC_NO_MEMORY : PROC_NOT_FOUND;
     }
     *ff = f->f;
+    file_run(f);                       /* 先標再讀：從看標頭到跑完，內容不能變 */
     u->vm = vm_create();
     int r = u->vm ? load(f, name, u->vm, args, &img) : ELF_NO_MEMORY;
     if (r != 0) {

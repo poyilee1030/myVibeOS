@@ -492,15 +492,20 @@ mmap: write() from pages still on the disk = 100
 mmap: shared memory: 2 frames at once; a child wrote 42 and 43, its private pages are not seen here
 # 抄到一半睡著，別人不能拿到同一段
 mmap: two readers of one pipe got 512 bytes, each one once
+mmap: two writers into one pipe: 200 bytes, both in one piece
 mmap: two processes read the same fd: one half each, nothing mixed
 mmap: munmap = 0: 3 frames back, the same address reads as 0 next time; touched after munmap: exit code -1
 mmap: length 0: -22, no such fd: -9, the console: -22, 512 MB: -12, a shared file: -22, munmap of the middle: -22
 mmap: 4 more, then no room in the table; unlink a running program = -16; unlink the file after munmap = 0
+# 答應了就一定給得出來，連放 page table 的頁框也算（256 MB 的機器：tests/big-memory.expect）
+mmap: all the memory there is: every page is there, 100 pages less: 0
+# 執行中的程式檔不能寫；行程一結束，對到的檔案就放開，不用等 wait
+mmap: write to a running program = -16, to one that has ended = 4; unlink after the child that mapped it ended = 0
 [test] MMAP.ELF (pid 87) exited with code 0; frames and heap as before
 [test] PASS: mmap
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 97)
+init: started SHELL.ELF (pid 102)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -563,11 +568,11 @@ vibeOS> ps
   PID  STATE    NAME
     0  ready    kernel
    73  blocked  netd
-   97  running  SHELL.ELF
+  102  running  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 100
+my pid is 105
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -675,8 +680,8 @@ hi
 # 裡面那個 shell 印了提示字元才讀到檔尾、結束，所以外面 shell 的提示字元接在同一行
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> vibeOS> exit
-init: SHELL.ELF (pid 97) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 130)
+init: SHELL.ELF (pid 102) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 135)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

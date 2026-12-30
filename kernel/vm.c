@@ -28,6 +28,7 @@
 
 #define PAGE_DOWN(v)  ((v) & ~(PAGE_SIZE - 1))
 #define PAGE_UP(v)    PAGE_DOWN((v) + PAGE_SIZE - 1)
+#define LARGE_REGION  0x400000u                    /* 一張 page table 管 4 MB */
 
 static uint32_t pages_of(const struct vm_area *a) {
     return (PAGE_UP(a->end) - a->start) / PAGE_SIZE;
@@ -176,12 +177,16 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
     if (vm_add(vm, slot, &a) != 0) {
         return -ENOMEM;
     }
-    /* 共用的現在就配好：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
-    for (uint32_t v = at; flags && v < at + len; v += PAGE_SIZE) {
-        if (vm_fault(vm, v, 1) != 0) {
-            vm_munmap(vm, at);
-            return -ENOMEM;
-        }
+    /* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
+     * 共用的連頁也現在就配：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
+    int e = 0;
+    for (uint32_t v = at; e == 0 && v < at + len; v += PAGE_SIZE) {
+        if (v == at || (v & (LARGE_REGION - 1)) == 0) e = pd_table(vm->pd, v);
+        if (e == 0 && flags) e = vm_fault(vm, v, 1);
+    }
+    if (e != 0) {
+        vm_munmap(vm, at);
+        return -ENOMEM;
     }
     return (int32_t)at;
 }
@@ -233,6 +238,13 @@ struct vm *vm_fork(const struct vm *from) {
         if (vm->area[i].file) file_hold(vm->area[i].file);
     }
     return vm;
+}
+
+void vm_close_files(struct vm *vm) {
+    for (int i = 0; i < VM_AREAS; i++) {
+        if (vm->area[i].file) file_put(vm->area[i].file);
+        vm->area[i].file = 0;
+    }
 }
 
 void vm_destroy(struct vm *vm) {

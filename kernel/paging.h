@@ -43,6 +43,7 @@ uint32_t paging_current(void);                              /* 目前的 CR3 */
 void     paging_switch(uint32_t pd);                        /* 換 CR3（0 = kernel 那一份）；一樣就不寫 */
 uint32_t pd_create(void);                                   /* 新的 page directory：抄 kernel 的 PDE，使用者區全空；沒頁框回 0 */
 int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 只准映射使用者區；0 / -1 */
+int      pd_table(uint32_t pd, uint32_t virt);              /* 先把 virt 那 4 MB 的 page table 配好（Step 35）；0，沒頁框 -1 */
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
 int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1 */
 uint32_t pd_fork(uint32_t pd);                              /* Step 26：複製使用者區的「映射」，頁框共用；沒頁框回 0 */
