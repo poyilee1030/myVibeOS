@@ -100,6 +100,7 @@ struct sysinfo {
     unsigned int heap_free;         /* heap 裡空著的 bytes */
     unsigned int heap_ok;           /* heap 走得完：1；壞了：0 */
     unsigned int kbd_dropped;       /* 鍵盤緩衝區滿了、丟掉的 scancode 總數 */
+    unsigned int promised;          /* 答應了、還沒配的頁（Step 34）*/
 };
 
 struct psent {
