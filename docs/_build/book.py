@@ -122,7 +122,7 @@ CHAPTERS = [
          title="signal 與 Ctrl+C：停掉一個不理你的程式", rev="1b8ed80", tools=TOOLS_SHIM),
     dict(key="step29", file="step29.html", num="29", badge="STEP 29", phase=PHASE8,
          label="Step 29", short="PCI 掃描",
-         title="PCI 掃描：讓 kernel 自己找到網卡", rev="d1b771b", tools=TOOLS_SHIM),
+         title="PCI 掃描：讓 kernel 自己找到網卡", rev="105310c", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
