@@ -11,7 +11,7 @@
 #
 # 【它和真的 i686-elf-gcc 差在哪】
 #  - 真的 cross-compiler 預設就產生 32-bit、freestanding、不帶任何 Linux 發行版預設。
-#  - 系統 gcc 預設產生 x86-64，而且 Ubuntu 預設開了 PIE、stack protector、CET（-fcf-protection）、
+#  - 系統 gcc 預設產生 x86-64，而且 Ubuntu 預設開了 PIE、stack protector、stack clash 保護、CET（-fcf-protection）、
 #    unwind 表——這些在裸機上不是用不到就是會連結失敗，所以下面逐一關掉。
 #  - 版本不同（例如 gcc 13 vs 15.2），編出來的機器碼與大小可能差幾個 byte，行為應相同。
 #  正式的學習路線和 CI 都以 Step 0 的真 cross-compiler 為準；這是替身環境用的。
@@ -28,11 +28,13 @@ mkdir -p "$DEST"
 #   -m32 -march=i686                    產生 32-bit 的 i686 指令（真的 i686-elf-gcc 的預設）
 #   -fno-pie -fno-pic                   不產生位置無關碼（我們的映像載入到固定位址）
 #   -fno-stack-protector                不呼叫 __stack_chk_fail（裸機沒有這個函式）
+#   -fno-stack-clash-protection         配大陣列時不要自動先碰每一頁（真的 cross-compiler 不會）：
+#                                       不關的話，Step 34 的「陣列跳過空隙」在替身上看不到
 #   -fcf-protection=none                不插 endbr32 與 .note.gnu.property（CET 用不到）
 #   -fno-asynchronous-unwind-tables     不產生 .eh_frame（沒有 C++ 例外與 unwinder）
 cat > "$DEST/i686-elf-gcc" <<'SH'
 #!/bin/sh
-exec gcc -m32 -march=i686 -fno-pie -fno-pic -fno-stack-protector -fcf-protection=none \
+exec gcc -m32 -march=i686 -fno-pie -fno-pic -fno-stack-protector -fno-stack-clash-protection -fcf-protection=none \
      -fno-asynchronous-unwind-tables "$@"
 SH
 

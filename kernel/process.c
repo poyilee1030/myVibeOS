@@ -19,12 +19,13 @@
 #include "pmm.h"
 #include "isr.h"
 #include "syscall_nr.h"
+#include "vm.h"
 
 #define MAX_PROCS 8
 
 static struct {
     uint32_t pid;                      /* 0 = 這一格空著 */
-    uint32_t cr3;
+    struct vm *vm;                     /* 位址空間（Step 34 起）：行程結束、PCB 回收之後還留著，process_wait 才拆 */
     uint32_t parent;                   /* 父行程的 pid（Step 20）：只有它能 wait；它先結束就改成 0 */
     int orphan;                        /* 1 = 父行程先走了，由 pid 0 的 process_reap_orphans 收 */
 } procs[MAX_PROCS];
@@ -57,10 +58,10 @@ int args_add(struct exec_args *a, const char *s) {
 
 /* load：elf_load，但沒給參數時先做一份「只有 argv[0] = 檔名」的（C 程式都可以假設 argv[0] 存在）。
  * 那一份在建 task 之前就還掉：先配它、再配 PCB 與堆疊、最後才還它的話，heap 前面會多一個洞 */
-static int load(const struct fat_file *f, const char *name, uint32_t pd,
+static int load(const struct fat_file *f, const char *name, struct vm *vm,
                 const struct exec_args *args, struct elf_image *img) {
     if (args && args->argc) {
-        return elf_load(f, pd, args, img);
+        return elf_load(f, vm, args, img);
     }
     struct exec_args *own = kmalloc(sizeof *own);
     if (!own) {
@@ -68,7 +69,7 @@ static int load(const struct fat_file *f, const char *name, uint32_t pd,
     }
     own->argc = own->len = 0;
     args_add(own, name);               /* 檔名最多 12 個字：放得下 */
-    int r = elf_load(f, pd, own, img);
+    int r = elf_load(f, vm, own, img);
     kfree(own);
     return r;
 }
@@ -81,10 +82,10 @@ static int load_image(const char *name, const struct exec_args *args, struct fat
     int r = PROC_NOT_FOUND;
     mutex_lock(&fat_lock);
     if (fat_open(name, f) == 0) {
-        u->cr3 = pd_create();
-        r = u->cr3 ? load(f, name, u->cr3, args, &img) : ELF_NO_MEMORY;
+        u->vm = vm_create();
+        r = u->vm ? load(f, name, u->vm, args, &img) : ELF_NO_MEMORY;
         if (r != 0) {
-            if (u->cr3) pd_destroy(u->cr3);
+            if (u->vm) vm_destroy(u->vm);
             r = r == ELF_NO_MEMORY ? PROC_NO_MEMORY : PROC_BAD_ELF;
         }
     }
@@ -94,7 +95,6 @@ static int load_image(const char *name, const struct exec_args *args, struct fat
     }
     u->eip = img.entry;
     u->esp = img.esp;
-    u->brk = img.brk;
     if (verbose) {
         vga_write("elf: ");
         vga_write(f->name);
@@ -123,13 +123,13 @@ static int take_slot(void) {
 }
 
 /* 佔住的那一格填上剛建好的子行程 t；t = 0（建不起來）就把格子與位址空間還回去 */
-static int32_t fill_slot(int slot, const struct task *t, uint32_t cr3) {
+static int32_t fill_slot(int slot, const struct task *t, struct vm *vm) {
     if (!t) {
-        pd_destroy(cr3);
+        vm_destroy(vm);
         procs[slot].pid = 0;
         return PROC_NO_MEMORY;
     }
-    procs[slot].cr3 = cr3;
+    procs[slot].vm = vm;
     procs[slot].parent = task_current()->pid;
     procs[slot].pid = t->pid;          /* 最後才填 pid：填了之後 wait 才找得到它 */
     return 0;
@@ -144,13 +144,13 @@ int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid)
     }
     int slot = take_slot();
     if (slot < 0) {
-        pd_destroy(u.cr3);
+        vm_destroy(u.vm);
         return PROC_NO_MEMORY;
     }
     uint32_t irq = irq_save();         /* Step 26：子行程一上環就可能跑、馬上 exec。那時行程表要已經填好，不然 exec 找不到自己那一格 */
     struct task *t = task_spawn_in(f.name, user_entry, 1, &u);
     if (t) *pid = t->pid;
-    r = fill_slot(slot, t, u.cr3);
+    r = fill_slot(slot, t, u.vm);
     irq_restore(irq);
     return r;
 }
@@ -158,25 +158,26 @@ int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid)
 /* Step 26：位址空間抄一份映射（頁框共用），task 抄一份現場。子行程與父行程的差別只有 pid 與 fork 的回傳值 */
 int32_t process_fork(const struct regs *r) {
     struct task *me = task_current();
-    int slot = me->cr3 ? take_slot() : -1;     /* kernel thread 沒有自己的位址空間：沒有東西可以複製 */
+    int slot = me->vm ? take_slot() : -1;     /* kernel thread 沒有自己的位址空間：沒有東西可以複製 */
     if (slot < 0) {
         return -ENOMEM;
     }
-    struct user_image u = { pd_fork(me->cr3), 0, 0, me->brk };
-    if (!u.cr3) {
+    struct user_image u = { vm_fork(me->vm), 0, 0 };
+    if (!u.vm) {
         procs[slot].pid = 0;
         return -ENOMEM;
     }
     struct task *t = task_fork(r, &u);
-    return fill_slot(slot, t, u.cr3) == 0 ? (int32_t)t->pid : -ENOMEM;
+    return fill_slot(slot, t, u.vm) == 0 ? (int32_t)t->pid : -ENOMEM;
 }
 
 /* Step 26：新的位址空間整個載好了，才換過去、拆掉舊的。順序反過來的話，檔案一有問題，舊的程式已經回不去了。
- *  pid、父行程、fd 表都不動；行程表裡的 cr3 也要跟著換，不然 process_wait 會還掉錯的那一份 */
+ *  pid、父行程、fd 表都不動；行程表裡的 vm 也要跟著換，不然 process_wait 會還掉錯的那一份 */
 int process_exec(const char *name, const struct exec_args *args, struct regs *r) {
     struct fat_file f;
     struct user_image u;
-    uint32_t old = task_current()->cr3, me = task_current()->pid;
+    struct vm *old = task_current()->vm;
+    uint32_t me = task_current()->pid;
     if (!old) {
         return PROC_NO_MEMORY;
     }
@@ -185,10 +186,10 @@ int process_exec(const char *name, const struct exec_args *args, struct regs *r)
         return e;
     }
     for (int i = 0; i < MAX_PROCS; i++) {
-        if (procs[i].pid == me) procs[i].cr3 = u.cr3;
+        if (procs[i].pid == me) procs[i].vm = u.vm;
     }
     task_exec(f.name, &u);
-    pd_destroy(old);
+    vm_destroy(old);
     r->edi = r->esi = r->ebp = r->ebx = r->edx = r->ecx = r->eax = 0;   /* 新程式不該看到舊程式留在暫存器裡的東西 */
     r->ds = r->es = r->fs = r->gs = 0x23;   /* 段暫存器也是：舊程式可能改過（和 enter_user 一樣的值）*/
     r->eip = u.eip;
@@ -210,7 +211,7 @@ int process_wait(uint32_t pid, int32_t *code) {
         return e;                      /* 不是我的子行程 -1，或等到一半收到 signal -EINTR（格子還留著）*/
     }
     task_yield();                      /* 結束碼收走了：讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
-    pd_destroy(procs[slot].cr3);       /* 它已經不會再跑，CR3 不會再指向這一份：還掉使用者區的頁與頁表 */
+    vm_destroy(procs[slot].vm);        /* 它已經不會再跑，CR3 不會再指向這一份：還掉使用者區的頁與頁表 */
     procs[slot].parent = 0;
     procs[slot].orphan = 0;
     procs[slot].pid = 0;
@@ -253,35 +254,6 @@ int process_exists(uint32_t pid) {
         if (pid && procs[i].pid == pid) return 1;
     }
     return 0;
-}
-
-/* Step 24：使用者 heap。break 以下、程式段之後的每一頁都已經映射；[break, USER_HEAP_LIMIT) 沒有映射。
- *  上限在堆疊頁之前再空一頁：堆疊往下寫超過一頁時碰到的是沒映射的頁（#PF），不是 heap 的資料。
- *  loader 也用同一個上限檢查程式段，所以 *brk 一開始就不會超過它。
- *  頁當場配好，不等第一次碰到才配：system call 的 user_range_ok 只認已經存在的頁，
- *  還沒配的頁交給 read 會拿到 -14。 */
-int32_t brk_grow(uint32_t pd, uint32_t *brk, uint32_t n) {
-    uint32_t old = *brk;
-    if (n > USER_HEAP_LIMIT - old) {
-        return -ENOMEM;
-    }
-    uint32_t first = (old + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);        /* 第一個還沒映射的頁 */
-    uint32_t end = (old + n + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-    for (uint32_t v = first; v < end; v += PAGE_SIZE) {
-        uint32_t frame = pmm_alloc_user_frame();
-        if (!frame || pd_map(pd, v, frame, PG_USER | PG_WRITE) != 0) {
-            if (frame) pmm_free_frame(frame);
-            while (v > first) {        /* 要就全部、不然就都不要：已經配的還回去 */
-                v -= PAGE_SIZE;
-                pd_unmap(pd, v);
-            }
-            return -ENOMEM;
-        }
-        uint32_t *w = (uint32_t *)v;   /* 經過使用者的虛擬位址清 0：頁框在 4 MB 以上，不能拿實體位址當指標 */
-        for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = 0;
-    }
-    *brk = old + n;
-    return (int32_t)old;
 }
 
 int process_run(const char *name, const struct exec_args *args, uint32_t *pid, int32_t *code) {

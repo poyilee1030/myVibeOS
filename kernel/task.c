@@ -30,6 +30,7 @@
 #include "isr.h"
 #include "signal.h"
 #include "syscall_nr.h"
+#include "vm.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
@@ -94,10 +95,10 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->runs  = 0;
     t->exit_code = 0;
     t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
-    t->cr3       = u ? u->cr3 : 0;
+    t->vm        = u ? u->vm : 0;
+    t->cr3       = u ? u->vm->pd : 0;
     t->user_eip  = u ? u->eip : 0;
     t->user_esp  = u ? u->esp : 0;
-    t->brk       = u ? u->brk : 0;
     t->waiting_on = 0;
     t->exited.head = t->exited.tail = 0;
     t->interruptible = t->has_deadline = t->timed_out = 0;
@@ -180,10 +181,10 @@ struct task *task_fork(const struct regs *r, const struct user_image *u) {
 void task_exec(const char *name, const struct user_image *u) {
     uint32_t flags = irq_save();
     copy_name(current->name, name);
-    current->cr3 = u->cr3;
-    current->brk = u->brk;
+    current->vm = u->vm;
+    current->cr3 = u->vm->pd;
     signal_exec(current);              /* Step 28 */
-    paging_switch(u->cr3);
+    paging_switch(current->cr3);
     irq_restore(flags);
 }
 

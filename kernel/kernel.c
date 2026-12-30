@@ -60,6 +60,7 @@
 #include "ip.h"
 #include "socket.h"
 #include "udp.h"
+#include "vm.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -805,10 +806,10 @@ static int loader_protects_text(void) {
     struct fat_file f;
     struct elf_image img;
     static const struct exec_args none;              /* 沒有參數（Step 24）：只載入、不執行 */
-    uint32_t lpd = pd_create();
-    if (!lpd || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, lpd, &none, &img) != 0) {
+    struct vm *vm = vm_create();
+    if (!vm || fat_open("COUNTER.ELF", &f) != 0 || elf_load(&f, vm, &none, &img) != 0) {
         vga_write("[test] cannot load COUNTER.ELF\n");
-        if (lpd) pd_destroy(lpd);
+        if (vm) vm_destroy(vm);
         return 0;
     }
     const uint32_t addr[3] = { 0x40000000u, 0x40001000u, 0x403FF000u };
@@ -817,7 +818,7 @@ static int loader_protects_text(void) {
     int ok = 1;
     vga_write("[test] COUNTER.ELF after loading: ");
     for (int i = 0; i < 3; i++) {
-        uint32_t pte = pd_lookup(lpd, addr[i]);
+        uint32_t pte = pd_lookup(vm->pd, addr[i]);
         vga_write(name[i]);
         print_hex32(addr[i]);
         vga_putchar(' ');
@@ -825,7 +826,7 @@ static int loader_protects_text(void) {
         ok &= (pte & (PG_PRESENT | PG_USER | PG_WRITE)) == want[i];
     }
     vga_putchar('\n');
-    pd_destroy(lpd);
+    vm_destroy(vm);
     return ok;
 }
 
@@ -839,7 +840,7 @@ static int uaccess_selftest(void) {
     if (!mapped_rw && rw) pmm_free_frame(rw);
     if (!mapped_ro || !mapped_rw) {
         vga_write("[test] cannot map the user pages\n");
-        if (pd) pd_destroy(pd);
+        if (pd) pd_destroy(pd, 0);
         return 0;
     }
     vga_write("[test] user pages: ");
@@ -918,7 +919,7 @@ static int uaccess_selftest(void) {
     vga_putchar('\n');
     ok &= w_part == 4 && w_zero == -EFAULT;
 
-    pd_destroy(pd);
+    pd_destroy(pd, 0);
     return ok && loaded_ok;
 }
 
@@ -1121,35 +1122,38 @@ static int argv_selftest(void) {
  * uheap_selftest：Step 24 的使用者 heap。
  *  ① 頁框分兩區：使用者的頁從 4 MB 以上配，page table 用的從 4 MB 以下配。
  *  ② 使用者的頁框拿到一個都拿不到為止：4 MB 以下要還留著 PMM_LOW_KEEP 個給 page table。
- *     接著還 5 個、要 10 頁 → sbrk 配到一半失敗：-ENOMEM，5 個都還空著、break 沒動、沒有多的映射。用掉的頁框記在一張 bitmap 裡（從 heap 拿），測完一個一個還。
- *     全程關中斷、站在一份暫時的位址空間裡（brk_grow 經過使用者的虛擬位址清 0）。
+ *     接著還 5 個、要 10 頁 → sbrk 失敗：-ENOMEM，5 個都還空著、break 沒動、沒有多的映射。用掉的頁框記在一張 bitmap 裡（從 heap 拿），測完一個一個還。
+ *     Step 34：改要 5 頁 → 答應了，一個頁框都沒少；fork 要再答應一份，不行；kernel 自己一直拿，也拿不到答應過的那 5 個；最後 5 頁都寫得進去。
+ *     全程關中斷、站在一份暫時的位址空間裡（vm_fault 看目前這個 task 的 vm）。
  *  ③ HEAP.ELF（user/heap.c）跑兩次：第二次拿到第一次寫滿 0xA5 的頁框，要是全 0；跑完頁框全部收回。
  * --------------------------------------------------------------------------- */
 #define SHORT_FRAMES 5u
 
-static int sbrk_rollback_ok(void) {
+static void take_frame(uint32_t *taken, uint32_t f) { taken[f / 32] |= 1u << (f % 32); }
+
+static int promise_ok(void) {
     uint32_t total = pmm_total_frames();
     uint32_t bytes = (total + 31) / 32 * 4;
     uint32_t *taken = kmalloc(bytes);
-    uint32_t pd = pd_create();
-    uint32_t brk0 = USER_SPACE_START, brk = brk0;
-    uint32_t start = pmm_free_count();
-    int32_t r = 0;
-    uint32_t kept = 0, left = 0, mapped = 0;
-    /* 先長一頁再縮回去：把這一區的 page table 配好，下面量到的就只有資料頁 */
-    int ready = taken && pd;
+    uint32_t start = memory_left();
+    struct vm *vm = vm_create();
+    uint32_t brk0 = USER_SPACE_START, kept = 0, left = 0, mapped = 0, spent = 0, held = 0, grabbed = 0, wrote = 0, end = 0;
+    int32_t r = 0, r5 = 0;
+    int refused = 0;
+    /* 先長一頁、寫它：把這一區的 page table 配好，下面量到的就只有資料頁 */
     uint32_t irq = irq_save();
+    int ready = taken && vm && vm_add(vm, VM_HEAP, brk0, brk0, VM_WRITE) == 0;
     if (ready) {
-        paging_switch(pd);
-        ready = brk_grow(pd, &brk, PAGE_SIZE) == (int32_t)brk0 && pd_unmap(pd, brk0) == 0;
-        brk = brk0;
-        start = pmm_free_count();
+        task_current()->vm = vm;
+        paging_switch(vm->pd);
+        ready = vm_sbrk(vm, PAGE_SIZE) == (int32_t)brk0 && copy_to_user(brk0, "x", 1) == 0;
+        brk0 += PAGE_SIZE;
     }
     if (ready) {
         for (uint32_t i = 0; i < bytes / 4; i++) taken[i] = 0;
         uint32_t f, last[SHORT_FRAMES] = { 0 };
         for (uint32_t n = 0; (f = pmm_alloc_user_frame() / PAGE_SIZE) != 0; n++) {
-            taken[f / 32] |= 1u << (f % 32);           /* 4 MB 以上用完之後會往下拿 */
+            take_frame(taken, f);                      /* 4 MB 以上用完之後會往下拿 */
             last[n % SHORT_FRAMES] = f;
         }
         kept = pmm_free_count();
@@ -1157,19 +1161,34 @@ static int sbrk_rollback_ok(void) {
             taken[last[i] / 32] &= ~(1u << (last[i] % 32));
             pmm_free_frame(last[i] * PAGE_SIZE);
         }
-        r = brk_grow(pd, &brk, 10 * PAGE_SIZE);
+        r = vm_sbrk(vm, 10 * PAGE_SIZE);
         left = pmm_free_count() - kept;
         for (uint32_t i = 0; i < 10; i++) {
-            mapped += (pd_lookup(pd, brk0 + i * PAGE_SIZE) & PG_PRESENT) != 0;
+            mapped += (pd_lookup(vm->pd, brk0 + i * PAGE_SIZE) & PG_PRESENT) != 0;
         }
+        mapped += vm->area[VM_HEAP].end != brk0;       /* break 沒動 */
+
+        uint32_t p0 = pmm_promised();
+        r5 = vm_sbrk(vm, SHORT_FRAMES * PAGE_SIZE);
+        spent = kept + left - pmm_free_count();
+        held = pmm_promised() - p0;
+        struct vm *copy = vm_fork(vm);
+        refused = !copy;
+        if (copy) vm_destroy(copy);
+        for (; (f = pmm_alloc_frame() / PAGE_SIZE) != 0; grabbed++) take_frame(taken, f);
+        for (uint32_t i = 0; i < SHORT_FRAMES; i++) {
+            wrote += copy_to_user(brk0 + i * PAGE_SIZE, "x", 1) == 0;
+        }
+        end = pmm_free_count();
         for (f = 0; f < total; f++) {
             if (taken[f / 32] & (1u << (f % 32))) pmm_free_frame(f * PAGE_SIZE);
         }
     }
+    task_current()->vm = 0;
     paging_switch(task_current()->cr3);
     irq_restore(irq);
-    uint32_t back = pmm_free_count();
-    if (pd) pd_destroy(pd);
+    if (vm) vm_destroy(vm);
+    uint32_t back = memory_left();
     kfree(taken);
     if (!ready) {
         vga_write("[test] cannot set up the sbrk test\n");
@@ -1183,9 +1202,21 @@ static int sbrk_rollback_ok(void) {
     vga_write(", ");
     vga_write(left == SHORT_FRAMES ? "all " : "only ");
     print_dec(left);
-    vga_write(brk == brk0 && mapped == 0 ? " still free, break unchanged\n" : " still free, break or mappings CHANGED\n");
-    vga_write(back == start ? "[test] all the frames taken for this test are back\n" : "[test] some frames taken for this test are MISSING\n");
-    return kept == PMM_LOW_KEEP && r == -ENOMEM && left == SHORT_FRAMES && brk == brk0 && mapped == 0 && back == start;
+    vga_write(mapped == 0 ? " still free, break unchanged\n" : " still free, break or mappings CHANGED\n");
+    vga_write("[test] sbrk of 5 pages: ");
+    print_dec(spent);
+    vga_write(" frames taken, ");
+    print_dec(held);
+    vga_write(refused ? " promised; fork refused\n" : " promised; fork was NOT refused\n");
+    vga_write("[test] the kernel takes all it can get: ");
+    print_dec(grabbed);
+    vga_write(wrote == SHORT_FRAMES ? " frames; the 5 promised pages can still be written, " : " frames; some promised pages CANNOT be written, ");
+    print_dec(end);
+    vga_write(" frames left\n");
+    vga_write(back == start && pmm_promised() == 0 ? "[test] all the frames taken for this test are back\n" : "[test] some frames taken for this test are MISSING\n");
+    return kept == PMM_LOW_KEEP && r == -ENOMEM && left == SHORT_FRAMES && mapped == 0 && back == start &&
+           r5 == (int32_t)brk0 && spent == 0 && held == SHORT_FRAMES && refused && grabbed == PMM_LOW_KEEP && wrote == SHORT_FRAMES &&
+           end == 0 && pmm_promised() == 0;
 }
 
 static int uheap_selftest(void) {
@@ -1196,7 +1227,7 @@ static int uheap_selftest(void) {
     int ok = user >= IDENTITY_LIMIT && low && low < IDENTITY_LIMIT;
     pmm_free_frame(user);
     pmm_free_frame(low);
-    ok &= sbrk_rollback_ok();
+    ok &= promise_ok();
 
     uint32_t before = memory_left();
     for (int i = 0; i < 2; i++) {
@@ -1539,13 +1570,14 @@ static int cow_selftest(void) {
     }
     uint32_t before = pmm_free_count();
     if (ok) {
+        pmm_promise(2);                        /* Step 34：data 與堆疊兩頁的複本；真的 fork 由 vm_fork 答應 */
         pb = pd_fork(pa);
     }
     uint32_t tables = before - pmm_free_count();
     if (!pb) {
         paging_switch(0);
         irq_restore(irq);
-        if (pa) pd_destroy(pa);
+        if (pa) pd_destroy(pa, 0);
         vga_write("[test] cow: cannot set up the test\n");
         return 0;
     }
@@ -1568,13 +1600,13 @@ static int cow_selftest(void) {
     uint32_t f2 = pmm_free_count();
     int apart = w1 == 0 && w2 == 0 && cow_word(pb) == 2 && cow_word(pa) == 1;
     paging_switch(pa);
-    pd_destroy(pb);
+    pd_destroy(pb, 0);
     uint32_t f3 = pmm_free_count();
     int alone = copy_to_user(COW_DATA, &two, 4) == 0 && pmm_free_count() == f3 && cow_word(pa) == 2 &&
                 (pd_lookup(pa, COW_DATA) & PG_BITS) == (PG_PRESENT | PG_USER | PG_WRITE);
     paging_switch(0);
     irq_restore(irq);
-    pd_destroy(pa);
+    pd_destroy(pa, 0);
     int back = pmm_free_count() == start;
 
     vga_write("[test] cow: forking a space with 3 user pages took ");
@@ -1596,7 +1628,7 @@ static int cow_selftest(void) {
 
 /* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF、SIGNAL.ELF、SOCK.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
 static int run_checked(const char *name) {
-    uint32_t pid, start = memory_left();
+    uint32_t pid, start = memory_left(), promised = pmm_promised();
     int32_t code;
     process_set_verbose(0);
     int r = process_run(name, 0, &pid, &code);
@@ -1607,7 +1639,7 @@ static int run_checked(const char *name) {
         vga_putchar('\n');
         return 0;
     }
-    int same = memory_left() == start;
+    int same = memory_left() == start && pmm_promised() == promised;   /* Step 34：答應的也要還清 */
     vga_write("[test] ");
     vga_write(name);
     vga_write(" (pid ");

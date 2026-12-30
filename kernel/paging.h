@@ -29,6 +29,7 @@ void     unmap_page(uint32_t virt);                         /* 清掉 PTE 並 in
 uint32_t virt_to_phys(uint32_t virt);                       /* 查兩層表；沒映射回 0xFFFFFFFF */
 
 /* [addr, addr+len) 每一頁都存在且有 PG_USER；write = 1 時還要可寫（Step 15；Step 17 起查目前的 CR3；Step 18 加 write）。
+ * Step 34：答應過、還沒碰過的頁，當場配好（所以回 1 之後每一頁都真的有頁框）。
  * system call 不直接呼叫它：一律走 uaccess.h 的 copy_from_user / copy_to_user。 */
 int  user_range_ok(uint32_t addr, uint32_t len, int write);
 
@@ -44,7 +45,9 @@ int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
 int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1 */
 uint32_t pd_fork(uint32_t pd);                              /* Step 26：複製使用者區的「映射」，頁框共用；沒頁框回 0 */
-int      cow_break(uint32_t virt);                          /* Step 26：目前 CR3 裡這一頁是 COW 就讓它可寫；0；不是 COW -1；沒頁框 -2 */
-uint32_t pd_destroy(uint32_t pd);                           /* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁 */
+int      cow_break(uint32_t virt);                          /* Step 26：目前 CR3 裡這一頁是 COW 就讓它可寫；0；不是 COW -1；沒頁框 -2。複本是 fork 時答應過的（Step 34）*/
+/* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁。
+ * writable（可以是 0）：可寫的頁裡，頁框真的還回來的有幾頁——還有別的行程在用的不算（Step 34 的帳）*/
+uint32_t pd_destroy(uint32_t pd, uint32_t *writable);
 
 #endif /* PAGING_H */

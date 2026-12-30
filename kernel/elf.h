@@ -41,8 +41,9 @@ struct elf_phdr {                   /* Elf32_Phdr */
 #define PF_W     2
 
 #define USER_STACK_TOP  0x40400000u /* 使用者堆疊頁的頂；Step 24 起 argv 放在這下面，進入時的 esp 在 argv 之下 */
-#define USER_STACK_PAGE 0x403FF000u /* 使用者堆疊那一頁 */
-#define USER_HEAP_LIMIT 0x403FE000u /* 段與 heap 都不能超過這裡（Step 24）：堆疊前空一頁不映射，堆疊用超過一頁就 #PF */
+#define USER_STACK_PAGE 0x403FF000u /* 使用者堆疊的第一頁：argv 放在這裡，載入時就配好 */
+#define USER_STACK_LOW  0x403F0000u /* Step 34：堆疊最多長到這裡（64 KB），用到才配 */
+#define USER_HEAP_LIMIT 0x403E0000u /* 段與 heap 都不能超過這裡（Step 24）。到堆疊之間空 64 KB 不給任何人（Step 34；之前只空一頁，一個 9000 bytes 的區域陣列就跳過去了）*/
 
 /* 要交給新程式的參數（Step 24）。字串一個接一個放在 text 裡，off[i] 是第 i 個從哪裡開始。
  * 放在 kernel 的 heap：呼叫者的 argv 在「它的」位址空間，換到新程式的 CR3 之後就讀不到了，
@@ -59,14 +60,14 @@ struct elf_image {
     uint32_t entry;                 /* 進入點 */
     uint32_t segments;              /* 載了幾個 PT_LOAD 段 */
     uint32_t esp;                   /* 進入時的 esp：[esp] = argc，往上是 argv[]、0、字串（Step 24）*/
-    uint32_t brk;                   /* 最後一段結尾之後的第一個頁邊界：heap 的起點（Step 24）*/
 };
 
-/* 讀檔案 f、驗證、把每個 PT_LOAD 段放進 pd 這個位址空間（配頁、映射、複製、清 .bss），也替它配好堆疊頁。
+/* 讀檔案 f、驗證、把每個 PT_LOAD 段放進 vm 這個位址空間（登記、配頁、映射、複製、清 .bss），也登記好堆疊與 heap。
  * args 排進堆疊頁的頂端（Step 24）。成功回 0、填好 *img；失敗印出原因、回 ELF_BAD 或 ELF_NO_MEMORY。
- * 失敗時已經映射的頁留在 pd 裡，呼叫的人用 pd_destroy 一起收回。 */
+ * 失敗時已經登記的段、映射的頁都留在 vm 裡，呼叫的人用 vm_destroy 一起收回。 */
 #define ELF_BAD        (-1)         /* 不是能執行的 ELF（任何一個欄位不合格）*/
 #define ELF_NO_MEMORY  (-2)         /* 頁框不夠 */
-int elf_load(const struct fat_file *f, uint32_t pd, const struct exec_args *args, struct elf_image *img);
+struct vm;
+int elf_load(const struct fat_file *f, struct vm *vm, const struct exec_args *args, struct elf_image *img);
 
 #endif /* ELF_H */
