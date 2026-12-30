@@ -148,14 +148,10 @@ CHAPTERS = [
          title="swap：頁框不夠時，把頁搬到硬碟", rev="7be3350", tools=TOOLS_SHIM),
     dict(key="step37", file="step37.html", num="37", badge="STEP 37", phase=PHASE10,
          label="Step 37", short="接在檔尾寫",
-<<<<<<< HEAD
-         title="接在檔尾寫：lseek、O_APPEND 與 >>", rev="2a3db5a", tools=TOOLS_SHIM),
+         title="接在檔尾寫：lseek、O_APPEND 與 >>", rev="15ad5cc", tools=TOOLS_SHIM),
     dict(key="step38", file="step38.html", num="38", badge="STEP 38", phase=PHASE10,
          label="Step 38", short="子目錄",
          title="子目錄與路徑：mkdir、cd 與 ..", rev="fddd864", tools=TOOLS_SHIM),
-=======
-         title="接在檔尾寫：lseek、O_APPEND 與 >>", rev="15ad5cc", tools=TOOLS_SHIM),
->>>>>>> origin/main
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
