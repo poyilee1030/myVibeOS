@@ -2,7 +2,7 @@
  * fat.h — FAT12 驅動（Step 16 唯讀；Step 23 起可以寫）
  * =============================================================================
  *  只看根目錄。Step 23 起可以寫：建檔、寫入、刪檔。下面一層是 disk_read（以磁區為單位；Step 22 起是 ATA 硬碟），上面一層是 readdir 與 open / read
- *  （Step 17 也會用它把 ELF 檔讀進來）。
+ *  （Step 17 起 ELF 檔也經過它讀進來）。
  * ========================================================================== */
 #ifndef FAT_H
 #define FAT_H
@@ -20,8 +20,8 @@ struct fat_file {
 };
 
 /* Step 25：fat.c 的磁區緩衝區與記憶體裡的 FAT 是大家共用的，一次只能有一個 task 在用。
- *  鎖在「外面一層」拿（file.c、process_spawn、sys_readdir），fat.c 自己不拿：elf_load 讀資料段時 CR3 已經換成
- *  新程式的，在那裡睡著的話，醒來時 schedule 換回的是呼叫者的 CR3，接著就寫進錯的位址空間。
+ *  鎖在「外面一層」拿（file.c、sys_readdir），fat.c 自己不拿。拿著它的時候不可以碰使用者的記憶體（Step 35）：
+ *  那一頁可能是還沒讀進來的檔案，#PF 會回頭來拿同一把鎖。
  *  開機測試只有 pid 0 一個 task 在用 FAT，直接呼叫、不拿鎖。 */
 extern struct mutex fat_lock;
 

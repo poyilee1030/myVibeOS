@@ -13,7 +13,7 @@
 static struct sysinfo was, now;
 static char back[SIZE];
 static char bss[300 * 1024];                    /* 75 頁：以前一個程式最多 64 頁，載不進來 */
-static const char table[2 * PAGE] = { 1 };      /* 唯讀的兩頁：不碰就不該讀 */
+static const volatile char table[2 * PAGE] = { 1 };   /* 唯讀的兩頁：不碰就不該讀（volatile：不然編譯器直接算出答案，整個表都不見）*/
 static int ok = 1;
 
 static void check(int good) { ok &= good; }
@@ -31,6 +31,12 @@ static int same(const char *p, int from, int n) {
 static int zeros(const char *p, int n) {
     for (int i = 0; i < n; i++) if (p[i]) return 0;
     return 1;
+}
+
+/* 每個人來報到一次（*here 加一），到齊 all 個才走 */
+static void together(volatile int *here, int all) {
+    ++*here;
+    while (*here < all) yield();
 }
 
 static int code_of(int pid) {
@@ -60,12 +66,15 @@ static int load_cost(int *file_sectors) {
 int main(int argc, char **argv) {
     (void)argv;
     if (argc > 1) return 5;
+    int pid = fork();                           /* 還沒讀進來的 text，子行程自己去讀 */
+    if (pid == 0) return table[PAGE + 5] ? 7 : 6;
+    int c = code_of(pid);
+    touch_all();
     int whole = 0, cost = load_cost(&whole);
     puts("mmap: started a program: read "); puts(cost > 0 && cost <= whole - 8 ? "only the pages it touched" : "THE WHOLE FILE");
-    touch_all();
     int z = zeros(bss, sizeof bss) && table[0] == 1 && table[PAGE] == 0;
     puts("; its 300 KB .bss is "); puts(z ? "all 0\n" : "NOT 0\n");
-    check(cost > 0 && cost <= whole - 8 && z);
+    check(cost > 0 && cost <= whole - 8 && z && c == 6);
 
     /* 一塊空的記憶體 */
     char *a = (char *)mmap(-1, 10 * PAGE, 0);
@@ -134,62 +143,75 @@ int main(int argc, char **argv) {
     mark();
     volatile int *sh = (volatile int *)mmap(-1, 2 * PAGE, MAP_SHARED);
     f = frames();
-    int pid = fork();
-    if (pid == 0) {
+    if ((pid = fork()) == 0) {
         sh[0] = 42;
         sh[PAGE / 4] = 43;
         a[0] = 'c';
         m[0] = 'c';
         return 0;
     }
-    int c = code_of(pid);
+    c = code_of(pid);
     puts("mmap: shared memory: "); putd(f); puts(" frames at once; a child wrote "); putd(sh[0]); puts(" and "); putd(sh[PAGE / 4]);
     puts(a[0] == 'a' && m[0] == '!' ? ", its private pages are not seen here\n" : ", its PRIVATE pages are seen here\n");
     check(f == 2 && c == 0 && sh[0] == 42 && sh[PAGE / 4] == 43 && a[0] == 'a' && m[0] == '!');
 
-    /* 兩個子行程從同一條 pipe 讀，讀進還在硬碟上的頁：每個 byte 剛好給一個人 */
-    int p[2], kid[2];
-    sh[0] = sh[1] = 0;
+    /* 兩個子行程同時從一條 pipe 讀，讀進還在硬碟上的頁：每個 byte 剛好給一個人，兩邊讀進來的頁也都要對。
+     * together：大家都準備好了才一起開始，不然先跑的那一個整段做完，另一個才醒 */
+    int p[2], kid[3];
+    sh[0] = sh[1] = sh[2] = 0;
     pipe(p);
     for (int i = 0; i < 512; i++) back[i] = byte(i);
     write(p[1], back, 512);
     for (int k = 0; k < 2; k++) {
         if ((kid[k] = fork()) == 0) {
             char *d = (char *)mmap(fd, 3 * PAGE, 0);
+            int good = d[0] == byte(0);             /* 第一頁先進來：kernel 一開始就會看它，睡在那裡什麼都測不到 */
             close(p[1]);
-            for (int i = 0; (n = read(p[0], d + (i % 3) * PAGE, 100)) > 0; i++) {
-                for (int j = 0; j < n; j++) { sh[0] += d[(i % 3) * PAGE + j] & 255; sh[1]++; }
+            together(sh + 2, 2);
+            for (int i = 0; k == 0 && i < 3; i++) yield();   /* 晚一點：另一個那一頁已經讀到一半 */
+            for (int i = 0; ; i++) {
+                char *to = d + (i % 2 + 1) * PAGE - 50;     /* 跨兩頁：抄到一半才碰到第二頁 */
+                if ((n = read(p[0], to, 100)) <= 0) break;
+                for (int j = 0; j < n; j++) { sh[0] += to[j] & 255; sh[1]++; }
+                good &= same(d, 0, PAGE - 50) && same(d + PAGE + 50, PAGE + 50, PAGE - 100);
             }
-            return 0;
+            return good ? 0 : 1;
         }
     }
     close(p[1]);
     close(p[0]);
-    code_of(kid[0]);
-    code_of(kid[1]);
-    int sum = 0;
+    int c1 = code_of(kid[0]), c2 = code_of(kid[1]), sum = 0;
     for (int i = 0; i < 512; i++) sum += byte(i) & 255;
-    puts("mmap: two readers of one pipe got "); putd(sh[1]); puts(sh[0] == sum ? " bytes, each one once\n" : " bytes, some of them WRONG\n");
-    check(sh[1] == 512 && sh[0] == sum);
+    puts("mmap: two readers of one pipe got "); putd(sh[1]); puts(sh[0] == sum ? " bytes, each one once" : " bytes, some of them TWICE");
+    puts(c1 == 0 && c2 == 0 ? "\n" : "; the pages they read into are WRONG\n");
+    check(sh[1] == 512 && sh[0] == sum && c1 == 0 && c2 == 0);
 
-    /* 兩個子行程從同一個 fd 讀：一次 read 是連續的一段 */
+    /* 兩個子行程從同一個 fd 讀：一次 read 是連續的一段。第三個只碰一頁檔案：
+     * 讀的人抄到一半，要等它把那一頁讀完，位移還沒往前推的時候就輪到另一個人 */
     close(fd);
     fd = open("big.tmp");
-    for (int k = 0; k < 2; k++) {
+    sh[0] = 0;
+    for (int k = 0; k < 3; k++) {
         if ((kid[k] = fork()) == 0) {
             char *d = (char *)mmap(fd, 3 * PAGE, 0) + PAGE - 1000;
+            together(sh, k == 2 ? 3 : 4);       /* 最後建的那一個先開始讀，另外兩個這時才跟上 */
+            if (k == 0) return d[0] == byte(PAGE - 1000) ? 0 : 1;
+            if (k == 2) sh[0]++;
             n = read(fd, d, 2000);
             int from = d[0] == byte(0) ? 0 : 2000;
             return n == 2000 && same(d, from, 2000) ? from / 1000 + 1 : 9;
         }
     }
-    int c1 = code_of(kid[0]), c2 = code_of(kid[1]);
-    puts("mmap: two processes read the same fd: "); puts(c1 + c2 == 4 && c1 != c2 ? "one half each, nothing mixed\n" : "MIXED UP\n");
-    check(c1 + c2 == 4 && c1 != c2);
+    c = code_of(kid[0]);
+    c1 = code_of(kid[1]);
+    c2 = code_of(kid[2]);
+    puts("mmap: two processes read the same fd: "); puts(c == 0 && c1 + c2 == 4 && c1 != c2 ? "one half each, nothing mixed\n" : "MIXED UP\n");
+    check(c == 0 && c1 + c2 == 4 && c1 != c2);
     close(fd);
 
     /* 拿掉 */
     mark();
+    a[0] = a[PAGE] = 'a';                       /* 現在還在 TLB 裡 */
     int u = munmap((int)a);                     /* 碰過 3 頁 */
     f = frames();
     char *a2 = (char *)mmap(-1, PAGE, 0);       /* 同一個位址：TLB 沒清的話，看得到上一塊的內容 */
