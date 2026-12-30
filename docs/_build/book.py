@@ -138,7 +138,7 @@ CHAPTERS = [
          title="UDP 與 DNS：把名字變成位址", rev="49fc051", tools=TOOLS_SHIM),
     dict(key="step34", file="step34.html", num="34", badge="STEP 34", phase=PHASE9,
          label="Step 34", short="用到才配頁",
-         title="用到才配頁：VMA、會長的堆疊與不多答應", rev="56c7a39", tools=TOOLS_SHIM),
+         title="用到才配頁：VMA、會長的堆疊與不多答應", rev="44be935", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

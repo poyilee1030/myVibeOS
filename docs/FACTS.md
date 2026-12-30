@@ -419,7 +419,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 34（2026-12-30，替身工具鏈、QEMU 8.2.2）
 
-- payload 96168 bytes，上限 131072（`KERNEL_SECTORS` 256）。os.img 514 個磁區，檔案系統在 LBA 257，測試用的磁區 LBA 513。
+- payload 98764 bytes（合併 commit 44be935，含 #90；自己的分支是 96168），上限 131072（`KERNEL_SECTORS` 256）。os.img 514 個磁區，檔案系統在 LBA 257，測試用的磁區 LBA 513。
 - 開機測試 449 行期望（合併 #90 之前）；pid：VM.ELF 82（子行程 83–86）、SHELL 87、run hello 90、第二個 shell 120；沒有網卡時 VM 72、SHELL 77。
 - `mem`：17 頁、7 塊、28000 bytes 空（shell 多一塊 `struct vm` 124 → 128 加標頭 16）；shell 答應了沒配 15 頁（堆疊 16 頁用了 1 頁）。
 - Ubuntu gcc 13 預設 `-fstack-clash-protection`：大陣列會每頁先 `orl $0,(%esp)`；替身工具鏈已關掉。
