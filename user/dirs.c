@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && same(argv[1], "where")) return same(here(), "/A") ? 0 : 1;
 
     /* 之後配到的 cluster 都是用過、裡面不是 0 的：新的目錄要自己清 */
-    for (n = 0; n < 512; n++) junk[n] = 'J';
+    for (n = 0; n < 512; n++) junk[n] = 'A';           /* 當成目錄項的話，是一個叫 AAAAAAAA.AAA 的檔案 */
     int fd = creat("junk.tmp");
     for (int i = 0; i < 40; i++) write(fd, junk, 512);
     close(fd);
