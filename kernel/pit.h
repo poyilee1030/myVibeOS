@@ -17,4 +17,7 @@ void     pit_init(uint32_t hz);   /* 設定 tick 頻率並掛上 IRQ0（要先 i
                                    * 硬體極限約 19 Hz ~ 1193182 Hz，超出會 clamp。 */
 uint32_t pit_ticks(void);         /* 開機以來累計的 tick 數 */
 
+/* tick 走到 t 了嗎（Step 31）。用相減再看正負，不用 now >= t：tick 是 32-bit，繞回 0 的時候大小關係會反過來 */
+static inline int tick_due(uint32_t t) { return (int32_t)(pit_ticks() - t) >= 0; }
+
 #endif /* PIT_H */

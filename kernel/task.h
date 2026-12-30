@@ -55,7 +55,9 @@ struct task {
     uint32_t brk;                 /* 使用者 heap 的結尾（program break），sbrk 往上推（Step 24）*/
     struct wait_queue *waiting_on;  /* 睡在哪一條 wait queue 上；0 = 沒在睡（Step 25）*/
     struct task *wait_next;       /* 同一條 wait queue 上的下一個 */
-    uint32_t wake_at;             /* task_sleep：睡到這個 tick */
+    int      has_deadline;        /* 睡著、而且最多睡到 wake_at 這個 tick（sleep_on_until；Step 31）*/
+    uint32_t wake_at;
+    int      timed_out;           /* 是時間到才醒的，不是被叫醒的 */
     struct wait_queue exited;     /* 等這個 task 結束的人睡在這裡 */
     int      interruptible;       /* 睡著時收到 signal 可以叫醒它（sleep_on_intr；Step 28）*/
     uint32_t pgid;                /* 哪一個 process group；= 這一組第一個的 pid；只有 pid 0 是 0 */

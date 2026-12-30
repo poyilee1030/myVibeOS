@@ -1,0 +1,681 @@
+<!--LEDE-->
+<p>上一章送出去的 42 bytes 是寫死的。這一章把它們拆開：前 14 bytes 是 <strong class="k">Ethernet 標頭</strong>，後 28 bytes 是 <strong class="k">ARP</strong>，用來問「這個 IP 位址是哪一張網卡」。問了就要等，而對方可能根本不存在，所以 kernel 也第一次需要「睡著，但有期限」。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>kernel 自己問出 <code>10.0.2.2 is at 52:55:0a:00:02:02</code>；再問一次不用送封包；問一個不存在的位址，三次、三秒之後回 <code>-EHOSTUNREACH</code>，等的時候不佔 CPU；線上的時間與次數和 kernel 說的一致。</dd>
+<dt>誰和誰互動</dt><dd>送：<code>arp_resolve</code> → <code>eth_send</code> → <code>e1000_send</code>，然後睡在 <code>sleep_on_until</code>。收：<code>e1000_irq</code> → <code>netd</code> → <code>net_input</code> → <code>arp_input</code> → 寫 ARP 表 → <code>wake_all</code>。時間到：<code>sched_tick</code>。</dd>
+<dt>這一章不講</dt><dd>IP 封包（下一步）；DHCP，位址寫死；兩台機器用同一個 IP 的偵測；IPv6 的鄰居探索；VLAN。</dd>
+<!--FILES-->
+tests/boot.expect | ARP、期限、壞封包的期望 | run
+tests/no-nic.expect | 沒有網卡就沒有 netd | run
+scripts/pcap-check.py | 看得懂 ARP，檢查問了幾次、隔多久 | run
+kernel/net.h | 新檔：位址、<code>htons</code>、標頭 | eth
+kernel/net.c | 新檔：<code>eth_send</code>、<code>net_input</code>、<code>netd</code> | eth
+kernel/arp.h | 新檔 | arp
+kernel/arp.c | 新檔：表、詢問、回答 | arp
+kernel/wait.c | <code>sleep_on_until</code> | wait
+kernel/task.c | <code>sched_tick</code> 看每一個有期限的 task | wait
+kernel/task.h | PCB 加 <code>has_deadline</code>、<code>timed_out</code> | wait
+kernel/pit.h | <code>tick_due</code> | wait
+kernel/syscall_nr.h | <code>ETIMEDOUT</code>、<code>EHOSTUNREACH</code> | wait
+kernel/kernel.c | <code>deadline_selftest</code>、<code>arp_selftest</code> | run
+<!--BODY-->
+<h2 id="run">問出第一個位址</h2>
+<h3>先跑一次：問三個位址，再看線上</h3>
+@@C run=step31/boot@@
+@@O run=step31/boot lines=113-125 marks=113,114,115,117,118,119,120,121,122,123,125@@
+<ol class="marks">
+<li>睡著但有期限：被叫醒回 0，沒人來就回 -110（@@S:wait@@）。</li>
+<li>位址寫死；<code>netd</code> 是專門收封包的 kernel thread，會一直在。</li>
+<li>問到了。</li>
+<li>第二次直接從表裡拿（@@S:arp@@）。</li>
+<li>10.0.2.99 不存在，兩個 task 同時問，都在睡。</li>
+<li>三秒之後兩個都放棄，一共只送了三個封包。</li>
+<li>放棄之後，那一格還回去了。</li>
+<li>別人問我們，我們回答，也順便認得他。</li>
+<li>沒問過的回答不收（@@S:trust@@）。</li>
+<li>八個壞封包，各自記在自己的計數器上。</li>
+<li>主機上的檢查讀完 pcap，說的是同一件事。</li>
+</ol>
+<p>線上真正發生的事，把 pcap 解開來看。前面的 202 個是上一章的，從第 203 個開始：</p>
+@@O run=step31/boot lines=126-133 marks=126,127,130,131,132,133@@
+<ol class="marks">
+<li>問：給所有人。</li>
+<li>答：只給我們，而且幾乎沒有花時間。</li>
+<li>問 10.0.2.99。</li>
+<li>一秒之後再問。</li>
+<li>再一秒。第三次之後就放棄了。</li>
+<li>我們回答 10.0.2.77，只寄給它。</li>
+</ol>
+<!--gen:f-ask-->
+<figure class="fig" id="f-ask">
+<svg viewBox="0 0 900 300" role="img" aria-label="ARP 的一問一答。我們廣播：誰是 10.0.2.2？線上每一台都收到，只有 10.0.2.2 回答，而且只回給我們">
+<defs><marker id="f-ask-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="100" width="190" height="70" rx="6"/>
+<text class="s-lbl" x="115" y="132" text-anchor="middle">10.0.2.15（我們）</text>
+<text class="s-mono" x="115" y="149" text-anchor="middle">52:54:00:12:34:56</text>
+<rect class="s-box r-dev" x="660" y="30" width="220" height="56" rx="6"/>
+<text class="s-lbl" x="770" y="55" text-anchor="middle">10.0.2.2</text>
+<text class="s-mono" x="770" y="72" text-anchor="middle">52:55:0a:00:02:02</text>
+<rect class="s-box" x="660" y="110" width="220" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="770" y="135" text-anchor="middle">10.0.2.3</text>
+<text class="s-mono" x="770" y="152" text-anchor="middle">52:55:0a:00:02:03</text>
+<rect class="s-box" x="660" y="190" width="220" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="770" y="215" text-anchor="middle">其他人</text>
+<text class="s-sm" x="770" y="232" text-anchor="middle">不是在問我</text>
+<line x1="210" y1="118" x2="656" y2="52" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ask-ar)"/>
+<line x1="210" y1="130" x2="656" y2="134" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-ask-ar)"/>
+<line x1="210" y1="142" x2="656" y2="212" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-ask-ar)"/>
+<text class="s-lbl" x="440" y="48" text-anchor="middle">① 給所有人：10.0.2.2 是誰？告訴 10.0.2.15</text>
+<path d="M660,78 L560,96 L212,162" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ask-ar)"/>
+<text class="s-lbl" x="330" y="224" text-anchor="middle">② 只給我們：是我，52:55:0a:00:02:02</text>
+<text class="s-sm" x="20" y="268">問的時候不知道對方的 MAC，只好給所有人；回答的人已經從問題裡知道我們的 MAC，直接寄回來就好。</text>
+<text class="s-sm" x="20" y="288">答案記在表裡，之後就不用再大聲問。</text>
+</svg>
+<figcaption>@@FIG:f-ask@@ — 這一章的圖：紫色是我們的 kernel、綠色是線上的別人、藍綠是資料、橘色是時間與出錯的地方。</figcaption>
+</figure>
+<!--/gen:f-ask-->
+<p>為什麼要多這一道？IP 位址是人配的，換一張網卡、換一台機器，位址可以不變；網卡出廠時就只認得自己的 MAC。同一條線上要把封包交到對方手上，最後靠的是 MAC，所以中間一定要有一個地方，把「要找誰」翻成「哪一張網卡」。</p>
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 330" role="img" aria-label="這一步新增的程式在哪裡。往下送：arp_resolve、eth_send、e1000_send。往上收：e1000_irq 叫醒 netd，netd 呼叫 net_input，依類型交給 arp_input，arp_input 記下答案並叫醒在等的人">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">要送的人</text>
+<text class="s-head" x="480" y="26">收的那一邊：netd</text>
+<rect class="s-box r-c" x="20" y="40" width="230" height="54" rx="6"/>
+<text class="s-key" x="135" y="64" text-anchor="middle">arp_resolve</text>
+<text class="s-sm" x="135" y="81" text-anchor="middle">查表；沒有就問、睡著等</text>
+<rect class="s-box r-c" x="20" y="130" width="230" height="54" rx="6"/>
+<text class="s-key" x="135" y="154" text-anchor="middle">eth_send</text>
+<text class="s-sm" x="135" y="171" text-anchor="middle">填 14 bytes 標頭</text>
+<rect class="s-box" x="20" y="220" width="230" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="135" y="244" text-anchor="middle">e1000_send</text>
+<text class="s-sm" x="135" y="261" text-anchor="middle">上一步寫好的</text>
+<line x1="135" y1="94" x2="135" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="135" y1="184" x2="135" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="250" y1="247" x2="398" y2="247" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-dev" x="400" y="220" width="60" height="54" rx="6"/>
+<text class="s-lbl" x="430" y="251.5" text-anchor="middle">網卡</text>
+<line x1="460" y1="247" x2="508" y2="247" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box" x="510" y="220" width="150" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="585" y="244" text-anchor="middle">e1000_irq</text>
+<text class="s-sm" x="585" y="261" text-anchor="middle">叫醒 netd</text>
+<line x1="660" y1="247" x2="698" y2="247" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="700" y="220" width="180" height="54" rx="6"/>
+<text class="s-key" x="790" y="244" text-anchor="middle">netd</text>
+<text class="s-sm" x="790" y="261" text-anchor="middle">e1000_poll(net_input)</text>
+<line x1="790" y1="220" x2="790" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="700" y="130" width="180" height="54" rx="6"/>
+<text class="s-key" x="790" y="154" text-anchor="middle">net_input</text>
+<text class="s-sm" x="790" y="171" text-anchor="middle">看類型，分出去</text>
+<line x1="790" y1="130" x2="790" y2="96" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="700" y="40" width="180" height="54" rx="6"/>
+<text class="s-key" x="790" y="64" text-anchor="middle">arp_input</text>
+<text class="s-sm" x="790" y="81" text-anchor="middle">記下來、回答別人</text>
+<line x1="700" y1="67" x2="602" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="420" y="40" width="180" height="54" rx="6"/>
+<text class="s-lbl" x="510" y="64" text-anchor="middle">ARP 表</text>
+<text class="s-sm" x="510" y="81" text-anchor="middle">8 格</text>
+<line x1="420" y1="67" x2="252" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="336" y="58" text-anchor="middle">叫醒，去看表</text>
+<text class="s-sm" x="20" y="306">兩邊從不直接說話：netd 只寫表、叫醒人；等的人醒來自己去表裡看。虛線是上一步就有的。</text>
+</svg>
+<figcaption>@@FIG:f-path@@ — 一去一回，中間隔著一張表。</figcaption>
+</figure>
+<!--/gen:f-path-->
+
+<h2 id="eth">標頭與 byte 順序</h2>
+<h3>先跑一次：忘了 htons</h3>
+<p>先看這 42 bytes 是什麼：</p>
+<!--gen:f-frame-->
+<figure class="fig" id="f-frame">
+<svg viewBox="0 0 900 330" role="img" aria-label="那 42 bytes。Ethernet 標頭 14 bytes：給誰 6、誰送的 6、類型 2。ARP 28 bytes：hw 2、proto 2、長度 6 與 4、op 2、送的人的 MAC 6 與 IP 4、對方的 MAC 6 與 IP 4">
+<defs><marker id="f-frame-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">Ethernet 標頭，14 bytes：網卡只看這裡</text>
+<rect class="s-box r-dev" x="20" y="40" width="340" height="56" rx="6"/>
+<text class="s-lbl" x="190" y="65" text-anchor="middle">給誰</text>
+<text class="s-mono" x="190" y="82" text-anchor="middle">ff ff ff ff ff ff</text>
+<rect class="s-box r-c" x="364" y="40" width="340" height="56" rx="6"/>
+<text class="s-lbl" x="534" y="65" text-anchor="middle">誰送的</text>
+<text class="s-mono" x="534" y="82" text-anchor="middle">52 54 00 12 34 56</text>
+<rect class="s-box r-bios" x="708" y="40" width="168" height="56" rx="6"/>
+<text class="s-lbl" x="792" y="65" text-anchor="middle">類型</text>
+<text class="s-mono" x="792" y="82" text-anchor="middle">08 06</text>
+<text class="s-head" x="20" y="134">ARP 前 8 bytes：在講哪兩種位址</text>
+<rect class="s-box r-asm" x="20" y="144" width="180.286" height="56" rx="6"/>
+<text class="s-lbl" x="110.143" y="169" text-anchor="middle">硬體種類</text>
+<text class="s-mono" x="110.143" y="186" text-anchor="middle">00 01</text>
+<rect class="s-box r-asm" x="204.286" y="144" width="180.286" height="56" rx="6"/>
+<text class="s-lbl" x="294.429" y="169" text-anchor="middle">協定</text>
+<text class="s-mono" x="294.429" y="186" text-anchor="middle">08 00</text>
+<rect class="s-box r-asm" x="388.571" y="144" width="118.857" height="56" rx="6"/>
+<text class="s-lbl" x="448" y="169" text-anchor="middle">MAC 長</text>
+<text class="s-mono" x="448" y="186" text-anchor="middle">06</text>
+<rect class="s-box r-asm" x="511.429" y="144" width="118.857" height="56" rx="6"/>
+<text class="s-lbl" x="570.857" y="169" text-anchor="middle">IP 長</text>
+<text class="s-mono" x="570.857" y="186" text-anchor="middle">04</text>
+<rect class="s-box r-bios" x="634.286" y="144" width="241.714" height="56" rx="6"/>
+<text class="s-lbl" x="755.143" y="169" text-anchor="middle">問或答</text>
+<text class="s-mono" x="755.143" y="186" text-anchor="middle">00 01（問）</text>
+<text class="s-head" x="20" y="238">ARP 後 20 bytes：兩個人，各一對 MAC 與 IP</text>
+<rect class="s-box r-c" x="20" y="248" width="230.545" height="56" rx="6"/>
+<text class="s-lbl" x="135.273" y="273" text-anchor="middle">送的人的 MAC</text>
+<text class="s-mono" x="135.273" y="290" text-anchor="middle">52 54 00 12 34 56</text>
+<rect class="s-box r-c" x="254.545" y="248" width="191.455" height="56" rx="6"/>
+<text class="s-lbl" x="350.273" y="273" text-anchor="middle">送的人的 IP</text>
+<text class="s-mono" x="350.273" y="290" text-anchor="middle">0a 00 02 0f</text>
+<rect class="s-box r-dev" x="450" y="248" width="230.545" height="56" rx="6"/>
+<text class="s-lbl" x="565.273" y="273" text-anchor="middle">對方的 MAC</text>
+<text class="s-mono" x="565.273" y="290" text-anchor="middle">00 00 00 00 00 00</text>
+<rect class="s-box r-dev" x="684.545" y="248" width="191.455" height="56" rx="6"/>
+<text class="s-lbl" x="780.273" y="273" text-anchor="middle">對方的 IP</text>
+<text class="s-mono" x="780.273" y="290" text-anchor="middle">0a 00 02 02</text>
+<text class="s-sm" x="20" y="324">「對方的 MAC」填 0：那正是要問的東西。</text>
+</svg>
+<figcaption>@@FIG:f-frame@@ — 上一章寫死的 42 個數字，每一個都有名字了。</figcaption>
+</figure>
+<!--/gen:f-frame-->
+<p>裡面有好幾個兩個 byte 的數字，例如類型 0x0806。把 <code>htons</code> 拿掉，直接存進去：</p>
+@@C run=step31/noswap@@
+@@O run=step31/noswap lines=2-7 marks=3,4,6@@
+<ol class="marks">
+<li>-113，沒有人回答。</li>
+<li>兩個位址都一樣。kernel 這邊看起來一切正常：封包送了，只是沒有人理。</li>
+<li>到線上看才知道：我們送的類型是 0608。</li>
+</ol>
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 270" role="img" aria-label="byte 順序。把 0x0806 這個數字存進記憶體：x86 放成 06 08，網路規定 08 06。直接存，對方讀到 0x0608。先經過 htons 變成 0x0608 再存，記憶體裡就是 08 06">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">直接存 0x0806</text>
+<rect class="s-box r-c" x="30" y="42" width="170" height="54" rx="6"/>
+<text class="s-key" x="115" y="66" text-anchor="middle">0x0806</text>
+<text class="s-sm" x="115" y="83" text-anchor="middle">CPU 裡的數字</text>
+<line x1="200" y1="69" x2="278" y2="69" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-bios" x="280" y="42" width="80" height="54" rx="6"/>
+<text class="s-key" x="320" y="73.5" text-anchor="middle">06</text>
+<rect class="s-box r-bios" x="364" y="42" width="80" height="54" rx="6"/>
+<text class="s-key" x="404" y="73.5" text-anchor="middle">08</text>
+<line x1="444" y1="69" x2="558" y2="69" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="500" y="60" text-anchor="middle">照順序上線</text>
+<rect class="s-box r-dev" x="560" y="42" width="310" height="54" rx="6"/>
+<text class="s-lbl" x="715" y="66" text-anchor="middle">0x0608：沒有這種東西，丟掉</text>
+<text class="s-sm" x="715" y="83" text-anchor="middle">先到的 byte 是高位</text>
+<rect x="10" y="124" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="142">先 htons 再存</text>
+<rect class="s-box r-c" x="30" y="154" width="170" height="54" rx="6"/>
+<text class="s-key" x="115" y="178" text-anchor="middle">0x0608</text>
+<text class="s-sm" x="115" y="195" text-anchor="middle">htons(0x0806)</text>
+<line x1="200" y1="181" x2="278" y2="181" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-asm" x="280" y="154" width="80" height="54" rx="6"/>
+<text class="s-key" x="320" y="185.5" text-anchor="middle">08</text>
+<rect class="s-box r-asm" x="364" y="154" width="80" height="54" rx="6"/>
+<text class="s-key" x="404" y="185.5" text-anchor="middle">06</text>
+<line x1="444" y1="181" x2="558" y2="181" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-dev" x="560" y="154" width="310" height="54" rx="6"/>
+<text class="s-lbl" x="715" y="185.5" text-anchor="middle">0x0806：ARP</text>
+<text class="s-sm" x="20" y="252">一個 byte 的欄位不用換；6 bytes 的 MAC 是一串 byte，不是一個數字，也不用換。</text>
+</svg>
+<figcaption>@@FIG:f-order@@ — x86 低位先放，網路高位先送，兩邊剛好相反。</figcaption>
+</figure>
+<!--/gen:f-order-->
+<p>網路協定規定<strong>高位的 byte 先送</strong>（big-endian），x86 存數字卻是<strong>低位先放</strong>。所以每一個超過 1 byte 的數字，放進封包之前要換、拿出來之後也要換。漏一個地方，那個欄位就變成另一個數字，而且不會有任何錯誤訊息。</p>
+@@L path=kernel/net.h lines=16-33 hot=16,21,22,23,31,32 cap="位址、換 byte 順序、Ethernet 標頭"@@
+<p>我給自己定的規矩是：kernel 裡的 IP 位址一律用平常的數字（<code>10.0.2.15</code> 就是 0x0a00020f），只有在寫進標頭與讀出標頭的那一行才換。這樣換與不換的地方看得到、數得出來。<code>htons</code> 和 <code>ntohs</code> 做的事一樣，還是取兩個名字，讀的時候才知道方向。</p>
+@@L path=kernel/net.c lines=39-47 hot=40,42,43,45,46 cap="eth_send：填好 14 bytes，交給上一章的 e1000_send"@@
+<h3>再跑一次：結構沒寫 packed</h3>
+<p>標頭用 C 的 struct 描述，拿指標疊上去就能讀寫。前提是編譯器不能動手腳。把 <code>arp_pkt</code> 的 <code>packed</code> 拿掉：</p>
+@@C run=step31/nopacked@@
+@@O run=step31/nopacked lines=3-6 marks=3,6@@
+<ol class="marks">
+<li>一樣沒有人回答。</li>
+<li>封包多了 4 bytes，變成 46；我們的 IP（<code>0a 00 02 0f</code>）前面多出兩個 0。</li>
+</ol>
+<!--gen:f-packed-->
+<figure class="fig" id="f-packed">
+<svg viewBox="0 0 900 260" role="img" aria-label="packed 的差別。規定的版面：送的人的 IP 在位移 14。沒有 packed 時編譯器在前面補 2 bytes，讓它對齊 16，後面全部往後移 2，整個結構從 28 變成 32 bytes">
+<defs><marker id="f-packed-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">規定的（packed）：28 bytes</text>
+<rect class="s-box r-asm" x="20" y="36" width="209" height="44" rx="6"/>
+<text class="s-lbl" x="124.5" y="62.5" text-anchor="middle">前 8 bytes</text>
+<text class="s-mono" x="22" y="96">0</text>
+<rect class="s-box r-c" x="232" y="36" width="156" height="44" rx="6"/>
+<text class="s-lbl" x="310" y="62.5" text-anchor="middle">我的 MAC</text>
+<text class="s-mono" x="234" y="96">8</text>
+<rect class="s-box r-c" x="391" y="36" width="103" height="44" rx="6"/>
+<text class="s-lbl" x="442.5" y="62.5" text-anchor="middle">我的 IP</text>
+<text class="s-mono" x="393" y="96">14</text>
+<rect class="s-box r-dev" x="497" y="36" width="156" height="44" rx="6"/>
+<text class="s-lbl" x="575" y="62.5" text-anchor="middle">對方 MAC</text>
+<text class="s-mono" x="499" y="96">18</text>
+<rect class="s-box r-dev" x="656" y="36" width="103" height="44" rx="6"/>
+<text class="s-lbl" x="707.5" y="62.5" text-anchor="middle">對方 IP</text>
+<text class="s-mono" x="658" y="96">24</text>
+<text class="s-head" x="20" y="132">沒寫 packed：32 bytes</text>
+<rect class="s-box r-asm" x="20" y="140" width="209" height="44" rx="6"/>
+<text class="s-lbl" x="124.5" y="166.5" text-anchor="middle">前 8 bytes</text>
+<text class="s-mono" x="22" y="200">0</text>
+<rect class="s-box r-c" x="232" y="140" width="156" height="44" rx="6"/>
+<text class="s-lbl" x="310" y="166.5" text-anchor="middle">我的 MAC</text>
+<text class="s-mono" x="234" y="200">8</text>
+<rect class="s-box" x="391" y="140" width="50" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="416" y="166.5" text-anchor="middle">補</text>
+<text class="s-mono" x="393" y="200">14</text>
+<rect class="s-box r-c" x="444" y="140" width="103" height="44" rx="6"/>
+<text class="s-lbl" x="495.5" y="166.5" text-anchor="middle">我的 IP</text>
+<text class="s-mono" x="446" y="200">16</text>
+<rect class="s-box r-dev" x="550" y="140" width="156" height="44" rx="6"/>
+<text class="s-lbl" x="628" y="166.5" text-anchor="middle">對方 MAC</text>
+<text class="s-mono" x="552" y="200">20</text>
+<rect class="s-box" x="709" y="140" width="50" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="734" y="166.5" text-anchor="middle">補</text>
+<text class="s-mono" x="711" y="200">26</text>
+<rect class="s-box r-dev" x="762" y="140" width="103" height="44" rx="6"/>
+<text class="s-lbl" x="813.5" y="166.5" text-anchor="middle">對方 IP</text>
+<text class="s-mono" x="764" y="200">28</text>
+<text class="s-sm" x="20" y="236">對方照規定的位置讀：位移 14 是「補的 0」加上我的 IP 的前半，讀到 0.0.10.0。</text>
+</svg>
+<figcaption>@@FIG:f-packed@@ — 多出來的兩個空格是編譯器好心加的。</figcaption>
+</figure>
+<!--/gen:f-packed-->
+<p>編譯器習慣把 4 bytes 的欄位放在 4 的倍數，IP 位址在位移 14，它就往後推了兩格。這對一般的結構是好事，對「格式由別人規定」的結構是災難。順帶一提，再往後看，第二處補的兩格是 <code>01 00</code>，不是 0：那是 kernel 堆疊上剛好留著的東西，就這樣送到線上去了。沒初始化的空格會洩漏資料，這也是一類真的安全漏洞。</p>
+<div class="ask"><p class="q">big-endian 和 little-endian 差在哪裡？寫網路程式要注意什麼？</p>
+<p><strong>差在一個多 byte 的數字，哪一個 byte 放在低位址。little-endian 低位先放（x86、大部分的 ARM），big-endian 高位先放，網路協定用的是後者。放進封包前用 htons、htonl，拿出來用 ntohs、ntohl。單一 byte 與 byte 陣列（MAC、字串）不用換。</strong></p>
+<p>myVibeOS：只在讀寫標頭的那一行換，其他地方都是平常的數字。</p>
+<p>延伸：用 <code>uint8_t</code> 一個一個 byte 組出數字，就跟機器是哪一種無關，也不會有對齊的問題；很多解析檔案格式的程式都這樣寫。</p></div>
+
+<h2 id="arp">ARP 表</h2>
+<h3>先跑一次：讓答案一秒就過期</h3>
+<p>問到的答案記在一張 8 格的表裡。答案能用多久？正常是 60 秒，把它改成 1 秒，同一份測試再跑一次：</p>
+@@C run=step31/ttl@@
+@@O run=step31/ttl lines=1-2 marks=1,2@@
+<ol class="marks">
+<li>kernel 的測試照樣過：重問一次，答案還是對的。</li>
+<li>主機上的檢查抗議了：線上多了一問一答。</li>
+</ol>
+<p>過期是必要的，因為 IP 可能換到另一張網卡上；但太短就每次都要重問。60 秒是我挑的，Linux 的做法更細：先當成「可疑」，用的同時私下確認。</p>
+<!--gen:f-states-->
+<figure class="fig" id="f-states">
+<svg viewBox="0 0 900 330" role="img" aria-label="一格的三種狀態。空的，有人要問變成問了還沒回；收到回答變成有答案；三次都沒回、最後一個等的人放棄，變回空的；有答案超過 60 秒，下次要用時重新問；別人主動問我們，空的直接變成有答案">
+<defs><marker id="f-states-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="30" y="130" width="170" height="66" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="115" y="160" text-anchor="middle">FREE</text>
+<text class="s-sm" x="115" y="177" text-anchor="middle">空的</text>
+<rect class="s-box r-bios" x="360" y="130" width="190" height="66" rx="6"/>
+<text class="s-key" x="455" y="160" text-anchor="middle">ASKING</text>
+<text class="s-sm" x="455" y="177" text-anchor="middle">問了，還沒回</text>
+<rect class="s-box r-asm" x="700" y="130" width="180" height="66" rx="6"/>
+<text class="s-key" x="790" y="160" text-anchor="middle">KNOWN</text>
+<text class="s-sm" x="790" y="177" text-anchor="middle">有答案</text>
+<line x1="200" y1="148" x2="358" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="279" y="140" text-anchor="middle">有人要問</text>
+<line x1="360" y1="180" x2="202" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="279" y="198" text-anchor="middle">最後一個人放棄</text>
+<line x1="550" y1="148" x2="698" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="624" y="140" text-anchor="middle">收到回答</text>
+<line x1="700" y1="180" x2="552" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="624" y="198" text-anchor="middle">超過 60 秒</text>
+<path d="M115,130 L115,60 L790,60 L790,128" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="450" y="50" text-anchor="middle">同一個網段的人主動問我們，順便記下來（有空位才記）</text>
+<path d="M790,196 L790,250 L115,250 L115,198" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-states-ar)"/>
+<text class="s-sm" x="450" y="268" text-anchor="middle">表滿了，被新的位址擠掉（最久沒用的先走，有人在等的不動）</text>
+<text class="s-sm" x="20" y="312">少了「最後一個人放棄」那條線，那一格就停在 ASKING：沒有人在問了，還在收別人寄來的「回答」。</text>
+</svg>
+<figcaption>@@FIG:f-states@@ — 每一個進得去的狀態都要有路出來。</figcaption>
+</figure>
+<!--/gen:f-states-->
+@@L path=kernel/arp.c lines=46-55 hot=46,52,53,54 cap="表的一格"@@
+@@L path=kernel/arp.c lines=114-150 hot=115,117,118,126,129,130,134,135,138,145,146 cap="arp_resolve：查、問、等"@@
+<p>讀的順序：先查表（115），沒有就佔一格（117），太舊就當成沒有（118）。然後是一個迴圈：答案還沒來就看該不該問（134），問了就睡（138），醒來重新看一次。三秒到了放棄（130）。</p>
+<p>迴圈後面的 145–147 行很容易漏：最後一個放棄的人，要把格子還成空的。ROADMAP 擔心的是之後永遠停在「問了還沒回」，新來的人以為有人在問，就傻傻地等。這份程式把「下次該問的時間」記在格子裡，所以新來的人發現時間早就過了，還是會自己問；留下的是另一個洞：@@S:trust@@ 會看到，只有 ASKING 的格子收回答，忘了還的格子就等於一扇沒有人看的門，誰都可以寄答案進來。</p>
+<!--gen:f-two-->
+<figure class="fig" id="f-two">
+<svg viewBox="0 0 900 270" role="img" aria-label="兩個 task 等同一格。pid 74 和 75 都問 10.0.2.99，共用一格，waiters 是 2。只有先發現時間到的那個送出詢問，並把 ask_again 往後推一秒；另一個醒來看到新的時間就繼續睡">
+<defs><marker id="f-two-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="30" y="40" width="180" height="60" rx="6"/>
+<text class="s-key" x="120" y="67" text-anchor="middle">pid 74</text>
+<text class="s-sm" x="120" y="84" text-anchor="middle">問 10.0.2.99</text>
+<rect class="s-box r-c" x="30" y="140" width="180" height="60" rx="6"/>
+<text class="s-key" x="120" y="167" text-anchor="middle">pid 75</text>
+<text class="s-sm" x="120" y="184" text-anchor="middle">問 10.0.2.99</text>
+<rect class="s-box r-asm" x="330" y="40" width="240" height="160" rx="6"/>
+<text class="s-key" x="450" y="74" text-anchor="middle">10.0.2.99</text>
+<text class="s-lbl" x="450" y="108" text-anchor="middle">ASKING</text>
+<text class="s-key" x="450" y="142" text-anchor="middle">waiters = 2</text>
+<text class="s-key" x="450" y="176" text-anchor="middle">ask_again = +1 s</text>
+<line x1="210" y1="70" x2="328" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<line x1="210" y1="170" x2="328" y2="150" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<line x1="570" y1="90" x2="658" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-bios" x="660" y="40" width="220" height="70" rx="6"/>
+<text class="s-lbl" x="770" y="72" text-anchor="middle">時間到了：我來問</text>
+<text class="s-sm" x="770" y="89" text-anchor="middle">把 ask_again 往後推</text>
+<line x1="570" y1="150" x2="658" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box" x="660" y="140" width="220" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="770" y="174.5" text-anchor="middle">時間還沒到：繼續睡</text>
+<text class="s-sm" x="20" y="238">醒來先看的是格子裡的時間，不是自己記的，所以兩個人等，線上還是一秒只有一個問題。</text>
+<text class="s-sm" x="20" y="258">waiters 不是 0 的格子不能拿去給別的位址用：還有人拿著指標在看它。</text>
+</svg>
+<figcaption>@@FIG:f-two@@ — 開機測試：兩個人、三秒，一共 3 個封包，不是 6 個。</figcaption>
+</figure>
+<!--/gen:f-two-->
+<p>第 136 行是自審時改的。原本是「叫了 <code>send_arp</code> 就算問過，等一秒」，但傳送環可能剛好滿了，封包根本沒送出去，這樣就白等一秒，還用掉三次機會裡的一次。現在沒送出去的話，下一個 tick 就再試。</p>
+<!--gen:f-lost-->
+<figure class="fig" id="f-lost">
+<svg viewBox="0 0 900 220" role="img" aria-label="問 10.0.2.99 的時間軸。第 0、1、2 秒各送一次詢問，第 3 秒放棄，回 -113。中間都在睡">
+<defs><marker id="f-lost-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<line x1="60" y1="90" x2="850" y2="90" stroke="var(--muted)" stroke-width="2"/>
+<rect class="s-box r-c" x="60" y="66" width="60" height="48" rx="6"/>
+<text class="s-lbl" x="90" y="94.5" text-anchor="middle">問</text>
+<text class="s-mono" x="90" y="134" text-anchor="middle">0.00 s</text>
+<rect class="s-box" x="124" y="78" width="162" height="24" rx="3" stroke-dasharray="5 4"/>
+<text class="s-sm" x="205" y="95" text-anchor="middle">睡著</text>
+<rect class="s-box r-c" x="290" y="66" width="60" height="48" rx="6"/>
+<text class="s-lbl" x="320" y="94.5" text-anchor="middle">再問</text>
+<text class="s-mono" x="320" y="134" text-anchor="middle">1.00 s</text>
+<rect class="s-box" x="354" y="78" width="162" height="24" rx="3" stroke-dasharray="5 4"/>
+<text class="s-sm" x="435" y="95" text-anchor="middle">睡著</text>
+<rect class="s-box r-c" x="520" y="66" width="60" height="48" rx="6"/>
+<text class="s-lbl" x="550" y="94.5" text-anchor="middle">再問</text>
+<text class="s-mono" x="550" y="134" text-anchor="middle">2.00 s</text>
+<rect class="s-box" x="584" y="78" width="162" height="24" rx="3" stroke-dasharray="5 4"/>
+<text class="s-sm" x="665" y="95" text-anchor="middle">睡著</text>
+<rect class="s-box r-bios" x="750" y="66" width="120" height="48" rx="6"/>
+<text class="s-key" x="810" y="94.5" text-anchor="middle">-EHOSTUNREACH</text>
+<text class="s-mono" x="810" y="134" text-anchor="middle">3.00 s</text>
+<text class="s-head" x="60" y="40">線上看得到的就是三個一樣的問題</text>
+<text class="s-sm" x="20" y="176">每次醒來只做幾行事：看答案來了沒、看時間到了沒。測試也檢查了被排到 CPU 的次數，三秒裡不超過 10 次。</text>
+<text class="s-sm" x="20" y="200">對方沒回，也許是封包掉了，也許是根本沒有這台機器：分不出來，只能多問幾次。</text>
+</svg>
+<figcaption>@@FIG:f-lost@@ — pcap 的時間欄位和這張圖一樣。</figcaption>
+</figure>
+<!--/gen:f-lost-->
+<div class="ask"><p class="q">在瀏覽器打開一個外面的網站，電腦會用 ARP 問那個網站的 MAC 嗎？</p>
+<p><strong>不會。ARP 是廣播，出不了自己這個網段，外面的機器聽不到。電腦看目的地不在同一個網段，就把封包交給閘道，所以它問的是閘道的 MAC。封包裡的目的 IP 一路不變，目的 MAC 每過一台路由器就換一次。</strong></p>
+<p>myVibeOS：這一步只問同一個網段的位址；下一步的 IP 才有「不在同一個網段就找閘道」。</p>
+<p>延伸：所以 traceroute 看得到沿路的路由器，但看得到的 MAC 永遠只有第一站的。</p></div>
+
+<h2 id="wait">睡著，但有期限</h2>
+<h3>先跑一次：被叫醒、和時間到</h3>
+@@O run=step31/boot lines=113-113 marks=113@@
+<ol class="marks">
+<li>第一次睡下去，0.1 秒後有人叫醒，回 0；第二次設 0.2 秒的期限，沒有人來，回 -110，也就是 <code>-ETIMEDOUT</code>。</li>
+</ol>
+<p>在這之前，kernel 有兩種睡法：<code>sleep_on</code> 等人叫醒，可以等到天荒地老；<code>task_sleep</code> 等時間，不管別人。網路兩個都要：等回答，但最多等一秒。一個 task 一次只能掛在一條 wait queue 上，所以不能同時用這兩種。</p>
+<!--gen:f-deadline-->
+<figure class="fig" id="f-deadline">
+<svg viewBox="0 0 900 310" role="img" aria-label="睡著但有期限。一個 task 掛在一條 wait queue 上，PCB 另外記著期限。兩種醒法：有人 wake_all，或 sched_tick 發現時間到，把它從 queue 拿下來。先到的那個把它拿掉，後到的就找不到它">
+<defs><marker id="f-deadline-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="340" y="30" width="220" height="72" rx="6"/>
+<text class="s-lbl" x="450" y="63" text-anchor="middle">睡著的 task</text>
+<text class="s-sm" x="450" y="80" text-anchor="middle">has_deadline、wake_at</text>
+<rect class="s-box r-asm" x="340" y="150" width="220" height="50" rx="6"/>
+<text class="s-lbl" x="450" y="179.5" text-anchor="middle">wait queue：answered</text>
+<line x1="450" y1="102" x2="450" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-deadline-ar)"/>
+<text class="s-sm" x="478" y="130" text-anchor="middle">掛在</text>
+<rect class="s-box r-dev" x="30" y="40" width="220" height="60" rx="6"/>
+<text class="s-key" x="140" y="67" text-anchor="middle">wake_all</text>
+<text class="s-sm" x="140" y="84" text-anchor="middle">有人來了</text>
+<line x1="250" y1="66" x2="338" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-deadline-ar)"/>
+<text class="s-sm" x="294" y="58" text-anchor="middle">返回 0</text>
+<rect class="s-box r-bios" x="650" y="40" width="220" height="60" rx="6"/>
+<text class="s-key" x="760" y="67" text-anchor="middle">sched_tick</text>
+<text class="s-sm" x="760" y="84" text-anchor="middle">時間到了</text>
+<line x1="650" y1="66" x2="562" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-deadline-ar)"/>
+<text class="s-sm" x="606" y="58" text-anchor="middle">-110</text>
+<text class="s-sm" x="20" y="236">以前只有 task_sleep 有期限，睡的是它專用的一條 queue，所以沒辦法「同時等答案，又等時間」。</text>
+<text class="s-sm" x="20" y="260">期限改成記在 PCB 上，和睡在哪一條無關；sched_tick 每個 tick 看一遍所有 task。</text>
+<text class="s-sm" x="20" y="284">兩邊都在關中斷時動 queue，所以只會有一個人成功把它拿下來，不會被叫醒兩次。</text>
+</svg>
+<figcaption>@@FIG:f-deadline@@ — 一個 task 只能睡在一條 queue 上，但可以有兩種醒法。</figcaption>
+</figure>
+<!--/gen:f-deadline-->
+@@L path=kernel/wait.c lines=61-72 hot=63,66,68,69,71 cap="sleep_on_until：記下期限，然後照平常的方式睡"@@
+@@L path=kernel/task.c lines=402-409 hot=403,404,405,406,407 cap="sched_tick：時間到的，從它睡的那條 queue 拿下來"@@
+<p>期限改放在 PCB 裡，和睡在哪一條 queue 無關。原本專門給 <code>task_sleep</code> 用的 <code>sleepers</code> 檢查就不用了，<code>task_sleep</code> 自己也改成「睡在一條沒有人會叫的 queue 上，但有期限」。代價是每個 tick 要看過每一個 task，十幾個 task、一秒一百次，算得出來是小錢；真的系統有幾千個計時器，會用排序過的結構，只看最早的那幾個。</p>
+<!--gen:f-absolute-->
+<figure class="fig" id="f-absolute">
+<svg viewBox="0 0 900 260" role="img" aria-label="期限寫絕對時間還是相對時間。每 0.4 秒被別人的封包吵醒一次。寫再等一秒：每次重新算，永遠等不完。寫等到第 100 個 tick：吵醒幾次都一樣，時間到就醒">
+<defs><marker id="f-absolute-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="90" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">「再等 1 秒」：每次醒來重新算</text>
+<rect x="10" y="114" width="880" height="90" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="132">「等到第 100 個 tick」：吵幾次都一樣</text>
+<line x1="40" y1="74" x2="860" y2="74" stroke="var(--muted)" stroke-width="2"/>
+<rect class="s-box r-dev" x="155" y="64" width="10" height="20" rx="2"/>
+<rect class="s-box r-dev" x="275" y="64" width="10" height="20" rx="2"/>
+<rect class="s-box r-dev" x="395" y="64" width="10" height="20" rx="2"/>
+<rect class="s-box r-dev" x="515" y="64" width="10" height="20" rx="2"/>
+<rect class="s-box r-dev" x="635" y="64" width="10" height="20" rx="2"/>
+<rect class="s-box r-dev" x="755" y="64" width="10" height="20" rx="2"/>
+<text class="s-lbl" x="776" y="64">還在等…</text>
+<line x1="40" y1="176" x2="860" y2="176" stroke="var(--muted)" stroke-width="2"/>
+<rect class="s-box r-dev" x="155" y="166" width="10" height="20" rx="2"/>
+<rect class="s-box r-dev" x="275" y="166" width="10" height="20" rx="2"/>
+<rect class="s-box r-bios" x="330" y="156" width="140" height="38" rx="6"/>
+<text class="s-lbl" x="400" y="179.5" text-anchor="middle">時間到，-110</text>
+<text class="s-sm" x="490" y="164">吵醒兩次，還是第 1 秒整結束</text>
+<text class="s-sm" x="20" y="236">綠色是被叫醒、但不是我要的答案。ARP 表共用一條 queue，別人的答案來了大家都會醒，所以這種事一定會發生。</text>
+</svg>
+<figcaption>@@FIG:f-absolute@@ — 所以函式叫 sleep_on_until，收的是一個時刻。</figcaption>
+</figure>
+<!--/gen:f-absolute-->
+<p>ROADMAP 原本寫的是 <code>sleep_on_timeout(q, ticks)</code>，「再等多久」。動手時發現這個介面容易用錯：等的條件常常寫在 while 裡，醒來發現不是自己要的，就再睡一次，而每一次都從頭算。改成「等到哪一個 tick」，迴圈幾圈都一樣。POSIX 的 <code>pthread_cond_timedwait</code> 收絕對時間，也是同一個理由。</p>
+<!--gen:f-wrap-->
+<figure class="fig" id="f-wrap">
+<svg viewBox="0 0 900 230" role="img" aria-label="tick 是 32 位元，會繞回 0。期限在繞回之後，now 還沒繞回：直接比大小會以為時間早就過了；相減再看正負則得到負 80，還沒到">
+<defs><marker id="f-wrap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<line x1="60" y1="70" x2="840" y2="70" stroke="var(--muted)" stroke-width="2"/>
+<line x1="450" y1="36" x2="450" y2="104" stroke="var(--amber)" stroke-width="2" stroke-dasharray="6 4"/>
+<text class="s-key" x="450" y="28" text-anchor="middle">繞回 0</text>
+<rect class="s-box r-c" x="200" y="48" width="170" height="44" rx="6"/>
+<text class="s-key" x="285" y="74.5" text-anchor="middle">now = 0xffffffd0</text>
+<rect class="s-box r-bios" x="560" y="48" width="170" height="44" rx="6"/>
+<text class="s-key" x="645" y="74.5" text-anchor="middle">期限 = 0x00000020</text>
+<text class="s-key" x="60" y="140">now &gt;= 期限</text>
+<text class="s-lbl" x="260" y="140">成立：以為時間早就到了，一秒都不等</text>
+<text class="s-key" x="60" y="170">(int32_t)(now - 期限) &gt;= 0</text>
+<text class="s-lbl" x="340" y="170">0xffffffb0，也就是 -80：還有 80 個 tick，不成立</text>
+<text class="s-sm" x="20" y="210">100 Hz 的話，497 天才繞一次。這種 bug 平常測不到，等它發生時機器已經開了一年多。</text>
+</svg>
+<figcaption>@@FIG:f-wrap@@ — 只比「差多少」，不比「誰大」。</figcaption>
+</figure>
+<!--/gen:f-wrap-->
+@@L path=kernel/pit.h lines=20-21 hot=21 cap="tick_due：減了再看正負"@@
+<div class="ask"><p class="q">condition variable 為什麼一定要在 while 裡等，不能用 if？加上逾時之後要注意什麼？</p>
+<p><strong>因為醒來只代表「可能好了」：可能是別人的條件成立、可能被另一個先醒的人搶走，有些系統還會無緣無故醒來。所以醒來要重新檢查。加上逾時之後，期限要用絕對時間，不然每次重等都從頭算；而且時間到了還要再看一次條件，答案可能剛好在這一刻來。</strong></p>
+<p>myVibeOS：<code>arp_resolve</code> 的迴圈先看有沒有答案，再看時間，所以最後一刻到的答案不會被丟掉。</p>
+<p>延伸：這也是為什麼很多逾時的 API 同時給兩種版本，像 C++ 的 <code>wait_for</code> 與 <code>wait_until</code>，前者就是用後者做的。</p></div>
+
+<h2 id="netd">誰來收、什麼時候睡</h2>
+<h3>先跑一次：問完到睡著，中間開一下中斷</h3>
+<p><code>arp_resolve</code> 從頭到尾關著中斷。如果覺得「送完就可以開了吧」，在送出與睡著之間打開一瞬間：</p>
+@@C run=step31/gap@@
+@@O run=step31/gap lines=1-3 marks=1,3@@
+<ol class="marks">
+<li>關著：不到一個 tick 就拿到答案。</li>
+<li>開了一下：整整一秒。答案是對的，只是慢了。</li>
+</ol>
+<!--gen:f-race-->
+<figure class="fig" id="f-race">
+<svg viewBox="0 0 900 330" role="img" aria-label="問完到睡著之間。關著中斷：詢問送出、回覆馬上到，中斷等在外面，等 task 睡好、中斷打開才進來，叫醒它，0 毫秒。中間開了一下中斷：netd 搶先處理回覆、叫醒，那時沒有人在睡，task 才去睡，一秒後才再問">
+<defs><marker id="f-race-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="134" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">中斷一直關著：0 ms</text>
+<rect class="s-box r-c" x="30" y="40" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="90" y="59" text-anchor="middle">問</text>
+<text class="s-sm" x="90" y="76" text-anchor="middle">推 tail</text>
+<rect class="s-box r-c" x="156" y="40" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="231" y="59" text-anchor="middle">睡著</text>
+<text class="s-sm" x="231" y="76" text-anchor="middle">掛上 queue</text>
+<rect class="s-box r-dev" x="330" y="90" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="445" y="109" text-anchor="middle">netd：記下、叫醒</text>
+<text class="s-sm" x="445" y="126" text-anchor="middle">這時候中斷才進得來</text>
+<rect class="s-box r-c" x="580" y="40" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="680" y="66.5" text-anchor="middle">醒來，有答案</text>
+<text class="s-sm" x="170" y="118">回覆早就到了，等在外面</text>
+<rect x="10" y="158" width="880" height="134" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="176">問完開了一下中斷：1000 ms</text>
+<rect class="s-box r-c" x="30" y="186" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="90" y="205" text-anchor="middle">問</text>
+<text class="s-sm" x="90" y="222" text-anchor="middle">推 tail</text>
+<rect class="s-box r-bios" x="160" y="236" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="275" y="255" text-anchor="middle">netd：記下、叫醒</text>
+<text class="s-sm" x="275" y="272" text-anchor="middle">沒有人在睡</text>
+<rect class="s-box r-c" x="400" y="186" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="465" y="205" text-anchor="middle">睡著</text>
+<text class="s-sm" x="465" y="222" text-anchor="middle">錯過了</text>
+<rect class="s-box r-bios" x="540" y="186" width="330" height="44" rx="6"/>
+<text class="s-lbl" x="705" y="205" text-anchor="middle">一秒後時間到，才看到答案</text>
+<text class="s-sm" x="705" y="222" text-anchor="middle">一直都在表裡</text>
+<text class="s-sm" x="20" y="316">Step 25 的 lost wakeup，換了一個地方。真的網路要幾百微秒才有回覆，QEMU 是零：它把這個 bug 放到最大。</text>
+</svg>
+<figcaption>@@FIG:f-race@@ — 先掛上去，才放人進來。</figcaption>
+</figure>
+<!--/gen:f-race-->
+<p>這種錯最難抓：結果正確，只是偶爾慢一秒，重試的機制把它蓋住了。如果沒有重試，就會永遠睡下去。QEMU 在我們推 tail 的那一刻就把回覆準備好了，所以每次都發生；真的網路上要剛好碰到，可能一個月一次。</p>
+@@L path=kernel/net.c lines=69-78 hot=71,72,73,76 cap="netd：沒有封包就睡，有就整批處理"@@
+<p><code>netd</code> 就是上一章測試裡的 <code>receiver</code> 變成常駐的。它是一個普通的 kernel thread，處理封包時開著中斷；要動共用的 ARP 表時才關。</p>
+<h3>再跑一次：netd 自己去問</h3>
+<p>收封包的人如果自己需要一個 MAC 位址呢？讓它收到封包之後，順便呼叫 <code>arp_resolve</code>：</p>
+@@C run=step31/netdself@@
+@@O run=step31/netdself lines=4-10 marks=4,7,8,9,10@@
+<ol class="marks">
+<li>netd 問 10.0.2.3，說沒有人回答。</li>
+<li>線上：它問了。</li>
+<li>回答同一瞬間就到了。</li>
+<li>一秒後又問一次。</li>
+<li>又馬上有回答。</li>
+</ol>
+<!--gen:f-self-->
+<figure class="fig" id="f-self">
+<svg viewBox="0 0 900 250" role="img" aria-label="netd 自己呼叫 arp_resolve。它睡著等回答，回答到了網卡的環裡，但從環裡拿封包的就是 netd。它在等自己">
+<defs><marker id="f-self-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="60" y="60" width="250" height="70" rx="6"/>
+<text class="s-key" x="185" y="92" text-anchor="middle">netd</text>
+<text class="s-sm" x="185" y="109" text-anchor="middle">睡在 arp_resolve 裡</text>
+<rect class="s-box r-asm" x="590" y="60" width="250" height="70" rx="6"/>
+<text class="s-lbl" x="715" y="92" text-anchor="middle">接收環</text>
+<text class="s-sm" x="715" y="109" text-anchor="middle">回答已經躺在裡面</text>
+<path d="M310,80 L588,80" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-self-ar)"/>
+<text class="s-lbl" x="450" y="70" text-anchor="middle">等回答被記進表裡</text>
+<path d="M590,112 L312,112" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-self-ar)"/>
+<text class="s-lbl" x="450" y="134" text-anchor="middle">等 netd 來拿</text>
+<text class="s-sm" x="20" y="184">線上兩次都是問完馬上就有回答，kernel 卻說沒有人回答。</text>
+<text class="s-sm" x="20" y="208">規則：netd 走得到的地方，一律不准呼叫會等封包的函式。</text>
+<text class="s-sm" x="20" y="232">下一步 netd 要回 ping，就會碰到：它只能用表裡已經有的答案，沒有就先放棄。</text>
+</svg>
+<figcaption>@@FIG:f-self@@ — 一個人的 deadlock。</figcaption>
+</figure>
+<!--/gen:f-self-->
+<p>更糟的是它睡著的這三秒，整台機器一個封包都收不到，別人的也一樣。中斷 handler 不能睡是老規矩，這裡多了一條：<strong>負責收的人，不能等收到的東西</strong>。</p>
+
+<h2 id="trust">線上的東西不能信</h2>
+<h3>先跑一次：八個壞封包、一個假回答</h3>
+@@O run=step31/boot lines=121-124 marks=121,122,123@@
+<ol class="marks">
+<li>這是直接塞給 <code>net_input</code> 的：QEMU 的 user 網路裡，沒有人會主動來問我們。</li>
+<li>格式完全正確的回答，只是我們沒問過。</li>
+<li>八個壞的，分成四類，每一個都數到了。</li>
+</ol>
+<!--gen:f-filter-->
+<figure class="fig" id="f-filter">
+<svg viewBox="0 0 900 350" role="img" aria-label="一個封包要通過幾關。夠不夠 14 bytes、是不是給我或廣播、類型認不認得、ARP 的固定欄位對不對，每一關失敗都有自己的計數器">
+<defs><marker id="f-filter-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="30" y="20" width="520" height="44" rx="6"/>
+<text class="s-lbl" x="290" y="46.5" text-anchor="middle">夠 14 bytes 嗎</text>
+<line x1="550" y1="42" x2="648" y2="42" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<text class="s-sm" x="566" y="34">不是</text>
+<rect class="s-box r-bios" x="650" y="20" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="765" y="46.5" text-anchor="middle">too_short（測試塞了 1 個）</text>
+<line x1="290" y1="64" x2="290" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<rect class="s-box r-c" x="30" y="82" width="520" height="44" rx="6"/>
+<text class="s-lbl" x="290" y="108.5" text-anchor="middle">給我的，或給所有人的嗎</text>
+<line x1="550" y1="104" x2="648" y2="104" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<text class="s-sm" x="566" y="96">不是</text>
+<rect class="s-box r-bios" x="650" y="82" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="765" y="108.5" text-anchor="middle">not_ours（測試塞了 1 個）</text>
+<line x1="290" y1="126" x2="290" y2="142" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<rect class="s-box r-c" x="30" y="144" width="520" height="44" rx="6"/>
+<text class="s-lbl" x="290" y="170.5" text-anchor="middle">類型是 0806 嗎</text>
+<line x1="550" y1="166" x2="648" y2="166" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<text class="s-sm" x="566" y="158">不是</text>
+<rect class="s-box r-bios" x="650" y="144" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="765" y="170.5" text-anchor="middle">unknown_type（測試塞了 1 個）</text>
+<line x1="290" y1="188" x2="290" y2="204" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<rect class="s-box r-c" x="30" y="206" width="520" height="44" rx="6"/>
+<text class="s-lbl" x="290" y="232.5" text-anchor="middle">ARP：夠 28 bytes、長度是 6 和 4、是問或答、對方的位址合理</text>
+<line x1="550" y1="228" x2="648" y2="228" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<text class="s-sm" x="566" y="220">不是</text>
+<rect class="s-box r-bios" x="650" y="206" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="765" y="232.5" text-anchor="middle">bad_arp（測試塞了 5 個）</text>
+<line x1="290" y1="250" x2="290" y2="266" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-filter-ar)"/>
+<rect class="s-box r-asm" x="30" y="268" width="520" height="44" rx="6"/>
+<text class="s-lbl" x="290" y="294.5" text-anchor="middle">是在問我們，或是我們正在等的回答，才動表</text>
+<text class="s-sm" x="20" y="338">長度用網卡說的，不用封包自己寫的。計數器分開，出事的時候才知道是哪一種。</text>
+</svg>
+<figcaption>@@FIG:f-filter@@ — 線上來的東西，先當成亂寫的。</figcaption>
+</figure>
+<!--/gen:f-filter-->
+@@L path=kernel/arp.c lines=171-196 hot=173,174,175,179,184,185,186,191,192,193 cap="arp_input：先檢查每個固定的欄位，再決定動不動表"@@
+<p>第 185 與 192 行都是自審之後加的。第一版比較大方：回答來了就收、別人問我們就記，不管是誰。自審的問題是「我想騙這台機器，要做什麼？」答案是寄一個封包就夠了：說 10.0.2.2 是我，之後它往外送的每一個封包都會先到我手上。</p>
+<!--gen:f-spoof-->
+<figure class="fig" id="f-spoof">
+<svg viewBox="0 0 900 270" role="img" aria-label="沒問過就來的回答。壞人寄一個 10.0.2.2 是我。收下的話，之後給閘道的封包全部送到壞人那裡；只收正在問的，這個封包就沒有作用">
+<defs><marker id="f-spoof-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="92" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">誰的回答都收</text>
+<rect class="s-box r-bios" x="30" y="42" width="260" height="48" rx="6"/>
+<text class="s-lbl" x="160" y="70.5" text-anchor="middle">「10.0.2.2 是我」</text>
+<line x1="290" y1="66" x2="348" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-spoof-ar)"/>
+<rect class="s-box r-asm" x="350" y="42" width="200" height="48" rx="6"/>
+<text class="s-lbl" x="450" y="70.5" text-anchor="middle">表被改掉</text>
+<line x1="550" y1="66" x2="608" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-spoof-ar)"/>
+<rect class="s-box r-bios" x="610" y="42" width="260" height="48" rx="6"/>
+<text class="s-lbl" x="740" y="70.5" text-anchor="middle">往外的封包都先經過壞人</text>
+<rect x="10" y="118" width="880" height="92" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="136">只收正在問的</text>
+<rect class="s-box r-bios" x="30" y="148" width="260" height="48" rx="6"/>
+<text class="s-lbl" x="160" y="176.5" text-anchor="middle">「10.0.2.2 是我」</text>
+<line x1="290" y1="172" x2="348" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-spoof-ar)"/>
+<rect class="s-box r-asm" x="350" y="148" width="200" height="48" rx="6"/>
+<text class="s-lbl" x="450" y="176.5" text-anchor="middle">這一格不是 ASKING</text>
+<line x1="550" y1="172" x2="608" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-spoof-ar)"/>
+<rect class="s-box r-c" x="610" y="148" width="260" height="48" rx="6"/>
+<text class="s-lbl" x="740" y="176.5" text-anchor="middle">當作沒看到</text>
+<text class="s-sm" x="20" y="236">擋不住全部：剛好在我們問的時候搶先回答、或假裝成別人來問我們，照樣騙得過。ARP 沒有簽名，</text>
+<text class="s-sm" x="20" y="256">kernel 能做的只是把門縫關小；真的要防，靠交換器檢查，或上層自己加密驗證（HTTPS）。</text>
+</svg>
+<figcaption>@@FIG:f-spoof@@ — ARP spoofing：協定本身就相信每一個人。</figcaption>
+</figure>
+<!--/gen:f-spoof-->
+<p>別人來問我們時還是會記，因為他多半接著就要跟我們說話，不記的話我們回他之前又要問一次。但是有三個條件：同一個網段、有空的格子、不趕走別人。不然隨便寄八個假的詢問，就能把閘道從表裡擠出去。</p>
+<div class="ask"><p class="q">什麼是 ARP spoofing？怎麼防？</p>
+<p><strong>ARP 沒有任何驗證，同一個網段的人可以宣稱自己是閘道，讓別人的流量都經過他，再轉送出去，兩邊都不會發現。防法有：交換器核對「哪個 port 該有哪個 IP」（Dynamic ARP Inspection）、重要的位址寫死、把網段切小。最根本的是上層自己加密並驗證對方，例如 HTTPS，那麼就算封包經過別人手上，他也看不懂、改不了。</strong></p>
+<p>myVibeOS：只收正在問的回答，擋掉最簡單的一種；搶在真的回答之前到的，還是騙得過。</p>
+<p>延伸：IPv6 不用 ARP，用鄰居探索（NDP），但預設同樣沒有驗證，問題一模一樣。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>忘了 htons</h3><dl><dt>症狀</dt><dd>封包送得出去，沒有人回</dd><dt>後果</dt><dd>類型變成 0608（@@S:eth@@ 的實驗）</dd><dt>正解</dt><dd>只在讀寫標頭的那一行換，換的地方看得見</dd></dl></div>
+<div class="pit"><h3>標頭沒寫 packed</h3><dl><dt>症狀</dt><dd>封包比規定的長，欄位都對不上</dd><dt>後果</dt><dd>編譯器補了空格，還洩漏堆疊的內容</dd><dt>正解</dt><dd>格式由別人規定的結構都加 packed</dd></dl></div>
+<div class="pit"><h3>問完才去睡</h3><dl><dt>症狀</dt><dd>結果對，偶爾慢一秒</dd><dt>後果</dt><dd>回覆比 sleep 早到，沒叫到人（@@S:netd@@ 的實驗）</dd><dt>正解</dt><dd>從送出到睡著，中斷一直關著</dd></dl></div>
+<div class="pit"><h3>netd 等封包</h3><dl><dt>症狀</dt><dd>回覆在線上，kernel 說沒人回</dd><dt>後果</dt><dd>它等的東西只有它自己能收</dd><dt>正解</dt><dd>netd 走得到的地方不准呼叫 <code>arp_resolve</code></dd></dl></div>
+<div class="pit"><h3>逾時沒還原</h3><dl><dt>症狀</dt><dd>沒有症狀，表裡多一格沒人在等的 ASKING</dd><dt>後果</dt><dd>隨時收下別人寄來的假回答（@@S:arp@@）</dd><dt>正解</dt><dd>最後一個放棄的人把格子還回去</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>Ethernet 標頭 14 bytes：給誰、誰送的、裡面是什麼（@@S:eth@@）。</li>
+<li>網路高位先送，x86 低位先放，超過 1 byte 的數字都要換；標頭的結構要 packed（@@S:eth@@）。</li>
+<li>ARP 大聲問、小聲答，答案記 60 秒；每一種狀態都要有路出來（@@S:arp@@）。</li>
+<li>期限記絕對的 tick，醒來先看條件再看時間（@@S:wait@@）。</li>
+<li>收的人不能等收到的東西；問到睡之間不能有空隙（@@S:netd@@）。</li>
+<li>只收正在問的回答，每一種丟掉的原因分開數（@@S:trust@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：位址寫死，沒有 DHCP；表只有 8 格；答案過期前不會先確認；有人用了和我們一樣的 IP 也不會警告；只認得 ARP，其他類型都丟掉，下一步才加上 IP。</p>
+<p>現在知道怎麼把封包交到同一條線上的任何一台機器。下一步在 Ethernet 裡面再放一層 IP，在 IP 裡面放 ICMP，然後在 shell 裡打 <code>ping 10.0.2.2</code>。</p>
+
+<details class="quiz"><summary>自我測驗 1：ARP 的詢問為什麼要廣播，回答卻不用？</summary><p>問的人不知道對方的 MAC，只能給所有人；回答的人已經從詢問裡拿到對方的 MAC 與 IP，直接寄給他就好。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>htons(htons(x))</code> 是什麼？</summary><p>就是 x：換兩次等於沒換。所以「不小心換了兩次」和「忘了換」的症狀完全一樣。</p></details>
+<details class="quiz"><summary>自我測驗 3：兩個 task 同時問 10.0.2.99，為什麼線上只有三個封包？</summary><p>它們共用表裡的同一格。下一次該問的時間也記在那一格裡，先醒的人問了就把時間往後推，另一個看到新的時間就繼續睡。</p></details>
+<details class="quiz"><summary>自我測驗 4：把 <code>sleep_on_until</code> 開頭「已經過了就不睡」的檢查拿掉，會怎樣？</summary><p>期限已經過了還去睡，下一個 tick 會被 <code>sched_tick</code> 叫醒，所以一般的 task 只是多睡最多 10 毫秒。但開機測試是 pid 0 在跑，它不會真的睡著，靠的就是這個檢查知道時間到了。</p></details>
