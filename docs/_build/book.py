@@ -18,6 +18,7 @@ PHASE4 = "階段四 · 終端機"
 PHASE5 = "階段五 · 多工、user mode、檔案系統（選修）"
 PHASE6 = "階段六 · shell 進 ring 3、檔案寫回硬碟（選修）"
 PHASE7 = "階段七 · 行程之間怎麼合作（選修）"
+PHASE8 = "階段八 · 網路，從網卡到 ping（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -119,11 +120,13 @@ CHAPTERS = [
     dict(key="step28", file="step28.html", num="28", badge="STEP 28", phase=PHASE7,
          label="Step 28", short="signal 與 Ctrl+C",
          title="signal 與 Ctrl+C：停掉一個不理你的程式", rev="1b8ed80", tools=TOOLS_SHIM),
+    dict(key="step29", file="step29.html", num="29", badge="STEP 29", phase=PHASE8,
+         label="Step 29", short="PCI 掃描",
+         title="PCI 掃描：讓 kernel 自己找到網卡", rev="d1b771b", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 29", "Step 29", "PCI 掃描：讓 kernel 自己找到網卡"),
     ("STEP 30", "Step 30", "e1000 網卡驅動：DMA 與中斷"),
     ("STEP 31", "Step 31", "Ethernet 與 ARP"),
     ("STEP 32", "Step 32", "IP、ICMP 與 ping"),

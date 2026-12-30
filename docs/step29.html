@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 29：PCI 掃描</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step28.html">← 前章 Step 28：signal 與 Ctrl+C</a>
+  <span class="off">後章 → Step 30：e1000 網卡驅動：DMA 與中斷（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 29</span><span class="phase">階段八 · 網路，從網卡到 ping（選修）</span></div>
+  <h1>PCI 掃描：讓 kernel 自己找到網卡</h1>
+  <div class="lede"><p>到 Step 28 為止，這台機器只跟自己說話。階段八要讓它連上網路，第一件事是找到網卡。以前的裝置都不用找：鍵盤在 0x60、硬碟在 0x1F0，位址是幾十年前大家約好的，直接寫在程式裡。網卡不一樣，它是插在 <strong class="k">PCI</strong> 匯流排上的，暫存器放在哪裡、用哪一條中斷線，每一台機器都可能不同，要開機之後去問。這一章讓 kernel 把匯流排上的每一個位置都問一遍，認出網卡，記下它的位址。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>裝置清單與網卡的期望</td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code>tests/boot.keys</code>（修改）</td><td>請 QEMU 執行 <code>info pci</code></td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code class="new">tests/no-nic.expect</code></td><td>新檔：沒有網卡時的期望</td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code class="new">tests/no-nic.keys</code></td><td>新檔：沒有網卡時按的鍵</td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code class="new">scripts/pci-check.py</code></td><td>新檔：和 <code>info pci</code> 比對</td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code>scripts/qemu-check.sh</code>（修改）</td><td><code>-n user</code> 或 <code>none</code></td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code>.github/workflows/boot.yml</code>（修改）</td><td>多兩項檢查</td></tr>
+<tr><td class="num"><a href="#run">29.1</a></td><td><code>Makefile</code>（修改）</td><td>網卡明講；多一個 pci.o</td></tr>
+<tr><td class="num"><a href="#ports">29.2</a></td><td><code>kernel/io.h</code>（修改）</td><td><code>inl</code>、<code>outl</code></td></tr>
+<tr><td class="num"><a href="#ports">29.2</a></td><td><code class="new">kernel/pci.c</code></td><td>新檔：設定空間、掃描、量大小</td></tr>
+<tr><td class="num"><a href="#space">29.3</a></td><td><code class="new">kernel/pci.h</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#bar">29.5</a></td><td><code>kernel/kernel.c</code>（修改）</td><td><code>pci_selftest</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>開機印出六個 PCI 裝置，裡面有 <code>00:03.0 8086:100e</code>，BAR0 在 0xfeb80000、128 KB、IRQ 11；和 QEMU 自己的 <code>info pci</code> 逐項相同；拔掉網卡照樣開得了機。</dd>
+<dt>誰和誰互動</dt><dd><code>pci_init</code> → <code>probe</code> → <code>pci_read</code> → port 0xCF8、0xCFC → host bridge → 裝置的設定空間。量大小：<code>pci_bar_size</code> → <code>pci_write</code>。主機上：<code>pci-check.py</code> 比對兩份紀錄。</dd>
+<dt>這一章不講</dt><dd>網卡的暫存器與收送封包（下一步）；PCI bridge 後面的匯流排；PCI Express 用記憶體存取設定空間的方法（ECAM）；自己分配 BAR（BIOS 已經配好）；MSI；64 位元的 BAR。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>d1b771b</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step29 d1b771b
+cd ../myvibeos-step29</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step29</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">29.1</span>找到網卡了</h2>
+<h3>先跑一次：掃描，再請 QEMU 對答案</h3>
+<div class="cmdblock" data-run="step29/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+cat &gt; build/pci.keys &lt;&lt;'KEYS'
+waitfor vibeOS&gt; 
+info pci
+sleep 1
+quit
+KEYS
+echo '[test] PASS: pci' &gt; build/pci.expect
+scripts/qemu-check.sh -t 90 -k build/pci.keys build/pci.expect
+tr -d '\r' &lt; build/serial.log | sed -n '/^pci: devices/,/PASS: pci/p'
+tr -d '\r' &lt; build/serial.monitor.log | sed -n '/device   3, function 0/,/BAR1/p'
+python3 scripts/pci-check.py build/serial.log
+scripts/qemu-check.sh -t 90 -n none -k tests/no-nic.keys -l build/no-nic.log tests/no-nic.expect
+tr -d '\r' &lt; build/no-nic.log | grep '^pci: no'</pre></div>
+<div class="outblock" data-run="step29/boot" data-lines="109-120,121-129"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">PASS: 1 行期望全部依序出現（build/pci.expect）
+pci: devices on bus 0:
+  00:00.0 8086:1237 class 06.00 bridge  <span class="mk">①</span>
+  00:01.0 8086:7000 class 06.01 bridge
+  00:01.1 8086:7010 class 01.01 storage  <span class="mk">②</span>
+  00:01.3 8086:7113 class 06.80 bridge, IRQ 9
+  00:02.0 1234:1111 class 03.00 display
+  00:03.0 8086:100e class 02.00 network, IRQ 11  <span class="mk">③</span>
+pci: network card 00:03.0 is an e1000 (82540EM): BAR0 = memory 0xfeb80000 - 0xfeb9ffff, 128 KB, IRQ 11  <span class="mk">④</span>
+[test] pci: BAR0 and the command register are as before the size probe  <span class="mk">⑤</span>
+[test] pci: empty slot 00:1f.0 reads 0xffffffff  <span class="mk">⑥</span>
+[test] PASS: pci
+<span class="gap">...</span>
+  Bus  0, device   3, function 0:
+    Ethernet controller: PCI device 8086:100e
+      PCI subsystem 1af4:1100
+      IRQ 11, pin A
+      BAR0: 32 bit memory at 0xfeb80000 [0xfeb9ffff].  <span class="mk">⑦</span>
+      BAR1: I/O at 0xc000 [0xc03f].
+PASS: 6 個 PCI 裝置和 QEMU 的 info pci 一致，網卡的 BAR0 在 0xfeb80000 - 0xfeb9ffff  <span class="mk">⑧</span>
+PASS: 9 行期望全部依序出現（tests/no-nic.expect）
+pci: no e1000 network card  <span class="mk">⑨</span></pre></div><p class="outnote">節錄：只列出第 109–120,121–129 行，完整輸出共 129 行（存檔 docs/_build/runs/step29/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>位置寫成「匯流排:裝置.功能」，後面是廠商與型號。8086 是 Intel，它挑了自己最有名的 CPU 當編號。</li>
+<li><b>②</b>硬碟控制器不在功能 0（<a href="#scan">29.4</a>）。Step 22 用的就是它。</li>
+<li><b>③</b>這就是網卡：類別 02 是網路，中斷線 11。</li>
+<li><b>④</b>暫存器在實體位址 0xfeb80000 起的 128 KB（<a href="#bar">29.5</a>）。</li>
+<li><b>⑤</b>量大小要先改掉 BAR 再放回去，所以做完檢查一次（<a href="#size">29.6</a>）。</li>
+<li><b>⑥</b>空的位置讀到全是 1。</li>
+<li><b>⑦</b>後半是 QEMU 自己說的。BAR0 的起點與結尾和 kernel 算的一樣。</li>
+<li><b>⑧</b>六個裝置，一個不多、一個不少。</li>
+<li><b>⑨</b>不插網卡再開一次：印一行，shell 照常。</li>
+</ol>
+<!--gen:f-before-->
+<figure class="fig" id="f-before">
+<svg viewBox="0 0 900 216" role="img" aria-label="兩種找到裝置的方法。以前：位址寫死在程式裡，鍵盤 0x60、硬碟 0x1F0。PCI：BIOS 開機時分配位址，寫進裝置的設定空間，驅動來讀">
+<defs><marker id="f-before-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="80" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">PC 的老裝置：大家約好的位址</text>
+<rect class="s-box r-c" x="30" y="38" width="220" height="42" rx="6"/>
+<text class="s-lbl" x="140" y="63.5" text-anchor="middle">程式寫死 0x60、0x1F0</text>
+<line x1="250" y1="59" x2="358" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-before-ar)"/>
+<rect class="s-box r-dev" x="360" y="38" width="220" height="42" rx="6"/>
+<text class="s-lbl" x="470" y="63.5" text-anchor="middle">鍵盤、硬碟</text>
+<text class="s-sm" x="600" y="64">插第二張一樣的卡就撞在一起</text>
+<rect x="10" y="104" width="880" height="80" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="122">PCI：BIOS 分配，寫在裝置身上</text>
+<rect class="s-box r-bios" x="30" y="130" width="220" height="42" rx="6"/>
+<text class="s-lbl" x="140" y="155.5" text-anchor="middle">BIOS：你用 0xFEB80000</text>
+<line x1="250" y1="151" x2="358" y2="151" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-before-ar)"/>
+<rect class="s-box r-dev" x="360" y="130" width="220" height="42" rx="6"/>
+<text class="s-lbl" x="470" y="155.5" text-anchor="middle">裝置的設定空間</text>
+<line x1="690" y1="151" x2="582" y2="151" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-before-ar)"/>
+<rect class="s-box r-c" x="692" y="130" width="180" height="42" rx="6"/>
+<text class="s-lbl" x="782" y="155.5" text-anchor="middle">驅動來讀</text>
+<text class="s-sm" x="20" y="206">所以驅動的第一步永遠是「你在嗎、你的暫存器放哪裡、你用哪條中斷線」。</text>
+</svg>
+<figcaption>圖 29.1 — 位址不再寫在程式裡，寫在裝置上。</figcaption>
+</figure>
+<!--/gen:f-before-->
+<p>這張網卡其實從第 1 章就插著了。QEMU 的 pc 機型預設就會給一張 e1000，開機時 iPXE 印的那一行就是它。這一步在 Makefile 與測試腳本裡把它明講出來：預設值會隨機型改變，換成 q35 機型，預設就是另一張卡了。</p>
+<!--gen:f-bus-->
+<figure class="fig" id="f-bus">
+<svg viewBox="0 0 900 330" role="img" aria-label="這台機器的 PCI 匯流排 0。CPU 經過 host bridge 接到匯流排，上面有 00:00.0 host bridge 自己、00:01 的三個功能、00:02.0 顯示卡、00:03.0 網卡，其餘的位置是空的">
+<defs><marker id="f-bus-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="30" y="24" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="120" y="47" text-anchor="middle">CPU</text>
+<text class="s-sm" x="120" y="64" text-anchor="middle">跑 kernel 的 pci.c</text>
+<rect class="s-box r-dev" x="300" y="24" width="300" height="52" rx="6"/>
+<text class="s-lbl" x="450" y="47" text-anchor="middle">00:00.0 host bridge</text>
+<text class="s-sm" x="450" y="64" text-anchor="middle">8086:1237，CPU 這邊與匯流排之間的門</text>
+<line x1="210" y1="50" x2="298" y2="50" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-bus-ar)"/>
+<text class="s-mono" x="222" y="42">0xCF8</text>
+<line x1="30" y1="120" x2="870" y2="120" stroke="var(--amber)" stroke-width="3"/>
+<text class="s-head" x="640" y="108">PCI 匯流排 0（32 個位置）</text>
+<line x1="450" y1="76" x2="450" y2="118" stroke="var(--muted)" stroke-width="1.5"/>
+<line x1="195" y1="120" x2="195" y2="150" stroke="var(--muted)" stroke-width="1.5"/>
+<line x1="455" y1="120" x2="455" y2="150" stroke="var(--muted)" stroke-width="1.5"/>
+<line x1="640" y1="120" x2="640" y2="150" stroke="var(--muted)" stroke-width="1.5"/>
+<line x1="810" y1="120" x2="810" y2="150" stroke="var(--muted)" stroke-width="1.5"/>
+<rect class="s-box" x="30" y="150" width="330" height="134" rx="6"/>
+<text class="s-head" x="42" y="170">裝置 1：一塊晶片，三個功能</text>
+<rect class="s-box r-dev" x="42" y="184" width="98" height="60" rx="6"/>
+<text class="s-key" x="91" y="211" text-anchor="middle">00:01.0</text>
+<text class="s-sm" x="91" y="228" text-anchor="middle">ISA 橋</text>
+<rect class="s-box r-dev" x="146" y="184" width="98" height="60" rx="6"/>
+<text class="s-key" x="195" y="211" text-anchor="middle">00:01.1</text>
+<text class="s-sm" x="195" y="228" text-anchor="middle">硬碟</text>
+<rect class="s-box r-dev" x="250" y="184" width="98" height="60" rx="6"/>
+<text class="s-key" x="299" y="211" text-anchor="middle">00:01.3</text>
+<text class="s-sm" x="299" y="228" text-anchor="middle">電源</text>
+<text class="s-sm" x="42" y="268">鍵盤、PIT、PIC 都在 ISA 橋後面</text>
+<rect class="s-box r-dev" x="380" y="150" width="150" height="94" rx="6"/>
+<text class="s-key" x="455" y="194" text-anchor="middle">00:02.0</text>
+<text class="s-sm" x="455" y="211" text-anchor="middle">顯示卡</text>
+<rect class="s-box r-dev" x="550" y="150" width="180" height="94" rx="6"/>
+<text class="s-key" x="640" y="194" text-anchor="middle">00:03.0</text>
+<text class="s-sm" x="640" y="211" text-anchor="middle">網卡 e1000</text>
+<rect class="s-box" x="750" y="150" width="120" height="94" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="810" y="194" text-anchor="middle">4 – 31</text>
+<text class="s-sm" x="810" y="211" text-anchor="middle">空的</text>
+<text class="s-sm" x="20" y="314">Step 22 的硬碟其實就是 00:01.1：那時把 0x1F0 寫死，沒有問過它在哪裡。</text>
+</svg>
+<figcaption>圖 29.2 — 這一章的圖：紫色是 kernel、綠色是裝置、藍綠是 port 與位址、橘色是 BIOS 寫好的東西與出錯的地方。</figcaption>
+</figure>
+<!--/gen:f-bus-->
+<p>選 e1000 有三個理由：它是這個機型的預設，Intel 有完整的公開手冊，而且它收送封包用的「描述符環」，是後來各種網卡共同的樣子。學會這一張，換別張的時候大部分的想法還在。</p>
+<!--gen:f-check-->
+<figure class="fig" id="f-check">
+<svg viewBox="0 0 900 250" role="img" aria-label="驗證的方法。kernel 印的清單在 serial.log；QEMU 的 info pci 在 serial.monitor.log；pci-check.py 在主機上比對兩份">
+<defs><marker id="f-check-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="210" height="60" rx="6"/>
+<text class="s-lbl" x="125" y="67" text-anchor="middle">kernel 的 pci_init</text>
+<text class="s-sm" x="125" y="84" text-anchor="middle">它看到的</text>
+<rect class="s-box r-dev" x="20" y="140" width="210" height="60" rx="6"/>
+<text class="s-lbl" x="125" y="167" text-anchor="middle">QEMU 的 info pci</text>
+<text class="s-sm" x="125" y="184" text-anchor="middle">真的有的</text>
+<rect class="s-box r-asm" x="300" y="40" width="210" height="60" rx="6"/>
+<text class="s-mono" x="405" y="74.5" text-anchor="middle">build/serial.log</text>
+<rect class="s-box r-asm" x="300" y="140" width="210" height="60" rx="6"/>
+<text class="s-mono" x="405" y="174.5" text-anchor="middle">serial.monitor.log</text>
+<line x1="230" y1="70" x2="298" y2="70" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-check-ar)"/>
+<line x1="230" y1="170" x2="298" y2="170" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-check-ar)"/>
+<rect class="s-box r-bios" x="600" y="86" width="270" height="68" rx="6"/>
+<text class="s-key" x="735" y="117" text-anchor="middle">pci-check.py</text>
+<text class="s-sm" x="735" y="134" text-anchor="middle">少一個、多一個、中斷線不同都不過</text>
+<path d="M510,70 L555,70 L555,110 L598,110" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-check-ar)"/>
+<path d="M510,170 L555,170 L555,130 L598,130" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-check-ar)"/>
+<text class="s-sm" x="20" y="236">只看 kernel 的輸出，漏掉的裝置不會自己說「我漏了」。要有另一份從別的地方來的答案。</text>
+</svg>
+<figcaption>圖 29.3 — 期望檔說「應該印什麼」，這支腳本問「印的是不是真的」。</figcaption>
+</figure>
+<!--/gen:f-check-->
+<p>為什麼要多寫一支腳本？期望檔只能確認 kernel 印了我們預期的字，而那些字是我們自己寫的。這裡剛好有另一份獨立的答案：QEMU 知道自己插了什麼。兩邊對得起來，才算 kernel 真的看到了這台機器。</p>
+
+<h2 id="ports"><span class="no">29.2</span>從兩個 port 看進去</h2>
+<h3>先跑一次：忘了 bit 31</h3>
+<p>設定空間不在記憶體裡，也不是一般的 I/O port。要經過兩個 port：把「我要看哪裡」寫進 0xCF8，再從 0xCFC 讀寫那 4 個 byte。先看忘了最高那一位會怎樣：</p>
+<div class="cmdblock" data-run="step29/noenable"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/pci.c'
+s = open(p).read()
+assert 'return 0x80000000u | dev' in s
+s = s.replace('return 0x80000000u | dev', 'return dev')      # 實驗：忘了 bit 31
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \ninfo pci\nsleep 1\nquit\n' &gt; build/x.keys
+echo '[test] PASS: pci' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^pci: devices/,/PASS: pci/p'
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step29/noenable" data-lines="1-5"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">PASS: 1 行期望全部依序出現（build/x.expect）
+pci: devices on bus 0:  <span class="mk">①</span>
+pci: no e1000 network card  <span class="mk">②</span>
+[test] pci: empty slot 00:1f.0 reads 0xffffffff
+[test] PASS: pci  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 1–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step29/noenable.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一個裝置都沒有。每一次讀都是 0xFFFFFFFF，看起來就像整條匯流排是空的。</li>
+<li><b>②</b>當然也找不到網卡。</li>
+<li><b>③</b>最值得注意的是這一行：kernel 自己的檢查說 PASS。沒有網卡是合法的機器，它分不出「真的沒有」和「我問錯了」。擋下這個錯的是期望檔裡那六行裝置。</li>
+</ol>
+<!--gen:f-addr-->
+<figure class="fig" id="f-addr">
+<svg viewBox="0 0 900 190" role="img" aria-label="寫進 0xCF8 的 32 位元。讀 00:03.0 的 BAR0：bit 31 是 1，匯流排 0，裝置 3，功能 0，位移 0x10，合起來是 0x80001810">
+<defs><marker id="f-addr-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">例：00:03.0 的 BAR0（位移 0x10）</text>
+<rect class="s-box r-bios" x="20" y="58" width="26.875" height="46" rx="3"/>
+<text class="s-key" x="33.4375" y="85" text-anchor="middle">1</text>
+<text class="s-mono" x="33.4375" y="50" text-anchor="middle">31</text>
+<text class="s-sm" x="33.4375" y="121" text-anchor="middle">enable</text>
+<rect class="s-box" x="46.875" y="58" width="188.125" height="46" rx="3"/>
+<text class="s-key" x="140.938" y="85" text-anchor="middle">0000000</text>
+<text class="s-mono" x="140.938" y="50" text-anchor="middle">30–24</text>
+<text class="s-sm" x="140.938" y="121" text-anchor="middle">保留</text>
+<rect class="s-box r-asm" x="235" y="58" width="215" height="46" rx="3"/>
+<text class="s-key" x="342.5" y="85" text-anchor="middle">00000000</text>
+<text class="s-mono" x="342.5" y="50" text-anchor="middle">23–16</text>
+<text class="s-sm" x="342.5" y="121" text-anchor="middle">匯流排</text>
+<rect class="s-box r-asm" x="450" y="58" width="134.375" height="46" rx="3"/>
+<text class="s-key" x="517.188" y="85" text-anchor="middle">00011</text>
+<text class="s-mono" x="517.188" y="50" text-anchor="middle">15–11</text>
+<text class="s-sm" x="517.188" y="121" text-anchor="middle">裝置</text>
+<rect class="s-box r-asm" x="584.375" y="58" width="80.625" height="46" rx="3"/>
+<text class="s-key" x="624.688" y="85" text-anchor="middle">000</text>
+<text class="s-mono" x="624.688" y="50" text-anchor="middle">10–8</text>
+<text class="s-sm" x="624.688" y="121" text-anchor="middle">功能</text>
+<rect class="s-box r-asm" x="665" y="58" width="161.25" height="46" rx="3"/>
+<text class="s-key" x="745.625" y="85" text-anchor="middle">000100</text>
+<text class="s-mono" x="745.625" y="50" text-anchor="middle">7–2</text>
+<text class="s-sm" x="745.625" y="121" text-anchor="middle">位移 / 4</text>
+<rect class="s-box" x="826.25" y="58" width="53.75" height="46" rx="3"/>
+<text class="s-key" x="853.125" y="85" text-anchor="middle">00</text>
+<text class="s-mono" x="853.125" y="50" text-anchor="middle">1–0</text>
+<text class="s-sm" x="853.125" y="121" text-anchor="middle">0</text>
+<text class="s-key" x="20" y="158">= 0x80001810</text>
+<text class="s-sm" x="130" y="158">最低兩位固定是 0：一次拿 4 個 byte，位移一定是 4 的倍數。</text>
+<text class="s-sm" x="20" y="180">忘了 bit 31 的話，這就只是一個普通的 port，設定空間不會理你。</text>
+</svg>
+<figcaption>圖 29.4 — 四個號碼排進一個 32 位元的數字。</figcaption>
+</figure>
+<!--/gen:f-addr-->
+<figure class="listing" data-src="kernel/pci.c" data-rev="d1b771b" data-lines="31-48"><figcaption>kernel/pci.c@d1b771b:31–48 — pci.c：排好位址，寫 0xCF8，讀寫 0xCFC</figcaption><pre><span class="ln" data-n="31"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> address(<span class="t-kw">uint32_t</span> dev, <span class="t-kw">uint32_t</span> func, <span class="t-kw">uint32_t</span> off) {</span><span class="ln hot" data-n="32">    <span class="t-kw">return</span> <span class="t-num">0x80000000u</span> | dev &lt;&lt; <span class="t-num">11</span> | func &lt;&lt; <span class="t-num">8</span> | (off &amp; <span class="t-num">0xFC</span>);</span><span class="ln" data-n="33">}</span><span class="ln" data-n="34"></span><span class="ln" data-n="35"><span class="t-kw">uint32_t</span> pci_read(<span class="t-kw">uint32_t</span> dev, <span class="t-kw">uint32_t</span> func, <span class="t-kw">uint32_t</span> off) {</span><span class="ln hot" data-n="36">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln hot" data-n="37">    outl(CONFIG_ADDRESS, address(dev, func, off));</span><span class="ln hot" data-n="38">    <span class="t-kw">uint32_t</span> v = inl(CONFIG_DATA);</span><span class="ln" data-n="39">    irq_restore(flags);</span><span class="ln" data-n="40">    <span class="t-kw">return</span> v;</span><span class="ln" data-n="41">}</span><span class="ln" data-n="42"></span><span class="ln" data-n="43"><span class="t-kw">void</span> pci_write(<span class="t-kw">uint32_t</span> dev, <span class="t-kw">uint32_t</span> func, <span class="t-kw">uint32_t</span> off, <span class="t-kw">uint32_t</span> value) {</span><span class="ln" data-n="44">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln" data-n="45">    outl(CONFIG_ADDRESS, address(dev, func, off));</span><span class="ln" data-n="46">    outl(CONFIG_DATA, value);</span><span class="ln" data-n="47">    irq_restore(flags);</span><span class="ln" data-n="48">}</span></pre></figure>
+<figure class="listing" data-src="kernel/io.h" data-rev="d1b771b" data-lines="29-37"><figcaption>kernel/io.h@d1b771b:29–37 — io.h：32 位元的 in 與 out</figcaption><pre><span class="ln" data-n="29"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">void</span> outl(<span class="t-kw">uint16_t</span> port, <span class="t-kw">uint32_t</span> val) {</span><span class="ln hot" data-n="30">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"outl %0, %1"</span> : : <span class="t-str">"a"</span>(val), <span class="t-str">"Nd"</span>(port));</span><span class="ln" data-n="31">}</span><span class="ln" data-n="32"></span><span class="ln" data-n="33"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">uint32_t</span> inl(<span class="t-kw">uint16_t</span> port) {</span><span class="ln" data-n="34">    <span class="t-kw">uint32_t</span> ret;</span><span class="ln hot" data-n="35">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"inl %1, %0"</span> : <span class="t-str">"=a"</span>(ret) : <span class="t-str">"Nd"</span>(port));</span><span class="ln" data-n="36">    <span class="t-kw">return</span> ret;</span><span class="ln" data-n="37">}</span></pre></figure>
+<p>到 Step 28 為止，<code>io.h</code> 只有 8 位元的 <code>inb</code>、<code>outb</code>，和硬碟用的 16 位元 <code>insw</code>。0xCF8 一定要一次寫滿 32 位元，拆成四次 <code>outb</code> 是不算數的，因為那幾個 port 各自有別的用途：例如 0xCF9 在很多機器上是重新開機。</p>
+<!--gen:f-two-->
+<figure class="fig" id="f-two">
+<svg viewBox="0 0 900 250" role="img" aria-label="讀設定空間要兩步：先把位址寫進 0xCF8，再從 0xCFC 讀。如果兩步之間被中斷、別人也寫了 0xCF8，讀到的就是別人要的東西。所以兩步之間關中斷">
+<defs><marker id="f-two-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="86" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">關著中斷：兩步是一件事</text>
+<rect class="s-box r-c" x="30" y="40" width="250" height="46" rx="6"/>
+<text class="s-key" x="155" y="67.5" text-anchor="middle">outl(0xCF8, 我要 00:03.0)</text>
+<line x1="280" y1="63" x2="338" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-c" x="340" y="40" width="200" height="46" rx="6"/>
+<text class="s-key" x="440" y="67.5" text-anchor="middle">inl(0xCFC)</text>
+<line x1="540" y1="63" x2="598" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-dev" x="600" y="40" width="270" height="46" rx="6"/>
+<text class="s-lbl" x="735" y="67.5" text-anchor="middle">00:03.0 的內容</text>
+<rect x="10" y="112" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="130">沒關中斷：中間被插隊</text>
+<rect class="s-box r-c" x="30" y="140" width="250" height="46" rx="6"/>
+<text class="s-key" x="155" y="167.5" text-anchor="middle">outl(0xCF8, 我要 00:03.0)</text>
+<line x1="280" y1="163" x2="298" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-bios" x="300" y="140" width="240" height="46" rx="6"/>
+<text class="s-key" x="420" y="167.5" text-anchor="middle">別人：outl(0xCF8, 00:02.0)</text>
+<line x1="540" y1="163" x2="558" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-c" x="560" y="140" width="120" height="46" rx="6"/>
+<text class="s-key" x="620" y="167.5" text-anchor="middle">inl(0xCFC)</text>
+<line x1="680" y1="163" x2="698" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-bios" x="700" y="140" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="785" y="167.5" text-anchor="middle">00:02.0 的內容</text>
+<text class="s-sm" x="20" y="236">0xCF8 只有一個，大家共用。這和 Step 25 的 sec_buf 是同一種問題，只是東西在晶片裡。</text>
+</svg>
+<figcaption>圖 29.5 — 兩步的介面，中間不能放手。</figcaption>
+</figure>
+<!--/gen:f-two-->
+<p>現在只有 pid 0 在掃描，沒有人會來插隊。但讀設定空間是一個誰都可以呼叫的函式，之後驅動也會用，所以一開始就把兩步包在關中斷裡。這種「先選、再讀」的介面在硬體上很常見：VGA 的游標（0x3D4 選、0x3D5 寫）也是這樣。</p>
+
+<h2 id="space"><span class="no">29.3</span>裝置的名片</h2>
+<!--norun: 實跑結果是 29.1 的清單，每一行都是從這些欄位讀來的-->
+<p>每個功能有 256 bytes 的<strong class="k">設定空間</strong>，前 64 bytes 的格式是規格定好的，所有 PCI 裝置都一樣。這正是它有用的地方：不認識這個裝置，也讀得懂它的名片。</p>
+<!--gen:f-space-->
+<figure class="fig" id="f-space">
+<svg viewBox="0 0 900 360" role="img" aria-label="設定空間的前 64 個 byte，每列 16 個 byte。用到的欄位：vendor、device、command、status、class、header type、BAR0 到 BAR5、中斷線與中斷腳">
+<defs><marker id="f-space-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-mono" x="236" y="24" text-anchor="middle">+0x0</text>
+<text class="s-mono" x="416" y="24" text-anchor="middle">+0x4</text>
+<text class="s-mono" x="596" y="24" text-anchor="middle">+0x8</text>
+<text class="s-mono" x="776" y="24" text-anchor="middle">+0xC</text>
+<text class="s-mono" x="90" y="68">0x00</text>
+<rect class="s-box r-dev" x="150" y="36" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="236" y="60" text-anchor="middle">device | vendor</text>
+<text class="s-sm" x="236" y="77" text-anchor="middle">它是誰</text>
+<rect class="s-box r-dev" x="330" y="36" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="416" y="60" text-anchor="middle">status | command</text>
+<text class="s-sm" x="416" y="77" text-anchor="middle">開關</text>
+<rect class="s-box r-dev" x="510" y="36" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="596" y="60" text-anchor="middle">class | revision</text>
+<text class="s-sm" x="596" y="77" text-anchor="middle">哪一類</text>
+<rect class="s-box r-dev" x="690" y="36" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="776" y="60" text-anchor="middle">header type…</text>
+<text class="s-sm" x="776" y="77" text-anchor="middle">幾個功能</text>
+<text class="s-mono" x="90" y="132">0x10</text>
+<rect class="s-box r-bios" x="150" y="100" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="236" y="124" text-anchor="middle">BAR0</text>
+<text class="s-sm" x="236" y="141" text-anchor="middle">暫存器放哪裡</text>
+<rect class="s-box r-bios" x="330" y="100" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="416" y="131.5" text-anchor="middle">BAR1</text>
+<rect class="s-box r-bios" x="510" y="100" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="596" y="131.5" text-anchor="middle">BAR2</text>
+<rect class="s-box r-bios" x="690" y="100" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="776" y="131.5" text-anchor="middle">BAR3</text>
+<text class="s-mono" x="90" y="196">0x20</text>
+<rect class="s-box r-bios" x="150" y="164" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="236" y="195.5" text-anchor="middle">BAR4</text>
+<rect class="s-box r-bios" x="330" y="164" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="416" y="195.5" text-anchor="middle">BAR5</text>
+<rect class="s-box" x="510" y="164" width="172" height="54" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box" x="690" y="164" width="172" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="776" y="195.5" text-anchor="middle">subsystem</text>
+<text class="s-mono" x="90" y="260">0x30</text>
+<rect class="s-box" x="150" y="228" width="172" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="236" y="259.5" text-anchor="middle">擴充 ROM</text>
+<rect class="s-box" x="330" y="228" width="172" height="54" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box" x="510" y="228" width="172" height="54" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box r-bios" x="690" y="228" width="172" height="54" rx="6"/>
+<text class="s-lbl" x="776" y="252" text-anchor="middle">中斷腳 | 中斷線</text>
+<text class="s-sm" x="776" y="269" text-anchor="middle">哪一條 IRQ</text>
+<text class="s-sm" x="20" y="316">綠色是廠商燒進去的（command 例外，那是給人寫的），橘色是 BIOS 開機時填的。</text>
+<text class="s-sm" x="20" y="340">整個設定空間 256 bytes，後面 192 bytes 由各家自己用，這一章不看。</text>
+</svg>
+<figcaption>圖 29.6 — 裝置的名片。這一章讀的只有標了字的六格。</figcaption>
+</figure>
+<!--/gen:f-space-->
+<figure class="listing" data-src="kernel/pci.c" data-rev="d1b771b" data-lines="103-121"><figcaption>kernel/pci.c@d1b771b:103–121 — probe：讀名片，記下來，印一行</figcaption><pre><span class="ln" data-n="103"><span class="t-cmt">/* 記下一個功能；那裡沒有東西回 0 */</span></span><span class="ln" data-n="104"><span class="t-kw">static</span> <span class="t-kw">int</span> probe(<span class="t-kw">uint32_t</span> dev, <span class="t-kw">uint32_t</span> func) {</span><span class="ln hot" data-n="105">    <span class="t-kw">uint32_t</span> id = pci_read(dev, func, PCI_ID);</span><span class="ln hot" data-n="106">    <span class="t-kw">if</span> ((id &amp; <span class="t-num">0xFFFF</span>) == <span class="t-num">0xFFFF</span> || ndevs == MAX_DEVS) {</span><span class="ln" data-n="107">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="108">    }</span><span class="ln hot" data-n="109">    <span class="t-kw">uint32_t</span> class = pci_read(dev, func, PCI_CLASS);</span><span class="ln hot" data-n="110">    <span class="t-kw">uint32_t</span> intr = pci_read(dev, func, PCI_INTERRUPT);</span><span class="ln" data-n="111">    <span class="t-kw">struct</span> pci_dev *d = &amp;devs[ndevs++];</span><span class="ln" data-n="112">    d-&gt;dev = (<span class="t-kw">uint8_t</span>)dev;</span><span class="ln" data-n="113">    d-&gt;func = (<span class="t-kw">uint8_t</span>)func;</span><span class="ln" data-n="114">    d-&gt;vendor = (<span class="t-kw">uint16_t</span>)id;</span><span class="ln" data-n="115">    d-&gt;device = (<span class="t-kw">uint16_t</span>)(id &gt;&gt; <span class="t-num">16</span>);</span><span class="ln" data-n="116">    d-&gt;class = (<span class="t-kw">uint8_t</span>)(class &gt;&gt; <span class="t-num">24</span>);</span><span class="ln" data-n="117">    d-&gt;subclass = (<span class="t-kw">uint8_t</span>)(class &gt;&gt; <span class="t-num">16</span>);</span><span class="ln hot" data-n="118">    d-&gt;irq = (intr &gt;&gt; <span class="t-num">8</span> &amp; <span class="t-num">0xFF</span>) ? (<span class="t-kw">uint8_t</span>)intr : <span class="t-num">0xFF</span>;</span><span class="ln" data-n="119">    print_dev(d);</span><span class="ln" data-n="120">    <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="121">}</span></pre></figure>
+<p>中斷有兩個欄位，容易搞混。<strong>中斷腳</strong>（pin）是裝置的腳位 A 到 D，由廠商決定，0 表示它不用中斷。<strong>中斷線</strong>（line）是那隻腳最後接到 PIC 的哪一條，由主機板的線路決定，BIOS 查好之後寫進來。中斷線這一格裝置自己根本不看，純粹是 BIOS 留給作業系統的字條。所以要先看腳是不是 0，再相信線的號碼。</p>
+<div class="ask"><p class="q">作業系統怎麼知道一個裝置該用哪個驅動？</p>
+<p><strong>匯流排會把每個裝置的廠商與型號交出來，驅動則宣告自己認得哪些編號，兩邊一比對就配起來了。PCI 與 USB 都是這樣。另外還有類別代碼，讓一個通用的驅動可以照顧整類裝置，例如 AHCI 硬碟。</strong></p>
+<p>myVibeOS：只有一張網卡，直接 <code>pci_find(0x8086, 0x100E)</code>；找不到就當作沒有網路。</p>
+<p>延伸：Linux 的驅動用 <code>MODULE_DEVICE_TABLE</code> 列出編號，udev 看到新裝置時照這張表載入模組。<code>lspci -nn</code> 印的方括號裡就是這兩個數字。</p></div>
+
+<h2 id="scan"><span class="no">29.4</span>每一格都問</h2>
+<h3>先跑一次：只看功能 0</h3>
+<p>掃描只有兩層迴圈，但裡面那一層很容易被省掉。把它關掉，再請腳本對答案：</p>
+<div class="cmdblock" data-run="step29/func0"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/pci.c'
+s = open(p).read()
+old = 'if (probe(dev, 0) &amp;&amp; '
+assert old in s
+s = s.replace(old, 'if (probe(dev, 0) &amp;&amp; 0 &amp;&amp; ')            # 實驗：只看功能 0
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \ninfo pci\nsleep 1\nquit\n' &gt; build/x.keys
+echo '[test] PASS: pci' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+python3 scripts/pci-check.py build/x.log
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step29/func0" data-lines="1-3"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">PASS: 1 行期望全部依序出現（build/x.expect）  <span class="mk">①</span>
+FAIL: 00:01.1：kernel 說 None，QEMU 說 ('8086:7010', None)  <span class="mk">②</span>
+FAIL: 00:01.3：kernel 說 None，QEMU 說 ('8086:7113', 9)</pre></div><p class="outnote">節錄：只列出第 1–3 行，完整輸出共 4 行（存檔 docs/_build/runs/step29/func0.txt）。</p>
+<ol class="marks">
+<li><b>①</b>kernel 自己還是覺得沒問題，網卡也找得到。</li>
+<li><b>②</b>主機上的比對抓到了：少了硬碟控制器與電源管理。</li>
+</ol>
+<!--gen:f-scan-->
+<figure class="fig" id="f-scan">
+<svg viewBox="0 0 900 250" role="img" aria-label="掃描 32 個位置。位置 0 到 3 有回應，其餘讀到 0xFFFFFFFF">
+<defs><marker id="f-scan-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-mono" x="44" y="24" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="20" y="30" width="48" height="46" rx="6"/>
+<text class="s-key" x="44" y="57.5" text-anchor="middle">1237</text>
+<text class="s-mono" x="98" y="24" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="74" y="30" width="48" height="46" rx="6"/>
+<text class="s-key" x="98" y="57.5" text-anchor="middle">7000</text>
+<text class="s-mono" x="152" y="24" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="128" y="30" width="48" height="46" rx="6"/>
+<text class="s-key" x="152" y="57.5" text-anchor="middle">1111</text>
+<text class="s-mono" x="206" y="24" text-anchor="middle">3</text>
+<rect class="s-box r-dev" x="182" y="30" width="48" height="46" rx="6"/>
+<text class="s-key" x="206" y="57.5" text-anchor="middle">100e</text>
+<text class="s-mono" x="260" y="24" text-anchor="middle">4</text>
+<rect class="s-box" x="236" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="260" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="314" y="24" text-anchor="middle">5</text>
+<rect class="s-box" x="290" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="314" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="368" y="24" text-anchor="middle">6</text>
+<rect class="s-box" x="344" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="368" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="422" y="24" text-anchor="middle">7</text>
+<rect class="s-box" x="398" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="422" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="476" y="24" text-anchor="middle">8</text>
+<rect class="s-box" x="452" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="476" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="530" y="24" text-anchor="middle">9</text>
+<rect class="s-box" x="506" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="530" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="584" y="24" text-anchor="middle">10</text>
+<rect class="s-box" x="560" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="584" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="638" y="24" text-anchor="middle">11</text>
+<rect class="s-box" x="614" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="638" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="692" y="24" text-anchor="middle">12</text>
+<rect class="s-box" x="668" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="692" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="746" y="24" text-anchor="middle">13</text>
+<rect class="s-box" x="722" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="746" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="800" y="24" text-anchor="middle">14</text>
+<rect class="s-box" x="776" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="800" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="854" y="24" text-anchor="middle">15</text>
+<rect class="s-box" x="830" y="30" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="854" y="57" text-anchor="middle">ffff</text>
+<text class="s-mono" x="44" y="100" text-anchor="middle">16</text>
+<rect class="s-box" x="20" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="44" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="98" y="100" text-anchor="middle">17</text>
+<rect class="s-box" x="74" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="98" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="152" y="100" text-anchor="middle">18</text>
+<rect class="s-box" x="128" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="152" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="206" y="100" text-anchor="middle">19</text>
+<rect class="s-box" x="182" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="206" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="260" y="100" text-anchor="middle">20</text>
+<rect class="s-box" x="236" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="260" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="314" y="100" text-anchor="middle">21</text>
+<rect class="s-box" x="290" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="314" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="368" y="100" text-anchor="middle">22</text>
+<rect class="s-box" x="344" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="368" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="422" y="100" text-anchor="middle">23</text>
+<rect class="s-box" x="398" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="422" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="476" y="100" text-anchor="middle">24</text>
+<rect class="s-box" x="452" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="476" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="530" y="100" text-anchor="middle">25</text>
+<rect class="s-box" x="506" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="530" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="584" y="100" text-anchor="middle">26</text>
+<rect class="s-box" x="560" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="584" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="638" y="100" text-anchor="middle">27</text>
+<rect class="s-box" x="614" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="638" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="692" y="100" text-anchor="middle">28</text>
+<rect class="s-box" x="668" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="692" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="746" y="100" text-anchor="middle">29</text>
+<rect class="s-box" x="722" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="746" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="800" y="100" text-anchor="middle">30</text>
+<rect class="s-box" x="776" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="800" y="133" text-anchor="middle">ffff</text>
+<text class="s-mono" x="854" y="100" text-anchor="middle">31</text>
+<rect class="s-box" x="830" y="106" width="48" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="854" y="133" text-anchor="middle">ffff</text>
+<text class="s-sm" x="20" y="188">沒有人回應的時候，讀到的每個位元都是 1。</text>
+<text class="s-sm" x="20" y="210">0xFFFF 沒有發給任何廠商，所以「vendor 是 0xFFFF」就是「這裡是空的」，不會認錯。</text>
+<text class="s-sm" x="20" y="232">問 32 次、每次兩個 port，一眨眼就做完，所以不用記「哪裡可能有」。</text>
+</svg>
+<figcaption>圖 29.7 — 不用猜，每一格都問。</figcaption>
+</figure>
+<!--/gen:f-scan-->
+<!--gen:f-multi-->
+<figure class="fig" id="f-multi">
+<svg viewBox="0 0 900 290" role="img" aria-label="多功能裝置。功能 0 的標頭類型 bit 7 是 1，才繼續問功能 1 到 7：00:01 有 0、1、3 三個；bit 7 是 0 的 00:03 只有功能 0">
+<defs><marker id="f-multi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">00:01 的標頭類型 = 0x80：bit 7 是 1，往下問</text>
+<rect class="s-box r-dev" x="30" y="44" width="98" height="60" rx="6"/>
+<text class="s-lbl" x="79" y="71" text-anchor="middle">功能 0</text>
+<text class="s-sm" x="79" y="88" text-anchor="middle">ISA 橋</text>
+<rect class="s-box r-dev" x="136" y="44" width="98" height="60" rx="6"/>
+<text class="s-lbl" x="185" y="71" text-anchor="middle">功能 1</text>
+<text class="s-sm" x="185" y="88" text-anchor="middle">硬碟</text>
+<rect class="s-box" x="242" y="44" width="98" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="291" y="71" text-anchor="middle">功能 2</text>
+<text class="s-sm" x="291" y="88" text-anchor="middle">—</text>
+<rect class="s-box r-dev" x="348" y="44" width="98" height="60" rx="6"/>
+<text class="s-lbl" x="397" y="71" text-anchor="middle">功能 3</text>
+<text class="s-sm" x="397" y="88" text-anchor="middle">電源</text>
+<rect class="s-box" x="454" y="44" width="98" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="503" y="71" text-anchor="middle">功能 4</text>
+<text class="s-sm" x="503" y="88" text-anchor="middle">—</text>
+<rect class="s-box" x="560" y="44" width="98" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="609" y="71" text-anchor="middle">功能 5</text>
+<text class="s-sm" x="609" y="88" text-anchor="middle">—</text>
+<rect class="s-box" x="666" y="44" width="98" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="715" y="71" text-anchor="middle">功能 6</text>
+<text class="s-sm" x="715" y="88" text-anchor="middle">—</text>
+<rect class="s-box" x="772" y="44" width="98" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="821" y="71" text-anchor="middle">功能 7</text>
+<text class="s-sm" x="821" y="88" text-anchor="middle">—</text>
+<rect x="10" y="138" width="880" height="112" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="156">00:03 的標頭類型 = 0x00：只有功能 0</text>
+<rect class="s-box r-dev" x="30" y="170" width="98" height="60" rx="6"/>
+<text class="s-lbl" x="79" y="197" text-anchor="middle">功能 0</text>
+<text class="s-sm" x="79" y="214" text-anchor="middle">網卡</text>
+<rect class="s-box" x="136" y="170" width="734" height="60" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="503" y="197" text-anchor="middle">不問</text>
+<text class="s-sm" x="503" y="214" text-anchor="middle">有些只有一個功能的裝置不看功能號碼，問 8 次會答 8 次一樣的東西</text>
+<text class="s-sm" x="20" y="274">號碼可以跳：00:01.2 是空的，00:01.3 還是有東西。所以要問到 7，不能遇到空的就停。</text>
+</svg>
+<figcaption>圖 29.8 — 先看一個位元，再決定要不要往下問。</figcaption>
+</figure>
+<!--/gen:f-multi-->
+<figure class="listing" data-src="kernel/pci.c" data-rev="d1b771b" data-lines="123-132"><figcaption>kernel/pci.c@d1b771b:123–132 — pci_init：32 個位置，有好幾個功能的才往下問</figcaption><pre><span class="ln" data-n="123"><span class="t-kw">void</span> pci_init(<span class="t-kw">void</span>) {</span><span class="ln" data-n="124">    vga_write(<span class="t-str">"pci: devices on bus 0:\n"</span>);</span><span class="ln" data-n="125">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> dev = <span class="t-num">0</span>; dev &lt; <span class="t-num">32</span>; dev++) {</span><span class="ln hot" data-n="126">        <span class="t-kw">if</span> (probe(dev, <span class="t-num">0</span>) &amp;&amp; (pci_read(dev, <span class="t-num">0</span>, PCI_HEADER) &amp; <span class="t-num">0x00800000u</span>)) {   <span class="t-cmt">/* 標頭類型的 bit 7：不只一個功能 */</span></span><span class="ln hot" data-n="127">            <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> func = <span class="t-num">1</span>; func &lt; <span class="t-num">8</span>; func++) {</span><span class="ln" data-n="128">                probe(dev, func);</span><span class="ln" data-n="129">            }</span><span class="ln" data-n="130">        }</span><span class="ln" data-n="131">    }</span><span class="ln" data-n="132">}</span></pre></figure>
+<p>只掃匯流排 0，是這一章刻意的簡化。真的機器上會有 <strong class="k">PCI bridge</strong>，它自己是一個裝置，後面又接著另一條匯流排，掃到它就要往下再掃一層，像走訪目錄一樣。QEMU 的 pc 機型只有一條，寫了也沒有東西可以測，所以不寫，在小結裡記成限制。</p>
+
+<h2 id="bar"><span class="no">29.5</span>BAR：暫存器放在哪裡</h2>
+<h3>先跑一次：把原始的值印出來</h3>
+<p><strong class="k">BAR</strong>（Base Address Register）說的是裝置的暫存器出現在哪個位址。先不處理，直接印四個原始的數字：</p>
+<div class="cmdblock" data-run="step29/rawbar"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/kernel.c'
+s = open(p).read()
+old = '    uint32_t empty = pci_read(31, 0, PCI_ID);'
+assert old in s
+s = s.replace(old, '''    vga_write("[lab] raw BAR0 of the display   "); print_hex32(pci_read(2, 0, PCI_BAR0)); vga_putchar('\\n');
+    vga_write("[lab] raw BAR0 of the network   "); print_hex32(pci_read(3, 0, PCI_BAR0)); vga_putchar('\\n');
+    vga_write("[lab] raw BAR1 of the network   "); print_hex32(pci_read(3, 0, PCI_BAR0 + 4)); vga_putchar('\\n');
+    vga_write("[lab] raw command/status        "); print_hex32(pci_read(3, 0, PCI_COMMAND)); vga_putchar('\\n');
+''' + old)
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \ninfo pci\nsleep 1\nquit\n' &gt; build/x.keys
+echo '[test] PASS: pci' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k build/x.keys -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | grep '^.lab'
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step29/rawbar" data-lines="2-5"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">[lab] raw BAR0 of the display   0xfd000008  <span class="mk">①</span>
+[lab] raw BAR0 of the network   0xfeb80000  <span class="mk">②</span>
+[lab] raw BAR1 of the network   0x0000c001  <span class="mk">③</span>
+[lab] raw command/status        0x00000103  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 2–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step29/rawbar.txt）。</p>
+<ol class="marks">
+<li><b>①</b>顯示卡的 BAR0 結尾是 8。位址不會這麼奇怪，那是旗標。</li>
+<li><b>②</b>網卡的 BAR0：旗標剛好全是 0。</li>
+<li><b>③</b>同一張網卡的 BAR1 結尾是 1，表示它是 I/O port，在 0xc000。</li>
+<li><b>④</b>命令暫存器是 0x0103（<a href="#size">29.6</a>）。</li>
+</ol>
+<!--gen:f-bar-->
+<figure class="fig" id="f-bar">
+<svg viewBox="0 0 900 330" role="img" aria-label="三個真的讀到的 BAR。網卡 BAR0 是 0xfeb80000，低 4 位是 0，記憶體。網卡 BAR1 是 0x0000c001，bit 0 是 1，I/O port 0xc000。顯示卡 BAR0 是 0xfd000008，bit 3 是 1，可以預先讀取的記憶體">
+<defs><marker id="f-bar-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="275" y="26" text-anchor="middle">位址</text>
+<text class="s-head" x="425" y="26" text-anchor="middle">低 4 位：旗標</text>
+<text class="s-lbl" x="20" y="70">網卡 BAR0</text>
+<rect class="s-box r-dev" x="180" y="40" width="190" height="48" rx="6"/>
+<text class="s-key" x="275" y="68.5" text-anchor="middle">0xfeb8000</text>
+<rect class="s-box r-bios" x="370" y="40" width="110" height="48" rx="6"/>
+<text class="s-key" x="425" y="68.5" text-anchor="middle">0000</text>
+<text class="s-sm" x="500" y="70">記憶體，位址 0xfeb80000</text>
+<text class="s-lbl" x="20" y="136">網卡 BAR1</text>
+<rect class="s-box r-asm" x="180" y="106" width="190" height="48" rx="6"/>
+<text class="s-key" x="275" y="134.5" text-anchor="middle">0x0000c00</text>
+<rect class="s-box r-bios" x="370" y="106" width="110" height="48" rx="6"/>
+<text class="s-key" x="425" y="134.5" text-anchor="middle">0001</text>
+<text class="s-sm" x="500" y="136">bit 0 = 1：I/O port 0xc000</text>
+<text class="s-lbl" x="20" y="202">顯示卡 BAR0</text>
+<rect class="s-box r-dev" x="180" y="172" width="190" height="48" rx="6"/>
+<text class="s-key" x="275" y="200.5" text-anchor="middle">0xfd00000</text>
+<rect class="s-box r-bios" x="370" y="172" width="110" height="48" rx="6"/>
+<text class="s-key" x="425" y="200.5" text-anchor="middle">1000</text>
+<text class="s-sm" x="500" y="202">bit 3 = 1：可以預先讀的記憶體，位址 0xfd000000</text>
+<text class="s-sm" x="20" y="262">旗標沒去掉就當位址用：網卡 BAR0 看不出來，因為它的旗標剛好全是 0。</text>
+<text class="s-sm" x="20" y="284">換成顯示卡，每一個位址都會差 8；拿到 I/O 的 BAR 還當成記憶體，就是完全不同的地方。</text>
+<text class="s-sm" x="20" y="310">（bit 1–2 說位址是 32 還是 64 位元；這三個都是 32。）</text>
+</svg>
+<figcaption>圖 29.9 — 同一個欄位裡放了位址，也放了「這是哪一種位址」。</figcaption>
+</figure>
+<!--/gen:f-bar-->
+<p>忘了去掉旗標，在網卡上完全看不出來。這種錯最麻煩：程式對了，是因為剛好選到一個旗標全是 0 的裝置。所以 <code>pci_bar_size</code> 先看 bit 0 是不是記憶體，再把低 4 位遮掉，不管現在用到的這一張需不需要。</p>
+<!--gen:f-three-->
+<figure class="fig" id="f-three">
+<svg viewBox="0 0 900 300" role="img" aria-label="三種地方。設定空間用匯流排、裝置、功能找，經過 0xCF8；I/O port 用 in、out；記憶體用一般的讀寫指令，經過分頁。網卡在三個地方都有東西">
+<defs><marker id="f-three-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">地方</text>
+<text class="s-head" x="230" y="26">怎麼存取</text>
+<text class="s-head" x="430" y="26">網卡的在哪裡</text>
+<text class="s-head" x="680" y="26">放什麼</text>
+<rect class="s-box r-dev" x="20" y="40" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="115" y="68.5" text-anchor="middle">設定空間</text>
+<rect class="s-box r-c" x="230" y="40" width="180" height="48" rx="6"/>
+<text class="s-mono" x="320" y="68.5" text-anchor="middle">0xCF8 / 0xCFC</text>
+<rect class="s-box r-asm" x="430" y="40" width="230" height="48" rx="6"/>
+<text class="s-key" x="545" y="68.5" text-anchor="middle">00:03.0 + 位移</text>
+<text class="s-sm" x="680" y="69">它是誰、放在哪裡</text>
+<rect class="s-box r-dev" x="20" y="102" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="115" y="130.5" text-anchor="middle">I/O port</text>
+<rect class="s-box r-c" x="230" y="102" width="180" height="48" rx="6"/>
+<text class="s-mono" x="320" y="130.5" text-anchor="middle">in / out</text>
+<rect class="s-box r-asm" x="430" y="102" width="230" height="48" rx="6"/>
+<text class="s-key" x="545" y="130.5" text-anchor="middle">0xc000 – 0xc03f</text>
+<text class="s-sm" x="680" y="131">BAR1：這本書不用</text>
+<rect class="s-box r-dev" x="20" y="164" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="115" y="192.5" text-anchor="middle">記憶體（MMIO）</text>
+<rect class="s-box r-c" x="230" y="164" width="180" height="48" rx="6"/>
+<text class="s-mono" x="320" y="192.5" text-anchor="middle">mov，經過分頁</text>
+<rect class="s-box r-asm" x="430" y="164" width="230" height="48" rx="6"/>
+<text class="s-key" x="545" y="192.5" text-anchor="middle">0xfeb80000 – 0xfeb9ffff</text>
+<text class="s-sm" x="680" y="193">BAR0：網卡的暫存器</text>
+<text class="s-sm" x="20" y="252">前兩種不經過分頁，kernel 隨時能用。第三種是實體位址：分頁開著，沒有映射就 #PF。</text>
+<text class="s-sm" x="20" y="276">所以設定空間永遠讀得到，它是找到另外兩個的起點。</text>
+</svg>
+<figcaption>圖 29.10 — 同一張網卡，三扇不同的門。</figcaption>
+</figure>
+<!--/gen:f-three-->
+<h3>再跑一次：BAR0 直接當指標</h3>
+<p>拿到位址，最自然的下一步就是把它轉成指標去讀：</p>
+<div class="cmdblock" data-run="step29/nomap"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/kernel.c'
+s = open(p).read()
+old = '    uint32_t empty = pci_read(31, 0, PCI_ID);'
+assert old in s
+s = s.replace(old, '''    print_hex32(*(volatile uint32_t *)pci_read(3, 0, PCI_BAR0));   // 實驗：BAR0 直接當指標
+''' + old)
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \ninfo pci\nsleep 1\nquit\n' &gt; build/x.keys
+echo '[test] PASS: pci' &gt; build/x.expect
+scripts/qemu-check.sh -t 40 -l build/x.log build/x.expect | head -n 1
+tr -d '\r' &lt; build/x.log | sed -n '/^#PF at 0xf/,$p' | head -n 3
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step29/nomap" data-lines="2-4"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">#PF at 0xfeb80000 (not-present, read, kernel): not handled  <span class="mk">①</span>
+EXC 0x0000000E: Page Fault (#PF)  err=0x00000000  eip=0x0000CBA1
+  eax=0xFEB80000  ebx=0x0001EBB2  ecx=0x00000246  edx=0x00000CFC</pre></div><p class="outnote">節錄：只列出第 2–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step29/nomap.txt）。</p>
+<ol class="marks">
+<li><b>①</b>#PF，整台機器停住。0xfeb80000 是<strong>實體</strong>位址，而 Step 10 之後 CPU 看到的都是虛擬位址，那裡沒有映射任何東西。</li>
+</ol>
+<p>要用它，得先在頁表裡替它安排一段虛擬位址，還要告訴 CPU 不要快取。那是下一步的第一件事。這一章只讀設定空間，不碰網卡的暫存器，所以不用映射。</p>
+<div class="ask"><p class="q">MMIO 和 port I/O 有什麼不同？為什麼現在的裝置幾乎都用 MMIO？</p>
+<p><strong>port I/O 是另外一個 64 KB 的位址空間，只能用 <code>in</code>、<code>out</code> 指令、經過 EAX 一次搬一點。MMIO 把暫存器放進一般的實體位址空間，任何讀寫記憶體的指令都能用，空間大得多，權限也直接由頁表管。代價是那一段不能被快取，編譯器也不能省掉或調換存取的順序。</strong></p>
+<p>myVibeOS：鍵盤、PIC、PIT、硬碟用 port；VGA 的 0xB8000 其實是第一個 MMIO；網卡會是第二個。</p>
+<p>延伸：port I/O 是 x86 特有的，ARM 與 RISC-V 沒有這種指令，裝置全部是 MMIO。</p></div>
+
+<h2 id="size"><span class="no">29.6</span>大小要用問的</h2>
+<!--norun: 實跑結果是 29.1 的 128 KB 與 as before the size probe 那兩行-->
+<p>知道起點還不夠，下一步要映射多少頁？名片上沒有「大小」這一欄。規格用了一個很巧的辦法：叫你寫全部是 1 進去，看哪些位元改不動。</p>
+<!--gen:f-size-->
+<figure class="fig" id="f-size">
+<svg viewBox="0 0 900 250" role="img" aria-label="量 BAR 的大小：寫全部是 1，讀回 0xfffe0000，低 17 位是硬接的 0。取負數得到 0x20000，也就是 128 KB">
+<defs><marker id="f-size-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="62">寫進去</text>
+<rect class="s-box r-dev" x="100" y="34" width="300" height="44" rx="6"/>
+<text class="s-key" x="250" y="60.5" text-anchor="middle">111111111111111</text>
+<rect class="s-box r-bios" x="400" y="34" width="340" height="44" rx="6"/>
+<text class="s-key" x="570" y="60.5" text-anchor="middle">11111111111111111</text>
+<text class="s-key" x="760" y="62">0xffffffff</text>
+<text class="s-lbl" x="20" y="128">讀回來</text>
+<rect class="s-box r-dev" x="100" y="100" width="300" height="44" rx="6"/>
+<text class="s-key" x="250" y="126.5" text-anchor="middle">111111111111111</text>
+<rect class="s-box r-bios" x="400" y="100" width="340" height="44" rx="6"/>
+<text class="s-key" x="570" y="126.5" text-anchor="middle">00000000000000000</text>
+<text class="s-key" x="760" y="128">0xfffe0000</text>
+<text class="s-sm" x="250" y="24" text-anchor="middle">bit 31–17：可以改</text>
+<text class="s-sm" x="570" y="24" text-anchor="middle">bit 16–0：接死在 0</text>
+<text class="s-sm" x="20" y="182">128 KB = 2 的 17 次方。佔這麼大的裝置，起點一定是 128 KB 的倍數，低 17 位不可能是別的，晶片乾脆不做。</text>
+<text class="s-sm" x="20" y="206">-0xfffe0000 = 0x00020000 = 128 KB：取負數剛好就是大小。</text>
+<text class="s-sm" x="20" y="230">所以沒有「大小」這個欄位：從哪些位元改不動，就看得出來。</text>
+</svg>
+<figcaption>圖 29.11 — 問大小的方法是看哪些位元不聽話。</figcaption>
+</figure>
+<!--/gen:f-size-->
+<figure class="listing" data-src="kernel/pci.c" data-rev="d1b771b" data-lines="53-67"><figcaption>kernel/pci.c@d1b771b:53–67 — pci_bar_size：寫全 1、讀回來、放回去</figcaption><pre><span class="ln" data-n="53"><span class="t-kw">uint32_t</span> pci_bar_size(<span class="t-kw">const</span> <span class="t-kw">struct</span> pci_dev *d, <span class="t-kw">uint32_t</span> off) {</span><span class="ln" data-n="54">    <span class="t-kw">uint32_t</span> bar = pci_read(d-&gt;dev, d-&gt;func, off);</span><span class="ln hot" data-n="55">    <span class="t-kw">if</span> (bar &amp; <span class="t-num">1</span>) {</span><span class="ln" data-n="56">        <span class="t-kw">return</span> <span class="t-num">0</span>;                              <span class="t-cmt">/* bit 0 = 1：I/O port，不是記憶體 */</span></span><span class="ln" data-n="57">    }</span><span class="ln" data-n="58">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln" data-n="59">    <span class="t-kw">uint32_t</span> cmd = pci_read(d-&gt;dev, d-&gt;func, PCI_COMMAND) &amp; <span class="t-num">0xFFFF</span>;</span><span class="ln hot" data-n="60">    pci_write(d-&gt;dev, d-&gt;func, PCI_COMMAND, cmd &amp; ~(<span class="t-kw">uint32_t</span>)PCI_CMD_MEMORY);</span><span class="ln hot" data-n="61">    pci_write(d-&gt;dev, d-&gt;func, off, <span class="t-num">0xFFFFFFFFu</span>);</span><span class="ln hot" data-n="62">    <span class="t-kw">uint32_t</span> mask = pci_read(d-&gt;dev, d-&gt;func, off) &amp; ~<span class="t-num">0xFu</span>;   <span class="t-cmt">/* 低 4 位是旗標，不是位址 */</span></span><span class="ln hot" data-n="63">    pci_write(d-&gt;dev, d-&gt;func, off, bar);</span><span class="ln hot" data-n="64">    pci_write(d-&gt;dev, d-&gt;func, PCI_COMMAND, cmd);</span><span class="ln" data-n="65">    irq_restore(flags);</span><span class="ln hot" data-n="66">    <span class="t-kw">return</span> -mask;                              <span class="t-cmt">/* 0xFFFE0000 → 0x20000；沒有用到的 BAR 是 0 → 0 */</span></span><span class="ln" data-n="67">}</span></pre></figure>
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 236" role="img" aria-label="量大小的六個步驟：讀 BAR、關掉記憶體回應、寫全 1、讀回來、放回原本的 BAR、打開記憶體回應。中間三步 BAR 裡是假的位址">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="158" y="30" width="444" height="108" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="170" y="50">這段時間 BAR 是 0xffffffff，不能讓它回應</text>
+<rect class="s-box r-c" x="20" y="66" width="128" height="52" rx="6"/>
+<text class="s-lbl" x="84" y="96.5" text-anchor="middle">記下 BAR</text>
+<rect class="s-box r-bios" x="166" y="66" width="128" height="52" rx="6"/>
+<text class="s-lbl" x="230" y="96.5" text-anchor="middle">關掉回應</text>
+<line x1="148" y1="92" x2="164" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-bios" x="312" y="66" width="128" height="52" rx="6"/>
+<text class="s-lbl" x="376" y="96.5" text-anchor="middle">寫全 1</text>
+<line x1="294" y1="92" x2="310" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-bios" x="458" y="66" width="128" height="52" rx="6"/>
+<text class="s-lbl" x="522" y="96.5" text-anchor="middle">讀回來</text>
+<line x1="440" y1="92" x2="456" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-c" x="604" y="66" width="128" height="52" rx="6"/>
+<text class="s-lbl" x="668" y="96.5" text-anchor="middle">放回 BAR</text>
+<line x1="586" y1="92" x2="602" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<rect class="s-box r-c" x="750" y="66" width="128" height="52" rx="6"/>
+<text class="s-lbl" x="814" y="96.5" text-anchor="middle">打開回應</text>
+<line x1="732" y1="92" x2="748" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="20" y="168">不關的話，裝置會以為自己在 0xfffe0000 起的 128 KB：那裡有 BIOS 的 ROM（0xfffc0000 起）。</text>
+<text class="s-sm" x="20" y="192">整段關著中斷。順序不能換：先放回位址，才打開回應。</text>
+<text class="s-sm" x="20" y="216">開機測試做完再讀一次 BAR 與命令暫存器，要和量之前一模一樣。</text>
+</svg>
+<figcaption>圖 29.12 — 為了問一個問題，要先把東西弄壞再修好。</figcaption>
+</figure>
+<!--/gen:f-order-->
+<p>這幾行做的事有點可怕：有一小段時間，網卡的位址是亂的。如果那時候它還在回應記憶體的存取，就會跟別的東西搶同一段位址。所以先把命令暫存器的「回應記憶體」關掉，等位址放回去再打開。</p>
+<!--gen:f-cmd-->
+<figure class="fig" id="f-cmd">
+<svg viewBox="0 0 900 256" role="img" aria-label="命令與狀態在同一個 32 位元字裡。下半部命令，寫什麼就是什麼；上半部狀態，寫 1 會清除。讀到 0x0103：I/O 與記憶體開著，bus master 沒開">
+<defs><marker id="f-cmd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="40" width="420" height="54" rx="6"/>
+<text class="s-lbl" x="230" y="64" text-anchor="middle">狀態（bit 31–16）</text>
+<text class="s-sm" x="230" y="81" text-anchor="middle">寫 1 = 清掉那一位；寫 0 = 不動</text>
+<rect class="s-box r-c" x="440" y="40" width="440" height="54" rx="6"/>
+<text class="s-lbl" x="660" y="64" text-anchor="middle">命令（bit 15–0）</text>
+<text class="s-sm" x="660" y="81" text-anchor="middle">寫什麼就是什麼</text>
+<text class="s-key" x="230" y="28" text-anchor="middle">0x0000</text>
+<text class="s-key" x="660" y="28" text-anchor="middle">0x0103</text>
+<rect class="s-box r-dev" x="440" y="122" width="105" height="54" rx="6"/>
+<text class="s-key" x="492.5" y="146" text-anchor="middle">bit 0 = 1</text>
+<text class="s-sm" x="492.5" y="163" text-anchor="middle">回應 I/O port</text>
+<rect class="s-box r-dev" x="551" y="122" width="105" height="54" rx="6"/>
+<text class="s-key" x="603.5" y="146" text-anchor="middle">bit 1 = 1</text>
+<text class="s-sm" x="603.5" y="163" text-anchor="middle">回應記憶體</text>
+<rect class="s-box r-bios" x="662" y="122" width="105" height="54" rx="6"/>
+<text class="s-key" x="714.5" y="146" text-anchor="middle">bit 2 = 0</text>
+<text class="s-sm" x="714.5" y="163" text-anchor="middle">bus master 沒開</text>
+<rect class="s-box" x="773" y="122" width="105" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="825.5" y="146" text-anchor="middle">bit 8 = 1</text>
+<text class="s-sm" x="825.5" y="163" text-anchor="middle">回報錯誤</text>
+<line x1="660" y1="94" x2="660" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cmd-ar)"/>
+<text class="s-sm" x="20" y="206">pci_write 一次寫 32 位元，改命令就會順便寫到狀態：上半部填 0，就什麼都不會清掉。</text>
+<text class="s-sm" x="20" y="230">BIOS 開了記憶體，沒開 bus master。下一步的網卡要自己讀寫記憶體，得先補上 bit 2。</text>
+</svg>
+<figcaption>圖 29.13 — 同一個字的兩半，寫入的規則不一樣。</figcaption>
+</figure>
+<!--/gen:f-cmd-->
+<p>命令暫存器只有 16 位元，和它同一個 32 位元字的另一半是<strong>狀態</strong>，而狀態的規則是「寫 1 清除」。如果把讀到的 32 位元原封不動寫回去，原本是 1 的錯誤紀錄就全部被清掉了。QEMU 裡這張卡的狀態一直是 0，所以這個錯在這裡看不出來，是照規格避開的，沒有實測。</p>
+<p>順便看到一件下一步需要的事：BIOS 開了記憶體，卻沒開 <strong class="k">bus master</strong>。這一位准許裝置自己讀寫主記憶體，BIOS 用不到，就沒有替我們開。</p>
+<div class="ask"><p class="q">你的驅動在自己的機器上好好的，到別人的機器上就壞了。先懷疑什麼？</p>
+<p><strong>先找寫死的數字：位址、中斷線、裝置的位置、大小。這些在每一台機器上都可能不同，應該從設定空間或韌體給的表讀出來。再找「剛好沒事」的假設：沒遮掉的旗標、剛好是 0 的保留位元、剛好已經被 BIOS 打開的開關。</strong></p>
+<p>myVibeOS：BAR0、中斷線都是讀來的；但只掃匯流排 0，也只認得一種網卡，這兩件事都寫在限制裡。</p>
+<p>延伸：測試時故意換環境很有用。這一章的「不插網卡再開一次」就是最便宜的一種。</p></div>
+
+<h2 id="pitfalls"><span class="no">29.7</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>忘了 bit 31</h3><dl><dt>症狀</dt><dd>一個裝置都找不到，也沒有錯誤</dd><dt>後果</dt><dd>看起來就像一台沒有 PCI 的機器（<a href="#ports">29.2</a> 的實驗）</dd><dt>正解</dt><dd>位址一律經過同一個函式排，不要在別處手寫</dd></dl></div>
+<div class="pit"><h3>只問功能 0</h3><dl><dt>症狀</dt><dd>少了幾個裝置，自己不知道</dd><dt>後果</dt><dd>硬碟控制器就在 00:01.1（<a href="#scan">29.4</a> 的實驗）</dd><dt>正解</dt><dd>標頭類型的 bit 7 是 1，就問到功能 7</dd></dl></div>
+<div class="pit"><h3>BAR 的旗標沒去掉</h3><dl><dt>症狀</dt><dd>有的裝置正常，有的讀到的都是錯的</dd><dt>後果</dt><dd>顯示卡的每個位址都差 8（<a href="#bar">29.5</a>）</dd><dt>正解</dt><dd>先看 bit 0，記憶體的遮掉低 4 位</dd></dl></div>
+<div class="pit"><h3>把 BAR 當指標</h3><dl><dt>症狀</dt><dd>#PF，位址就是 BAR0</dd><dt>後果</dt><dd>它是實體位址，還沒有映射（<a href="#bar">29.5</a> 的實驗）</dd><dt>正解</dt><dd>先映射，下一步做</dd></dl></div>
+<div class="pit"><h3>量完大小沒放回去</h3><dl><dt>症狀</dt><dd>量之前讀得到暫存器，量之後全是 0xFF</dd><dt>後果</dt><dd>裝置搬到別的位址去了（<a href="#size">29.6</a>）</dd><dt>正解</dt><dd>記下原本的值，放回去，再檢查一次</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">29.8</span>小結與下一步</h2>
+<ul>
+<li>PCI 裝置用匯流排、裝置、功能三個號碼找，名片在設定空間裡，經過 0xCF8 與 0xCFC 讀（<a href="#ports">29.2</a>）。</li>
+<li>vendor 是 0xFFFF 就是空的；掃描就是每一格都問一次（<a href="#scan">29.4</a>）。</li>
+<li>暫存器的位址與中斷線由 BIOS 分配，驅動用讀的，不寫死（<a href="#space">29.3</a>）。</li>
+<li>BAR 裡同時放了位址與旗標；大小要寫全 1 才問得出來（<a href="#bar">29.5</a>、<a href="#size">29.6</a>）。</li>
+<li>kernel 自己的檢查分不出「沒有」和「沒看到」，要拿另一份答案來對（<a href="#run">29.1</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：只掃匯流排 0；不認得 64 位元的 BAR；只找一種網卡；中斷線直接相信 BIOS 寫的。</p>
+<p>網卡在哪裡、用哪條線都知道了，下一步讓它動起來：映射那 128 KB、打開 bus master、在記憶體裡架兩個環，送出這台機器的第一個封包。</p>
+
+<details class="quiz"><summary>自我測驗 1：讀 00:01.1 的類別（位移 8），要寫什麼到 0xCF8？</summary><p>0x80000908。bit 31 是 1；裝置 1 左移 11 位是 0x800；功能 1 左移 8 位是 0x100；位移是 0x08。</p></details>
+<details class="quiz"><summary>自我測驗 2：某個 BAR 寫全 1 之後讀回 0xFFFFF000，它佔多大？起點可以是 0x12345800 嗎？</summary><p>4 KB（0x1000）。起點不行：低 12 位接死在 0，一定是 4 KB 的倍數。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼掃功能時遇到空的不能停？</summary><p>功能號碼可以跳著用。這台機器的 00:01 有 0、1、3，沒有 2；遇到 2 是空的就停，會漏掉 3。</p></details>
+<details class="quiz"><summary>自我測驗 4：把 <code>pci_selftest</code> 的檢查寫得再嚴一點，能不能抓到「只看功能 0」？</summary><p>很難。kernel 只知道自己問過的地方，除非把「這台機器應該有幾個裝置」寫死在裡面，那換一台機器就錯了。這種「有沒有漏」的問題，要從外面拿另一份答案來對。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step28.html">← 前章 Step 28：signal 與 Ctrl+C</a>
+  <span class="off">後章 → Step 30：e1000 網卡驅動：DMA 與中斷（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>d1b771b</code>（<code>git show d1b771b:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step29/</code>，實跑日期 2026-12-30，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step29.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
