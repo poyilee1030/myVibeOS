@@ -410,8 +410,9 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## 階段八補審（2026-12-30，替身工具鏈、QEMU 8.2.2、libslirp 4.7.0）
 
-- payload 95368 bytes，上限 98304（剩 2936）。開機測試 428 行期望，ping 43 行，pid 沒有變。
+- payload 96172 bytes，上限 98304（剩 2132）。開機測試 429 行期望，ping 43 行，pid 沒有變。
 - QEMU 的 pc 機型把 e1000 插在 00:1e、前面放 32 個 pci-testdev：表只有 32 格時印 `pci: no e1000 network card`；沒有網卡也是正常的機器，所以只看得到這一行，不會有別的錯誤。
 - BAR0 寫成 0 再呼叫 e1000_init：以前照樣映射實體位址 0，重置等不到才放棄，bus master 還開著。
-- 每次都慢 1.2 秒的 ping：以前印 4 sent, 2 answered（不是 0：等的 1 秒從收到遲到的那一個重新算起），現在 4 answered。
+- 每次都慢 1.2 秒的 ping：以前印 4 sent, 2 answered（不是 0：等的 1 秒從收到遲到的那一個重新算起），現在 1 秒從送出去算起、遲到的也算，3 answered（最後一個沒有人等）。
+- ARP 表塞滿 6 格問了沒有人答的，再問一個新的位址：只看「最久沒用」的話，被趕走的是閘道。
 - 在 shell 輸出之前把 QEMU 暫停 4–6 秒（模擬主機很忙）：舊的 boot.keys 與 reboot.keys 都會紅，改用 waitfor 的會過。

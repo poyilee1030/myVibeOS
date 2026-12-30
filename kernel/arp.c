@@ -72,7 +72,7 @@ static int stale(const struct arp_entry *e) {
     return tick_due(e->state == KNOWN ? e->learned + arp_ttl : e->ask_again);
 }
 
-/* 找一格給 ip：空的；再來是最久沒用的，但是還有用的那些，evict = 1 才准趕走。找不到回 0 */
+/* 找一格給 ip：先找空的，再來是沒有用的；還有用的那些，evict = 1 才准趕走最久沒用的。找不到回 0 */
 static struct arp_entry *claim(uint32_t ip, int state, int evict) {
     struct arp_entry *best = 0;
     for (int i = 0; i < NARP; i++) {
@@ -84,7 +84,10 @@ static struct arp_entry *claim(uint32_t ip, int state, int evict) {
             best = e;
             break;
         }
-        if ((evict || stale(e)) && (!best || (int32_t)(e->used - best->used) < 0)) {
+        if (!evict && !stale(e)) {
+            continue;
+        }
+        if (!best || stale(e) > stale(best) || (stale(e) == stale(best) && (int32_t)(e->used - best->used) < 0)) {
             best = e;
         }
     }
@@ -160,7 +163,8 @@ int arp_resolve(uint32_t ip, uint8_t mac[6]) {
 
 /* 給不能睡的人。過期的也給：對方剛剛才寄東西來，舊的答案多半還對，總比不回好。
  * 但是有人正在重新問的那一格不給（狀態已經是 ASKING），要等回答到了。
- * 沒有的話問一聲就走：這一個封包回不了，對方再寄來時就回得了。一秒最多問一次，也不趕走還有用的 */
+ * 沒有的話問一聲就走：這一個封包回不了，對方再寄來時就回得了。過期的也順便問，不然對方換了網卡，我們會一直
+ * 回給舊的那一張。一秒最多問一次，也不趕走還有用的 */
 int arp_lookup(uint32_t ip, uint8_t mac[6]) {
     uint32_t flags = irq_save();
     struct arp_entry *e = find(ip);
@@ -168,7 +172,10 @@ int arp_lookup(uint32_t ip, uint8_t mac[6]) {
     if (known) {
         copy_mac(mac, e->mac);
         e->used = pit_ticks();
-    } else if ((e || (e = claim(ip, ASKING, 0))) && tick_due(e->ask_again)) {
+    } else if (!e) {
+        e = claim(ip, ASKING, 0);
+    }
+    if (e && (!known || stale(e)) && tick_due(e->ask_again)) {
         ask(e);
     }
     irq_restore(flags);
@@ -178,7 +185,7 @@ int arp_lookup(uint32_t ip, uint8_t mac[6]) {
 static void learn(struct arp_entry *e, const uint8_t *mac) {
     copy_mac(e->mac, mac);
     e->state = KNOWN;
-    e->learned = pit_ticks();
+    e->learned = e->ask_again = pit_ticks();   /* 問到了：下一次要問的時候不用等 */
     wake_all(&answered);
 }
 
@@ -207,6 +214,8 @@ void arp_input(const uint8_t *p, uint32_t len) {
     }
     uint32_t from = ntohl(a->sender_ip), flags = irq_save();
     struct arp_entry *e = find(from);
+    /* 正在問：有人在等，或 netd 這一秒內問過 */
+    int asked = e && (e->state == ASKING ? e->waiters || !stale(e) : stale(e) && !tick_due(e->ask_again));
     if (op == ARP_ASK) {
         int news = !e || e->state != KNOWN || stale(e);   /* 不然誰都能自稱是閘道、來問一聲，就把它換掉 */
         if (!e && neighbour(from)) {       /* 他問我，多半接著就要跟我說話：有空位就先記下來，但不趕走別人 */
@@ -216,7 +225,7 @@ void arp_input(const uint8_t *p, uint32_t len) {
             learn(e, a->sender_mac);
         }
         send_arp(ARP_REPLY, a->sender_mac, a->sender_mac, from);
-    } else if (e && e->state == ASKING && (e->waiters || !stale(e))) {
+    } else if (asked) {
         learn(e, a->sender_mac);           /* 有在問的才收：不然誰都能主動寄一個「10.0.2.2 是我」過來 */
     }
     irq_restore(flags);

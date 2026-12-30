@@ -10,6 +10,7 @@
 
 #define COUNT 4
 #define BODY  56
+#define SLICE 100                      /* read 一次最多等這麼久（毫秒）：好知道一秒過了沒有 */
 
 struct echo {                          /* ICMP echo：type 8 = 問、0 = 答 */
     unsigned char  type, code;
@@ -18,30 +19,38 @@ struct echo {                          /* ICMP echo：type 8 = 問、0 = 答 */
     unsigned char  body[BODY];
 };
 
-static int same(const struct echo *got, const struct echo *sent, int n) {
-    if (n != (int)sizeof *sent) return 0;
+static unsigned char body(int seq, int i) { return (unsigned char)(' ' + i + seq); }
+
+/* 是第幾次的回應：長度與內容都和那一次送的一樣。不是的話回 0 */
+static int which(const struct echo *got, int n) {
+    int seq = got->seq[1];
+    if (n != (int)sizeof *got || got->seq[0] || seq > COUNT) return 0;
     for (int i = 0; i < BODY; i++) {
-        if (got->body[i] != sent->body[i]) return 0;
+        if (got->body[i] != body(seq, i)) return 0;
     }
-    return 1;
+    return seq;
 }
 
-/* 等這一次的回應，收到就在 back 記下是第幾次的。前一次的可能遲到，那不是這一次的答案：說一聲、也記下來，繼續等 */
-static void wait_answer(int fd, const struct echo *sent, unsigned start, unsigned char *back) {
+/* 等這一次的回應，最多一秒，收到就在 back 記下是第幾次的。前一次的可能遲到，那不是這一次的答案：說一聲、也記下來，
+ * 繼續等，但是一秒不重算 */
+static void wait_answer(int fd, int seq, unsigned start, unsigned char *back) {
     struct echo got;
-    for (;;) {
+    unsigned since = now_ms();         /* 從送出去算起。start 早一點：可能先等了 ARP */
+    while (now_ms() - since < 1000) {
         int n = read(fd, (char *)&got, sizeof got);
+        if (n == -ETIMEDOUT) continue;
         if (n < 0) {
-            puts(n == -ETIMEDOUT ? "no answer\n" : "read failed\n");
+            puts("read failed\n");
             return;
         }
-        if (n < 8 || got.seq[1] != sent->seq[1] || got.seq[0] != sent->seq[0]) {
+        int is = which(&got, n);
+        if (n < 8 || got.seq[1] != seq || got.seq[0]) {
             puts("(a late one) ");
-            if (n >= 8 && got.seq[0] == 0 && got.seq[1] < sent->seq[1]) back[got.seq[1]] = 1;
+            if (is && is < seq) back[is] = 1;
             continue;
         }
         unsigned ms = now_ms() - start;
-        if (!same(&got, sent, n)) {
+        if (!is) {
             puts("the answer is not what we sent\n");
             return;
         }
@@ -49,9 +58,10 @@ static void wait_answer(int fd, const struct echo *sent, unsigned start, unsigne
         puts(" bytes back in ");
         if (ms) putd((int)ms); else puts("<10");
         puts(" ms\n");
-        back[sent->seq[1]] = 1;
+        back[seq] = 1;
         return;
     }
+    puts("no answer\n");
 }
 
 int main(int argc, char **argv) {
@@ -69,7 +79,7 @@ int main(int argc, char **argv) {
         eputs("\n");
         return 1;
     }
-    int fd = socket(SOCK_PING, 1000);
+    int fd = socket(SOCK_PING, SLICE);
     e = fd < 0 ? fd : connect(fd, ip, 0);
     if (e < 0) {
         eputs("ping: cannot use that address (");
@@ -81,7 +91,7 @@ int main(int argc, char **argv) {
     int sent = 0, answered = 0;
     for (int seq = 1; seq <= COUNT; seq++) {
         struct echo m = { .type = 8, .seq = { 0, (unsigned char)seq } };
-        for (int i = 0; i < BODY; i++) m.body[i] = (unsigned char)(' ' + i + seq);
+        for (int i = 0; i < BODY; i++) m.body[i] = body(seq, i);
         unsigned start = now_ms();
         int n = write(fd, (char *)&m, sizeof m);
         if (n == -EHOSTUNREACH && !sent) {   /* 問不到下一站的 MAC（或沒有網卡）：再問三次也一樣 */
@@ -97,7 +107,7 @@ int main(int argc, char **argv) {
             puts("cannot send\n");
         } else {
             sent++;
-            wait_answer(fd, &m, start, back);
+            wait_answer(fd, seq, start, back);
         }
         unsigned took = now_ms() - start;
         if (seq < COUNT && took < 1000) sleep((int)(1000 - took));

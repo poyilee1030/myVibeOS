@@ -16,6 +16,7 @@
 
 #define TRIES     3
 #define WAIT_MS   2000
+#define SLICE_MS  100                  /* read 一次最多等這麼久：好知道 2 秒過了沒有 */
 #define MSG_MAX   512                  /* UDP 上的 DNS 最多這麼長 */
 #define NAME_TEXT 256
 #define TYPE_A     1
@@ -135,10 +136,11 @@ static void which_server(unsigned *ip, int *port) {
     if (v > 0 && v < 65536) *port = v;
 }
 
-/* 只有數字和點：打錯的位址，不是名字。沒有一個頂層網域是純數字的，問了也沒有用 */
+/* 只有數字和點：是位址，或打錯的位址，不是名字。沒有一個頂層網域是純數字的，問了也沒有用 */
 static int only_numbers(const char *s) {
-    while ((*s >= '0' && *s <= '9') || *s == '.') s++;
-    return *s == 0;
+    int digits = 0;
+    for (; (*s >= '0' && *s <= '9') || *s == '.'; s++) digits += *s != '.';
+    return *s == 0 && digits;
 }
 
 int resolve(const char *name, unsigned *ip) {
@@ -161,7 +163,7 @@ int resolve(const char *name, unsigned *ip) {
     ask[asked++] = 0;
     ask[asked++] = 1;                  /* IN */
 
-    int fd = socket(SOCK_UDP, WAIT_MS), r = fd < 0 ? fd : connect(fd, server, port);
+    int fd = socket(SOCK_UDP, SLICE_MS), r = fd < 0 ? fd : connect(fd, server, port);
     if (r == 0) r = DNS_TIMEOUT;
     for (int i = 0; i < TRIES && r == DNS_TIMEOUT; i++) {
         int w, busy = 0;
@@ -173,17 +175,18 @@ int resolve(const char *name, unsigned *ip) {
             break;
         }
         unsigned start = now_ms();
-        do {                           /* 不是我的回答：不理它，繼續等到 2 秒為止 */
+        while (now_ms() - start < WAIT_MS) {   /* 不是我的回答：不理它，繼續等到 2 秒為止 */
             int size = read(fd, (char *)msg, sizeof msg);
+            if (size == -ETIMEDOUT) continue;
             if (size < 0) {
-                if (size != -ETIMEDOUT) r = size;
+                r = size;
                 break;
             }
             if (is_mine(size, asked)) {
                 r = find_address(size, asked, name, ip);
                 break;
             }
-        } while (now_ms() - start < WAIT_MS);
+        }
     }
     if (fd >= 0) close(fd);
     return r;
@@ -197,6 +200,6 @@ const char *resolve_error(int e) {
          : e == DNS_REFUSED    ? "the name server could not answer"
          : e == DNS_TOO_LONG   ? "the answer does not fit in one packet"
          : e == DNS_BAD        ? "the answer makes no sense"
-         : e == DNS_NUMBERS    ? "a name cannot be only numbers; an address is four of them, 0 to 255"
+         : e == DNS_NUMBERS    ? "only numbers: not a name, and an address is four of them, 0 to 255"
          :                       "cannot reach the name server";
 }
