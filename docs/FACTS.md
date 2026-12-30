@@ -424,3 +424,12 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - `mem`：17 頁、7 塊、28000 bytes 空（shell 多一塊 `struct vm` 124 → 128 加標頭 16）；shell 答應了沒配 15 頁（堆疊 16 頁用了 1 頁）。
 - Ubuntu gcc 13 預設 `-fstack-clash-protection`：大陣列會每頁先 `orl $0,(%esp)`；替身工具鏈已關掉。
 - 堆疊 0x403F0000–0x40400000，heap 上限 0x403E0000；80000 bytes 的陣列最低落在 0x403ec6f0，無底遞迴停在 0x403eff98。
+
+## Step 35（2026-12-30，替身工具鏈、QEMU 8.2.2）
+
+- payload 100832 bytes，上限 131072。開機測試 473 行期望；pid：MMAP.ELF 87（子行程 88–101）、SHELL 102、run hello 105、第二個 shell 135；沒有網卡時 SHELL 92。
+- `mem`：18 頁、8 塊、31632 bytes 空（`struct vm` 512、SHELL.ELF 的開檔物件 64，各加標頭 16；FORK.ELF 同時 8 個行程時 heap 多長一頁）。
+- 磁區（扣掉找檔案的）：HELLO.ELF 3 讀 2、SHELL.ELF 29 讀 20、MMAP.ELF 34 讀 9；最後的符號表不屬於任何一段，不會讀到。
+- 找一個檔案本身要讀 30 個左右的磁區：`fat_open` 每一項都從根目錄的頭走起，而目錄只快取一個磁區。
+- mem-check.py 比的是「空頁框－答應了的＋heap 頁」：shell 的 text 跑到才讀，空頁框會少，答應了的同時少一樣多。
+- 128 MB 的機器把記憶體全部 `mmap` 走，要 32 張 page table，剛好等於 kernel 留的 32 個頁框，看不到 page table 沒算進去的錯；256 MB 的看得到。

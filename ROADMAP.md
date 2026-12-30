@@ -503,7 +503,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **決策（PR #89）**：VMA 表不放在 PCB，放在自己的一塊 `struct vm`（page directory 加這張表），PCB 與行程表各有一個指標：行程結束後 PCB 先被 `reap` 回收，位址空間要等 `process_wait` 才拆，拆的時候還要照表算沒用到的承諾。函式叫 `vm_fault`，不叫 `fault_in`。算不算「答應過」只看這一頁在不在可寫的段裡：`fork` 把全部可寫的頁再答應一份，COW 的複製算兌現，所以複製也不會失敗。承諾對 kernel 自己也有效：`pmm_alloc_frame` 不會拿走答應過的，另外固定留 32 個給 page table（取代原本「4 MB 以下留 32 個」的算法，結果一樣）。堆疊與 heap 之間空 64 KB。兩個 ELF 段共用一頁的檔案改成不收（權限與帳都是一頁算一次；自己連出來的每一段都從新的一頁開始）。`KERNEL_SECTORS` 192 → 256。`sysinfo` 與 `mem` 多一個「答應了幾頁」。
   - **驗收結果（PR #89）**：上面每一項都有測試（`user/vm.c` 與 `kernel.c` 的 `promise_ok`），HEAP.ELF、FORK.ELF 沒有改。剩 37 個頁框時：要 10 頁 -12、要 5 頁答應、`fork` 不行、kernel 自己拿 32 個就停、5 頁照樣寫得進去、最後剩 0 個。實驗：不查 VMA 就配頁 → 野指標讀到 0、無底的遞迴寫穿 heap 直到撞到 text；只改 #PF → 剛 `sbrk` 的緩衝區 `read` 回 -14；堆疊換回一頁、空一頁 → 9000 bytes 的陣列寫進 heap；什麼都答應 → 8 MB 的機器上第二個行程寫到一半被結束。**踩到的**：替身工具鏈（Ubuntu 的 gcc）預設開著 `-fstack-clash-protection`，配大陣列時會自己一頁一頁先碰，所以「跳過空隙」在替身上重現不了；`scripts/host-toolchain.sh` 把它關掉，和真的 cross-compiler 一樣。**自審抓到的**（修掉並補了測試）：載入到一半失敗時 text 的頁還是可寫的，照 PTE 數「還回來幾頁」會多算，承諾只增不減，改成照 VMA 表數；`user_range_ok` 現在會花頁框，`sock_read` 拿 1 MB 的緩衝區就配掉 256 頁，改成最多檢查一個封包的長度。測試用的 SHARE.ELF（兩段共用一頁）由 `badelf.py share` 產生。payload 96168 bytes（替身），上限 131072。
 
-- [ ] **PR #35 — mmap：把檔案當記憶體，也讓行程共用記憶體**　`L`
+- [x] **PR #35 — mmap：把檔案當記憶體，也讓行程共用記憶體**　`L`
   - **三大觀念**：①同一個 #PF 可以有不同的來源：清 0 的頁、檔案的某一段、或別的行程也在用的頁；VMA 說是哪一種　②載入程式其實就是 mmap：把 ELF 的段對到檔案，跑到哪裡讀到哪裡　③私有與共用：私有的寫了只有自己看得到（copy-on-write），共用的兩邊看到同一份
   - **設計**：
     - `mmap(fd, len, flags)` 與 `munmap(addr)`，位址由 kernel 從 0x50000000 起挑，一次拿掉一整段。三種：匿名私有、匿名共用（`fork` 之後父子看到同一份，pipe 之外第二種合作的方法）、檔案私有。寫回檔案的共用映射不做：那要有 page cache。
@@ -513,6 +513,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - 從這一步起，碰使用者的記憶體可能會睡（等 `fat_lock`）。`pipe_read` 這類「抄到一半」的地方，要先把整段頁準備好，再看環裡有什麼。
   - **常見錯誤**：共用的匿名頁沒在 `fork` 之前配好，父子各配一頁，誰也看不到誰；共用的頁也被標成 COW；檔案最後一頁超過檔尾的部分沒清 0；.bss 和 data 在同一頁時，清 0 蓋掉 data；拿著 `fat_lock` 碰使用者的記憶體；`munmap` 沒清 TLB；`exec` 沒把舊程式的檔案參考還回去，那個檔案永遠刪不掉。
   - **驗收**：`mmap` NOTES.TXT 後直接讀，內容和 `read` 的一樣，只碰一頁就只讀一頁（數 `disk_read` 的次數）；寫私有映射，檔案不變；父子用匿名共用頁傳一個數字；`read` 進檔案映射的頁不會停機（先用現在的鎖確認會紅）；關掉 fd 之後照樣讀得到，刪檔回 -16，結束之後刪得掉；SHELL.ELF 啟動時讀的磁區比現在少；頁框、heap 與開檔計數都回到原本。
+  - **決策（PR #92）**：VMA 多四欄 `file`、`data`、`data_end`、`off`：[data, data_end) 是檔案的，其他是 0，所以 .data 與 .bss 同一頁、檔尾之後都不用特例。檔案的頁先讀進 kernel 的 `load_buf`（自己一把 `load_lock`），再配頁框、填進去：讀失敗或睡著的時候，沒有「配了但內容不對」的頁。每個開檔物件多一把 `pos` 鎖，一次 `read`／`write` 從頭拿到尾，`fat_lock` 縮到只包住硬碟與 kernel 緩衝區；順序 `pos` → `load_lock` → `fat_lock`。不同的 fd 之間，一次 `read` 不再保證看不到別人寫到一半（Linux 也不保證）。承諾改成每一段都算，text 也是（用到才讀，要用時不能說沒有頁框）；`fork` 只替私有的頁與還沒配的頁答應。`mmap` 當場配好 page table，不然 256 MB 的機器會答應了卻給不出來。正在執行的檔案不准寫（-16），不准刪。行程一結束就放開對到的檔案，不等 `wait`。`sysinfo` 多 `disk_reads`；`qemu-check.sh` 提早加了 `-m`。
+  - **驗收結果（PR #92）**：上面每一項都有測試（`user/mmap.c`）。kernel 跑它時每讀一個磁區就讓別人先跑，沒拿好的鎖、先算好再睡的地方都會走到。替身工具鏈：MMAP.ELF 34 個磁區，跑起來讀 9 個；SHELL.ELF 29 個讀 20 個；HELLO.ELF 3 個讀 2 個。HEAP.ELF、FORK.ELF、PIPE.ELF 沒有改。實驗：`read` 整段拿著 `fat_lock` → `mutex: PANIC: locked twice by the same task`，不用等到 mmap 的測試，開檔案的第一個測試就停；共用的頁等碰到才配 → 父行程讀到 0；`pipe_write` 先看環再碰使用者的頁 → 兩個人寫的混在一起。**自審抓到的**（修掉並補了測試）：執行中的程式檔可以被改寫；承諾沒有算 page table；磁碟滿了的判斷要在放掉鎖之前；結束了、還沒被 `wait` 的行程佔住檔案；一次 pipe 讀寫被切在頁的邊界。payload 100832 bytes（替身），上限 131072。
 
 - [ ] **PR #36 — swap：頁框不夠時搬到硬碟**　`L`
   - **三大觀念**：①不在記憶體裡的 PTE，P = 0 時其他 31 個位元 CPU 都不看，正好拿來記「在硬碟的第幾格」　②挑誰出去：CPU 每次用到一頁會把 PTE 的 A 位元設成 1，時鐘演算法繞著走，A 是 1 的清掉給第二次機會，是 0 的搬走　③有的頁不用寫出去：沒改過的 text 直接丟掉，要用再從檔案讀
