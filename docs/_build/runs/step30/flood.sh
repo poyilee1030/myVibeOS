@@ -27,7 +27,7 @@ open(p, 'w').write(s)
 PY
 make > /dev/null 2>&1
 echo '[test] PASS: e1000' > build/x.expect
-scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/x.log build/x.expect | head -n 1
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/x.log build/x.expect | sed -n 1p
 tr -d '\r' < build/x.log | grep '^.lab'
 echo '--- give the slots back one at a time ---'
 python3 - <<'PY'
@@ -38,6 +38,6 @@ assert old in s
 open(p, 'w').write(s.replace(old, '        } while (0);'))      # 實驗：每處理一格就推一次 tail
 PY
 make > /dev/null 2>&1
-scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/y.log build/x.expect | head -n 1
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/y.log build/x.expect | sed -n 1p
 tr -d '\r' < build/y.log | grep '^.lab'
 git checkout kernel/

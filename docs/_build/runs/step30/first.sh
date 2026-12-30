@@ -19,6 +19,6 @@ open(p, 'w').write(s)
 PY
 make > /dev/null 2>&1
 echo '[test] PASS: e1000' > build/x.expect
-scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/x.log build/x.expect | head -n 1
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/x.log build/x.expect | sed -n 1p
 tr -d '\r' < build/x.log | grep '^.lab'
 git checkout kernel/

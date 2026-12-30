@@ -13,6 +13,6 @@ open(p, 'w').write(s)
 PY
 make > /dev/null 2>&1
 echo '[test] PASS: e1000' > build/x.expect
-scripts/qemu-check.sh -t 25 -l build/x.log build/x.expect | head -n 1
+scripts/qemu-check.sh -t 25 -l build/x.log build/x.expect | sed -n 1p
 tr -d '\r' < build/x.log | sed -n '/^.test. e1000: sent/,$p' | head -n 4
 git checkout kernel/

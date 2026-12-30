@@ -379,7 +379,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 30（2026-12-30，替身工具鏈、QEMU 8.2.2、libslirp 4.7.0）
 
-- payload 78216 bytes，上限 98304。網卡用 22 個頁框（1 張 page table、1 個放環、20 個放緩衝區）。開機測試 382 行期望；pid：receiver 71、SHELL 72、run hello 75、第二個 shell 105。沒有網卡時 SHELL 是 71。
-- 寫 RCTL 之後第一個回覆 980–990 ms；之後 100 次來回 490–500 ms（測試每 10 ms 看一次）。
+- payload 78536 bytes，上限 98304。網卡用 22 個頁框（1 張 page table、1 個放環、20 個放緩衝區）。開機測試 382 行期望；pid：receiver 71、SHELL 72、run hello 75、第二個 shell 105。沒有網卡時 SHELL 是 71。
+- 寫 RCTL 之後第一個回覆 980–990 ms；之後 100 次來回 480–500 ms（測試每 10 ms 看一次）。
 - 環滿時 QEMU 先排隊、不丟；推 tail 時把排著的全部拿來試，放不下的丟掉、MPC 加一。送 60 個都不收：環裡 31、排隊 29；一格一格還 → 收 32、丟 28；整批還 → 收 60。
 - 10.0.2.2 的 MAC 是 52:55:0a:00:02:02；ARP 回覆 64 bytes（不含 CRC）。

@@ -254,12 +254,12 @@ def f_wake():
 
 
 def f_first():
-    f = Fig("f-first", 210, "第一個回覆為什麼要等將近一秒。寫 RCTL 之後 QEMU 有一秒鐘不交封包；回覆早就到了，排在那裡，一秒之後才交。之後 100 次來回一共 500 毫秒")
+    f = Fig("f-first", 210, "第一個回覆為什麼要等將近一秒。寫 RCTL 之後 QEMU 有一秒鐘不交封包；回覆早就到了，排在那裡，一秒之後才交。之後 100 次來回一共約 500 毫秒")
     f.raw('<line x1="60" y1="96" x2="870" y2="96" stroke="var(--muted)" stroke-width="2"/>')
     f.box(80, 80, 430, 32, role="bios", rx=3)
     f.ctext(295, 101, "QEMU：接收剛打開，先等 1 秒", "s-lbl")
     f.box(516, 80, 210, 32, role="dev", rx=3)
-    f.ctext(621, 101, "100 次來回，500 ms", "s-lbl")
+    f.ctext(621, 101, "100 次來回，約 500 ms", "s-lbl")
     for x, t in ((80, "寫 RCTL"), (510, "交出第一個")):
         f.line(x, 56, x, 78)
         if t:
@@ -267,7 +267,7 @@ def f_first():
     f.line(106, 136, 106, 114)
     f.text(98, 152, "送出詢問，回覆其實馬上就到了", "s-sm")
     f.text(20, 190, "所以逾時不能設得比 1 秒短。真的網卡也要時間：剛插上線，兩邊要先談好速度。", "s-sm")
-    return figure(f, "ROADMAP 是從原始碼讀到這件事的，這裡量到了：990 毫秒。")
+    return figure(f, "ROADMAP 是從原始碼讀到這件事的，這裡量到了：980 毫秒。")
 
 
 def f_frames():
