@@ -154,7 +154,7 @@ CHAPTERS = [
          title="子目錄與路徑：mkdir、cd 與 ..", rev="62ca8e0", tools=TOOLS_SHIM),
     dict(key="step39", file="step39.html", num="39", badge="STEP 39", phase=PHASE10,
          label="Step 39", short="日誌",
-         title="日誌：寫到一半斷電也不壞", rev="b1abd9d", tools=TOOLS_SHIM),
+         title="日誌：寫到一半斷電也不壞", rev="b374377", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
