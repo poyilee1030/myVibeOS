@@ -274,21 +274,27 @@ int e1000_rx_ready(void) {
     return present && (rx[rx_next].status & DESC_DD);
 }
 
+/* 一批一批還：環裡有的全部處理完，才推一次 tail。一格一格還也對，但每還一格網卡就只有一格可以用，
+ *  後面排著的封包一起擠過來，擠不下的就丟了 */
 uint32_t e1000_poll(void (*fn)(const uint8_t *frame, uint32_t len)) {
     uint32_t n = 0;
     while (e1000_rx_ready()) {
-        volatile struct rx_desc *d = &rx[rx_next];
-        if ((d->status & RX_EOP) && d->errors == 0) {
-            stats.received++;
-            fn((const uint8_t *)d->addr, d->len);
-        } else {
-            stats.rx_bad++;
-        }
-        d->status = 0;                 /* 清掉 DD，不然繞一圈回來會把舊的當成新的 */
+        uint32_t last;
+        do {
+            volatile struct rx_desc *d = &rx[rx_next];
+            if ((d->status & RX_EOP) && d->errors == 0) {
+                stats.received++;
+                fn((const uint8_t *)d->addr, d->len);
+            } else {
+                stats.rx_bad++;
+            }
+            d->status = 0;             /* 清掉 DD，不然繞一圈回來會把舊的當成新的 */
+            last = rx_next;
+            rx_next = (rx_next + 1) % NRX;
+            n++;
+        } while (e1000_rx_ready());
         before_tail();
-        reg_write(RDT, rx_next);       /* 這一格還給網卡：tail 指到它，前一格起網卡才能用 */
-        rx_next = (rx_next + 1) % NRX;
-        n++;
+        reg_write(RDT, last);          /* 還到這一格為止：tail 指到它，它自己是留著的那一格 */
     }
     return n;
 }
