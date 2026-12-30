@@ -18,6 +18,9 @@ kernel/kernel.c | 剩最後幾個頁框時的測試 | promise
 user/vm.c | 新檔：<code>VM.ELF</code>，看兩個計數器 | run
 user/shell.c | <code>mem</code> 多印答應了幾頁 | run
 kernel/syscall_nr.h | <code>sysinfo</code> 多一欄 | run
+kernel/socket.c | 收封包時只檢查一個封包那麼長的緩衝區 | door
+user/sock.c | 給 1 MB 的緩衝區，只能用掉一頁 | door
+scripts/badelf.py | 做出兩段共用一頁的 <code>SHARE.ELF</code> | vma
 Makefile | 多一個 <code>vm.o</code>、<code>VM.ELF</code> | run
 tests/boot.expect | 這一章的期望 | run
 scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
@@ -26,7 +29,7 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 <h3>先跑一次：看兩個數字怎麼變</h3>
 <p><code>VM.ELF</code> 每做一件事，就用 <code>sysinfo</code> 看兩個計數器：空的頁框有幾個、答應了還沒配的有幾頁。</p>
 @@C run=step34/boot@@
-@@O run=step34/boot lines=139-145 marks=139,140,141,142,145@@
+@@O run=step34/boot lines=141-148 marks=141,142,143,144,148@@
 <ol class="marks">
 <li>答應了 896 頁，空頁框一個都沒少。</li>
 <li>寫了三頁：頁框少三個，欠的也少三頁。</li>
@@ -84,7 +87,7 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 </figure>
 <!--/gen:f-two-->
 <p>用 <code>mem</code> 也看得到。shell 自己就欠著 15 頁：它的堆疊有 16 頁的額度，只用了最上面一頁。</p>
-@@O run=step34/boot lines=158-159 marks=159@@
+@@O run=step34/boot lines=161-162 marks=162@@
 <ol class="marks">
 <li>15 頁答應了、沒配。以前這裡沒有這個數字，因為答應就是給。</li>
 </ol>
@@ -138,12 +141,13 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 <h3>先跑一次：不查就給，會怎樣</h3>
 <p>用到才配頁最短的寫法是：#PF 來了，配一頁，回去。把「先查」那一步拿掉，看它做得到什麼：</p>
 @@C run=step34/nocheck@@
-@@O run=step34/nocheck lines=2-10 marks=2,3,5,8@@
+@@O run=step34/nocheck lines=2-10 marks=2,3,5,8,9@@
 <ol class="marks">
 <li>一個從來沒有人要過的位址，現在寫得出去，應該是 -14。</li>
 <li>超過 break 的 <code>read</code> 也成功了。</li>
 <li>沒有終點的遞迴一路往下，寫穿整個 heap 與 data，最後撞到 0x40000000 附近唯讀的 text 才停。</li>
 <li>野指標讀到 0，程式高高興興地結束，結束碼 0。</li>
+<li>這些頁不在任何一張表上，行程結束時的帳也對不起來。</li>
 </ol>
 <!--gen:f-order-->
 <figure class="fig" id="f-order">
@@ -258,7 +262,7 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 <figcaption>@@FIG:f-fault@@ — 同一個例外，三種意思；只有一種是錯。</figcaption>
 </figure>
 <!--/gen:f-fault-->
-<p>載入程式的時候，每個 ELF 段、堆疊、heap 各登記一格。一頁只能屬於一段：可不可以寫、算不算答應過，都是一頁算一次。所以兩個段擠在同一頁的檔案現在不收了，以前會放寬權限硬塞。我們自己的程式每一段都從新的一頁開始，不受影響。</p>
+<p>載入程式的時候，每個 ELF 段、堆疊、heap 各登記一格。一頁只能屬於一段：可不可以寫、算不算答應過，都是一頁算一次。所以兩個段擠在同一頁的檔案現在不收了（測試用的 <code>SHARE.ELF</code> 就是一個），以前會放寬權限硬塞。我們自己的程式每一段都從新的一頁開始，不受影響。</p>
 <div class="ask"><p class="q">page fault 一定是程式出錯嗎？</p>
 <p><strong>不是。它只表示「CPU 照頁表走不下去」。原因可以是這一頁還沒配（demand paging）、和別人共用要先複製（copy-on-write）、搬到硬碟上了（swap），這些 kernel 修好就回去重做。位址不在任何一段 VMA 裡、或權限不對，才是程式的錯，Unix 會送 SIGSEGV。</strong></p>
 <p>myVibeOS：前兩種有了，第三種是 Step 36；真的錯的時候直接結束，沒有 SIGSEGV。</p>
@@ -316,8 +320,9 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 <!--/gen:f-who-->
 @@L path=kernel/paging.c lines=126-140 hot=128,129,131,134 cap="user_range_ok 的迴圈：缺的先補，再檢查"@@
 <p>第 129 行不看成功還是失敗，第 134 行重看一次頁表就知道了。補不起來的（不是它的、唯讀的），頁表不會變，照樣回 0。</p>
+<p>檢查現在會花頁框，所以檢查的長度也要剛好。從 socket <code>read</code> 進 1 MB 的緩衝區、只收到 5 bytes，照以前的寫法會先把 256 頁全配出來；現在最多檢查一個封包的長度。</p>
 <p>另一邊在 <code>page_fault</code> 裡只有三行，而且只收 ring 3 來的：</p>
-@@L path=kernel/paging.c lines=374-376 hot=374 cap="page_fault 多出來的一段"@@
+@@L path=kernel/paging.c lines=370-372 hot=370 cap="page_fault 多出來的一段"@@
 
 <h2 id="stack">堆疊：長得大，也撞得到牆</h2>
 <h3>先跑一次：換回以前的堆疊</h3>
@@ -429,7 +434,7 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 </figure>
 <!--/gen:f-grow-->
 <h3>再跑一次：撞到牆的樣子</h3>
-@@O run=step34/boot lines=144,146-149,150-152 marks=144,146,147,151@@
+@@O run=step34/boot lines=147,149-152,153-155 marks=147,149,150,154@@
 <ol class="marks">
 <li>40 層、每層一千多 bytes，以前大約第四層就出事了。</li>
 <li>9000 bytes 現在整個在堆疊裡。</li>
@@ -548,7 +553,7 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 </figure>
 <!--/gen:f-last-->
 <h3>再跑一次：剩最後 37 個頁框</h3>
-@@O run=step34/boot lines=134-138 marks=135,136,137@@
+@@O run=step34/boot lines=136-140 marks=137,138,139@@
 <ol class="marks">
 <li>Step 24 就有的一行，一個字都沒改。</li>
 <li>要 5 頁就答應，而且一個都沒拿。<code>fork</code> 不行。</li>
@@ -588,7 +593,8 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 </figure>
 <!--/gen:f-fork-->
 <p>最後是還。一個行程的承諾等於它全部可寫的頁；扣掉這次真的還回來的頁框，剩下的就是沒用到的：</p>
-@@L path=kernel/vm.c lines=130-137 hot=131,133,134 cap="vm_destroy：拆掉、把帳算清"@@
+@@L path=kernel/vm.c lines=130-151 hot=136,138,146,148 cap="frames_back 與 vm_destroy：拆掉、把帳算清"@@
+<p>第 136 行照 VMA 問「這一段可不可以寫」，看起來直接看 PTE 的可寫位元比較快。差別在載入失敗的時候：text 的內容要先寫進去，那幾頁的 PTE 當時是可寫的，讀到一半失敗就直接拆掉了。照 PTE 數會把沒有答應過的頁也算進來，每失敗一次，「欠的」就多出幾頁，永遠還不掉。</p>
 <!--gen:f-owner-->
 <figure class="fig" id="f-owner">
 <svg viewBox="0 0 900 270" role="img" aria-label="行程結束的順序。task_exit 變成 zombie；父行程 wait 收走結束碼；schedule 的 reap 回收 PCB 與 kernel 堆疊；最後 vm_destroy 拆位址空間、照 VMA 表算沒用到的承諾。VMA 表放在 PCB 裡的話，那時已經不見了">
@@ -626,9 +632,9 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 <h2 id="disk">順便：kernel 的位子不夠了</h2>
 <h3>先跑一次：看硬碟的新位置</h3>
 <p>上一章結束時，kernel 的 96 KB 只剩 4.6 KB。這一章把它調大：</p>
-@@O run=step34/boot lines=51-51,132-133 marks=51,132,133@@
+@@O run=step34/boot lines=51-51,134-135 marks=51,134,135@@
 <ol class="marks">
-<li>現在用了 96008 bytes，上限 131072。</li>
+<li>現在用了 96168 bytes，上限 131072。</li>
 <li>整顆硬碟多了 64 個磁區。</li>
 <li>檔案系統往後移到 LBA 257。</li>
 </ol>
@@ -672,7 +678,7 @@ scripts/host-toolchain.sh | 替身工具鏈關掉一個預設的保護 | stack
 <div class="pit"><h3>只改了 #PF</h3><dl><dt>症狀</dt><dd>剛要來的緩衝區，第一次 <code>read</code> 拿到 -14</dd><dt>後果</dt><dd>先寫過一次就正常，很難重現（@@S:door@@ 的實驗）</dd><dt>正解</dt><dd>kernel 替程式碰之前也要補頁</dd></dl></div>
 <div class="pit"><h3>空隙只留一頁</h3><dl><dt>症狀</dt><dd>大陣列的函式跑過之後，heap 裡的資料壞了</dd><dt>後果</dt><dd>一次跳過空隙，沒有 #PF（@@S:stack@@ 的實驗）</dd><dt>正解</dt><dd>空隙要比一次能跳的距離大</dd></dl></div>
 <div class="pit"><h3>fork 沒有記帳</h3><dl><dt>症狀</dt><dd>記憶體快用完時，寫一個變數就被結束</dd><dt>後果</dt><dd>COW 的複製在 #PF 裡失敗，沒有地方回報</dd><dt>正解</dt><dd>fork 時就答應全部可寫的頁（@@S:promise@@）</dd></dl></div>
-<div class="pit"><h3>承諾忘了還</h3><dl><dt>症狀</dt><dd>跑過很多程式之後，<code>sbrk</code> 越來越容易失敗，空頁框卻還很多</dd><dt>後果</dt><dd>欠的數字只增不減</dd><dt>正解</dt><dd>拆位址空間時照 VMA 表一次算清</dd></dl></div>
+<div class="pit"><h3>承諾忘了還</h3><dl><dt>症狀</dt><dd>跑過很多程式之後，<code>sbrk</code> 越來越容易失敗，空頁框卻還很多</dd><dt>後果</dt><dd>欠的數字只增不減</dd><dt>正解</dt><dd>拆位址空間時照 VMA 表一次算清，載入失敗的那條路也要走到</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>

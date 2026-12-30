@@ -48,7 +48,7 @@ i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 
 i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/vm.o kernel/vm.c
 i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o build/keyboard.o build/print.o build/pmm.o build/paging.o build/heap.o build/init.o build/task.o build/switch.o build/gdt.o build/user_blob.o build/syscall.o build/process.o build/ata.o build/disk.o build/fat.o build/elf.o build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/socket.o build/vm.o
 i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
-Built build/stage2.bin (96008 bytes payload, padded to 131072 = 256 sectors)
+Built build/stage2.bin (96168 bytes payload, padded to 131072 = 256 sectors)
 i686-elf-as -o build/crt0.o user/crt0.S
 i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_hello.o user/hello.c
 i686-elf-ld --no-warn-rwx-segments -n -T user/elf.ld -o build/hello.elf build/crt0.o build/user_hello.o
@@ -92,13 +92,14 @@ i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 
 i686-elf-ld --no-warn-rwx-segments -n -T user/elf.ld -o build/vm.elf build/crt0.o build/user_vm.o
 python3 scripts/badelf.py magic build/hello.elf build/bad.elf
 python3 scripts/badelf.py vaddr build/hello.elf build/evil.elf
+python3 scripts/badelf.py share build/counter.elf build/share.elf
 python3 scripts/mkfat.py fs build/fs.img 256 HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
 	BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
 	SPAWN.ELF=build/spawn.elf ECHOLINE.ELF=build/echoline.elf \
 	SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf \
 	CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 	FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
-	PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf
+	PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf
 mkfat: EMPTY.TXT         0 bytes  clusters -
 mkfat: NOTES.TXT      1600 bytes  clusters 2 9 16 23
 mkfat: README.TXT      131 bytes  clusters 30
@@ -120,15 +121,16 @@ mkfat: PIPE.ELF       3112 bytes  clusters 134 141 148 155 162 169 176
 mkfat: SIGNAL.ELF     5244 bytes  clusters 183 190 197 204 211 218 225 232 239 246 4
 mkfat: LOOP.ELF        948 bytes  clusters 11 18
 mkfat: PING.ELF       5864 bytes  clusters 25 32 39 46 53 60 67 74 81 88 95 102
-mkfat: SOCK.ELF       7200 bytes  clusters 109 116 123 130 137 144 151 158 165 172 179 186 193 200 207
+mkfat: SOCK.ELF       7492 bytes  clusters 109 116 123 130 137 144 151 158 165 172 179 186 193 200 207
 mkfat: HOST.ELF       4256 bytes  clusters 214 221 228 235 242 249 7 14 21
-mkfat: VM.ELF         3628 bytes  clusters 28 35 42 49 56 63 70 77
+mkfat: VM.ELF         3820 bytes  clusters 28 35 42 49 56 63 70 77
+mkfat: SHARE.ELF      1080 bytes  clusters 84 91 98
 mkfat: build/fs.img: 256 sectors, 249 clusters, data from sector 7
 cat build/boot.bin build/stage2.bin build/fs.img > build/os.img
 head -c 512 /dev/zero >> build/os.img          # Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
 Built build/os.img (263168 bytes total)
 rm build/user_hello.o build/user_heap.o build/user_wfile.o build/user_sock.o build/user_args.o build/user_fork.o build/user_counter.o build/user_shell.o build/user_ping.o build/user_vm.o build/user_echoline.o build/user_files.o build/user_signal.o build/user_loop.o build/user_host.o build/user_cat.o build/user_wc.o build/user_spawn.o build/user_pipe.o
-PASS: 444 行期望全部依序出現（tests/boot.expect）
+PASS: 449 行期望全部依序出現（tests/boot.expect）
 ata: primary master "QEMU HARDDISK", 514 sectors (257 KB), LBA28, polling
 disk: file system at LBA 257, 256 sectors (128 KB)
 [test] user pages ran out with 32 frames below 4 MB kept for page tables
@@ -141,6 +143,7 @@ vm: wrote to 3 of them: 3 frames taken, 3 fewer promised
 vm: read 10 pages never written: all 0, 10 frames taken
 vm: read() into 2 pages never touched = 10: "01 how a f", 2 frames taken
 vm: read() across the break = -14
+vm: sysinfo() into a page never touched: the numbers include that page
 vm: 40 calls deep, 1000 bytes each: the stack grew
 vm: a child wrote to 2 pages, exit code 7; not seen here, all given back
 vm: a 9000-byte array on the stack, the heap as big as it gets: both intact
@@ -151,7 +154,7 @@ vm: 80000 bytes of arrays: exit code -1
 ring 3 fault in pid 85: Page Fault (#PF), killed (eip 0x40000068, err 0x00000006)
 vm: recursion that never ends: exit code -1
 #PF at 0x403e1000 (not-present, read, user): not handled
-ring 3 fault in pid 86: Page Fault (#PF), killed (eip 0x4000077D, err 0x00000004)
+ring 3 fault in pid 86: Page Fault (#PF), killed (eip 0x400007ED, err 0x00000004)
 vm: a wild pointer past the break: exit code -1
 [test] VM.ELF (pid 82) exited with code 0; frames and heap as before
 [test] PASS: vm

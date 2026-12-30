@@ -7,7 +7,7 @@ s = open(p).read()
 old = '    if (!a || (write'
 assert old in s
 s = s.replace(old, '''    static const struct vm_area any = { USER_SPACE_START, USER_SPACE_END, VM_WRITE };
-    if (!a && vm) a = &any;                        /* 實驗：不管有沒有答應過，都配 */
+    if (!a && vm && pmm_promise(1) == 0) a = &any;  /* 實驗：沒答應過的也當場答應、照配 */
 ''' + old)
 open(p, 'w').write(s)
 PY
