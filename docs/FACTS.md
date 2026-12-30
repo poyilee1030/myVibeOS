@@ -407,3 +407,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - libslirp 會檢查 UDP 檢查和：漏了假的標頭，封包到不了主機。
 - kernel heap 長大不會縮，長到幾頁要看當時同時有幾個行程：同一份測試在這台機器是 19 頁，GitHub 上有一次是 18 頁（期望檔寫死 19 頁，main 紅了一次；PR 上那次剛好也是 19）。不變的是「空頁框＋heap 頁」32442 與「heap 用掉」41488 bytes，mem-check.py 比這兩個。
 - 10.0.2.3:53 有把問題轉給主機的 DNS、也有回答回來（這台機器查外面的名字一律「沒有這個名字」，主機自己查也一樣）。
+
+## Step 34（2026-12-30，替身工具鏈、QEMU 8.2.2）
+
+- payload 96008 bytes，上限 131072（`KERNEL_SECTORS` 256）。os.img 514 個磁區，檔案系統在 LBA 257，測試用的磁區 LBA 513。
+- 開機測試 444 行期望；pid：VM.ELF 82（子行程 83–86）、SHELL 87、run hello 90、第二個 shell 120；沒有網卡時 VM 72、SHELL 77。
+- `mem`：17 頁、7 塊、28000 bytes 空（shell 多一塊 `struct vm` 124 → 128 加標頭 16）；shell 答應了沒配 15 頁（堆疊 16 頁用了 1 頁）。
+- Ubuntu gcc 13 預設 `-fstack-clash-protection`：大陣列會每頁先 `orl $0,(%esp)`；替身工具鏈已關掉。
+- 堆疊 0x403F0000–0x40400000，heap 上限 0x403E0000；80000 bytes 的陣列最低落在 0x403ec6f0，無底遞迴停在 0x403eff98。
