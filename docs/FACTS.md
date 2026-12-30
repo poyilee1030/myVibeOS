@@ -408,10 +408,19 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - kernel heap 長大不會縮，長到幾頁要看當時同時有幾個行程：同一份測試在這台機器是 19 頁，GitHub 上有一次是 18 頁（期望檔寫死 19 頁，main 紅了一次；PR 上那次剛好也是 19）。不變的是「空頁框＋heap 頁」32442 與「heap 用掉」41488 bytes，mem-check.py 比這兩個。
 - 10.0.2.3:53 有把問題轉給主機的 DNS、也有回答回來（這台機器查外面的名字一律「沒有這個名字」，主機自己查也一樣）。
 
+## 階段八補審（2026-12-30，替身工具鏈、QEMU 8.2.2、libslirp 4.7.0）
+
+- payload 96172 bytes，上限 98304（剩 2132）。開機測試 429 行期望，ping 43 行，pid 沒有變。
+- QEMU 的 pc 機型把 e1000 插在 00:1e、前面放 32 個 pci-testdev：表只有 32 格時印 `pci: no e1000 network card`；沒有網卡也是正常的機器，所以只看得到這一行，不會有別的錯誤。
+- BAR0 寫成 0 再呼叫 e1000_init：以前照樣映射實體位址 0，重置等不到才放棄，bus master 還開著。
+- 每次都慢 1.2 秒的 ping：以前印 4 sent, 2 answered（不是 0：等的 1 秒從收到遲到的那一個重新算起），現在 1 秒從送出去算起、遲到的也算，3 answered（最後一個沒有人等）。
+- ARP 表塞滿 6 格問了沒有人答的，再問一個新的位址：只看「最久沒用」的話，被趕走的是閘道。
+- 在 shell 輸出之前把 QEMU 暫停 4–6 秒（模擬主機很忙）：舊的 boot.keys 與 reboot.keys 都會紅，改用 waitfor 的會過。
+
 ## Step 34（2026-12-30，替身工具鏈、QEMU 8.2.2）
 
 - payload 96168 bytes，上限 131072（`KERNEL_SECTORS` 256）。os.img 514 個磁區，檔案系統在 LBA 257，測試用的磁區 LBA 513。
-- 開機測試 449 行期望；pid：VM.ELF 82（子行程 83–86）、SHELL 87、run hello 90、第二個 shell 120；沒有網卡時 VM 72、SHELL 77。
+- 開機測試 449 行期望（合併 #90 之前）；pid：VM.ELF 82（子行程 83–86）、SHELL 87、run hello 90、第二個 shell 120；沒有網卡時 VM 72、SHELL 77。
 - `mem`：17 頁、7 塊、28000 bytes 空（shell 多一塊 `struct vm` 124 → 128 加標頭 16）；shell 答應了沒配 15 頁（堆疊 16 頁用了 1 頁）。
 - Ubuntu gcc 13 預設 `-fstack-clash-protection`：大陣列會每頁先 `orl $0,(%esp)`；替身工具鏈已關掉。
 - 堆疊 0x403F0000–0x40400000，heap 上限 0x403E0000；80000 bytes 的陣列最低落在 0x403ec6f0，無底遞迴停在 0x403eff98。

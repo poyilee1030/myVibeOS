@@ -49,4 +49,6 @@ void net_print_mac(const uint8_t mac[6]);
 extern struct net_stats net_drops;
 void net_drop(uint32_t *counter);      /* 各層丟掉封包時加一：net_drop(&net_drops.bad_arp) */
 
+int same_mac(const uint8_t *a, const uint8_t *b);
+
 #endif /* NET_H */

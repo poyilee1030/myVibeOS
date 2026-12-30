@@ -157,18 +157,24 @@ int e1000_init(void) {
         vga_write("e1000: no card, no network\n");
         return -1;
     }
+    uint32_t cmd = pci_read(d->dev, d->func, PCI_COMMAND) & 0xFFFF & ~(uint32_t)PCI_CMD_MASTER;
+    pci_write(d->dev, d->func, PCI_COMMAND, cmd);   /* 第一件事：不准它碰記憶體。從網路開機的話，之前的人可能還開著接收 */
     if (d->irq == 0 || d->irq > 15 || irq_get_handler(d->irq)) {   /* BIOS 沒有分配，或那條線有人用了：蓋掉的話，壞的是別人 */
         vga_write("e1000: its interrupt line cannot be used\n");
         return -1;
     }
     uint32_t bar = pci_read(d->dev, d->func, PCI_BAR0) & ~0xFu, size = pci_bar_size(d, PCI_BAR0);
+    if (bar == 0 || size == 0) {       /* 照樣映射的話，寫暫存器寫到的是實體位址 0 開始的記憶體 */
+        vga_write("e1000: BIOS gave its registers no address\n");
+        return -1;
+    }
     for (uint32_t off = 0; off < size; off += PAGE_SIZE) {
         if (map_page(REGS_VIRT + off, bar + off, PG_WRITE | PG_NOCACHE) != 0) {
             vga_write("e1000: no frame for the page table\n");
             return -1;
         }
     }
-    uint32_t cmd = (pci_read(d->dev, d->func, PCI_COMMAND) & 0xFFFF) | PCI_CMD_MEMORY;
+    cmd |= PCI_CMD_MEMORY;
     pci_write(d->dev, d->func, PCI_COMMAND, cmd);
 
     reg_write(IMC, 0xFFFFFFFFu);
@@ -181,7 +187,7 @@ int e1000_init(void) {
         vga_write("e1000: the card does not come out of reset\n");
         return -1;
     }
-    pci_write(d->dev, d->func, PCI_COMMAND, cmd | PCI_CMD_MASTER);   /* 准它自己讀寫記憶體；BIOS 沒有開 */
+    pci_write(d->dev, d->func, PCI_COMMAND, cmd | PCI_CMD_MASTER);   /* 重置完了，才准它自己讀寫記憶體 */
     reg_write(IMC, 0xFFFFFFFFu);       /* 重置可能又打開了 */
     reg_read(ICR);
     reg_write(CTRL, reg_read(CTRL) | CTRL_SLU);

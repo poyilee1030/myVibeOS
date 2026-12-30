@@ -120,6 +120,9 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (!s->peer) {
         return -ENOTCONN;
     }
+    if (len == 0) {
+        return 0;                      /* 和檔案、pipe 一樣：不等，也不丟掉封包 */
+    }
     if (len > IP_MTU) {
         len = IP_MTU;                  /* 一次最多就是一個封包。Step 34 起，檢查過的每一頁都會配好：不要替放不到東西的那些配 */
     }

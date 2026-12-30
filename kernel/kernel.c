@@ -1684,18 +1684,23 @@ static int pci_selftest(void) {
         vga_write(" KB, IRQ ");
         print_dec(nic->irq);
         vga_putchar('\n');
-        ok = size != 0 && base != 0 && pci_read(nic->dev, nic->func, PCI_BAR0) == bar &&
-             pci_read(nic->dev, nic->func, PCI_COMMAND) == cmd;
+        ok = pci_read(nic->dev, nic->func, PCI_BAR0) == bar && pci_read(nic->dev, nic->func, PCI_COMMAND) == cmd;
         vga_write(ok ? "[test] pci: BAR0 and the command register are as before the size probe\n"
                      : "[test] pci: the size probe CHANGED the configuration\n");
+        ok &= size != 0 && base != 0;      /* BIOS 沒有給位址：上面那一行印得出來，不是量大小的錯 */
     } else {
         vga_write("pci: no e1000 network card\n");
     }
-    uint32_t empty = pci_read(31, 0, PCI_ID);
-    vga_write("[test] pci: empty slot 00:1f.0 reads ");
-    print_hex32(empty);
+    uint32_t slot = 31, id;                /* 從最後面找一個空的：00:1f.0 在很多機器上是 ISA 橋接器 */
+    while ((id = pci_read(slot, 0, PCI_ID)) != 0xFFFFFFFFu && slot > 0) {
+        slot--;
+    }
+    vga_write("[test] pci: empty slot 00:");
+    print_hex8((uint8_t)slot);
+    vga_write(".0 reads ");
+    print_hex32(id);
     vga_putchar('\n');
-    return ok && empty == 0xFFFFFFFFu && pci_find(0xFFFF, 0xFFFF) == 0;
+    return ok && id == 0xFFFFFFFFu && pci_find(0xFFFF, 0xFFFF) == 0;
 }
 
 /* -----------------------------------------------------------------------------
@@ -1751,6 +1756,24 @@ static int wait_replies(uint32_t n) {
         run_others(1);
     }
     return replies >= n;
+}
+
+/* 階段八補審：BIOS 沒有給 BAR0 位址的卡要放棄，而且不能留著 DMA 的權限。先把設定改成那樣，試完放回去 */
+static int e1000_refuses(void) {
+    const struct pci_dev *nic = pci_find(E1000_VENDOR, E1000_DEVICE);
+    if (!nic) {
+        return 1;
+    }
+    uint32_t bar = pci_read(nic->dev, nic->func, PCI_BAR0), cmd = pci_read(nic->dev, nic->func, PCI_COMMAND) & 0xFFFF;
+    pci_write(nic->dev, nic->func, PCI_COMMAND, (cmd & ~(uint32_t)PCI_CMD_MEMORY) | PCI_CMD_MASTER);
+    pci_write(nic->dev, nic->func, PCI_BAR0, 0);
+    int r = e1000_init();
+    int dma = (pci_read(nic->dev, nic->func, PCI_COMMAND) & PCI_CMD_MASTER) != 0;
+    pci_write(nic->dev, nic->func, PCI_BAR0, bar);
+    pci_write(nic->dev, nic->func, PCI_COMMAND, cmd);
+    vga_write(dma ? "[test] e1000: a card without an address is refused, but may STILL use DMA\n"
+                  : "[test] e1000: a card without an address is refused, and may not use DMA\n");
+    return r == -1 && !dma;
 }
 
 static int e1000_selftest(uint32_t frames_before) {
@@ -1891,6 +1914,9 @@ static int show_resolve(uint32_t ip, const char *want) {
 }
 
 static int lost_ok(void) {
+    uint8_t mac[6];                        /* 階段八補審：表先塞滿問了沒有人答的，閘道又最久沒用。要趕走的是它們，不是閘道 */
+    for (uint32_t i = 0; i < 6; i++) arp_lookup(IP4(10, 0, 2, 100) + i, mac);
+    run_others(PIT_HZ + 2);
     uint32_t pid[2], sent = packets_sent(), t0 = pit_ticks();
     int blocked = 1;
     struct task *t[2];
@@ -1929,7 +1955,7 @@ static int lost_ok(void) {
 
 /* 直接塞給 net_input：user 網路裡沒有人會主動問我們，也沒有人會寄壞的來 */
 static int strange_packets_ok(void) {
-    uint8_t good[60] = { 0 }, bad[60], mac[6];
+    uint8_t good[60] = { 0 }, bad[60], mac[6] = { 0 }, gw[6] = { 0 };
     const uint8_t him[6] = { 0x02, 0, 0, 0, 0, 0x77 };
     for (int i = 0; i < 42; i++) good[i] = arp_ask[i];     /* Step 30 那 42 bytes，改成 10.0.2.77 問我們 */
     for (int i = 0; i < 6; i++) good[6 + i] = good[22 + i] = him[i];
@@ -1963,11 +1989,17 @@ static int strange_packets_ok(void) {
     bad[21] = 2;
     bad[31] = 2;
     net_input(bad, sizeof bad);
+    int kept = arp_resolve(NET_GATEWAY, gw) == 0 && gw[0] == 0x52;
+    vga_write(kept ? "[test] arp: an answer nobody asked for did not move 10.0.2.2\n"
+                   : "[test] arp: an answer nobody asked for MOVED 10.0.2.2\n");
+    bad[21] = 1;                                           /* 同一句話改成問我們：回答他，但是 10.0.2.2 還是原來那一個 */
+    net_input(bad, sizeof bad);
+    int still = arp_resolve(NET_GATEWAY, gw) == 0 && gw[0] == 0x52;
+    vga_write(still ? "[test] arp: a question from someone who says he is 10.0.2.2 did not move it either\n"
+                    : "[test] arp: a question from someone who says he is 10.0.2.2 MOVED it\n");
     net_get_stats(&b);
     uint32_t s = b.too_short - a.too_short, n = b.not_ours - a.not_ours, u = b.unknown_type - a.unknown_type, p = b.bad_arp - a.bad_arp;
-    int works = packets_sent() == sent + 1 && arp_resolve(NET_GATEWAY, mac) == 0;
-    vga_write(mac[0] == 0x52 ? "[test] arp: an answer nobody asked for did not move 10.0.2.2\n"
-                             : "[test] arp: an answer nobody asked for MOVED 10.0.2.2\n");
+    int works = packets_sent() == sent + 2;                /* 壞的一個都沒有回答 */
     vga_write("[test] net: dropped ");
     print_dec(s);
     vga_write(" too short, ");
@@ -1976,8 +2008,8 @@ static int strange_packets_ok(void) {
     print_dec(u);
     vga_write(" of unknown type, ");
     print_dec(p);
-    vga_write(works ? " bad ARP; still working\n" : " bad ARP; NOT working any more\n");
-    return answered && known && mac[0] == 0x52 && s == 1 && n == 1 && u == 1 && p == 5 && works;
+    vga_write(works ? " bad ARP, answered none of them\n" : " bad ARP, but ANSWERED some\n");
+    return answered && known && mac[0] == 0x02 && kept && still && s == 1 && n == 1 && u == 1 && p == 5 && works;
 }
 
 static int arp_selftest(void) {
@@ -2127,7 +2159,7 @@ static int ip_selftest(void) {
         case 7: h->frag = htons(0x2000); break;                 /* 後面還有 */
         case 8: h->frag = htons(3); break;                      /* 不是第一片 */
         case 9: h->proto = 6; break;                            /* TCP */
-        case 10: h->src = htonl(IP4(10, 0, 2, 88)); break;      /* 不知道他的 MAC：netd 不能停下來問 */
+        case 10: h->src = htonl(IP4(10, 0, 2, 88)); break;      /* 不知道他的 MAC：這一個不回，但是要問（下面）*/
         case 12: c->type = ICMP_REPLY; break;                   /* 沒有人問過的回答 */
         }
         sign(f);
@@ -2141,13 +2173,44 @@ static int ip_selftest(void) {
     static const char *const what[] = { " bad headers, ", " not for us, ", " fragments, ", " of unknown protocol, ", " we cannot answer, ",
                                         " bad ICMP, ", " answers nobody asked for\n" };
     static const uint8_t want[] = { 5, 2, 2, 1, 1, 1, 1 };
-    int ok = sum == 0xB861 && answered && packets_sent() == sent + 1;
+    int ok = sum == 0xB861 && answered && packets_sent() == sent + 2;   /* 一個回答、一個「10.0.2.88 是誰」*/
     vga_write("[test] ip: dropped ");
     for (int i = 0; i < 7; i++) {
         print_dec(n[i]);
         vga_write(what[i]);
         ok &= n[i] == want[i];
     }
+
+    /* 階段八補審：10.0.2.88 的第一個 ping 沒有回，是因為不知道他的 MAC。他回答了我們的詢問之後，第二個就要回 */
+    uint8_t arp[60] = { 0 };
+    for (int i = 0; i < 42; i++) arp[i] = arp_ask[i];
+    for (int i = 0; i < 6; i++) {
+        arp[i] = arp[32 + i] = e1000_mac()[i];
+        arp[6 + i] = arp[22 + i] = i == 0 ? 2 : i == 5 ? 0x88 : 0;
+    }
+    arp[21] = 2;
+    arp[31] = 88;
+    arp[41] = 15;
+    net_input(arp, sizeof arp);
+    echo_from_77(f)->src = htonl(IP4(10, 0, 2, 88));
+    sign(f);
+    net_input(f, sizeof f);
+    int second = packets_sent() == sent + 3;
+    vga_write(second ? "[test] icmp: 10.0.2.88 was a stranger: we asked for its MAC and answered its second ping\n"
+                     : "[test] icmp: 10.0.2.88 was a stranger: its second ping is NOT answered either\n");
+    ok &= second;
+
+    /* 他換了網卡：答案太舊之後，回他的時候順便重新問（假裝 60 秒過了）*/
+    arp_ttl = 0;
+    net_input(f, sizeof f);
+    arp[11] = arp[27] = 0x89;
+    net_input(arp, sizeof arp);
+    arp_ttl = ARP_TTL;
+    uint8_t mac[6];
+    int moved = packets_sent() == sent + 5 && arp_lookup(IP4(10, 0, 2, 88), mac) && mac[5] == 0x89;
+    vga_write(moved ? "[test] arp: 10.0.2.88 has a new card: we asked again once the answer was old\n"
+                    : "[test] arp: 10.0.2.88 has a new card: we did NOT notice\n");
+    ok &= moved;
 
     /* 開機後的第一個 socket，識別碼是 1。回答的識別碼對、寄的人不對：不收 */
     struct socket *s;
@@ -2254,9 +2317,10 @@ void kernel_main(void) {
     print_result("signal", run_checked("SIGNAL.ELF"));   /* Step 28：處理函式、叫醒睡著的、sigreturn 不相信使用者 */
     pci_init();                         /* Step 29：匯流排 0 上有哪些裝置 */
     print_result("pci", pci_selftest());
+    int refuses = e1000_refuses();
     uint32_t before_nic = pmm_free_count();
     e1000_init();                       /* Step 30：映射暫存器、架環、開中斷 */
-    print_result("e1000", e1000_selftest(before_nic));
+    print_result("e1000", e1000_selftest(before_nic) && refuses);
     int deadline_ok = deadline_selftest();   /* Step 31：sleep_on_until */
     net_init();                         /* Step 31：netd 從這裡開始收封包 */
     print_result("arp", arp_selftest() && deadline_ok);
