@@ -83,7 +83,7 @@ FS_FILES   = $(wildcard fs/*)
 
 OS_IMG     = build/os.img
 
-.PHONY: all run run-again run-curses clean
+.PHONY: all run run-again run-curses clean user-test
 
 all: $(OS_IMG)
 
@@ -226,6 +226,18 @@ run-again:
 run-curses: $(OS_IMG)
 	cp $(OS_IMG) build/disk.img
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -display curses
+
+# 階段八補審：在主機上跑 ping、host 與查名字的程式，配一個假的 kernel（tests/user/test_user.c）：
+#  網卡忙、回應太慢這些情況在 QEMU 裡等不到。用主機自己的 cc，不是 cross-compiler
+HOSTCC ?= cc
+HOST_USER = $(HOSTCC) -std=gnu99 -O1 -Wall -Wextra -ffreestanding -DHOST_TEST -Ikernel -c
+user-test:
+	@mkdir -p build/host
+	$(HOST_USER) -Dmain=ping_main -o build/host/ping.o user/ping.c
+	$(HOST_USER) -Dmain=host_main -o build/host/host.o user/host.c
+	$(HOST_USER) -o build/host/dns.o user/dns.c
+	$(HOSTCC) -std=gnu99 -O1 -Wall -Wextra -Ikernel -o build/host/test_user tests/user/test_user.c build/host/ping.o build/host/host.o build/host/dns.o
+	build/host/test_user
 
 clean:
 	rm -rf build
