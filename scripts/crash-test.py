@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crash-test.py — 在每一個寫入點「斷電」一次，檔案系統都不能壞（Step 39）
 
-用法：python3 scripts/crash-test.py [-j 幾個一起跑] [--keep]        先跑 make
+用法：python3 scripts/crash-test.py [-j 幾個一起跑] [--keep] [--no-journal]        先跑 make
 
 【怎麼假裝斷電】
   直接殺掉 QEMU 不算：主機的快取還在，寫過的都在。QEMU 的 blklogwrites 會把 guest 送出的每一次寫入與 flush
@@ -106,6 +106,7 @@ def cuts(base, writes):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-j", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--no-journal", action="store_true", help="沒有日誌的 kernel：只看 fsck.py（看它壞成什麼樣子用的）")
     ap.add_argument("--keep", action="store_true", help="留著暫存的映像檔")
     opt = ap.parse_args()
     tmp = tempfile.mkdtemp(prefix="crash.")
@@ -139,7 +140,9 @@ def run(tmp, opt):
             put(img, w)
         if i in clears:
             trees.append(fsck.tree(img))
-    has_log = bool(clears)
+    has_log = not opt.no_journal
+    if has_log and not clears:
+        sys.exit("FAIL: 沒有錄到日誌的標記：kernel 沒有照日誌寫")
     if has_log:
         sizes = [struct.unpack("<I", w[1][8:12])[0] for w in writes if w and fsck.is_commit(base, w)]
         print(f"crash: 分成 {len(clears)} 批，每一批 {min(sizes)} 到 {max(sizes)} 個磁區")

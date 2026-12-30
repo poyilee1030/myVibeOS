@@ -94,6 +94,8 @@ int fat_mount(void) {
     if ((nclusters + 1) * 3 / 2 + 2 > fatsz * SECTOR_SIZE) return bad("FAT too small");  /* 最後一項 n = nclusters + 1 要讀 2 bytes */
 
     if (reserved < JOURNAL_MAX + 2) return bad("no room for the journal");
+    /* 最大的一批：每一份 FAT 的每一個磁區，加上 mkdir 的新目錄與上一層新接的 cluster（寫檔是兩個磁區與目錄項）*/
+    if (nfats * fatsz + (spc > 1 ? 2 * spc : 3) > JOURNAL_MAX) return bad("too big for the journal");
     if (journal_mount(1, reserved - 1, total) != 0) return bad("cannot read or redo the journal");   /* Step 39：先重做，再讀任何東西 */
     if (disk_read(reserved, fatsz, fat_buf) != 0) return bad("cannot read the FAT");
     for (uint32_t i = 0; i < fatsz * SECTOR_SIZE; i++) fat_kept[i] = fat_buf[i];
@@ -609,24 +611,23 @@ static int write_some(struct fat_file *f, uint32_t off, const void *buf, uint32_
         uint32_t in = pos % SECTOR_SIZE, n = SECTOR_SIZE - in;
         if (n > len - done) n = len - done;
         uint8_t *s = sector_for_update(lba);           /* 只寫半個磁區也要整個寫回：先讀出原本的內容 */
-        if (!s) break;
+        if (!s) return -1;                             /* 整段不算。只留前半段的話，後半段的 cluster 已經接上去了 */
         for (uint32_t i = 0; i < n; i++) s[in + i] = src[done + i];
-        if (sector_write_back(lba) != 0) break;
+        if (sector_write_back(lba) != 0) return -1;
         done += n;
         pos += n;
         if (pos == csize && done < len) {              /* 這個 cluster 寫滿了，還有：下一個（沒有就配）*/
             uint16_t next = fat_next(c);
             if (next >= FAT_EOC) {
                 next = alloc_cluster();
-                if (!next) break;
+                if (!next) break;                      /* 滿了：已經寫的算數 */
                 fat_set(c, next);
             }
-            if (!cluster_ok(next)) break;
+            if (!cluster_ok(next)) return -1;
             c = next;
             pos = 0;
         }
     }
-    if (done == 0) return -1;
     if (off + done > f->size) f->size = off + done;
     return update_entry(f) == 0 ? (int)done : -1;
 }

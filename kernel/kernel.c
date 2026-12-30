@@ -1123,7 +1123,19 @@ static int fatw_selftest(void) {
     disk_fail_write(1, 1, 1);
     ok = ok && fat_write(&g, 0, fw_data, 100) == -1 && g.size == 0 && g.cluster == 0;
     disk_fail_write(0, 0, 0);
-    ok = ok && fat_unlink(0, "none.txt") == 0;
+    ok = ok && fat_write(&g, 0, fw_data, 300) == 300;
+    int torn = 0;
+    for (uint32_t nth = 1; nth <= 3; nth++) {    /* 接 512 bytes，要多一個 cluster。中間讀不出來：不能長了一個 cluster、大小卻只到上一個 */
+        fat_read(&notes, 0, fw_back, 100);
+        disk_fail_read(nth);
+        fat_write(&g, g.size, fw_data, 512);
+        disk_fail_read(0);
+        uint32_t have = 0;
+        fat_refresh(&g);
+        for (uint16_t c = g.cluster; c >= 2 && c < FAT_EOC; c = fat_next(c)) have++;
+        torn += have != (g.size + 511) / 512;
+    }
+    ok = ok && torn == 0 && fat_unlink(0, "none.txt") == 0;
     g.size = 0;
     int found = ok && fat_open(0, "BIG.TXT", &g) == 0;
     int same = found && g.size == sizeof fw_data &&

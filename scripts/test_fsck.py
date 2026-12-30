@@ -68,6 +68,14 @@ def garbage(img):
     img[at:at + 32] = b"A" * 32
 
 
+def log(img, wrong):
+    """日誌裡放一批：把磁區 30 寫成它現在的樣子"""
+    body = bytes(img[30 * 512:31 * 512])
+    rest = struct.pack("<16I", 1, 30, *[0] * 14).ljust(504, b"\0")
+    img[512:1024] = struct.pack("<2I", fsck.MAGIC, fsck.fnv(rest + body) + wrong) + rest
+    img[1024:1536] = body
+
+
 def twin(img):
     img[README:README + 11] = b"NOTES   TXT"
 
@@ -89,5 +97,7 @@ ok = [
     case("目錄的大小不是 0", size(DOCS, 512), "目錄的大小"),
     case("子目錄的鏈接到別人的檔案", cluster(DEEP, 30), "已經是"),
     case("子目錄裡有垃圾", garbage, "要"),
+    case("日誌裡有一批沒做完", lambda img: log(img, 0), "日誌裡還有一批"),
+    case("日誌的檢查和不對：不算數", lambda img: log(img, 1), None),
 ]
 sys.exit(0 if all(ok) else 1)
