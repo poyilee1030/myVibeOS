@@ -141,7 +141,7 @@ CHAPTERS = [
          title="用到才配頁：VMA、會長的堆疊與不多答應", rev="44be935", tools=TOOLS_SHIM),
     dict(key="step35", file="step35.html", num="35", badge="STEP 35", phase=PHASE9,
          label="Step 35", short="mmap",
-         title="mmap：把檔案當記憶體，也共用記憶體", rev="f53be1a", tools=TOOLS_SHIM),
+         title="mmap：把檔案當記憶體，也共用記憶體", rev="36c0cba", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
