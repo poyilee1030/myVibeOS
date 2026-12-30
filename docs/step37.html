@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 37：接在檔尾寫</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step36.html">← 前章 Step 36：swap</a>
+  <span class="off">後章 → Step 38：子目錄與路徑（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 37</span><span class="phase">階段十 · 檔案系統進階（選修）</span></div>
+  <h1>接在檔尾寫：lseek、O_APPEND 與 &gt;&gt;</h1>
+  <div class="lede"><p>現在的 <code>&gt;</code> 只會整個重寫。想在檔案後面多加一行，就要先全部讀出來，再全部寫回去。這一章讓檔案可以從任何地方讀、從任何地方寫，尤其是從<strong class="k">檔尾</strong>接下去。聽起來只是移動一個數字，難的是檔尾會動：兩個人同時接，要怎麼不蓋掉對方。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#offset">37.1</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>lseek</code>；<code>readdir</code> 讀不出來回 -5</td></tr>
+<tr><td class="num"><a href="#offset">37.1</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>append</code>、<code>lseek</code></td></tr>
+<tr><td class="num"><a href="#append">37.2</a></td><td><code>kernel/file.c</code>（修改）</td><td><code>file_lseek</code>、開檔的三個旗標、<code>append_lock</code></td></tr>
+<tr><td class="num"><a href="#append">37.2</a></td><td><code>kernel/file.h</code>（修改）</td><td>開檔物件多一個 <code>append</code></td></tr>
+<tr><td class="num"><a href="#append">37.2</a></td><td><code class="new">user/append.c</code></td><td>新檔：<code>APPEND.ELF</code></td></tr>
+<tr><td class="num"><a href="#append">37.2</a></td><td><code>user/mmap.c</code>（修改）</td><td>兩個行程各接 1000 bytes</td></tr>
+<tr><td class="num"><a href="#flags">37.3</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>旗標、<code>SEEK_*</code>、<code>ESPIPE</code></td></tr>
+<tr><td class="num"><a href="#flags">37.3</a></td><td><code>kernel/fat.h</code>（修改）</td><td>新的回傳值</td></tr>
+<tr><td class="num"><a href="#flags">37.3</a></td><td><code>kernel/disk.c</code>（修改）</td><td>測試用：讓第幾次讀取失敗</td></tr>
+<tr><td class="num"><a href="#flags">37.3</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>開檔時讀不出目錄的測試</td></tr>
+<tr><td class="num"><a href="#shell">37.4</a></td><td><code>user/shell.c</code>（修改）</td><td><code>&gt;&gt;</code></td></tr>
+<tr><td class="num"><a href="#shell">37.4</a></td><td><code>user/cat.c</code>（修改）</td><td>只讀到開始時的檔尾</td></tr>
+<tr><td class="num"><a href="#shell">37.4</a></td><td><code class="new">tests/files.expect</code></td><td>新檔：在 shell 裡用檔案系統</td></tr>
+<tr><td class="num"><a href="#disk">37.5</a></td><td><code>kernel/fat.c</code>（修改）</td><td>FAT 兩個磁區只寫改過的；「讀不出來」不再等於「沒有」</td></tr>
+<tr><td class="num"><a href="#disk">37.5</a></td><td><code>kernel/layout.h</code>（修改）</td><td>檔案系統 128 → 256 KB</td></tr>
+<tr><td class="num"><a href="#disk">37.5</a></td><td><code>scripts/mkfat.py</code>（修改）</td><td>FAT 兩個磁區</td></tr>
+<tr><td class="num"><a href="#disk">37.5</a></td><td><code class="new">scripts/fsck.py</code></td><td>新檔：在主機上檢查檔案系統</td></tr>
+<tr><td class="num"><a href="#disk">37.5</a></td><td><code class="new">scripts/test_fsck.py</code></td><td>新檔：把映像改壞，看抓不抓得到</td></tr>
+<tr><td class="num"><a href="#disk">37.5</a></td><td><code>tests/boot.expect</code>（修改）</td><td>新的大小與位置</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd><code>lseek</code> 移動開檔物件的位移；<code>O_APPEND</code> 讓每一次 <code>write</code> 都在拿著鎖的時候才看檔尾在哪裡；shell 的 <code>&gt;&gt;</code> 用的就是它。</dd>
+<dt>誰和誰互動</dt><dd>shell：看到 <code>&gt;&gt;</code>，用 <code>O_CREATE | O_APPEND</code> 打開檔案，換到 fd 1。kernel：<code>file.c</code> 拿鎖、問目錄項的大小、從那裡寫。<code>fat.c</code>：不夠就接一個新的 cluster。</dd>
+<dt>這一章不講</dt><dd>超過檔尾再寫、中間留一個洞（FAT 記不住洞）；把檔案截短成任意長度；寫到一半斷電（Step 39）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>2a3db5a</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step37 2a3db5a
+cd ../myvibeos-step37</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step37</code> 收掉。</p>
+</header>
+
+<h2 id="offset"><span class="no">37.1</span>位移是一個數字</h2>
+<h3>先跑一次：跳著讀</h3>
+<p><code>APPEND.ELF</code> 打開 1600 bytes 的 <code>NOTES.TXT</code>，跳到中間讀、往回跳、問檔尾、從檔尾倒數 13 個 byte 讀。和從頭讀到尾的同一段比：</p>
+<div class="cmdblock" data-run="step37/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 90 -n none -k tests/files.keys tests/files.expect
+tr -d '\r' &lt; build/serial.log | sed -n '/^vibeOS&gt; echo a/,/^vibeOS&gt; rm/p'
+python3 scripts/fsck.py build/disk.img</pre></div>
+<div class="outblock" data-run="step37/boot" data-lines="170-172"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">lseek: 700, 800, end 1600, 1587; read the same bytes  <span class="mk">①</span>
+lseek: past the end -22, before the start -22 -22, far -22, from nowhere -22; not moved: 1600  <span class="mk">②</span>
+lseek: a pipe -29 -29, a socket -29, the console -29, no such fd -9  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 170–172 行，完整輸出共 179 行（存檔 docs/_build/runs/step37/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>四次 <code>lseek</code> 的回傳值，都是移動之後的位移。讀到的內容和從頭讀的一樣。</li>
+<li><b>②</b>超過檔尾、跑到檔頭前面，都回 -22，位移不動。</li>
+<li><b>③</b>pipe、socket、鍵盤沒有「第幾個 byte」，回 -29。</li>
+</ol>
+<p>這個數字放在哪裡？Step 19 就決定了：不在 fd，也不在檔案，在中間的<strong class="k">開檔物件</strong>。</p>
+<!--gen:f-three-->
+<figure class="fig" id="f-three">
+<svg viewBox="0 0 900 310" role="img" aria-label="三層：fd 是行程表格裡的號碼，指到開檔物件；開檔物件記著位移，指到硬碟上的檔案。fork 之後父子的 fd 指到同一個開檔物件，共用位移；另外 open 一次會有新的開檔物件，位移是自己的">
+<defs><marker id="f-three-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="32">fd：行程的表格</text>
+<text class="s-head" x="330" y="32">開檔物件：位移在這裡</text>
+<text class="s-head" x="680" y="32">檔案：大小在這裡</text>
+<rect class="s-box" x="20" y="50" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="125" y="77.5" text-anchor="middle">父行程 fd 3</text>
+<rect class="s-box" x="20" y="110" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="125" y="137.5" text-anchor="middle">子行程 fd 3</text>
+<rect class="s-box" x="20" y="190" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="125" y="217.5" text-anchor="middle">別的行程 fd 4</text>
+<rect class="s-box r-c" x="330" y="72" width="220" height="60" rx="6"/>
+<text class="s-lbl" x="440" y="99" text-anchor="middle">位移 700</text>
+<text class="s-sm" x="440" y="116" text-anchor="middle">fork 之後兩個人用</text>
+<rect class="s-box r-c" x="330" y="184" width="220" height="60" rx="6"/>
+<text class="s-lbl" x="440" y="211" text-anchor="middle">位移 0</text>
+<text class="s-sm" x="440" y="228" text-anchor="middle">另外 open 的</text>
+<rect class="s-box r-asm" x="680" y="120" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="780" y="152" text-anchor="middle">NOTES.TXT</text>
+<text class="s-sm" x="780" y="169" text-anchor="middle">目錄項：大小 1600</text>
+<line x1="230" y1="73" x2="328" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-three-ar)"/>
+<line x1="230" y1="133" x2="328" y2="114" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-three-ar)"/>
+<line x1="230" y1="213" x2="328" y2="213" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-three-ar)"/>
+<path d="M550,102 L610,102 L678,140" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-three-ar)"/>
+<path d="M550,214 L610,214 L678,170" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-three-ar)"/>
+<text class="s-sm" x="20" y="276">lseek 只改中間那一層的一個數字：硬碟完全不知道，共用它的人會一起被移動，自己 open 的人不受影響。</text>
+<text class="s-sm" x="20" y="298">檔案變長改的是右邊那一層：每個人都看得到。</text>
+</svg>
+<figcaption>圖 37.1 — 位移屬於「這一次打開」，大小屬於「這個檔案」。</figcaption>
+</figure>
+<!--/gen:f-three-->
+<p>所以 <code>lseek</code> 很短，做的只有「算出新的數字、檢查範圍、存起來」：</p>
+<!--gen:f-seek-->
+<figure class="fig" id="f-seek">
+<svg viewBox="0 0 900 250" role="img" aria-label="lseek 的三種起點。SEEK_SET 從檔頭算，SEEK_CUR 從目前的位移算，SEEK_END 從檔尾算。結果必須在 0 到檔案大小之間">
+<defs><marker id="f-seek-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="60" y="80" width="780" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="106.5" text-anchor="middle">NOTES.TXT，1600 bytes</text>
+<line x1="60" y1="60" x2="60" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seek-ar)"/>
+<text class="s-key" x="60" y="52" text-anchor="middle">SEEK_SET</text>
+<text class="s-lbl" x="60" y="146" text-anchor="middle">0</text>
+<line x1="450" y1="60" x2="450" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seek-ar)"/>
+<text class="s-key" x="450" y="52" text-anchor="middle">SEEK_CUR</text>
+<text class="s-lbl" x="450" y="146" text-anchor="middle">800</text>
+<line x1="840" y1="60" x2="840" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seek-ar)"/>
+<text class="s-key" x="840" y="52" text-anchor="middle">SEEK_END</text>
+<text class="s-lbl" x="840" y="146" text-anchor="middle">1600</text>
+<path d="M60,166 L60,178 L401,178 L401,130" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seek-ar)"/>
+<text class="s-sm" x="230" y="196" text-anchor="middle">lseek(fd, 700, SEEK_SET)</text>
+<path d="M840,156 L840,178 L770,178 L770,130" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seek-ar)"/>
+<text class="s-sm" x="840" y="196" text-anchor="end">lseek(fd, -13, SEEK_END)，畫得比較遠</text>
+<text class="s-sm" x="20" y="232">超過 1600 回 -22：FAT 沒有辦法記「中間有一段沒寫過」。位移剛好等於 1600 可以，那是下一個要寫的地方。</text>
+</svg>
+<figcaption>圖 37.2 — 同一個數字，三種說法；lseek(fd, 0, SEEK_END) 順便問出檔案多長。</figcaption>
+</figure>
+<!--/gen:f-seek-->
+<figure class="listing" data-src="kernel/file.c" data-rev="2a3db5a" data-lines="297-307"><figcaption>kernel/file.c@2a3db5a:297–307 — 大小要重新問目錄項：別的 fd 可能剛把它寫長了</figcaption><pre><span class="ln" data-n="297">    mutex_lock(&amp;f-&gt;pos);               <span class="t-cmt">/* 別人正在用這個 fd 讀寫的話，等他推完位移 */</span></span><span class="ln hot" data-n="298">    <span class="t-kw">int</span> r = refresh(f) != <span class="t-num">0</span> ? -EIO : -EINVAL;</span><span class="ln" data-n="299">    <span class="t-kw">uint32_t</span> size = f-&gt;f.size, from = whence == SEEK_SET ? <span class="t-num">0</span> : whence == SEEK_CUR ? f-&gt;off : size;</span><span class="ln" data-n="300">    <span class="t-cmt">/* 不先加起來再比：off 是使用者給的，加起來可能繞回去 */</span></span><span class="ln hot" data-n="301">    <span class="t-kw">if</span> (r == -EINVAL &amp;&amp; from &lt;= size &amp;&amp; (off &lt; <span class="t-num">0</span> ? <span class="t-num">0u</span> - (<span class="t-kw">uint32_t</span>)off &lt;= from : (<span class="t-kw">uint32_t</span>)off &lt;= size - from)) {</span><span class="ln hot" data-n="302">        f-&gt;off = from + (<span class="t-kw">uint32_t</span>)off;</span><span class="ln" data-n="303">        r = (<span class="t-kw">int</span>)f-&gt;off;</span><span class="ln" data-n="304">    }</span><span class="ln" data-n="305">    mutex_unlock(&amp;f-&gt;pos);</span><span class="ln" data-n="306">    <span class="t-kw">return</span> r;</span><span class="ln" data-n="307">}</span></pre></figure>
+<p>還有一個小地方：檢查的時候沒有先加起來再比。<code>off</code> 是程式給的，可能大到加起來繞回 0，看起來反而在範圍裡。改成比「剩下多少」，就不會繞。</p>
+<div class="ask"><p class="q">fork 之後，父子行程讀同一個 fd，會讀到重複的內容嗎？各自 open 呢？</p>
+<p><strong>fork 之後不會。kernel 有三層：每個行程的 fd 表、系統共用的 open file description、檔案本身（inode）。位移在中間那一層，fork 與 dup 只抄 fd，兩邊指到同一個，一個人讀了 100 bytes，另一個人就從 100 接著讀。各自 open 會有兩個 open file description，位移各自獨立，會各讀一遍。</strong></p>
+<p>myVibeOS：一樣是三層，中間那一層叫 <code>struct file</code>；檔案那一層是目錄項。</p>
+<p>延伸：<code>pread(fd, buf, n, off)</code> 自己帶位移，不看也不改共用的那一個，多執行緒讀同一個檔案時很好用。</p></div>
+
+<h2 id="append"><span class="no">37.2</span>接在檔尾，檔尾會動</h2>
+<h3>先跑一次：打開的時候就移到檔尾</h3>
+<p>最直覺的做法是：打開時把位移設成檔案大小，之後照平常的寫。兩個行程各開各的，各接 100 行，一行 24 bytes：</p>
+<div class="cmdblock" data-run="step37/atopen"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/file.c'
+s = open(p).read()
+old = '            f-&gt;off = f-&gt;f.size;'
+assert s.count(old) == 1
+s = s.replace(old, '            ;')                                       # write 的時候不看檔尾了
+s = s.replace('    f-&gt;off = 0;\n    f-&gt;refs = 1;\n    f-&gt;pos', '    f-&gt;off = flags &amp; O_APPEND ? ff.size : 0;\n    f-&gt;refs = 1;\n    f-&gt;pos')   # 開檔時就設好
+open(p, 'w').write(s)
+PY
+git diff --stat kernel/file.c
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \nsendkey a\nsendkey p\nsendkey p\nsendkey e\nsendkey n\nsendkey d\nsendkey ret\nwaitfor append: something\nquit\n' &gt; build/x.keys
+scripts/qemu-check.sh -n none -t 60 -k build/x.keys -l build/x.log tests/slow-disk.expect
+tr -d '\r' &lt; build/x.log | grep '^append: two'
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step37/atopen" data-lines="4-5"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">append: two of them, taking turns, one moved to the start: "45", offset 1; another fd saw the end at 10  <span class="mk">①</span>
+append: two processes, 100 lines each: 100 good lines in 2424 bytes  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 4–5 行，完整輸出共 7 行（存檔 docs/_build/runs/step37/atopen.txt）。</p>
+<ol class="marks">
+<li><b>①</b>兩個 fd 輪流寫 3、4、5、6，只剩 45。</li>
+<li><b>②</b>應該有 200 行、4800 bytes。只剩一半：你一行、我一行，剛好互相蓋掉。</li>
+</ol>
+<!--gen:f-race-->
+<figure class="fig" id="f-race">
+<svg viewBox="0 0 900 330" role="img" aria-label="兩個人接同一個檔案。開檔時就記住檔尾：兩個人都從 8 寫起，後寫的蓋掉先寫的。每次寫的時候才看檔尾：第二個人看到的是第一個人寫完之後的檔尾">
+<defs><marker id="f-race-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="136" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">開檔時就記住檔尾</text>
+<rect x="10" y="162" width="880" height="136" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="180">寫的時候才看檔尾</text>
+<text class="s-key" x="30" y="70">A</text>
+<text class="s-key" x="30" y="120">B</text>
+<rect class="s-box" x="60" y="44" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="67.5" text-anchor="middle">open：檔尾是 8</text>
+<rect class="s-box" x="60" y="94" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="117.5" text-anchor="middle">open：檔尾是 8</text>
+<rect class="s-box r-dev" x="240" y="44" width="250" height="38" rx="6"/>
+<text class="s-lbl" x="365" y="67.5" text-anchor="middle">寫 8–9</text>
+<rect class="s-box r-bios" x="510" y="94" width="250" height="38" rx="6"/>
+<text class="s-lbl" x="635" y="117.5" text-anchor="middle">寫 8–9：蓋掉 A 的</text>
+<text class="s-key" x="30" y="220">A</text>
+<text class="s-key" x="30" y="270">B</text>
+<rect class="s-box" x="60" y="194" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="217.5" text-anchor="middle">open</text>
+<rect class="s-box" x="60" y="244" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="267.5" text-anchor="middle">open</text>
+<rect class="s-box r-dev" x="240" y="194" width="250" height="38" rx="6"/>
+<text class="s-lbl" x="365" y="217.5" text-anchor="middle">檔尾是 8：寫 8–9</text>
+<rect class="s-box r-dev" x="510" y="244" width="250" height="38" rx="6"/>
+<text class="s-lbl" x="635" y="267.5" text-anchor="middle">檔尾是 10：寫 10–11</text>
+<text class="s-sm" x="20" y="320">「先 lseek 到檔尾、再 write」是兩次 system call，中間一樣會插進別人：結果和上面那一種相同。</text>
+</svg>
+<figcaption>圖 37.3 — 檔尾是大家的，只有拿著鎖的時候看到的才算數。</figcaption>
+</figure>
+<!--/gen:f-race-->
+<p>問題不在「檔尾在哪裡」算錯，而在<strong class="k">什麼時候看</strong>。看完之後、寫下去之前，別人可以插進來。所以看檔尾和寫下去要在同一段拿著鎖的時間裡：</p>
+<figure class="listing" data-src="kernel/file.c" data-rev="2a3db5a" data-lines="221-228"><figcaption>kernel/file.c@2a3db5a:221–228 — 拿著 fat_lock：重讀目錄項、把位移移到檔尾、寫。三件事中間沒有別人</figcaption><pre><span class="ln" data-n="221">        mutex_lock(&amp;fat_lock);</span><span class="ln hot" data-n="222">        <span class="t-kw">int</span> fresh = fat_refresh(&amp;f-&gt;f);</span><span class="ln" data-n="223">        <span class="t-kw">if</span> (f-&gt;append) {</span><span class="ln hot" data-n="224">            f-&gt;off = f-&gt;f.size;        <span class="t-cmt">/* Step 37：看檔尾在哪裡、寫下去，中間不能放掉鎖，不然兩個人會看到同一個檔尾 */</span></span><span class="ln" data-n="225">        }</span><span class="ln hot" data-n="226">        <span class="t-kw">int</span> put = fresh == <span class="t-num">0</span> ? fat_write(&amp;f-&gt;f, f-&gt;off, buf, n) : -<span class="t-num">1</span>;</span><span class="ln" data-n="227">        <span class="t-kw">int</span> full = put != (<span class="t-kw">int</span>)n &amp;&amp; fat_free_clusters() == <span class="t-num">0</span>;   <span class="t-cmt">/* 要在放掉鎖之前看：別人可能剛好刪掉一個檔 */</span></span><span class="ln" data-n="228">        mutex_unlock(&amp;fat_lock);</span></pre></figure>
+<div class="outblock" data-run="step37/boot" data-lines="167-169"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">append: two of them, taking turns, one moved to the start: "3456", offset 12; another fd saw the end at 11  <span class="mk">①</span>
+append: two processes, 100 lines each: 200 good lines in 4800 bytes  <span class="mk">②</span>
+append: parent and child share one offset: 200 good lines  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 167–169 行，完整輸出共 179 行（存檔 docs/_build/runs/step37/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一個 fd 還特地先 <code>lseek</code> 到檔頭，寫下去照樣在檔尾。<code>O_APPEND</code> 不看位移。</li>
+<li><b>②</b>200 行都在，每一行都完整，每個人的行也照順序。</li>
+<li><b>③</b>沒有 <code>O_APPEND</code>，但是 <code>fork</code> 之後共用同一個開檔物件：位移也是共用的，一樣不會蓋掉。</li>
+</ol>
+<h3>先跑一次：一次接很多</h3>
+<p>kernel 一次最多抄 512 bytes。一次 <code>write</code> 1000 bytes 就分成兩段，每一段各自拿鎖。兩段之間呢？</p>
+<div class="cmdblock" data-run="step37/cut"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i '/if (f-&gt;append) mutex_.*lock(&amp;append_lock);/d' kernel/file.c   # 只靠每一段自己拿的 fat_lock
+git diff --stat kernel/file.c
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor init: started\nquit\n' &gt; build/x.keys
+scripts/qemu-check.sh -n none -t 60 -k build/x.keys -l build/x.log tests/slow-disk.expect
+tr -d '\r' &lt; build/x.log | grep '^mmap: two processes append'
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step37/cut" data-lines="4-4"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">mmap: two processes append 1000 bytes: 2000 bytes, one CUT IN TWO  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 4 行，完整輸出共 5 行（存檔 docs/_build/runs/step37/cut.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一個 byte 都沒少，但是有一筆被切成兩半，中間夾著別人的。</li>
+</ol>
+<!--gen:f-locks-->
+<figure class="fig" id="f-locks">
+<svg viewBox="0 0 900 300" role="img" aria-label="一次接 1000 bytes。kernel 一次抄 512，分兩段。只靠 fat_lock：兩段之間會夾進 B 的。append_lock 從頭拿到尾：B 等 A 的兩段都寫完">
+<defs><marker id="f-locks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="116" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">只有 fat_lock</text>
+<rect x="10" y="142" width="880" height="116" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="160">外面再一把 append_lock</text>
+<rect class="s-box r-c" x="150" y="46" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="236" y="70.5" text-anchor="middle">A：512</text>
+<rect class="s-box r-bios" x="330" y="46" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="416" y="70.5" text-anchor="middle">B：512</text>
+<rect class="s-box r-c" x="510" y="46" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="596" y="70.5" text-anchor="middle">A：488</text>
+<rect class="s-box r-bios" x="690" y="46" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="776" y="70.5" text-anchor="middle">B：488</text>
+<text class="s-sm" x="150" y="112">檔案裡：A 的一半、B 的一半、A 的另一半、B 的另一半</text>
+<rect class="s-box r-c" x="150" y="176" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="236" y="200.5" text-anchor="middle">A：512</text>
+<rect class="s-box r-c" x="330" y="176" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="416" y="200.5" text-anchor="middle">A：488</text>
+<rect class="s-box r-dev" x="510" y="176" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="596" y="200.5" text-anchor="middle">B：512</text>
+<rect class="s-box r-dev" x="690" y="176" width="172" height="40" rx="6"/>
+<text class="s-lbl" x="776" y="200.5" text-anchor="middle">B：488</text>
+<text class="s-sm" x="150" y="242">兩筆都是完整的</text>
+<text class="s-sm" x="20" y="286">不能從頭到尾拿著 fat_lock：抄使用者的記憶體時可能 #PF、去讀檔案，又要拿它（Step 35 的死結）。</text>
+</svg>
+<figcaption>圖 37.4 — 鎖住「一件事」，不是鎖住「一段程式」。</figcaption>
+</figure>
+<!--/gen:f-locks-->
+<p>所以外面再加一把鎖，接在後面的 <code>write</code> 從頭拿到尾。別人這時想接，就在外面等。它和 <code>fat_lock</code> 不一樣：<code>#PF</code> 不會來拿它，所以拿著它碰使用者的記憶體沒有關係。</p>
+<figure class="listing" data-src="kernel/file.c" data-rev="2a3db5a" data-lines="276-280"><figcaption>kernel/file.c@2a3db5a:276–280 — 順序固定：pos → append_lock → load_lock → fat_lock</figcaption><pre><span class="ln" data-n="276">    mutex_lock(&amp;f-&gt;pos);</span><span class="ln hot" data-n="277">    <span class="t-kw">if</span> (f-&gt;append) mutex_lock(&amp;append_lock);</span><span class="ln hot" data-n="278">    <span class="t-kw">int</span> r = do_write(f, ubuf, len);</span><span class="ln hot" data-n="279">    <span class="t-kw">if</span> (f-&gt;append) mutex_unlock(&amp;append_lock);</span><span class="ln" data-n="280">    mutex_unlock(&amp;f-&gt;pos);</span></pre></figure>
+<div class="ask"><p class="q">很多行程同時寫同一個 log 檔，怎麼保證不會互相蓋掉、不會混在一起？</p>
+<p><strong>用 O_APPEND 打開，每一筆 log 用一次 write 寫完。O_APPEND 保證「移到檔尾」和「寫」是同一個動作，不會蓋掉；一次 write 就不會被切開。常見的錯是用 printf 分好幾次寫，或自己先 lseek 到檔尾再 write：中間都會插進別人的。</strong></p>
+<p>myVibeOS：全部的檔案共用一把 <code>append_lock</code>；Linux 是每個 inode 一把。</p>
+<p>延伸：NFS 上的 O_APPEND 沒有這個保證，因為「看檔尾」和「寫」是送到伺服器的兩個動作。</p></div>
+
+<h2 id="flags"><span class="no">37.3</span>開檔的三個旗標</h2>
+<p>Step 23 的 <code>O_CREATE</code> 其實做兩件事：沒有就建，有就清空。<code>&gt;&gt;</code> 只要前一半。所以拆開：</p>
+<!--gen:f-flags-->
+<figure class="fig" id="f-flags">
+<svg viewBox="0 0 900 300" role="img" aria-label="三個旗標各管一件事。檔案不存在：有 O_CREATE 就建，沒有就 -2。檔案存在：有 O_TRUNC 就清空，別人開著就 -16；沒有就照原樣打開。O_APPEND 管的是之後的每一次 write">
+<defs><marker id="f-flags-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="250" y="32" text-anchor="start">檔案不存在</text>
+<text class="s-head" x="520" y="32">檔案已經有了</text>
+<text class="s-sm" x="20" y="72">0（open）</text>
+<rect class="s-box r-bios" x="250" y="46" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="375" y="71.5" text-anchor="middle">-2 沒有這個檔</text>
+<rect class="s-box r-dev" x="520" y="46" width="360" height="42" rx="6"/>
+<text class="s-lbl" x="700" y="71.5" text-anchor="middle">打開</text>
+<text class="s-sm" x="20" y="124">O_CREATE</text>
+<rect class="s-box r-dev" x="250" y="98" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="375" y="123.5" text-anchor="middle">建一個</text>
+<rect class="s-box r-dev" x="520" y="98" width="360" height="42" rx="6"/>
+<text class="s-lbl" x="700" y="123.5" text-anchor="middle">打開，內容照舊</text>
+<text class="s-sm" x="20" y="176">O_CREATE | O_TRUNC（creat、&gt;）</text>
+<rect class="s-box r-dev" x="250" y="150" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="375" y="175.5" text-anchor="middle">建一個</text>
+<rect class="s-box r-asm" x="520" y="150" width="360" height="42" rx="6"/>
+<text class="s-lbl" x="700" y="175.5" text-anchor="middle">清空；有人開著就 -16</text>
+<text class="s-sm" x="20" y="228">O_CREATE | O_APPEND（&gt;&gt;）</text>
+<rect class="s-box r-dev" x="250" y="202" width="250" height="42" rx="6"/>
+<text class="s-lbl" x="375" y="227.5" text-anchor="middle">建一個</text>
+<rect class="s-box r-dev" x="520" y="202" width="360" height="42" rx="6"/>
+<text class="s-lbl" x="700" y="227.5" text-anchor="middle">打開，之後都寫在檔尾</text>
+<text class="s-sm" x="20" y="284">前兩個只管打開的那一刻。O_APPEND 不一樣：它記在開檔物件裡，管到關掉為止。</text>
+</svg>
+<figcaption>圖 37.5 — 以前的 O_CREATE 一個人做兩件事，拆開才組得出 >>。</figcaption>
+</figure>
+<!--/gen:f-flags-->
+<h3>先跑一次：讀不出目錄的時候</h3>
+<p>拆開之後，程式的順序變成「先找，沒有就建」。如果找的時候硬碟剛好讀失敗呢？讓第一次讀取失敗，用 <code>O_CREATE | O_APPEND</code> 打開 <code>NOTES.TXT</code>：</p>
+<div class="cmdblock" data-run="step37/eio"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/} else if (found == -2) {/} else if (0) {/' kernel/file.c   # 讀不出目錄，就當成沒有這個檔
+git diff --stat kernel/file.c
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor init: started\nquit\n' &gt; build/x.keys
+scripts/qemu-check.sh -n none -t 60 -k build/x.keys -l build/x.log tests/slow-disk.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | grep -a "opening for append"
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step37/eio" data-lines="3-3"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">[test] fat: a read error while opening for append: NO ERROR, NOTES.TXT is DAMAGED: 0 bytes; while emptying a file: 1 file of that name  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 3 行，完整輸出共 4 行（存檔 docs/_build/runs/step37/eio.txt）。</p>
+<ol class="marks">
+<li><b>①</b>沒有回報錯誤，1600 bytes 的檔案變成 0。我們只是想接在它後面。</li>
+</ol>
+<!--gen:f-eio-->
+<figure class="fig" id="f-eio">
+<svg viewBox="0 0 900 280" role="img" aria-label="讀不出目錄。把「讀不出來」當成「沒有這個檔」：就去建一個，建檔的程式這次讀得到，發現已經有了，把它清空。分成三種答案：有、沒有、不知道，不知道就回 -5">
+<defs><marker id="f-eio-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">兩種答案</text>
+<rect x="10" y="126" width="880" height="100" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="144">三種答案</text>
+<rect class="s-box" x="130" y="38" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="210" y="63" text-anchor="middle">找 NOTES.TXT</text>
+<text class="s-sm" x="210" y="80" text-anchor="middle">這次讀失敗</text>
+<rect class="s-box r-bios" x="330" y="38" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="410" y="63" text-anchor="middle">「沒有」</text>
+<text class="s-sm" x="410" y="80" text-anchor="middle">其實是不知道</text>
+<rect class="s-box r-c" x="530" y="38" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="610" y="63" text-anchor="middle">建一個</text>
+<text class="s-sm" x="610" y="80" text-anchor="middle">這次讀得到：已經有</text>
+<rect class="s-box r-bios" x="720" y="38" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="795" y="63" text-anchor="middle">清成 0 bytes</text>
+<text class="s-sm" x="795" y="80" text-anchor="middle">資料沒了</text>
+<line x1="290" y1="66" x2="328" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eio-ar)"/>
+<line x1="490" y1="66" x2="528" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eio-ar)"/>
+<line x1="690" y1="66" x2="718" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eio-ar)"/>
+<rect class="s-box" x="130" y="152" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="210" y="177" text-anchor="middle">找 NOTES.TXT</text>
+<text class="s-sm" x="210" y="194" text-anchor="middle">這次讀失敗</text>
+<rect class="s-box r-c" x="330" y="152" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="410" y="177" text-anchor="middle">「不知道」</text>
+<text class="s-sm" x="410" y="194" text-anchor="middle">-2，不是 -1</text>
+<rect class="s-box r-dev" x="530" y="152" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="610" y="177" text-anchor="middle">open 回 -5</text>
+<text class="s-sm" x="610" y="194" text-anchor="middle">檔案原封不動</text>
+<line x1="290" y1="180" x2="328" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eio-ar)"/>
+<line x1="490" y1="180" x2="528" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eio-ar)"/>
+<text class="s-sm" x="20" y="262">同樣的事也發生在「有沒有人開著」：不知道的時候，不能當成沒有人。</text>
+</svg>
+<figcaption>圖 37.6 — 會刪東西的程式，最怕把「問不到」聽成「沒有」。</figcaption>
+</figure>
+<!--/gen:f-eio-->
+<p>「找不到」和「讀不出來」以前是同一個回傳值。只是打開來讀的時候沒關係，最多說一句「沒有這個檔」。會建檔、會清空的時候就很危險。現在 <code>fat_open</code> 有三種答案：</p>
+<figure class="listing" data-src="kernel/file.c" data-rev="2a3db5a" data-lines="77-89"><figcaption>kernel/file.c@2a3db5a:77–89 — 先分清楚有、沒有、不知道，才決定要不要建、要不要清空</figcaption><pre><span class="ln hot" data-n="77">    <span class="t-kw">int</span> found = fat_open(name, &amp;ff), there = found == <span class="t-num">0</span>;</span><span class="ln" data-n="78">    <span class="t-kw">if</span> (flags &amp; ~(<span class="t-kw">uint32_t</span>)(O_CREATE | O_TRUNC | O_APPEND)) {</span><span class="ln" data-n="79">        err = -EINVAL;</span><span class="ln hot" data-n="80">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (found == -<span class="t-num">2</span>) {</span><span class="ln hot" data-n="81">        err = -EIO;                    <span class="t-cmt">/* 讀不出目錄：說不定有這個檔，不能去建一個、順便把它清空 */</span></span><span class="ln" data-n="82">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (!there &amp;&amp; !(flags &amp; O_CREATE)) {</span><span class="ln" data-n="83">        err = -ENOENT;</span><span class="ln hot" data-n="84">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (there &amp;&amp; (flags &amp; O_TRUNC) &amp;&amp; is_open(&amp;ff)) {</span><span class="ln" data-n="85">        err = -EBUSY;                  <span class="t-cmt">/* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */</span></span><span class="ln" data-n="86">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (!there || (flags &amp; O_TRUNC)) {</span><span class="ln hot" data-n="87">        <span class="t-kw">int</span> r = fat_create(name, &amp;ff); <span class="t-cmt">/* 沒有就建，有就清空 */</span></span><span class="ln" data-n="88">        err = r == <span class="t-num">0</span> ? <span class="t-num">0</span> : r == -<span class="t-num">2</span> ? -EINVAL : r == -<span class="t-num">3</span> ? -ENOSPC : -EIO;</span><span class="ln" data-n="89">    }</span></pre></figure>
+<div class="ask"><p class="q">open 的 O_CREAT、O_TRUNC、O_EXCL、O_APPEND 各是什麼？怎麼安全地建一個鎖檔？</p>
+<p><strong>O_CREAT：沒有就建。O_TRUNC：有就清空。O_APPEND：每次寫都在檔尾。O_EXCL 要和 O_CREAT 一起用：已經有了就失敗。建鎖檔用 O_CREAT | O_EXCL，「檢查有沒有」和「建立」是 kernel 裡的同一個動作；自己先用 stat 看、再 open，兩步之間別人也可以建，這叫 TOCTOU（檢查與使用之間的空隙）。</strong></p>
+<p>myVibeOS：沒有 <code>O_EXCL</code>，其他三個都有，不認得的旗標回 -22。</p>
+<p>延伸：要整個換掉一個設定檔，不要直接 O_TRUNC 再寫，中途當掉就只剩半個。寫到新檔，再 rename 過去。</p></div>
+
+<h2 id="shell"><span class="no">37.4</span>shell 的 &gt;&gt;</h2>
+<h3>先跑一次：前後有沒有空白</h3>
+<div class="outblock" data-run="step37/boot" data-lines="144-148"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">vibeOS&gt; echo a &gt;&gt; log.txt  <span class="mk">①</span>
+vibeOS&gt; echo b &gt;&gt;log.txt
+vibeOS&gt; echo c&gt;&gt;log.txt  <span class="mk">②</span>
+vibeOS&gt; wc log.txt
+3 3 6 log.txt  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 144–148 行，完整輸出共 179 行（存檔 docs/_build/runs/step37/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>第一次：<code>log.txt</code> 還沒有，建一個。</li>
+<li><b>②</b>連在一起也認得。</li>
+<li><b>③</b>三行、三個字、6 bytes，前面的都還在。</li>
+</ol>
+<!--gen:f-parse-->
+<figure class="fig" id="f-parse">
+<svg viewBox="0 0 900 250" role="img" aria-label="shell 切 echo c&gt;&gt;log.txt。看到第一個 &gt; 就看下一個字：也是 &gt; 就是接在後面，兩個都改成 0。前面那一段是指令，後面那一段是檔名">
+<defs><marker id="f-parse-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="60" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="83" y="65.5" text-anchor="middle">e</text>
+<rect class="s-box" x="110" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="133" y="65.5" text-anchor="middle">c</text>
+<rect class="s-box" x="160" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="183" y="65.5" text-anchor="middle">h</text>
+<rect class="s-box" x="210" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="233" y="65.5" text-anchor="middle">o</text>
+<rect class="s-box" x="260" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="283" y="65.5" text-anchor="middle">␣</text>
+<rect class="s-box" x="310" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="333" y="65.5" text-anchor="middle">c</text>
+<rect class="s-box r-bios" x="360" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="383" y="65.5" text-anchor="middle">&gt;</text>
+<rect class="s-box r-bios" x="410" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="433" y="65.5" text-anchor="middle">&gt;</text>
+<rect class="s-box" x="460" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="483" y="65.5" text-anchor="middle">l</text>
+<rect class="s-box" x="510" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="533" y="65.5" text-anchor="middle">o</text>
+<rect class="s-box" x="560" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="583" y="65.5" text-anchor="middle">g</text>
+<rect class="s-box" x="610" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="633" y="65.5" text-anchor="middle">.</text>
+<rect class="s-box" x="660" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="683" y="65.5" text-anchor="middle">t</text>
+<rect class="s-box" x="710" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="733" y="65.5" text-anchor="middle">x</text>
+<rect class="s-box" x="760" y="40" width="46" height="42" rx="6"/>
+<text class="s-lbl" x="783" y="65.5" text-anchor="middle">t</text>
+<line x1="385" y1="86" x2="385" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-parse-ar)"/>
+<line x1="435" y1="86" x2="435" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-parse-ar)"/>
+<text class="s-sm" x="410" y="134" text-anchor="middle">都改成 0：字串在這裡切開</text>
+<rect class="s-box r-c" x="60" y="150" width="290" height="44" rx="6"/>
+<text class="s-lbl" x="205" y="176.5" text-anchor="middle">echo c：指令與參數</text>
+<rect class="s-box r-c" x="460" y="150" width="340" height="44" rx="6"/>
+<text class="s-lbl" x="630" y="176.5" text-anchor="middle">log.txt：檔名，append = 1</text>
+<text class="s-sm" x="20" y="230">「&gt; &gt;」中間有空白、「&gt;&gt;&gt;」三個：第二次又看到 &gt;，一段只能有一個，印語法錯誤。</text>
+</svg>
+<figcaption>圖 37.7 — 兩個字的記號：看到第一個，偷看下一個。</figcaption>
+</figure>
+<!--/gen:f-parse-->
+<figure class="listing" data-src="user/shell.c" data-rev="2a3db5a" data-lines="412-418"><figcaption>user/shell.c@2a3db5a:412–418 — 看到 &gt;，偷看下一個字</figcaption><pre><span class="ln" data-n="412">            <span class="t-kw">if</span> (*p == <span class="t-str">'&gt;'</span>) {</span><span class="ln" data-n="413">                *p = <span class="t-num">0</span>;</span><span class="ln hot" data-n="414">                bad |= out != <span class="t-num">0</span>;           <span class="t-cmt">/* 一段只能有一個 &gt; 或 &gt;&gt; */</span></span><span class="ln hot" data-n="415">                g-&gt;append = p[<span class="t-num">1</span>] == <span class="t-str">'&gt;'</span>;   <span class="t-cmt">/* Step 37：連在一起的兩個。中間有空白的 &gt; &gt; 是寫錯了 */</span></span><span class="ln hot" data-n="416">                <span class="t-kw">if</span> (g-&gt;append) *++p = <span class="t-num">0</span>;</span><span class="ln" data-n="417">                out = p + <span class="t-num">1</span>;</span><span class="ln" data-n="418">            }</span></pre></figure>
+<h3>先跑一次：接在自己後面</h3>
+<p>有了 <code>&gt;&gt;</code>，就可以寫出 <code>cat a&gt;&gt;a</code>。以前的 <code>cat</code> 讀到 0 才停：</p>
+<div class="cmdblock" data-run="step37/self"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/int n, left = lseek(fd, 0, SEEK_END);/int n, left = -1;/' user/cat.c   # 讀到 0 為止，像以前一樣
+git diff --stat user/cat.c
+make &gt; /dev/null 2&gt;&amp;1
+cat &gt; build/x.keys &lt;&lt;'K'
+waitfor vibeOS&gt; 
+sendkey e
+sendkey c
+sendkey h
+sendkey o
+sendkey spc
+sendkey a
+sendkey shift-dot
+sendkey a
+sendkey ret
+waitfor vibeOS&gt; 
+sendkey c
+sendkey a
+sendkey t
+sendkey spc
+sendkey a
+sendkey shift-dot
+sendkey shift-dot
+sendkey a
+sendkey ret
+waitfor vibeOS&gt; 
+sendkey w
+sendkey c
+sendkey spc
+sendkey a
+sendkey ret
+waitfor vibeOS&gt; 
+quit
+K
+scripts/qemu-check.sh -n none -t 90 -k build/x.keys -l build/x.log tests/slow-disk.expect
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; echo/,$p'
+git checkout user/</pre></div>
+<div class="outblock" data-run="step37/self" data-lines="4-8"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">vibeOS&gt; echo a&gt;a
+vibeOS&gt; cat a&gt;&gt;a
+cat: a: write error  <span class="mk">①</span>
+vibeOS&gt; wc a
+69376 69376 138752 a  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 4–8 行，完整輸出共 9 行（存檔 docs/_build/runs/step37/self.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一直寫到硬碟滿了才停。</li>
+<li><b>②</b>一個 2 bytes 的檔案，變成 13 萬 bytes。</li>
+</ol>
+<!--gen:f-self-->
+<figure class="fig" id="f-self">
+<svg viewBox="0 0 900 260" role="img" aria-label="cat a 接到 a 自己。讀到 0 才停：每讀一段就變長一段，檔尾永遠在前面。開始時先問檔尾在哪裡：只讀到那裡，接完就停">
+<defs><marker id="f-self-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="96" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">讀到 0 為止</text>
+<rect x="10" y="122" width="880" height="96" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="140">讀到「開始時的」檔尾</text>
+<rect class="s-box r-asm" x="170" y="42" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="222" y="61" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="222" y="78" text-anchor="middle">原本的</text>
+<rect class="s-box r-bios" x="282" y="42" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="334" y="61" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="334" y="78" text-anchor="middle">第 1 次接的</text>
+<rect class="s-box r-bios" x="394" y="42" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="446" y="61" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="446" y="78" text-anchor="middle">第 2 次接的</text>
+<rect class="s-box r-bios" x="506" y="42" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="558" y="61" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="558" y="78" text-anchor="middle">第 3 次接的</text>
+<rect class="s-box r-bios" x="618" y="42" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="670" y="61" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="670" y="78" text-anchor="middle">第 4 次接的</text>
+<rect class="s-box r-bios" x="730" y="42" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="782" y="61" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="782" y="78" text-anchor="middle">第 5 次接的</text>
+<text class="s-lbl" x="850" y="70">……</text>
+<rect class="s-box r-asm" x="170" y="152" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="222" y="171" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="222" y="188" text-anchor="middle">原本的</text>
+<rect class="s-box r-dev" x="282" y="152" width="104" height="44" rx="6"/>
+<text class="s-lbl" x="334" y="171" text-anchor="middle">2 bytes</text>
+<text class="s-sm" x="334" y="188" text-anchor="middle">接一次</text>
+<text class="s-sm" x="400" y="178">開始時問到檔尾是 2：讀完 2 bytes 就停</text>
+<text class="s-sm" x="20" y="246">GNU 的 cat 會先認出「輸入和輸出是同一個檔案」，直接拒絕。</text>
+</svg>
+<figcaption>圖 37.8 — 一邊讀一邊寫同一個東西，要先說好讀到哪裡。</figcaption>
+</figure>
+<!--/gen:f-self-->
+<p>剛做好的 <code>lseek</code> 馬上用得到：開始之前先問檔尾在哪裡，只讀到那裡。pipe 和鍵盤問不出檔尾，就照舊讀到 0：</p>
+<figure class="listing" data-src="user/cat.c" data-rev="2a3db5a" data-lines="21-24"><figcaption>user/cat.c@2a3db5a:21–24 — lseek 到檔尾，回傳值就是檔案多長</figcaption><pre><span class="ln hot" data-n="21">    <span class="t-kw">int</span> n, left = lseek(fd, <span class="t-num">0</span>, SEEK_END);</span><span class="ln hot" data-n="22">    <span class="t-kw">if</span> (left &gt;= <span class="t-num">0</span>) lseek(fd, <span class="t-num">0</span>, SEEK_SET);</span><span class="ln" data-n="23">    <span class="t-kw">while</span> (left != <span class="t-num">0</span> &amp;&amp; (n = read(fd, buf, left &gt; <span class="t-num">0</span> &amp;&amp; left &lt; (<span class="t-kw">int</span>)<span class="t-kw">sizeof</span> buf ? left : (<span class="t-kw">int</span>)<span class="t-kw">sizeof</span> buf)) &gt; <span class="t-num">0</span>) {</span><span class="ln hot" data-n="24">        <span class="t-kw">if</span> (left &gt; <span class="t-num">0</span>) left -= n;</span></pre></figure>
+
+<h2 id="disk"><span class="no">37.5</span>檔案系統變大：FAT 有兩個磁區</h2>
+<p>程式越來越多，128 KB 的檔案系統快滿了。改成 256 KB，cluster 從 249 個變成 503 個，FAT 的一個磁區只放得下 341 項，所以要兩個。讀的部分從 Step 16 起就照 BPB 說的大小做，一行都不用改。寫的部分要多想一點：</p>
+<p>為什麼不一次開大一點？FAT12 最多可以有 4084 個 cluster，差不多 2 MB。但是整份 FAT 是讀進記憶體的，每次開機的測試也要把硬碟寫滿一次，越大越慢。先給兩倍，不夠再說：要改的只有 <code>layout.h</code> 的一個數字和 <code>mkfat.py</code> 的 FAT 大小，後面的 swap 區與測試用的磁區會自己往後移。</p>
+<!--gen:f-straddle-->
+<figure class="fig" id="f-straddle">
+<svg viewBox="0 0 900 290" role="img" aria-label="FAT 變成兩個磁區。第 341 項從 byte 511 開始，佔 12 個 bit：前 4 個 bit 在第一個磁區的最後一個 byte，後 8 個在第二個磁區的第一個 byte。改這一項，兩個磁區都要寫">
+<defs><marker id="f-straddle-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="50" width="400" height="60" rx="6"/>
+<text class="s-lbl" x="220" y="77" text-anchor="middle">FAT 的第 1 個磁區</text>
+<text class="s-sm" x="220" y="94" text-anchor="middle">byte 0–511：第 0 到 340 項</text>
+<rect class="s-box r-asm" x="480" y="50" width="400" height="60" rx="6"/>
+<text class="s-lbl" x="680" y="77" text-anchor="middle">FAT 的第 2 個磁區</text>
+<text class="s-sm" x="680" y="94" text-anchor="middle">byte 512–1023：第 342 項以後</text>
+<rect class="s-box r-bios" x="330" y="140" width="120" height="46" rx="6"/>
+<text class="s-lbl" x="390" y="167.5" text-anchor="middle">byte 511</text>
+<rect class="s-box r-bios" x="450" y="140" width="120" height="46" rx="6"/>
+<text class="s-lbl" x="510" y="167.5" text-anchor="middle">byte 512</text>
+<line x1="390" y1="114" x2="390" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-straddle-ar)"/>
+<line x1="510" y1="114" x2="510" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-straddle-ar)"/>
+<text class="s-lbl" x="450" y="206" text-anchor="middle">第 341 項的 4 個 bit ＋ 8 個 bit</text>
+<text class="s-sm" x="20" y="244">以前 FAT 只有一個磁區，每次整份寫回去就好。現在記著哪幾個磁區改過，只寫那幾個。</text>
+<text class="s-sm" x="20" y="266">兩個磁區不能一起寫。斷電剛好在中間，這一項就只對一半：這件事留給日誌（Step 39）。</text>
+</svg>
+<figcaption>圖 37.9 — 1.5 個 byte 一項，總有一項會跨在邊界上。</figcaption>
+</figure>
+<!--/gen:f-straddle-->
+<h3>先跑一次：弄壞隔壁</h3>
+<p>FAT12 一項是 12 個 bit，兩項共用一個 byte。寫其中一項的時候，另外 4 個 bit 要原樣留著。拿掉這件事，開機測試照樣通過，關機之後從主機上看：</p>
+<div class="cmdblock" data-run="step37/neighbour"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/(w \&amp; 0x000F) | (v &lt;&lt; 4)/v &lt;&lt; 4/' kernel/fat.c   # 寫奇數項時，沒留住隔壁的 4 個 bit
+git diff --stat kernel/fat.c
+make &gt; /dev/null 2&gt;&amp;1
+printf 'waitfor vibeOS&gt; \nquit\n' &gt; build/x.keys
+scripts/qemu-check.sh -n none -t 60 -k build/x.keys -l build/x.log tests/slow-disk.expect
+python3 scripts/fsck.py build/disk.img | head -4
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step37/neighbour" data-lines="4-4"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">FAIL: build/disk.img: SWAP.ELF：cluster 255 已經是 SIGNAL.ELF 的  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 4 行，完整輸出共 5 行（存檔 docs/_build/runs/step37/neighbour.txt）。</p>
+<ol class="marks">
+<li><b>①</b>寫自己的檔案，壞的是別人：<code>SWAP.ELF</code> 的鏈接到 <code>SIGNAL.ELF</code> 去了。</li>
+</ol>
+<figure class="listing" data-src="kernel/fat.c" data-rev="2a3db5a" data-lines="213-223"><figcaption>kernel/fat.c@2a3db5a:213–223 — 只改自己的 12 個 bit；順便記下改到哪個磁區</figcaption><pre><span class="ln" data-n="213"><span class="t-kw">static</span> <span class="t-kw">void</span> fat_set(<span class="t-kw">uint16_t</span> n, <span class="t-kw">uint16_t</span> v) {</span><span class="ln" data-n="214">    <span class="t-kw">uint32_t</span> off = n + n / <span class="t-num">2</span>;</span><span class="ln" data-n="215">    <span class="t-kw">uint16_t</span> w = rd16(fat_buf + off);</span><span class="ln" data-n="216">    <span class="t-kw">if</span> (n &amp; <span class="t-num">1</span>) {</span><span class="ln hot" data-n="217">        w = (<span class="t-kw">uint16_t</span>)((w &amp; <span class="t-num">0x000F</span>) | (v &lt;&lt; <span class="t-num">4</span>));</span><span class="ln" data-n="218">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="219">        w = (<span class="t-kw">uint16_t</span>)((w &amp; <span class="t-num">0xF000</span>) | (v &amp; <span class="t-num">0x0FFF</span>));</span><span class="ln" data-n="220">    }</span><span class="ln" data-n="221">    wr16(fat_buf + off, w);</span><span class="ln hot" data-n="222">    fat_dirty |= <span class="t-num">1u</span> &lt;&lt; (off / SECTOR_SIZE) | <span class="t-num">1u</span> &lt;&lt; ((off + <span class="t-num">1</span>) / SECTOR_SIZE);   <span class="t-cmt">/* 一項可能跨在兩個磁區上 */</span></span><span class="ln" data-n="223">}</span></pre></figure>
+<p>這種錯很難從症狀找到原因。壞掉的檔案和剛才寫的檔案一點關係都沒有，它們只是在 FAT 裡剛好是鄰居；而且要等到下一次讀它，才會發現。</p>
+<p>檢查的是 <code>scripts/fsck.py</code>，跑在主機上，和 kernel 沒有共用一行程式。QEMU 關掉之後，它照 FAT 的規格把整個映像重新走一遍：</p>
+<!--gen:f-fsck-->
+<figure class="fig" id="f-fsck">
+<svg viewBox="0 0 900 290" role="img" aria-label="fsck.py 在主機上檢查的四件事：兩份 FAT 一樣；每個檔案的鏈走得完，長度和大小對得上；沒有兩個檔案共用 cluster；沒有漏掉的 cluster">
+<defs><marker id="f-fsck-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">檢查什麼</text>
+<text class="s-head" x="230" y="30">看到這個</text>
+<text class="s-head" x="450" y="30">又看到這個</text>
+<text class="s-head" x="680" y="30">多半是</text>
+<text class="s-lbl" x="20" y="69">兩份 FAT 一樣</text>
+<rect class="s-box r-asm" x="230" y="44" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="330" y="68.5" text-anchor="middle">第一份：9 → 16</text>
+<rect class="s-box r-bios" x="450" y="44" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="550" y="68.5" text-anchor="middle">第二份：9 → 0</text>
+<text class="s-sm" x="680" y="69">只寫了第一份</text>
+<text class="s-lbl" x="20" y="119">鏈的長度 = 大小</text>
+<rect class="s-box r-asm" x="230" y="94" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="330" y="118.5" text-anchor="middle">1600 bytes 要 4 個</text>
+<rect class="s-box r-bios" x="450" y="94" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="550" y="118.5" text-anchor="middle">鏈上只有 2 個</text>
+<text class="s-sm" x="680" y="119">接新 cluster 時斷了</text>
+<text class="s-lbl" x="20" y="169">沒有人共用</text>
+<rect class="s-box r-asm" x="230" y="144" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="330" y="168.5" text-anchor="middle">A：2 → 9 → 30</text>
+<rect class="s-box r-bios" x="450" y="144" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="550" y="168.5" text-anchor="middle">B：30 → 37</text>
+<text class="s-sm" x="680" y="169">寫一項時弄壞隔壁</text>
+<text class="s-lbl" x="20" y="219">沒有漏掉的</text>
+<rect class="s-box r-asm" x="230" y="194" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="330" y="218.5" text-anchor="middle">FAT 說 41 有人用</text>
+<rect class="s-box r-bios" x="450" y="194" width="200" height="40" rx="6"/>
+<text class="s-lbl" x="550" y="218.5" text-anchor="middle">沒有檔案走得到 41</text>
+<text class="s-sm" x="680" y="219">刪檔時沒還完</text>
+<text class="s-sm" x="20" y="272">kernel 自己讀得回來不算：它看的是記憶體裡的 FAT。重開機之後讀的才是硬碟上的。</text>
+</svg>
+<figcaption>圖 37.10 — 同一份規則寫兩次：一次用 C 寫進去，一次用 Python 讀出來。</figcaption>
+</figure>
+<!--/gen:f-fsck-->
+<div class="outblock" data-run="step37/boot" data-lines="179-179"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">PASS: build/disk.img 的檔案系統是好的：30 個檔案，65 個空的 cluster  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 179 行，完整輸出共 179 行（存檔 docs/_build/runs/step37/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>建過、接過、刪過、寫滿過之後，硬碟上的每一條鏈都還是對的。</li>
+</ol>
+<div class="ask"><p class="q">檔案刪掉了，磁碟空間沒有回來，可能是什麼原因？</p>
+<p><strong>第一個可能：還有行程開著它。刪檔只拿掉名字，要等最後一個 fd 關掉，空間才會還；用 lsof 找出是誰，常見的是還在寫舊 log 的服務。第二個可能：還有別的 hard link。第三個可能：檔案系統不一致，區塊被標成有人用，但是沒有檔案指到它，要卸載之後跑 fsck。</strong></p>
+<p>myVibeOS：開著的檔案不准刪（-16），所以沒有第一種；也沒有 hard link。第三種由 <code>fsck.py</code> 檢查，但它只檢查，不會修。</p>
+<p>延伸：fsck 要把整顆硬碟走一遍，硬碟越大越久。日誌檔案系統就是為了不要每次斷電都跑它（Step 39）。</p></div>
+
+<h2 id="pitfalls"><span class="no">37.6</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>打開時就移到檔尾</h3><dl><dt>症狀</dt><dd>一個人用沒事，兩個人用就少一半</dd><dt>後果</dt><dd>後寫的蓋掉先寫的（<a href="#append">37.2</a> 的實驗）</dd><dt>正解</dt><dd>每次 <code>write</code> 都在拿著鎖的時候重新看檔尾</dd></dl></div>
+<div class="pit"><h3>「讀不出來」當成「沒有」</h3><dl><dt>症狀</dt><dd>硬碟偶爾出錯，檔案就變成 0 bytes</dd><dt>後果</dt><dd>建檔的程式把原本的清空（<a href="#flags">37.3</a> 的實驗）</dd><dt>正解</dt><dd>分成三種回傳值，不知道就回 -5</dd></dl></div>
+<div class="pit"><h3>檔案剛好 512 bytes</h3><dl><dt>症狀</dt><dd>接第 513 個 byte 失敗，或寫到別的地方</dd><dt>後果</dt><dd>最後一個 cluster 滿了，沒有接新的</dd><dt>正解</dt><dd>走鏈時碰到結尾就配一個，<code>fat_write</code> 本來就會</dd></dl></div>
+<div class="pit"><h3>FAT 只寫第一個磁區</h3><dl><dt>症狀</dt><dd>現在都正常，重開機之後大檔案後半段不見</dd><dt>後果</dt><dd>記憶體裡是新的，硬碟上是舊的</dd><dt>正解</dt><dd>記著哪幾個磁區改過；跨在邊界上的那一項，兩個都算</dd></dl></div>
+<div class="pit"><h3><code>&gt;&gt;</code> 要有空白才認得</h3><dl><dt>症狀</dt><dd><code>echo c&gt;&gt;log.txt</code> 說語法錯誤</dd><dt>後果</dt><dd>先照空白切字，才找記號</dd><dt>正解</dt><dd>先一個字一個字找記號，再切空白</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">37.7</span>小結與下一步</h2>
+<ul>
+<li>位移在開檔物件裡；<code>lseek</code> 只改它，不碰硬碟（<a href="#offset">37.1</a>）。</li>
+<li>接在檔尾 = 拿著鎖的時候才看檔尾，馬上寫；一次 <code>write</code> 從頭到尾不讓別人插進來（<a href="#append">37.2</a>）。</li>
+<li>建立、清空、接在後面是三件事；「不知道有沒有」不能當成「沒有」（<a href="#flags">37.3</a>）。</li>
+<li>kernel 讀得回來，不代表硬碟上是對的：從外面再檢查一次（<a href="#disk">37.5</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：不能超過檔尾再寫；不能把檔案截短到一半；接在後面的 <code>write</code> 全部的檔案共用一把鎖；沒有 <code>O_APPEND</code> 的 <code>write</code> 超過 512 bytes 時，別的 fd 還是可能看到一半；寫到一半斷電，檔案系統會壞，FAT 變成兩個磁區之後多了一種壞法。</p>
+<p>下一章替檔案分家。現在 28 個檔案全部擠在根目錄，而根目錄只有 64 格。</p>
+
+<details class="quiz"><summary>自我測驗 1：用 <code>O_APPEND</code> 打開，<code>lseek</code> 到檔頭，<code>read</code> 會從哪裡讀？<code>write</code> 呢？</summary><p><code>read</code> 從檔頭讀，它看位移。<code>write</code> 寫在檔尾，寫完之後位移也停在新的檔尾，所以接著 <code>read</code> 會拿到 0。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>(echo a; echo b) &gt; x</code> 這種兩個程式共用一個輸出的情況，為什麼不用 <code>O_APPEND</code> 也不會互相蓋掉？</summary><p>兩個程式的 fd 1 是從同一個 shell 繼承來的，指到同一個開檔物件。第一個寫完，位移已經往前推了。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼不乾脆一直拿著 <code>fat_lock</code> 寫完 1000 bytes？</summary><p>中間要抄使用者的記憶體。那一頁可能在硬碟上，#PF 要讀檔案，又要拿 <code>fat_lock</code>：自己等自己。</p></details>
+<details class="quiz"><summary>自我測驗 4：FAT12 的第 0 項到第幾項放得進一個 512 bytes 的磁區？</summary><p>完整的到第 340 項（byte 510 與 511 的前半）。第 341 項從 byte 511 的後半開始，後 8 個 bit 在下一個磁區。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step36.html">← 前章 Step 36：swap</a>
+  <span class="off">後章 → Step 38：子目錄與路徑（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>2a3db5a</code>（<code>git show 2a3db5a:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step37/</code>，實跑日期 2026-12-30，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step37.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
