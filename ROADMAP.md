@@ -410,7 +410,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
 >
 > system call 號碼從 25 接著編，是預定的，實作時以 `syscall_nr.h` 為準。新的自我測試一律排在現有的之後、啟動 shell 之前，前面的 pid 才不會全部移位；但 shell 的 pid、`ps`、`mem` 與 `ls` 的數字還是會變，每一步都要先改 boot.expect、reboot.expect 與 signal.*。
 
-- [ ] **PR #29 — PCI 掃描：讓 kernel 自己找到網卡**　`M`
+- [x] **PR #29 — PCI 掃描：讓 kernel 自己找到網卡**　`M`
   - **三大觀念**：①PCI 的設定空間：每個裝置用「匯流排、裝置、功能」三個號碼定址，各有 256 bytes 的設定空間，用 I/O port 0xCF8 寫位址、0xCFC 讀寫資料　②BAR：裝置的暫存器放在哪個實體位址，不是寫死的，BIOS 開機時配好寫在這裡，驅動來讀　③vendor id 讀到 0xFFFF 就是那個位置沒有裝置：掃描就是每一格都問一次
   - **設計**：
     - `io.h` 加 `inl`、`outl`（現在只有 8 位元的，和搬硬碟資料的 `insw`、`outsw`）。新檔 `kernel/pci.c`：讀寫設定空間的一個 32 位元字、掃描、`pci_find(vendor, device)`。只掃匯流排 0 的 32 個裝置；標頭類型的 bit 7 是 1 才看功能 1–7。QEMU 的 pc 機型只有這一條匯流排，PCI bridge 後面的不找。
@@ -419,6 +419,8 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - Makefile 與 qemu-check.sh 明講 `-netdev user,id=net0 -device e1000,netdev=net0`，不靠預設值（q35 機型的預設就換成 e1000e 了）；`id` 之後給 filter-dump 用。
   - **常見錯誤**：位址忘了 bit 31（enable）；位移沒有對齊 4；多功能的裝置只看功能 0（QEMU 的硬碟控制器就在 00:01.1）；BAR 的低 4 位是旗標，沒去掉就當成位址用；命令暫存器用 32 位元寫回去，連帶把上半部的狀態位元（寫 1 清除）也清了；把 BAR 當成能直接用的指標（分頁開著，沒映射就 #PF，下一步才映射）。
   - **驗收**：開機印出裝置清單，裡面有 `00:03.0 8086:100e`、BAR0 是記憶體、中斷線 11；和 QEMU monitor 的 `info pci` 對得上（按鍵檔裡下這個指令，它的輸出在 monitor 的紀錄檔）。用 `-nic none` 開機：印出沒有網卡，其他測試照過，shell 照常。
+  - **決策（PR #29）**：比對 `info pci` 做成 `scripts/pci-check.py`，CI 每次都跑：裝置、編號、中斷線、BAR0 的起點與結尾都要一樣。`qemu-check.sh` 加 `-n user|none`（不是任意參數）。中斷腳是 0 的裝置不印中斷線。BAR 的大小用「寫全 1 讀回來」量，量的時候關掉記憶體回應、關中斷，做完檢查 BAR 與命令暫存器和原本一樣。`tests/boot.keys` 最後加 `quit`，按完就結束，不等到逾時。
+  - **驗收結果（PR #29）**：六個裝置，`00:03.0 8086:100e class 02.00 network, IRQ 11`，BAR0 `0xfeb80000 - 0xfeb9ffff`、128 KB，和 `info pci` 一致；`-n none` 開得了機。命令暫存器讀到 0x0103：實跑確認 SeaBIOS 開了記憶體、沒開 bus master。實驗：忘了 bit 31 → 一個裝置都沒有，而 kernel 自己的檢查照樣 PASS（擋下來的是期望檔）；只看功能 0 → 少 00:01.1 與 00:01.3，由 pci-check 抓到；BAR0 直接當指標 → `#PF at 0xfeb80000`。payload 74440 bytes（替身），比 Step 28 多約 2.2 KB。
 
 - [ ] **PR #30 — e1000 驅動：用 DMA 與中斷收送封包**　`L`（不可分割：只會送不會收，沒有東西可以驗證）
   - **三大觀念**：①MMIO：暫存器出現在實體位址上，用一般的讀寫指令存取，但不能被快取、也不能被編譯器省掉　②DMA 描述符環：驅動和網卡共用記憶體裡的一個陣列，網卡推 head、驅動推 tail，描述符裡的 DD 位元說「這一格做完了」；裡面寫的都是**實體**位址　③電位觸發的中斷：網卡把線一直拉著，直到驅動讀了 ICR；沒讀就送 EOI，會馬上再進來一次

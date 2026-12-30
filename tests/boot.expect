@@ -360,6 +360,21 @@ ring 3 fault in pid 70: Debug (#DB), killed
 signal: single-stepping itself -1, and into a system call -1
 [test] SIGNAL.ELF (pid 56) exited with code 0; frames and heap as before
 [test] PASS: signal
+# Step 29：掃描 PCI 匯流排 0。這六個是 QEMU pc 機型的裝置；00:01.1（硬碟控制器）不是功能 0，
+# 要看 00:01.0 的標頭說「我有好幾個功能」才找得到。清單與 BAR0 另外由 scripts/pci-check.py 和 QEMU 自己的 info pci 比對
+pci: devices on bus 0:
+  00:00.0 8086:1237 class 06.00 bridge
+  00:01.0 8086:7000 class 06.01 bridge
+  00:01.1 8086:7010 class 01.01 storage
+  00:01.3 8086:7113 class 06.80 bridge, IRQ 9
+  00:02.0 1234:1111 class 03.00 display
+  00:03.0 8086:100e class 02.00 network, IRQ 11
+pci: network card 00:03.0 is an e1000 (82540EM): BAR0 = memory 0x
+ 128 KB, IRQ 11
+# 量 BAR 的大小要先寫全 1 再讀回來：量完要放回原本的位址，命令暫存器也要和原本一樣
+[test] pci: BAR0 and the command register are as before the size probe
+[test] pci: empty slot 00:1f.0 reads 0xffffffff
+[test] PASS: pci
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
 init: started SHELL.ELF (pid 71)

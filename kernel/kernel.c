@@ -17,6 +17,7 @@
  *    files_selftest()             Step 19：FILES.ELF 用 open、read、close 讀檔，結束時 kernel 關掉它沒關的 fd
  *    spawn_selftest()             Step 20：SPAWN.ELF 在 ring 3 啟動、等待別的程式；它留下的孤兒由 pid 0 收
  *    abi_selftest()               Step 21：給 shell 用的新 system call 不信任使用者的指標與個數
+ *    pci_init()                   Step 29：掃描 PCI 匯流排 0，找到網卡
  *    init_run()                   Step 21：pid 0 變成 init，啟動 SHELL.ELF（ring 3）、等它、再啟動；收孤兒（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -49,6 +50,7 @@
 #include "io.h"
 #include "wait.h"
 #include "file.h"
+#include "pci.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1607,6 +1609,45 @@ static int run_checked(const char *name) {
     return code == 0 && same;
 }
 
+/* -----------------------------------------------------------------------------
+ * Step 29：PCI。清單對不對由 scripts/pci-check.py 和 QEMU 的 info pci 比；這裡看 kernel 自己看得出來的
+ * --------------------------------------------------------------------------- */
+#define E1000_VENDOR 0x8086
+#define E1000_DEVICE 0x100E
+
+static int pci_selftest(void) {
+    int ok = 1;
+    const struct pci_dev *nic = pci_find(E1000_VENDOR, E1000_DEVICE);
+    if (nic) {
+        uint32_t bar = pci_read(nic->dev, nic->func, PCI_BAR0), cmd = pci_read(nic->dev, nic->func, PCI_COMMAND);
+        uint32_t size = pci_bar_size(nic, PCI_BAR0), base = bar & ~0xFu;
+        vga_write("pci: network card 00:");
+        print_hex8(nic->dev);
+        vga_putchar('.');
+        print_dec(nic->func);
+        vga_write(" is an e1000 (82540EM): BAR0 = memory ");
+        print_hex32(base);
+        vga_write(" - ");
+        print_hex32(base + size - 1);
+        vga_write(", ");
+        print_dec(size / 1024);
+        vga_write(" KB, IRQ ");
+        print_dec(nic->irq);
+        vga_putchar('\n');
+        ok = size != 0 && base != 0 && pci_read(nic->dev, nic->func, PCI_BAR0) == bar &&
+             pci_read(nic->dev, nic->func, PCI_COMMAND) == cmd;
+        vga_write(ok ? "[test] pci: BAR0 and the command register are as before the size probe\n"
+                     : "[test] pci: the size probe CHANGED the configuration\n");
+    } else {
+        vga_write("pci: no e1000 network card\n");
+    }
+    uint32_t empty = pci_read(31, 0, PCI_ID);
+    vga_write("[test] pci: empty slot 00:1f.0 reads ");
+    print_hex32(empty);
+    vga_putchar('\n');
+    return ok && empty == 0xFFFFFFFFu && pci_find(0xFFFF, 0xFFFF) == 0;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -1685,5 +1726,7 @@ void kernel_main(void) {
     print_result("fork", run_checked("FORK.ELF") && cow_ok);   /* Step 26：fork、exec、共用的 fd */
     print_result("pipe", run_checked("PIPE.ELF"));   /* Step 27：檔尾、EPIPE、比緩衝區大的資料、dup2 */
     print_result("signal", run_checked("SIGNAL.ELF"));   /* Step 28：處理函式、叫醒睡著的、sigreturn 不相信使用者 */
+    pci_init();                         /* Step 29：匯流排 0 上有哪些裝置 */
+    print_result("pci", pci_selftest());
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }
