@@ -63,7 +63,8 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
               build/syscall.o build/process.o \
               build/ata.o build/disk.o build/fat.o build/elf.o \
-              build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o
+              build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o \
+              build/pci.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
@@ -196,6 +197,10 @@ $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	head -c 512 /dev/zero >> $@          # Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
 	@echo "Built $@ ($$(stat -c%s $@) bytes total)"
 
+# Step 29：網卡。pc 機型預設就會插一張 e1000，這裡明講：不靠預設值，而且 id 之後拿來接封包紀錄。
+# user 網路不用 root、不用設定：QEMU 自己扮演閘道 10.0.2.2 與 DNS 10.0.2.3
+NET = -netdev user,id=net0 -device e1000,netdev=net0
+
 # 用 QEMU 執行
 #   -nographic：輸出（含序列埠）直接進 terminal；離開：先按 Ctrl-A，再按 X
 #   註：進 protected mode 後寫到 VGA(0xB8000) 的字在 -nographic 下看不到，
@@ -204,10 +209,10 @@ $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 # （scripts/qemu-check.sh 也從它複製）。要接著上一次寫的內容再開，用 make run-again
 run: $(OS_IMG)
 	cp $(OS_IMG) build/disk.img
-	$(QEMU) -drive format=raw,file=build/disk.img -nographic
+	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -nographic
 
 run-again:
-	$(QEMU) -drive format=raw,file=build/disk.img -nographic
+	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -nographic
 
 # 要打字給 kernel 時用這個（Step 8 起）
 #   -nographic 把終端機接到「序列埠」：你打的字進的是 COM1，不是 PS/2 鍵盤，kernel 收不到。
@@ -215,7 +220,7 @@ run-again:
 #   離開：先按 Esc 再按 2 切到 QEMU monitor，打 quit 按 Enter。
 run-curses: $(OS_IMG)
 	cp $(OS_IMG) build/disk.img
-	$(QEMU) -drive format=raw,file=build/disk.img -display curses
+	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -display curses
 
 clean:
 	rm -rf build

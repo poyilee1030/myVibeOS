@@ -25,6 +25,17 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+/* Step 29：PCI 的設定空間一次讀寫 32 位元 */
+static inline void outl(uint16_t port, uint32_t val) {
+    __asm__ volatile ("outl %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline uint32_t inl(uint16_t port) {
+    uint32_t ret;
+    __asm__ volatile ("inl %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
 /* Step 22：ATA 的資料暫存器是 16 位元。insw / outsw 用 rep 一次搬 n 個 word */
 static inline void insw(uint16_t port, void *buf, uint32_t n) {
     __asm__ volatile ("rep insw" : "+D"(buf), "+c"(n) : "d"(port) : "memory");
