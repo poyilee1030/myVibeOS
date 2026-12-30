@@ -3,7 +3,7 @@
 # qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -19,6 +19,7 @@
 #   -r：不重新複製，接著開上一次的 build/disk.img（Step 23：測重開機之後寫進去的檔案還在）。
 #   -d 選項：加在 QEMU 的 -drive 後面，例如 throttling.iops-write=2（一秒只准寫 2 次，模擬很慢的硬碟）。
 #   -n 網卡：user（預設）= 一張 e1000 接 QEMU 內建的 user 網路；none = 沒有網卡（Step 29）。
+#   -p 檔：把網路線上的每個封包存成 pcap（Step 30：QEMU 的 filter-dump），給 scripts/pcap-check.py 或 Wireshark 看。
 #
 # 為什麼這樣接：
 #   -display none            不開視窗（CI 沒有螢幕）
@@ -38,7 +39,8 @@ LOG="build/serial.log"
 REUSE=0
 DRIVE=""
 NIC="user"
-while getopts "t:k:l:rd:n:" opt; do
+PCAP=""
+while getopts "t:k:l:rd:n:p:" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
@@ -46,7 +48,8 @@ while getopts "t:k:l:rd:n:" opt; do
     r) REUSE=1 ;;
     d) DRIVE=",$OPTARG" ;;
     n) NIC="$OPTARG" ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none] <期望檔>" >&2; exit 2 ;;
+    p) PCAP="$OPTARG" ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none] [-p 封包檔] <期望檔>" >&2; exit 2 ;;
   esac
 done
 case "$NIC" in
@@ -54,6 +57,10 @@ case "$NIC" in
   none) NET=(-nic none) ;;
   *) echo "ERROR: -n 只能是 user 或 none" >&2; exit 2 ;;
 esac
+if [ -n "$PCAP" ]; then
+  [ "$NIC" = user ] || { echo "ERROR: 沒有網卡（-n none）就沒有封包可以存（-p）" >&2; exit 2; }
+  NET+=(-object "filter-dump,id=dump0,netdev=net0,file=$PCAP")
+fi
 shift $((OPTIND - 1))
 EXPECT="${1:-}"
 # Step 23：kernel 會寫硬碟。每次測試都從 make 做出來的 os.img 複製一份 disk.img 來開，

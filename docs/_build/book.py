@@ -123,11 +123,13 @@ CHAPTERS = [
     dict(key="step29", file="step29.html", num="29", badge="STEP 29", phase=PHASE8,
          label="Step 29", short="PCI 掃描",
          title="PCI 掃描：讓 kernel 自己找到網卡", rev="105310c", tools=TOOLS_SHIM),
+    dict(key="step30", file="step30.html", num="30", badge="STEP 30", phase=PHASE8,
+         label="Step 30", short="e1000 網卡驅動",
+         title="e1000 網卡驅動：讓網卡自己搬封包", rev="aab9f84", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 30", "Step 30", "e1000 網卡驅動：DMA 與中斷"),
     ("STEP 31", "Step 31", "Ethernet 與 ARP"),
     ("STEP 32", "Step 32", "IP、ICMP 與 ping"),
     ("STEP 33", "Step 33", "UDP 與 DNS"),

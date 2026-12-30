@@ -83,7 +83,7 @@ jobs:
       - name: Boot in QEMU (headless) and check serial output
         run: |
           if [ -f tests/boot.keys ]; then
-            scripts/qemu-check.sh -t 145 -k tests/boot.keys tests/boot.expect
+            scripts/qemu-check.sh -t 145 -p build/net.pcap -k tests/boot.keys tests/boot.expect
           else
             scripts/qemu-check.sh -t 10 tests/boot.expect
           fi
@@ -95,6 +95,10 @@ jobs:
       # Step 29：kernel 掃到的 PCI 裝置和 QEMU 自己說的（info pci，在 monitor 的紀錄裡）一樣
       - name: Compare the PCI devices the kernel found with QEMU's own list
         run: python3 scripts/pci-check.py build/serial.log
+
+      # Step 30：QEMU 把線上的封包存成 pcap。kernel 說送了幾個、收了幾個，線上也要真的有
+      - name: Check the packets that were really on the wire
+        run: python3 scripts/pcap-check.py build/net.pcap
 
       # Step 23：同一份 disk.img 再開一次：第一次在 shell 裡寫的 KEEP.TXT 還在
       - name: Boot the same disk image again and read the file written before
@@ -116,16 +120,20 @@ jobs:
       # 把「堆疊底」往下拉到 0x8000 重新建一次（見 tests/pmm-high.expect 的說明）。
       - name: Boot a kernel whose PMM bitmap must go above 1 MB
         run: |
+          mkdir -p logs && cp build/*.log build/*.pcap logs/     # make clean 會把整個 build/ 刪掉
           make clean
           make EXTRA_CFLAGS=-DPMM_LOW_LIMIT=0x8000
-          scripts/qemu-check.sh -t 10 -l build/serial-pmm-high.log tests/pmm-high.expect
+          scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/serial-pmm-high.log tests/pmm-high.expect
 
       - name: Upload serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: serial-log
-          path: build/*.log
+          path: |
+            build/*.log
+            build/*.pcap
+            logs/*
           if-no-files-found: ignore
 
   docs:
