@@ -74,14 +74,15 @@ static void wrong_use(void) {
     int reply = write(fd, (char *)out, 16);
     int p = write(fd, (char *)0x100000, 16);
     ask(fd, 1, 'x', 8);
-    int q = read(fd, (char *)0x100000, 16), still = answered(fd, 1, 'x', 8);
+    int q = read(fd, (char *)0x100000, 16), none = read(fd, (char *)in, 0), still = answered(fd, 1, 'x', 8);
     show("sock: write 7 bytes = ", s);
     show(", 1481 bytes = ", big);
     show(", not a question = ", reply);
     show("; kernel pointer: write = ", p);
     show(", read = ", q);
+    show("; read 0 bytes = ", none);
     puts(still ? ", the packet is still there" : ", the packet is GONE");
-    check(s == -EINVAL && big == -EMSGSIZE && reply == -EINVAL && p == -EFAULT && q == -EFAULT && still);
+    check(s == -EINVAL && big == -EMSGSIZE && reply == -EINVAL && p == -EFAULT && q == -EFAULT && none == 0 && still);
     close(fd);
 }
 

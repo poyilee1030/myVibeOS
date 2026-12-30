@@ -17,13 +17,13 @@
 
 struct e1000_stats {
     uint32_t sent, received;
-    uint32_t tx_busy;                  /* 8 格都還沒送完，丟掉的 */
+    uint32_t tx_busy;                  /* 7 個都還沒送完（8 格要留一格），丟掉的 */
     uint32_t rx_bad;                   /* 網卡說有錯、或一格裝不下的 */
-    uint32_t rx_missed;                /* 32 格都滿了，網卡自己丟掉的 */
+    uint32_t rx_missed;                /* 給網卡的 31 格都滿了（32 格要留一格），它自己丟掉的 */
     uint32_t irqs;
 };
 
-int e1000_init(void);                  /* 0 = 可以用了；-1 = 沒有這張卡，或記憶體不夠 */
+int e1000_init(void);                  /* 0 = 可以用了；-1 = 沒有這張卡，或不能用（中斷線、位址、重置、記憶體，原因會印出來）*/
 int e1000_present(void);
 const uint8_t *e1000_mac(void);        /* 6 bytes */
 int e1000_send(const void *frame, uint32_t len);   /* 抄進緩衝區就返回；0，或 -1 = 太長、環滿了、沒有網卡 */
