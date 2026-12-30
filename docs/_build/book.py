@@ -128,7 +128,7 @@ CHAPTERS = [
          title="e1000 網卡驅動：讓網卡自己搬封包", rev="ae20750", tools=TOOLS_SHIM),
     dict(key="step31", file="step31.html", num="31", badge="STEP 31", phase=PHASE8,
          label="Step 31", short="Ethernet 與 ARP",
-         title="Ethernet 與 ARP：用 IP 位址問出 MAC 位址", rev="749e398", tools=TOOLS_SHIM),
+         title="Ethernet 與 ARP：用 IP 位址問出 MAC 位址", rev="815e559", tools=TOOLS_SHIM),
     dict(key="step32", file="step32.html", num="32", badge="STEP 32", phase=PHASE8,
          label="Step 32", short="IP、ICMP 與 ping",
          title="IP 與 ICMP：在 shell 裡打 ping", rev="d3bc401", tools=TOOLS_SHIM),
