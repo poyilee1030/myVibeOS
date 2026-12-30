@@ -16,14 +16,18 @@ static int fail(const char *name, const char *why) {      /* 錯誤印到 fd 2�
 }
 
 static int copy(int fd, const char *name) {
-    int n;
-    while ((n = read(fd, buf, sizeof buf)) > 0) {
+    /* Step 37：只讀到「開始的時候」的檔尾。不然 cat a >> a 一邊讀一邊變長，永遠讀不完，直到硬碟滿。
+     * pipe 與鍵盤沒有檔尾可以問（負的），讀到 0 為止 */
+    int n, left = lseek(fd, 0, SEEK_END);
+    if (left >= 0) lseek(fd, 0, SEEK_SET);
+    while (left != 0 && (n = read(fd, buf, left > 0 && left < (int)sizeof buf ? left : (int)sizeof buf)) > 0) {
+        if (left > 0) left -= n;
         if (write(1, buf, n) != n) {
             fail(name, ": write error\n");
             return 2;                       /* 下一段已經結束，或磁碟滿了：後面的檔案也不用讀了 */
         }
     }
-    return n < 0 ? fail(name, ": read error\n") : 0;
+    return left != 0 && n < 0 ? fail(name, ": read error\n") : 0;
 }
 
 static int cat(const char *name) {

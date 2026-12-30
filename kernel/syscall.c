@@ -206,6 +206,9 @@ static int32_t sys_readdir(struct regs *r) {
     mutex_lock(&fat_lock);
     int found = fat_dir(r->ebx, &f);
     mutex_unlock(&fat_lock);
+    if (found < 0) {
+        return -EIO;
+    }
     if (found) {
         d.size = f.size;
         copy_name(d.name, f.name, sizeof d.name);

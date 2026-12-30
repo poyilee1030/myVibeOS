@@ -433,7 +433,7 @@ static int split(char *s) {
             g->out = words[0];
         }
         if (g->argc == 0 && (n || next || out)) {
-            puts("syntax: command | command, command > file\n");
+            puts("syntax: command | command, command > file, command >> file\n");
             return -1;
         }
     }

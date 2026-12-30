@@ -75,9 +75,11 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         return 0;
     }
     mutex_lock(&fat_lock);             /* Step 25：到 open_count 加一為止是同一件事：中間不能有別人來刪這個檔 */
-    int there = fat_open(name, &ff) == 0;
+    int found = fat_open(name, &ff), there = found == 0;
     if (flags & ~(uint32_t)(O_CREATE | O_TRUNC | O_APPEND)) {
         err = -EINVAL;
+    } else if (found == -2) {
+        err = -EIO;                    /* 讀不出目錄：說不定有這個檔，不能去建一個、順便把它清空 */
     } else if (!there && !(flags & O_CREATE)) {
         err = -ENOENT;
     } else if (there && (flags & O_TRUNC) && is_open(name)) {
@@ -141,6 +143,8 @@ int file_unlink(const char *name) {
  *    fat_lock  只在「硬碟 ↔ kernel 的緩衝區」那一小段拿著，碰使用者的記憶體時一定已經放掉。
  *  使用者的緩衝區可能是一頁還沒讀進來的檔案（mmap）：抄過去的時候會 #PF、去讀硬碟、去拿 fat_lock。
  *  那時自己還拿著它的話，就是自己等自己。
+ *  Step 37 再加一把 append_lock：O_APPEND 的一次 write 從頭到尾拿著（全部的檔案共用一把，夠用了）。
+ *  不然超過 512 bytes 的一次 write 在兩段之間會夾進別人接的東西。順序：pos → append_lock → load_lock → fat_lock。
  *  do_read、do_write 中途返回的地方很多，pos 放在外面一層拿、一層放，不會漏放。 */
 int file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len) {
     mutex_lock(&fat_lock);
@@ -171,6 +175,8 @@ int file_to_map(struct task *t, int fd, struct file **f, uint32_t *size) {
     *size = (*f)->f.size;
     return 0;
 }
+
+static struct mutex append_lock;
 
 static int do_read(struct file *f, uint32_t ubuf, uint32_t len) {
     uint8_t buf[READ_CHUNK];           /* kernel 堆疊上（每個 task 4 KB，夠用）*/
@@ -268,7 +274,9 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
+    if (f->append) mutex_lock(&append_lock);
     int r = do_write(f, ubuf, len);
+    if (f->append) mutex_unlock(&append_lock);
     mutex_unlock(&f->pos);
     return r;
 }

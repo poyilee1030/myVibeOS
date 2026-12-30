@@ -91,7 +91,7 @@ ring 3 fault in pid 6: Page Fault (#PF), killed
 [test] read of kernel page in ring 3 -> #PF, pid 6 killed
 [test] PASS: user mode
 # Step 22：檔案系統不再由 Stage 1 讀進記憶體。kernel 自己用 ATA PIO 讀硬碟：IDENTIFY 拿到型號與磁區數
-# （os.img = 1 + 256 + 256 個磁區，再加 swap 區 4096 個、1 個測試用的空磁區 = 4610；Step 34 起留給 kernel 的是 256 個）
+# （os.img = 1 + 256 + 512 個磁區，再加 swap 區 4096 個、1 個測試用的空磁區 = 4866；Step 34 起留給 kernel 的是 256 個）
 ata: primary master "QEMU HARDDISK", 4866 sectors (2433 KB), LBA28, polling
 # 讀 LBA 257（檔案系統的第一個磁區，也就是 FAT 的 boot sector）：結尾是 55 aa，OEM 名稱是 mkfat 寫的 VIBEOS。
 # 兩個都對才做下面的寫入測試：認不出是 vibeOS 的硬碟就不寫（不能毀掉別人的資料）
@@ -120,6 +120,8 @@ fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root ent
 [test] fat write: BIG.TXT 1300 bytes in 3 clusters, read back: same
 [test] fat write: the two FAT copies on the disk agree
 [test] fat unlink: BIG.TXT is gone, free clusters back to 
+# Step 37：開檔的時候讀不出目錄，不能當成「沒有這個檔」去建一個、把原本的清空
+[test] fat: a read error while opening for append: -5, NOTES.TXT still has 1600 bytes; while emptying a file: 1 file of that name
 [test] PASS: fat write
 # Step 15：system call。IDT 的 0x80 號門開成 DPL 3，ring 3 才能用 int 0x80 進 kernel
 # Step 17 起 hello 不再編進 kernel：它是檔案系統裡的 HELLO.ELF，所以這一段移到 FAT 之後
@@ -495,6 +497,8 @@ mmap: shared memory: 2 frames at once; a child wrote 42 and 43, its private page
 # 抄到一半睡著，別人不能拿到同一段
 mmap: two readers of one pipe got 512 bytes, each one once
 mmap: two writers into one pipe: 200 bytes, both in one piece
+# Step 37：O_APPEND 一次 write 不管多長，中間不會夾別人的
+mmap: two processes append 1000 bytes: 2000 bytes, both in one piece
 mmap: two processes read the same fd: one half each, nothing mixed
 mmap: munmap = 0: 3 frames back, the same address reads as 0 next time; touched after munmap: exit code -1
 mmap: length 0: -22, no such fd: -9, the console: -22, 512 MB: -12, a shared file: -22, munmap of the middle: -22
@@ -677,7 +681,7 @@ foo: unknown command (try help)
 vibeOS> cat n
 0 0 0
 vibeOS> | wc
-syntax: command | command, command > file
+syntax: command | command, command > file, command >> file
 vibeOS> rm copy.txt
 vibeOS> rm n
 # 另一個 shell 從 pipe 讀指令：做完「echo hi」，再讀就是檔尾，它自己結束（不會把舊的按鍵再執行一次）

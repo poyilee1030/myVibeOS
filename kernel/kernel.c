@@ -617,12 +617,12 @@ static int fat_selftest(void) {
 
     /* Step 17 起根目錄多了 ELF，它們的大小依工具鏈而不同：名字全列，大小只印文字檔 */
     vga_write("[test] root directory:");
-    for (uint32_t i = 0; fat_dir(i, &f); i++) {
+    for (uint32_t i = 0; fat_dir(i, &f) > 0; i++) {
         vga_putchar(' ');
         vga_write(f.name);
     }
     vga_write("\n[test] text files: ");
-    for (uint32_t i = 0, n = 0; fat_dir(i, &f); i++) {
+    for (uint32_t i = 0, n = 0; fat_dir(i, &f) > 0; i++) {
         uint32_t k = 0;
         while (f.name[k]) k++;
         if (k < 4 || f.name[k - 4] != '.' || f.name[k - 3] != 'T' || f.name[k - 2] != 'X' || f.name[k - 1] != 'T') continue;
@@ -1044,8 +1044,8 @@ static int fatw_selftest(void) {
     for (uint32_t i = 0; i < sizeof fw_data; i++) {
         fw_data[i] = (uint8_t)('a' + i % 26);
     }
-    struct fat_file f;
-    int ok = fat_create("big.txt", &f) == 0;
+    struct fat_file f, notes;
+    int ok = fat_open("NOTES.TXT", &notes) == 0 && fat_create("big.txt", &f) == 0;
     ok = ok && fat_write(&f, 0, fw_data, 1000) == 1000;
     ok = ok && fat_write(&f, 1000, fw_data + 1000, 300) == 300;
     uint32_t used = free0 - fat_free_clusters();
@@ -1074,7 +1074,37 @@ static int fatw_selftest(void) {
     vga_write(gone ? "[test] fat unlink: BIG.TXT is gone, free clusters back to " : "[test] fat unlink: BIG.TXT is still there, free clusters ");
     print_dec(free1);
     vga_write(free1 == free0 ? "\n" : " (leaked)\n");
-    return ok && same && used == want && agree && gone && free1 == free0;
+
+    int right = 0, eio = 0;                      /* Step 37：第 1、2……次讀硬碟失敗，都試一次 */
+    for (uint32_t nth = 1; nth <= 4; nth++) {
+        fat_read(&notes, 0, fw_back, 100);       /* 目錄的磁區不在緩衝區裡了，開檔要重讀 */
+        int err;
+        disk_fail_read(nth);
+        struct file *h = file_new("NOTES.TXT", O_CREATE | O_APPEND, &err);
+        disk_fail_read(0);
+        if (h) file_put(h);
+        eio += err == -EIO;
+        right += (h || err == -EIO) && fat_open("NOTES.TXT", &g) == 0 && g.size == notes.size;
+    }
+    int twins = 0;                               /* 清空一個已經有的檔：讀不出目錄時也不能再建一個同名的 */
+    fat_create("twin.txt", &f);
+    for (uint32_t nth = 1; nth <= 6; nth++) {
+        int err;
+        fat_read(&notes, 0, fw_back, 100);
+        disk_fail_read(nth);
+        struct file *h = file_new("twin.txt", O_CREATE | O_TRUNC, &err);
+        disk_fail_read(0);
+        if (h) file_put(h);
+    }
+    while (twins < 8 && fat_unlink("twin.txt") == 0) twins++;
+    vga_write("[test] fat: a read error while opening for append: ");
+    vga_write(eio ? "-5" : "NO ERROR");
+    vga_write(right == 4 ? ", NOTES.TXT still has " : ", NOTES.TXT is DAMAGED: ");
+    print_dec(g.size);
+    vga_write(" bytes; while emptying a file: ");
+    print_dec((uint32_t)twins);
+    vga_write(twins == 1 ? " file of that name\n" : " files of the SAME name\n");
+    return twins == 1 && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
 }
 
 /* wfile_selftest：Step 23 的 ring 3 那一半。WFILE.ELF（user/wfile.c）建檔、兩個 fd 寫同一個檔、

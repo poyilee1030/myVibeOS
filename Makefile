@@ -151,7 +151,7 @@ build/crt0.o: user/crt0.S
 	$(AS) -o $@ $<
 
 # -n（Step 28）：段在檔案裡不對齊 4 KB。loader 是用讀的、不是把檔案的頁直接映射進來，用不到對齊；
-#  不加的話每個 ELF 開頭都有約 4 KB 的空白，128 KB 的檔案系統放不下這麼多程式
+#  不加的話每個 ELF 開頭都有約 4 KB 的空白，檔案系統放不下這麼多程式
 build/%.elf: build/crt0.o build/user_%.o user/elf.ld
 	$(LD) $(LDFLAGS) -n -T user/elf.ld -o $@ $(filter %.o,$^)
 

@@ -26,8 +26,8 @@ struct fat_file {
 extern struct mutex fat_lock;
 
 int      fat_mount(void);                                  /* 檢查 BPB、讀進 FAT。成功 0，不認得就 -1 */
-int      fat_dir(uint32_t index, struct fat_file *f);      /* 根目錄的第 index 個檔案（從 0 起）。有 1、沒有了 0 */
-int      fat_open(const char *name, struct fat_file *f);   /* 找檔案，不分大小寫。找到 0、沒有 -1 */
+int      fat_dir(uint32_t index, struct fat_file *f);      /* 根目錄的第 index 個檔案（從 0 起）。有 1、沒有了 0、讀不出來 -1 */
+int      fat_open(const char *name, struct fat_file *f);   /* 找檔案，不分大小寫。找到 0、沒有 -1、讀不出來 -2（不知道有沒有，不能當成沒有）*/
 int      fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len);
                                                            /* 從 off 起讀最多 len bytes，回傳讀了幾個；FAT 壞了 -1 */
 uint16_t fat_next(uint16_t cluster);                       /* FAT 裡這個 cluster 的下一個 */
@@ -36,7 +36,7 @@ uint16_t fat_next(uint16_t cluster);                       /* FAT 裡這個 clus
 int      fat_create(const char *name, struct fat_file *f);  /* 建檔；已經有就清成 0 bytes。0；名字不合 8.3 -2；目錄滿 -3；寫失敗 -1 */
 int      fat_write(struct fat_file *f, uint32_t off, const void *buf, uint32_t len);
                                                            /* 從 off（≤ 大小）起寫 len bytes，需要就配 cluster。回傳寫了幾個；一個都沒寫成 -1 */
-int      fat_unlink(const char *name);                     /* 刪檔：目錄項標成刪除、cluster 還回去。0；沒有這個檔 -1；寫失敗 -2 */
+int      fat_unlink(const char *name);                     /* 刪檔：目錄項標成刪除、cluster 還回去。0；沒有這個檔 -1；讀不出來、寫失敗 -2 */
 int      fat_refresh(struct fat_file *f);                  /* 從目錄項重新讀大小與第一個 cluster（別的 fd 可能改過）*/
 uint32_t fat_cluster_bytes(void);                          /* 一個 cluster 幾個 bytes */
 int      fat_copies_agree(void);                           /* 硬碟上每一份 FAT 都和記憶體裡的一樣：1 */

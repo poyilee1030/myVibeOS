@@ -134,7 +134,7 @@ int fat_dir(uint32_t index, struct fat_file *f) {
     uint32_t seen = 0;
     for (uint32_t i = 0; i < root_entries; i++) {
         const uint8_t *s = read_sector(root_start + i / (SECTOR_SIZE / 32));
-        if (!s) return 0;
+        if (!s) return -1;
         const uint8_t *e = s + (i % (SECTOR_SIZE / 32)) * 32;
         if (e[0] == 0x00) return 0;                    /* 0x00：這一項和之後都是空的 */
         if (e[0] == 0xE5) continue;                    /* 0xE5：刪除了 */
@@ -152,12 +152,13 @@ int fat_dir(uint32_t index, struct fat_file *f) {
 static char upper(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c; }
 
 int fat_open(const char *name, struct fat_file *f) {
-    for (uint32_t i = 0; fat_dir(i, f); i++) {
+    int r;
+    for (uint32_t i = 0; (r = fat_dir(i, f)) > 0; i++) {
         int k = 0;
         while (name[k] && upper(name[k]) == f->name[k]) k++;
         if (name[k] == 0 && f->name[k] == 0) return 0;
     }
-    return -1;
+    return r < 0 ? -2 : -1;
 }
 
 int fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len) {
@@ -198,6 +199,8 @@ int fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t len) {
  *  三種東西要寫：資料區的 cluster、FAT（每一份都要寫）、根目錄的目錄項。順序決定了「寫到一半斷電」的後果：
  *    寫檔：資料 → FAT → 目錄項。斷在中間，最壞是 FAT 裡多了幾個沒人用的 cluster（漏掉空間），
  *          不會出現「目錄項指向還沒寫好的 cluster」。
+ *          Step 37 起 FAT 有兩個磁區：斷在它們中間，鏈的尾巴可能接到一個 FAT 說「沒人用」的 cluster。
+ *          兩個磁區沒辦法一起寫，這要等日誌（Step 39）。
  *    刪檔：目錄項 → FAT。斷在中間，最壞也是漏掉幾個 cluster，不會有檔案指向已經還回去的 cluster。
  *  每一步都是 disk_write，ATA 寫完會 flush（Step 22）。
  * ========================================================================== */
@@ -345,11 +348,11 @@ static int to_83(const char *name, uint8_t out[11]) {
 }
 
 /* 根目錄裡找 11 個 byte 完全一樣的名字，不管屬性（fat_dir 會跳過卷標與子目錄，這裡不能跳）。
- * 找到回它的位置，沒有回 -1 */
+ * 找到回它的位置，沒有回 -1，讀不出來回 -2 */
 static int find_raw(const uint8_t raw[11], uint8_t *attr) {
     for (uint32_t i = 0; i < root_entries; i++) {
         const uint8_t *s = read_sector(root_start + i / (SECTOR_SIZE / 32));
-        if (!s) return -1;
+        if (!s) return -2;
         const uint8_t *e = s + (i % (SECTOR_SIZE / 32)) * 32;
         if (e[0] == 0x00) return -1;
         if (e[0] == 0xE5) continue;
@@ -368,6 +371,7 @@ int fat_create(const char *name, struct fat_file *f) {
     uint8_t raw[11], attr;
     if (to_83(name, raw) != 0) return -2;
     int at = find_raw(raw, &attr);
+    if (at == -2) return -1;                           /* 不知道有沒有同名的：不能再建一個 */
     if (at >= 0) {
         if (attr & 0x19) return -2;                    /* 唯讀、卷標、子目錄：不能當成檔案清空，也不能再建一個同名的 */
         if (!fat_dir_entry((uint32_t)at, f)) return -1;
@@ -442,15 +446,16 @@ int fat_write(struct fat_file *f, uint32_t off, const void *buf, uint32_t len) {
         }
     }
     /* ① 資料寫完了 → ② FAT → ③ 目錄項的大小 */
-    if (fat_flush() != 0) return done ? (int)done : -1;
+    if (fat_flush() != 0) return -1;                   /* 目錄項還沒改，這幾個 byte 等於沒寫：不能說寫了 */
     if (off + done > f->size) f->size = off + done;
-    if (update_entry(f) != 0) return done ? (int)done : -1;
+    if (update_entry(f) != 0) return -1;
     return done ? (int)done : -1;
 }
 
 int fat_unlink(const char *name) {
     struct fat_file f;
-    if (!mounted || fat_open(name, &f) != 0) return -1;
+    int r = mounted ? fat_open(name, &f) : -1;
+    if (r != 0) return r;
     uint32_t lba = root_start + f.entry / (SECTOR_SIZE / 32);
     uint8_t *s = sector_for_update(lba);
     if (!s) return -2;
