@@ -69,6 +69,7 @@ const char *resolve_error(int e);
 #define DNS_TIMEOUT    (-1003)         /* 問了三次都沒有回答 */
 #define DNS_REFUSED    (-1004)
 #define DNS_BAD        (-1005)         /* 回答是壞的 */
+#define DNS_TOO_LONG   (-1006)         /* 超過 512 bytes，要改用 TCP 問（我們沒有）*/
 
 static inline int strlen(const char *s) {
     int n = 0;

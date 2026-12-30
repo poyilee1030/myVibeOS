@@ -69,7 +69,7 @@ static uint16_t new_local(int kind) {
     uint16_t *l = &last[kind == SOCK_UDP];
     do {
         *l = *l < first || *l == 0xFFFF ? (uint16_t)first : (uint16_t)(*l + 1);
-    } while (find(kind, *l));          /* heap 裝不下一萬個 socket，一定找得到 */
+    } while (find(kind, *l));          /* 8 個行程、一個最多 8 個 fd：一定有空的 */
     return *l;
 }
 

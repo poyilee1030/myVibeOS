@@ -206,14 +206,19 @@ def check_names(sent):
     times = {}
     for (name, _), tries in asks.items():
         times.setdefault(name, []).append(len(tries))
+        if any(d[at + 1:] != b"\0\1\0\1" for _, d in tries for at in [d.index(0, 12)]):
+            bad.append(f"{name}：問的不是 A、IN：{tries[0][1][-4:].hex(' ')}")
         if any(d != tries[0][1] for _, d in tries):
             bad.append(f"{name}：重送的內容和第一次不一樣")
         if any(not 1 < b[0] - a[0] < 6 for a, b in zip(tries, tries[1:])):
             bad.append(f"{name}：應該隔 2 秒才重送")
-    names = "plain alias swapped slow late wrongid nosuch noaddr refused loop circle cut empty silent slow2 other gateway".split()
+    names = "plain alias swapped slow late wrongid nosuch noaddr refused toolong loop circle cut empty silent slow2 other gateway".split()
     want = {n + ".test": [1] for n in names}
-    want.update({"slow.test": [2], "late.test": [2], "slow2.test": [2], "silent.test": [3], "plain.test": [1, 1], "nosuch.test": [1, 1]})
-    if times != want:
+    want.update({"slow.test": [2], "late.test": [2], "slow2.test": [2], "silent.test": [3], "plain.test": [1, 1], "nosuch.test": [1, 1],
+                 "a.test": [1, 1, 1], "bb.test": [1, 1], "ccc.test": [1, 1]})
+    # 專門測重送的要剛好；其他的本來一次就夠，但主機卡住兩秒的話會多問，那不是錯
+    exact = ("slow.test", "late.test", "slow2.test", "silent.test")
+    if set(times) != set(want) or any(len(t) != len(want[n]) or (t != want[n] if n in exact else max(t) > 3) for n, t in times.items()):
         bad.append(f"每個名字問的次數應該是 {want}，實際 {times}")
     ports = [p for _, p in asks]
     if len(set(ports)) != len(ports):

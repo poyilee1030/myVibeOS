@@ -1,8 +1,11 @@
 # tests/dns.expect — Step 33：在 shell 裡查名字。搭配 tests/dns.keys，在 scripts/dns-stub.py 底下跑；每個名字會得到什麼寫在那裡
 init: started SHELL.ELF (pid 
-vibeOS> mem
- free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free
 vibeOS> echo 10.0.2.2 10053 > dns.txt
+# 七個名字、行程表只剩五格：後面兩個由 host 自己接連問，問題不能混到上一個名字的字
+vibeOS> host a.test bb.test ccc.test a.test bb.test ccc.test a.test | wc
+7 28 
+vibeOS> mem
+ free frames (126 MB); heap 19 pages, 6 blocks, 36336 bytes free
 vibeOS> host plain.test
 plain.test has address 192.0.2.10
 # CNAME：答案的第一筆不是位址，是「本名叫 real.test」；第二個把順序反過來
@@ -24,6 +27,8 @@ vibeOS> host noaddr.test
 host: noaddr.test: the name exists, but it has no address
 vibeOS> host refused.test
 host: refused.test: the name server could not answer
+vibeOS> host toolong.test
+host: toolong.test: the answer does not fit in one packet
 # 指標指到自己、本名繞成一圈、位址被切斷、說有 9 筆其實沒有
 vibeOS> host loop.test
 host: loop.test: the answer makes no sense
@@ -49,6 +54,6 @@ seq 4: 56 bytes back in
 vibeOS> ping nosuch.test
 ping: nosuch.test: no such name
 vibeOS> rm dns.txt
-# kernel heap 一個 byte 都沒有少
+# 空頁框的數目由 scripts/mem-check.py 比
 vibeOS> mem
- free frames (126 MB); heap 17 pages, 6 blocks, 28144 bytes free
+ free frames (126 MB); heap 19 pages, 6 blocks, 36336 bytes free

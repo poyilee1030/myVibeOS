@@ -1993,7 +1993,7 @@ static int udp_selftest(void) {
         h->len = htons(i == 2 ? 14 : i == 3 ? 7 : 13); /* 2：說有 14，只到得了 13；3：比標頭還短 */
         for (int j = 0; j < 5; j++) f[IP_SPACE + UDP_HLEN + j] = (uint8_t)('a' + j);
         h->sum = 0;
-        if (i != 1) h->sum = htons((uint16_t)udp_test_sum((uint8_t *)h, 13));   /* 1：寄的人沒有算，也要收 */
+        if (i == 0 || i > 3) h->sum = htons((uint16_t)udp_test_sum((uint8_t *)h, 13));   /* 1：寄的人沒有算，也要收。2、3 也不算：只有長度的檢查擋得下它們 */
         if (i == 4) f[IP_SPACE + UDP_HLEN] ^= 1;       /* 4：路上壞了一個位元 */
         uint32_t used = memory_left();
         udp_input(NET_GATEWAY, (uint8_t *)h, 13);

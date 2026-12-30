@@ -20,7 +20,8 @@ from pathlib import Path
 
 PORT = 10053
 ADDRESS = {"plain.test": "192.0.2.10", "gateway.test": "10.0.2.2", "slow.test": "192.0.2.30", "late.test": "192.0.2.31",
-           "wrongid.test": "192.0.2.32", "other.test": "192.0.2.33", "slow2.test": "192.0.2.34"}
+           "wrongid.test": "192.0.2.32", "other.test": "192.0.2.33", "slow2.test": "192.0.2.34",
+           "a.test": "192.0.2.1", "bb.test": "192.0.2.2", "ccc.test": "192.0.2.3"}
 
 
 def name_bytes(name):
@@ -53,6 +54,9 @@ def answers(name, times, query):
         return [reply(query, code=3)]
     if name == "refused.test":
         return [reply(query, code=5)]
+    if name == "toolong.test":                            # TC：放不下，請改用 TCP
+        r = reply(query)
+        return [r[:2] + bytes([r[2] | 2]) + r[3:]]
     if name == "noaddr.test":
         return [reply(query)]
     if name == "loop.test":                               # 指標指到自己

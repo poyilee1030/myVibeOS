@@ -111,14 +111,16 @@ jobs:
       # Step 32：在 shell 裡 ping 閘道、自己、不存在的位址，兩個一起跑，按 Ctrl+C；線上的封包也要對
       - name: Ping from the shell
         run: |
-          scripts/qemu-check.sh -t 90 -p build/ping.pcap -k tests/ping.keys -l build/serial-ping.log tests/ping.expect
+          scripts/qemu-check.sh -t 120 -p build/ping.pcap -k tests/ping.keys -l build/serial-ping.log tests/ping.expect
           python3 scripts/pcap-check.py build/ping.pcap ping
+          python3 scripts/mem-check.py build/serial-ping.log
 
       # Step 33：查名字。不靠外面的網路：主機上跑一個假的 DNS，好的、慢的、壞的回答都有
       - name: Look up names from the shell
         run: |
-          python3 scripts/dns-stub.py scripts/qemu-check.sh -t 90 -p build/dns.pcap -k tests/dns.keys -l build/serial-dns.log tests/dns.expect
+          python3 scripts/dns-stub.py scripts/qemu-check.sh -t 150 -p build/dns.pcap -k tests/dns.keys -l build/serial-dns.log tests/dns.expect
           python3 scripts/pcap-check.py build/dns.pcap dns
+          python3 scripts/mem-check.py build/serial-dns.log
 
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card

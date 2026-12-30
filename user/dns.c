@@ -109,7 +109,7 @@ static int find_address(int size, int asked, const char *name, unsigned *ip) {
             }
             at += len;
         }
-        if (alias < 0) return DNS_NO_ADDRESS;
+        if (alias < 0) return msg[2] & 2 ? DNS_TOO_LONG : DNS_NO_ADDRESS;   /* TC：放不下，後面的沒寄 */
         if (get_name(size, alias, want) < 0) return DNS_BAD;
     }
     return DNS_BAD;                    /* 本名的本名的本名……：繞圈了 */
@@ -147,14 +147,19 @@ int resolve(const char *name, unsigned *ip) {
     ask[2] = 1;                        /* RD：請你幫我一路問到底 */
     ask[5] = 1;                        /* 一個問題 */
     int asked = 12 + n;
-    ask[asked + 1] = TYPE_A;
-    ask[asked + 3] = 1;                /* IN */
-    asked += 4;
+    ask[asked++] = 0;                  /* 這四格都要寫：同一個行程問第二個名字時，這裡是上一個名字的字 */
+    ask[asked++] = TYPE_A;
+    ask[asked++] = 0;
+    ask[asked++] = 1;                  /* IN */
 
     int fd = socket(SOCK_UDP, WAIT_MS), r = fd < 0 ? fd : connect(fd, server, port);
     if (r == 0) r = DNS_TIMEOUT;
     for (int i = 0; i < TRIES && r == DNS_TIMEOUT; i++) {
         int w = write(fd, (char *)ask, asked);
+        if (w == -ENOBUFS) {           /* 網卡忙、沒送出去：和路上掉了一樣，等一下用下一次機會 */
+            sleep(100);
+            continue;
+        }
         if (w < 0) {
             r = w;
             break;
@@ -182,6 +187,7 @@ const char *resolve_error(int e) {
          : e == DNS_NO_ADDRESS ? "the name exists, but it has no address"
          : e == DNS_TIMEOUT    ? "no answer from the name server"
          : e == DNS_REFUSED    ? "the name server could not answer"
+         : e == DNS_TOO_LONG   ? "the answer does not fit in one packet"
          : e == DNS_BAD        ? "the answer makes no sense"
          :                       "cannot reach the name server";
 }

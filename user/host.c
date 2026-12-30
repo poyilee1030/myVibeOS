@@ -17,10 +17,17 @@ static int look_up(const char *name) {
         eputs("\n");
         return 1;
     }
-    puts(name);
-    puts(" has address ");
-    putip(ip);
-    puts("\n");
+    /* 整行湊好才寫：好幾個行程同時在印，一段一段寫會混在一起 */
+    static char line[320];
+    int n = 0;
+    for (; name[n]; n++) line[n] = name[n];
+    for (const char *s = " has address "; *s; s++) line[n++] = *s;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        char d[12];
+        for (int i = int_text((int)(ip >> shift & 255), d, sizeof d); i < (int)sizeof d; i++) line[n++] = d[i];
+        line[n++] = shift ? '.' : '\n';
+    }
+    emit(line, n);
     return 0;
 }
 
