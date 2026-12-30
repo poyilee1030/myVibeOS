@@ -9,8 +9,8 @@ import sys
 import fsck
 
 GOOD = bytearray(open(sys.argv[1] if len(sys.argv) > 1 else "build/fs.img", "rb").read())
-FAT = [1 * 512, 3 * 512]                 # 兩份 FAT 從哪個 byte 起（mkfat.py 的佈局）
-ROOT = 5 * 512
+FAT = [17 * 512, 19 * 512]                 # 兩份 FAT 從哪個 byte 起（mkfat.py 的佈局）
+ROOT = 21 * 512
 
 
 def fat_set(img, n, v, copies=(0, 1)):
@@ -48,7 +48,7 @@ DOCS = entry_of(GOOD, b"DOCS       ")    # 目錄：一個 cluster，裡面有 .
 
 def data_of(at):
     """目錄項 at 指到的 cluster 從哪個 byte 起"""
-    return (9 + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
+    return (25 + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
 
 
 DEEP = data_of(DOCS) + 3 * 32
@@ -66,6 +66,14 @@ def cluster(at, v):
 def garbage(img):
     at = data_of(DEEP) + 3 * 32
     img[at:at + 32] = b"A" * 32
+
+
+def log(img, wrong):
+    """日誌裡放一批：把磁區 30 寫成它現在的樣子"""
+    body = bytes(img[30 * 512:31 * 512])
+    rest = struct.pack("<16I", 1, 30, *[0] * 14).ljust(504, b"\0")
+    img[512:1024] = struct.pack("<2I", fsck.MAGIC, fsck.fnv(rest + body) + wrong) + rest
+    img[1024:1536] = body
 
 
 def twin(img):
@@ -89,5 +97,7 @@ ok = [
     case("目錄的大小不是 0", size(DOCS, 512), "目錄的大小"),
     case("子目錄的鏈接到別人的檔案", cluster(DEEP, 30), "已經是"),
     case("子目錄裡有垃圾", garbage, "要"),
+    case("日誌裡有一批沒做完", lambda img: log(img, 0), "日誌裡還有一批"),
+    case("日誌的檢查和不對：不算數", lambda img: log(img, 1), None),
 ]
 sys.exit(0 if all(ok) else 1)

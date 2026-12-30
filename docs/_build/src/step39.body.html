@@ -1,0 +1,535 @@
+<!--LEDE-->
+<p>建一個目錄要改四個磁區，硬碟一次只保證一個。斷電剛好在中間，就只有一半。這一章讓好幾個磁區變成「一起寫」：不是全部有，就是全部沒有。方法是先把打算做的事完整寫在別的地方，寫好了才動手。這就是<strong class="k">日誌（journal）</strong>。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>先把要改的磁區寫進日誌、flush，再改真正的位置；開機時看到完整的日誌，就照著再做一次。</dd>
+<dt>誰和誰互動</dt><dd><code>fat.c</code>：每個動作 <code>begin</code>，改，<code>end</code>。<code>journal.c</code>：把要改的磁區收在記憶體，commit 時照三個步驟寫。硬碟：只有 flush 回來才算真的寫進去。</dd>
+<dt>這一章不講</dt><dd>只記中繼資料的日誌（ext4 預設）、好幾個動作合成一批、copy-on-write 的檔案系統、硬碟自己壞掉的磁區。</dd>
+<!--FILES-->
+kernel/journal.c | 新檔：一批、三個步驟、開機重做 | wal
+kernel/journal.h | 新檔：介面 | batch
+kernel/fat.c | 每個寫入動作包成一批；失敗就全部不算 | batch
+kernel/fat.h | 寫入的保證 | batch
+kernel/disk.c | 寫入與 flush 分開；測試用：第幾次失敗 | error
+kernel/disk.h | 同上 | error
+kernel/ata.c | <code>ata_flush</code> | flush
+kernel/ata.h | 同上 | flush
+kernel/layout.h | 檔案系統多 16 個磁區放日誌 | wal
+kernel/kernel.c | 寫入出錯的測試 | error
+scripts/mkfat.py | 保留區從 1 個變 17 個磁區 | wal
+scripts/crash-test.py | 新檔：在每一步斷電 | crash
+scripts/fsck.py | 讀得懂日誌；列出整棵樹的內容 | crash
+scripts/test_fsck.py | 兩種日誌 | crash
+user/crash.c | 新檔：每一種會改硬碟的動作各做一次 | crash
+tests/slow-disk.keys | 新檔：慢硬碟的測試看到結果就關掉 | flush
+tests/boot.expect | 新的大小、寫入出錯的結果 | error
+tests/reboot.expect | 正常開機不重做任何東西 | redo
+<!--BODY-->
+<h2 id="crash">在每一步斷電</h2>
+<h3>先跑一次：沒有日誌</h3>
+<p>先讓 commit 不寫日誌，直接改真正的位置，每一個磁區都 flush，和以前一樣小心。<code>CRASH.ELF</code> 把每一種會改硬碟的動作各做一次：建目錄、建檔、第一次寫、接在後面、蓋掉中間、清空、刪檔、刪目錄。然後在它的每一次寫入之後「斷電」：</p>
+@@C run=step39/nolog@@
+@@O run=step39/nolog lines=3-12 marks=6,7,10,12@@
+<ol class="marks">
+<li>目錄的名字已經在了，但是它的 cluster 在 FAT 裡是空的。下一個檔案會配到同一個，把目錄蓋掉。</li>
+<li>只寫了第一份 FAT。</li>
+<li>大小說 812，鏈卻只有一個 cluster。讀到後半段就出錯。</li>
+<li>65 個可以斷電的地方，找到 23 個問題。</li>
+</ol>
+<!--gen:f-half-->
+<figure class="fig" id="f-half">
+<svg viewBox="0 0 900 250" role="img" aria-label="mkdir 要改四個磁區：新目錄、第一份 FAT、第二份 FAT、上一層的目錄項。每一個空隙都可能斷電：寫了兩個就斷，兩份 FAT 不一樣">
+<defs><marker id="f-half-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">mkdir /crash 要改的四個磁區</text>
+<rect class="s-box r-asm" x="30" y="50" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="120" y="75" text-anchor="middle">新目錄的 cluster</text>
+<text class="s-sm" x="120" y="92" text-anchor="middle">. 與 ..</text>
+<rect class="s-box r-asm" x="245" y="50" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="335" y="75" text-anchor="middle">第 1 份 FAT</text>
+<text class="s-sm" x="335" y="92" text-anchor="middle">cluster 6 有人用</text>
+<line x1="210" y1="78" x2="243" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-half-ar)"/>
+<rect class="s-box" x="460" y="50" width="180" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="550" y="75" text-anchor="middle">第 2 份 FAT</text>
+<text class="s-sm" x="550" y="92" text-anchor="middle">一樣的內容</text>
+<line x1="425" y1="78" x2="458" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-half-ar)"/>
+<rect class="s-box" x="675" y="50" width="180" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="765" y="75" text-anchor="middle">根目錄</text>
+<text class="s-sm" x="765" y="92" text-anchor="middle">CRASH → 6</text>
+<line x1="640" y1="78" x2="673" y2="78" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-half-ar)"/>
+<line x1="446" y1="40" x2="446" y2="130" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-lbl" x="446" y="148" text-anchor="middle">在這裡斷電</text>
+<rect class="s-box r-bios" x="30" y="166" width="395" height="40" rx="6"/>
+<text class="s-lbl" x="227.5" y="190.5" text-anchor="middle">左邊的已經寫進去：兩份 FAT 不一樣</text>
+<rect class="s-box r-bios" x="460" y="166" width="395" height="40" rx="6"/>
+<text class="s-lbl" x="657.5" y="190.5" text-anchor="middle">右邊的沒有：沒有人指到 cluster 6</text>
+<text class="s-sm" x="20" y="236">每一次寫入本身沒有問題。問題是這四個要嘛一起有、要嘛一起沒有，硬碟卻只能一次答應一個。</text>
+</svg>
+<figcaption>@@FIG:f-half@@ — 不管怎麼排順序，中間都有三個空隙。</figcaption>
+</figure>
+<!--/gen:f-half-->
+<p>前面幾章靠<strong class="k">安排順序</strong>：先寫裡面的，最後才讓別人看得到。小心的話，斷電最壞只是漏掉空間。可是順序只能選一種壞法，不能讓它不壞。FAT 有兩份、又有兩個磁區，不管先寫哪一個，中間都有空隙。</p>
+<h3>怎麼假裝斷電</h3>
+<p>直接把 QEMU 殺掉不行。QEMU 寫過的東西都在主機的快取裡，一個都不會少，測不出問題。要更壞的情況：硬碟說「收到了」，其實還沒寫進磁片。QEMU 有一個 <code>blklogwrites</code>，會把客體送出的每一次寫入和 flush 照順序記下來。有了這份紀錄，就可以在主機上做出「停在第 k 步」的硬碟：</p>
+<!--gen:f-test-->
+<figure class="fig" id="f-test">
+<svg viewBox="0 0 900 300" role="img" aria-label="斷電測試的流程。先跑一次，把每一次寫入與 flush 錄下來；在主機上做出停在每一步的硬碟；每一種都開機重做；再檢查檔案系統與內容">
+<defs><marker id="f-test-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="30" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="115" y="55" text-anchor="middle">① 錄</text>
+<text class="s-sm" x="115" y="72" text-anchor="middle">QEMU 記下每次寫入</text>
+<rect class="s-box r-bios" x="240" y="30" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="335" y="55" text-anchor="middle">② 切</text>
+<text class="s-sm" x="335" y="72" text-anchor="middle">停在第 k 步的硬碟</text>
+<line x1="210" y1="58" x2="238" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-test-ar)"/>
+<rect class="s-box r-c" x="460" y="30" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="555" y="55" text-anchor="middle">③ 開機</text>
+<text class="s-sm" x="555" y="72" text-anchor="middle">真的 kernel 重做</text>
+<line x1="430" y1="58" x2="458" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-test-ar)"/>
+<rect class="s-box r-dev" x="680" y="30" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="775" y="55" text-anchor="middle">④ 檢查</text>
+<text class="s-sm" x="775" y="72" text-anchor="middle">fsck.py 與內容</text>
+<line x1="650" y1="58" x2="678" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-test-ar)"/>
+<text class="s-lbl" x="20" y="124">同一步要切好幾種，因為 flush 之後的寫入，哪幾個真的在磁片上不一定：</text>
+<text class="s-sm" x="20" y="152">全部寫進去</text>
+<rect class="s-box r-asm" x="20" y="162" width="44" height="34" rx="6"/>
+<rect class="s-box r-asm" x="70" y="162" width="40" height="34" rx="6"/>
+<rect class="s-box r-asm" x="116" y="162" width="40" height="34" rx="6"/>
+<rect class="s-box r-asm" x="162" y="162" width="40" height="34" rx="6"/>
+<line x1="67" y1="158" x2="67" y2="200" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="240" y="152">都沒有</text>
+<rect class="s-box r-asm" x="240" y="162" width="44" height="34" rx="6"/>
+<rect class="s-box" x="290" y="162" width="40" height="34" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box" x="336" y="162" width="40" height="34" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box" x="382" y="162" width="40" height="34" rx="6" stroke-dasharray="5 4"/>
+<line x1="287" y1="158" x2="287" y2="200" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="460" y="152">只有最後一次</text>
+<rect class="s-box r-asm" x="460" y="162" width="44" height="34" rx="6"/>
+<rect class="s-box" x="510" y="162" width="40" height="34" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box" x="556" y="162" width="40" height="34" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box r-asm" x="602" y="162" width="40" height="34" rx="6"/>
+<line x1="507" y1="158" x2="507" y2="200" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="680" y="152">只有第一次的沒有</text>
+<rect class="s-box r-asm" x="680" y="162" width="44" height="34" rx="6"/>
+<rect class="s-box" x="730" y="162" width="40" height="34" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box r-asm" x="776" y="162" width="40" height="34" rx="6"/>
+<rect class="s-box r-asm" x="822" y="162" width="40" height="34" rx="6"/>
+<line x1="727" y1="158" x2="727" y2="200" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="20" y="226">直線是最後一次 flush：左邊的一定在，右邊的不一定。</text>
+<text class="s-sm" x="20" y="256">內容要剛好是這一批之前或之後的樣子。日誌 flush 過了，就只准是之後的。</text>
+<text class="s-sm" x="20" y="278">直接殺掉 QEMU 測不出漏掉的 flush：寫過的都在主機的快取裡，一個都不會少。</text>
+</svg>
+<figcaption>@@FIG:f-test@@ — 錄一次，就可以在每一個地方斷電。</figcaption>
+</figure>
+<!--/gen:f-test-->
+@@L path=scripts/crash-test.py lines=87-103 hot=91,98,100,103 cap="safe 是 flush 過的，loose 是之後寫的。斷電時 loose 裡哪幾個在，有好幾種可能"@@
+<p>每一種硬碟都用真的 kernel 開機一次，再用 <code>fsck.py</code> 檢查。而且不只要「沒壞」，內容也要剛好是這個動作<strong class="k">之前</strong>或<strong class="k">之後</strong>的樣子。</p>
+
+<h2 id="wal">先寫下來，再動手</h2>
+<h3>先跑一次：有日誌</h3>
+@@C run=step39/crash@@
+@@O run=step39/crash lines=1-4 marks=1,2,4@@
+<ol class="marks">
+<li>一樣的動作，寫入從 65 次變成 186 次：每個磁區寫兩遍，再加標記。flush 反而少了。</li>
+<li>28 批，一批就是一個動作，或一段 512 bytes 的 <code>write</code>。</li>
+<li>368 種斷電，每一種都救得回來。包括開機重做到一半又斷電。</li>
+</ol>
+<!--gen:f-wal-->
+<figure class="fig" id="f-wal">
+<svg viewBox="0 0 900 300" role="img" aria-label="日誌的三步。第一步把標記與四個磁區的內容寫到日誌，flush。第二步寫到真正的位置，flush。第三步把標記清成 0">
+<defs><marker id="f-wal-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="20" width="880" height="78" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="38">① 寫日誌</text>
+<text class="s-sm" x="20" y="66">標記 + 4 個磁區的內容，flush</text>
+<rect x="10" y="110" width="880" height="78" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="128">② 寫真正的位置</text>
+<text class="s-sm" x="20" y="156">4 個磁區，flush</text>
+<rect x="10" y="200" width="880" height="78" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="218">③ 清標記</text>
+<text class="s-sm" x="20" y="246">一個磁區，不用 flush</text>
+<rect class="s-box r-c" x="270" y="34" width="90" height="48" rx="6"/>
+<text class="s-lbl" x="315" y="55" text-anchor="middle">標記</text>
+<text class="s-sm" x="315" y="72" text-anchor="middle">n = 4</text>
+<rect class="s-box r-c" x="370" y="34" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="427.5" y="55" text-anchor="middle">新目錄</text>
+<text class="s-sm" x="427.5" y="72" text-anchor="middle">完整的內容</text>
+<rect class="s-box r-asm" x="370" y="124" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="427.5" y="152.5" text-anchor="middle">新目錄</text>
+<rect class="s-box r-c" x="495" y="34" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="552.5" y="55" text-anchor="middle">FAT 1</text>
+<text class="s-sm" x="552.5" y="72" text-anchor="middle">完整的內容</text>
+<rect class="s-box r-asm" x="495" y="124" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="552.5" y="152.5" text-anchor="middle">FAT 1</text>
+<rect class="s-box r-c" x="620" y="34" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="677.5" y="55" text-anchor="middle">FAT 2</text>
+<text class="s-sm" x="677.5" y="72" text-anchor="middle">完整的內容</text>
+<rect class="s-box r-asm" x="620" y="124" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="677.5" y="152.5" text-anchor="middle">FAT 2</text>
+<rect class="s-box r-c" x="745" y="34" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="802.5" y="55" text-anchor="middle">根目錄</text>
+<text class="s-sm" x="802.5" y="72" text-anchor="middle">完整的內容</text>
+<rect class="s-box r-asm" x="745" y="124" width="115" height="48" rx="6"/>
+<text class="s-lbl" x="802.5" y="152.5" text-anchor="middle">根目錄</text>
+<rect class="s-box r-c" x="270" y="214" width="90" height="48" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="315" y="235" text-anchor="middle">標記</text>
+<text class="s-sm" x="315" y="252" text-anchor="middle">0</text>
+<text class="s-sm" x="20" y="292">分界在 ① 的 flush：它回來之前斷電，等於沒做過；回來之後斷電，開機時照日誌再做一次。</text>
+</svg>
+<figcaption>@@FIG:f-wal@@ — 先寫「我打算做什麼」，再真的去做。</figcaption>
+</figure>
+<!--/gen:f-wal-->
+<p>這個做法叫 <strong class="k">write-ahead log</strong>：改之前先寫日誌。關鍵是中間有一個<strong class="k">分界點</strong>。① 的 flush 回來之前，真正的位置一個 byte 都沒動，斷電等於沒做過。回來之後，要做的事已經完整寫在硬碟上，斷電了也做得完。</p>
+@@L path=kernel/journal.c lines=132-146 hot=136,137,138,144 cap="commit：標記和內容用一個命令寫完，flush，之後才呼叫 checkpoint 改真正的位置"@@
+@@L path=kernel/journal.c lines=62-70 hot=64,66,67 cap="② 與 ③：每一個磁區寫到真正的位置，flush，才清標記"@@
+<!--gen:f-when-->
+<figure class="fig" id="f-when">
+<svg viewBox="0 0 900 280" role="img" aria-label="在不同時候斷電，開機之後看到什麼。日誌寫到一半：檢查和不對，當作沒有，是舊的。日誌寫完：重做，是新的。真正的位置寫到一半：重做，是新的。標記清掉之後：什麼都不用做，是新的">
+<defs><marker id="f-when-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">斷電的時候</text>
+<text class="s-head" x="270" y="28">開機時看到</text>
+<text class="s-head" x="470" y="28">所以</text>
+<text class="s-head" x="720" y="28">結果</text>
+<rect class="s-box r-bios" x="20" y="42" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="65.5" text-anchor="middle">日誌寫到一半</text>
+<rect class="s-box r-c" x="270" y="42" width="180" height="38" rx="6"/>
+<text class="s-lbl" x="360" y="65.5" text-anchor="middle">檢查和不對</text>
+<rect class="s-box" x="470" y="42" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="585" y="65.5" text-anchor="middle">當作沒有這一批</text>
+<rect class="s-box r-dev" x="720" y="42" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="795" y="65.5" text-anchor="middle">舊的</text>
+<rect class="s-box r-bios" x="20" y="90" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="113.5" text-anchor="middle">日誌寫完、flush 了</text>
+<rect class="s-box r-c" x="270" y="90" width="180" height="38" rx="6"/>
+<text class="s-lbl" x="360" y="113.5" text-anchor="middle">檢查和對</text>
+<rect class="s-box r-asm" x="470" y="90" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="585" y="113.5" text-anchor="middle">照著再寫 4 個磁區</text>
+<rect class="s-box r-dev" x="720" y="90" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="795" y="113.5" text-anchor="middle">新的</text>
+<rect class="s-box r-bios" x="20" y="138" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="161.5" text-anchor="middle">真正的位置寫到一半</text>
+<rect class="s-box r-c" x="270" y="138" width="180" height="38" rx="6"/>
+<text class="s-lbl" x="360" y="161.5" text-anchor="middle">檢查和對</text>
+<rect class="s-box r-asm" x="470" y="138" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="585" y="161.5" text-anchor="middle">照著再寫 4 個磁區</text>
+<rect class="s-box r-dev" x="720" y="138" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="795" y="161.5" text-anchor="middle">新的</text>
+<rect class="s-box r-bios" x="20" y="186" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="135" y="209.5" text-anchor="middle">標記清掉了</text>
+<rect class="s-box r-c" x="270" y="186" width="180" height="38" rx="6"/>
+<text class="s-lbl" x="360" y="209.5" text-anchor="middle">標記是 0</text>
+<rect class="s-box" x="470" y="186" width="230" height="38" rx="6"/>
+<text class="s-lbl" x="585" y="209.5" text-anchor="middle">什麼都不用做</text>
+<rect class="s-box r-dev" x="720" y="186" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="795" y="209.5" text-anchor="middle">新的</text>
+<text class="s-sm" x="20" y="262">沒有第三種結果。「一半」只會出現在硬碟上，不會出現在開機之後看到的檔案系統裡。</text>
+</svg>
+<figcaption>@@FIG:f-when@@ — 開機的時候只要看標記，就知道該往前還是往後。</figcaption>
+</figure>
+<!--/gen:f-when-->
+<h3>日誌放在哪裡</h3>
+<p>FAT 的規格在 boot sector 後面留了一塊「保留區」，要幾個磁區由 BPB 說。以前是 1，就是 boot sector 自己。改成 17，日誌就放得下，後面的 FAT 往後移。別的工具照規格讀，會跳過保留區，不知道有日誌也沒關係。</p>
+<!--gen:f-layout-->
+<figure class="fig" id="f-layout">
+<svg viewBox="0 0 900 270" role="img" aria-label="檔案系統開頭的保留區。磁區 0 是 boot sector，1 是標記，2 到 16 是內容，17 起是 FAT。標記裡有 magic、檢查和、幾個磁區、每一個要寫到哪裡">
+<defs><marker id="f-layout-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="40" width="110" height="50" rx="6"/>
+<text class="s-lbl" x="75" y="62" text-anchor="middle">boot sector</text>
+<text class="s-sm" x="75" y="79" text-anchor="middle">磁區 0</text>
+<rect class="s-box r-c" x="136" y="40" width="90" height="50" rx="6"/>
+<text class="s-lbl" x="181" y="62" text-anchor="middle">標記</text>
+<text class="s-sm" x="181" y="79" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="232" y="40" width="270" height="50" rx="6"/>
+<text class="s-lbl" x="367" y="62" text-anchor="middle">內容，最多 15 個磁區</text>
+<text class="s-sm" x="367" y="79" text-anchor="middle">2–16</text>
+<rect class="s-box r-asm" x="508" y="40" width="120" height="50" rx="6"/>
+<text class="s-lbl" x="568" y="62" text-anchor="middle">FAT × 2</text>
+<text class="s-sm" x="568" y="79" text-anchor="middle">17–20</text>
+<rect class="s-box r-asm" x="634" y="40" width="110" height="50" rx="6"/>
+<text class="s-lbl" x="689" y="62" text-anchor="middle">根目錄</text>
+<text class="s-sm" x="689" y="79" text-anchor="middle">21–24</text>
+<rect class="s-box r-asm" x="750" y="40" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="815" y="62" text-anchor="middle">資料區</text>
+<text class="s-sm" x="815" y="79" text-anchor="middle">25 起</text>
+<text class="s-sm" x="20" y="28">BPB 說「保留 17 個磁區」：不認得日誌的工具，會從 17 開始讀</text>
+<path d="M181,90 L181,130" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-layout-ar)"/>
+<rect class="s-box r-c" x="40" y="134" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="115" y="156" text-anchor="middle">magic</text>
+<text class="s-sm" x="115" y="173" text-anchor="middle">VLOG，0 = 沒有</text>
+<rect class="s-box r-c" x="200" y="134" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="285" y="156" text-anchor="middle">檢查和</text>
+<text class="s-sm" x="285" y="173" text-anchor="middle">標記與內容一起算</text>
+<rect class="s-box r-c" x="380" y="134" width="110" height="50" rx="6"/>
+<text class="s-lbl" x="435" y="156" text-anchor="middle">n</text>
+<text class="s-sm" x="435" y="173" text-anchor="middle">幾個磁區</text>
+<rect class="s-box r-c" x="500" y="134" width="360" height="50" rx="6"/>
+<text class="s-lbl" x="680" y="156" text-anchor="middle">lba[15]</text>
+<text class="s-sm" x="680" y="173" text-anchor="middle">第 i 個內容要寫到哪個磁區</text>
+<text class="s-sm" x="20" y="220">一批最多幾個：寫檔是資料 2、FAT 4、目錄項 1，一共 7 個。mkdir 最多也是 7 個以內，15 個很夠。</text>
+<text class="s-sm" x="20" y="244">放不下就整批不算，不會只寫一部分。</text>
+</svg>
+<figcaption>@@FIG:f-layout@@ — 日誌藏在 FAT 規格本來就留好的地方。</figcaption>
+</figure>
+<!--/gen:f-layout-->
+<div class="ask"><p class="q">什麼是 write-ahead logging？資料庫和檔案系統為什麼都用它？</p>
+<p><strong>改資料之前，先把「要怎麼改」寫進日誌並且 flush，才去改資料本身。當機之後重播日誌：完整的就重做，不完整的就丟掉。這樣好幾個地方的修改就有了原子性與持久性。另一個好處是快：日誌是連續寫的，commit 只要等日誌落地，真正的位置可以之後再慢慢寫。</strong></p>
+<p>myVibeOS：記的是整個磁區的新內容（physical redo log），commit 之後馬上寫真正的位置，沒有拖到之後。</p>
+<p>延伸：PostgreSQL 記的是頁的修改，加上每次 checkpoint 之後第一次改的整頁（full page write），因為 8 KB 的一頁也可能只寫了一半。</p></div>
+
+<h2 id="flush">兩個 flush 都不能省</h2>
+<h3>先跑一次：拿掉日誌後面的 flush</h3>
+<p>flush 很慢，會想省掉它。日誌照樣先寫，只是不等它真的落地：</p>
+@@C run=step39/flush1@@
+@@O run=step39/flush1 lines=3-9 marks=6,9@@
+<ol class="marks">
+<li>斷在第 7 步，而且只有最後一次寫入真的進去了。真正的位置被改了，日誌裡卻沒有東西可以重做。</li>
+<li>40 個問題。</li>
+</ol>
+<!--gen:f-cache-->
+<figure class="fig" id="f-cache">
+<svg viewBox="0 0 900 270" role="img" aria-label="硬碟有自己的快取。kernel 依序送出日誌和真正的位置，硬碟回報完成，但是都還在快取裡，寫進磁片的順序由它決定。斷電時可能真正的位置已經寫了，日誌還沒有">
+<defs><marker id="f-cache-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">拿掉 ① 的 flush</text>
+<rect class="s-box r-c" x="20" y="50" width="118" height="40" rx="6"/>
+<text class="s-lbl" x="79" y="74.5" text-anchor="middle">日誌</text>
+<rect class="s-box r-asm" x="150" y="50" width="118" height="40" rx="6"/>
+<text class="s-lbl" x="209" y="74.5" text-anchor="middle">新目錄</text>
+<rect class="s-box r-asm" x="280" y="50" width="118" height="40" rx="6"/>
+<text class="s-lbl" x="339" y="74.5" text-anchor="middle">FAT 1</text>
+<rect class="s-box r-asm" x="410" y="50" width="118" height="40" rx="6"/>
+<text class="s-lbl" x="469" y="74.5" text-anchor="middle">FAT 2</text>
+<text class="s-sm" x="560" y="75">kernel 送出的順序</text>
+<line x1="79" y1="90" x2="79" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<line x1="209" y1="90" x2="209" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<line x1="339" y1="90" x2="339" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<line x1="469" y1="90" x2="469" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<rect class="s-box" x="20" y="120" width="508" height="40" rx="6"/>
+<text class="s-lbl" x="274" y="144.5" text-anchor="middle">硬碟的快取：「收到了」，還沒寫進磁片</text>
+<text class="s-sm" x="560" y="145">斷電就沒了</text>
+<line x1="469" y1="160" x2="469" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cache-ar)"/>
+<rect class="s-box" x="20" y="190" width="118" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="79" y="214.5" text-anchor="middle">日誌</text>
+<rect class="s-box" x="150" y="190" width="118" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="209" y="214.5" text-anchor="middle">新目錄</text>
+<rect class="s-box" x="280" y="190" width="118" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="339" y="214.5" text-anchor="middle">FAT 1</text>
+<rect class="s-box r-asm" x="410" y="190" width="118" height="40" rx="6"/>
+<text class="s-lbl" x="469" y="214.5" text-anchor="middle">FAT 2</text>
+<text class="s-sm" x="560" y="215">真的寫進去的：只有最後一個</text>
+<text class="s-sm" x="20" y="260">FAT 2 是新的，其他都是舊的，日誌裡也沒有東西可以重做。所以日誌一定要先 flush，才能碰真正的位置。</text>
+</svg>
+<figcaption>@@FIG:f-cache@@ — 「寫完了」不等於「寫進去了」；flush 是唯一能說順序的方法。</figcaption>
+</figure>
+<!--/gen:f-cache-->
+<p>硬碟有自己的快取，收到就回報完成，之後照它方便的順序寫進磁片。所以「先送日誌、再送別的」不代表日誌先寫進去。想說「這個一定要在那個前面」，只有一個辦法：中間 flush。</p>
+<h3>先跑一次：拿掉第二個</h3>
+@@C run=step39/flush2@@
+@@O run=step39/flush2 lines=6-9 marks=6,9@@
+<ol class="marks">
+<li>標記先清掉了，真正的位置還沒寫。開機時看到標記是 0，以為都做完了，結果整個動作不見了。</li>
+<li>比沒有日誌的時候還糟：每一批都有這個空隙。</li>
+</ol>
+<p>第三步的標記後面就不用 flush。標記沒有清掉的話，最多是開機時把同樣的內容再寫一次。下一批的 ① 會蓋掉同一個位置，它的 flush 也會把這次的清除一起送進去。</p>
+<h3>先跑一次：不看檢查和</h3>
+<p>標記和內容是一起送的，中間沒有 flush。那標記先寫進去、內容還沒有的時候呢？</p>
+@@C run=step39/nosum@@
+@@O run=step39/nosum lines=6-9 marks=6,9@@
+<ol class="marks">
+<li>第一個磁區（標記）寫進去就斷電。後面的內容還是舊的，kernel 卻照著做了。</li>
+<li>112 個問題。</li>
+</ol>
+<!--gen:f-sum-->
+<figure class="fig" id="f-sum">
+<svg viewBox="0 0 900 250" role="img" aria-label="標記先寫進去了，內容還沒寫完。檢查和從標記的 n 算到最後一個內容。內容是上一批留下來的，算出來不一樣，就當作沒有這一批">
+<defs><marker id="f-sum-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">寫日誌寫到一半</text>
+<rect class="s-box r-c" x="20" y="46" width="170" height="54" rx="6"/>
+<text class="s-lbl" x="105" y="70" text-anchor="middle">標記（新的）</text>
+<text class="s-sm" x="105" y="87" text-anchor="middle">n = 4，和 = A</text>
+<rect class="s-box r-c" x="200" y="46" width="120" height="54" rx="6"/>
+<text class="s-lbl" x="260" y="77.5" text-anchor="middle">新的內容</text>
+<rect class="s-box r-c" x="330" y="46" width="120" height="54" rx="6"/>
+<text class="s-lbl" x="390" y="77.5" text-anchor="middle">新的內容</text>
+<rect class="s-box r-bios" x="460" y="46" width="120" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="520" y="77.5" text-anchor="middle">上一批的</text>
+<rect class="s-box r-bios" x="590" y="46" width="120" height="54" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="650" y="77.5" text-anchor="middle">上一批的</text>
+<path d="M720,73 L760,73 L760,130 L450,130 L450,150" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sum-ar)"/>
+<rect class="s-box r-bios" x="300" y="152" width="300" height="40" rx="6"/>
+<text class="s-lbl" x="450" y="176.5" text-anchor="middle">重新算一遍：和 = B，不一樣</text>
+<line x1="600" y1="172" x2="648" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sum-ar)"/>
+<rect class="s-box r-dev" x="650" y="152" width="220" height="40" rx="6"/>
+<text class="s-lbl" x="760" y="176.5" text-anchor="middle">不算數，當作沒有</text>
+<text class="s-sm" x="20" y="226">只算標記自己的檢查和不夠：標記是完整的，壞的是後面的內容。所以要連內容一起算。</text>
+</svg>
+<figcaption>@@FIG:f-sum@@ — 檢查和讓「寫到一半」自己露出來，標記和內容就可以一起送。</figcaption>
+</figure>
+<!--/gen:f-sum-->
+@@L path=kernel/journal.c lines=73-84 hot=76,78,80 cap="開機時：magic 對、檢查和對、每一個位置都合理，才算有一批"@@
+<div class="ask"><p class="q">write 回傳了，資料就在硬碟上了嗎？要怎麼確定？</p>
+<p><strong>不在。write 只把資料放進 kernel 的 page cache，幾秒之後才寫回。要用 fsync：它等資料與中繼資料寫進硬碟，也會叫硬碟 flush 自己的快取。新建的檔案還要對它的目錄 fsync，不然檔案在、名字不在。</strong></p>
+<p>myVibeOS：沒有 page cache，每次 <code>write</code> 回來之前就已經 flush 過日誌，所以回來了就是在。代價是慢。</p>
+<p>延伸：fsync 失敗之後再呼叫一次可能會成功，但是資料已經丟了：Linux 把那幾頁標成乾淨的。資料庫因此改成 fsync 失敗就當機重來。</p></div>
+
+<h2 id="redo">開機時重做</h2>
+<h3>先跑一次：自己放一批進去</h3>
+<p>在主機上做一份日誌，說「磁區 25 要變成這樣」。磁區 25 是 <code>NOTES.TXT</code> 的開頭。然後開機兩次：</p>
+@@C run=step39/redo@@
+@@O run=step39/redo lines=1-4 marks=1,3,4@@
+<ol class="marks">
+<li>掛上檔案系統的時候，先看日誌，再讀別的東西。</li>
+<li>檔案的內容換掉了。</li>
+<li>第二次開機沒有事要做：標記已經清掉。</li>
+</ol>
+<!--gen:f-redo-->
+<figure class="fig" id="f-redo">
+<svg viewBox="0 0 900 230" role="img" aria-label="重做就是把同樣的內容再寫一次。第一次重做到第二個磁區斷電，下次開機標記還在，從頭再寫一遍，結果一樣">
+<defs><marker id="f-redo-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="20" width="880" height="70" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="38">第一次開機</text>
+<rect class="s-box r-asm" x="150" y="36" width="108" height="38" rx="6"/>
+<text class="s-lbl" x="204" y="59.5" text-anchor="middle">新目錄</text>
+<rect class="s-box r-asm" x="270" y="36" width="108" height="38" rx="6"/>
+<text class="s-lbl" x="324" y="59.5" text-anchor="middle">FAT 1</text>
+<rect class="s-box" x="390" y="36" width="108" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="444" y="59.5" text-anchor="middle">FAT 2</text>
+<rect class="s-box" x="510" y="36" width="108" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="564" y="59.5" text-anchor="middle">根目錄</text>
+<rect class="s-box r-bios" x="650" y="36" width="210" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="59.5" text-anchor="middle">又斷電：標記還在</text>
+<rect x="10" y="100" width="880" height="70" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="118">第二次開機</text>
+<rect class="s-box r-asm" x="150" y="116" width="108" height="38" rx="6"/>
+<text class="s-lbl" x="204" y="139.5" text-anchor="middle">新目錄</text>
+<rect class="s-box r-asm" x="270" y="116" width="108" height="38" rx="6"/>
+<text class="s-lbl" x="324" y="139.5" text-anchor="middle">FAT 1</text>
+<rect class="s-box r-asm" x="390" y="116" width="108" height="38" rx="6"/>
+<text class="s-lbl" x="444" y="139.5" text-anchor="middle">FAT 2</text>
+<rect class="s-box r-asm" x="510" y="116" width="108" height="38" rx="6"/>
+<text class="s-lbl" x="564" y="139.5" text-anchor="middle">根目錄</text>
+<rect class="s-box r-dev" x="650" y="116" width="210" height="38" rx="6"/>
+<text class="s-lbl" x="755" y="139.5" text-anchor="middle">寫完，flush，清標記</text>
+<text class="s-sm" x="20" y="196">日誌裡寫的是「這個磁區變成這樣」，不是「加 1」。寫一次和寫三次的結果一樣，所以不用記做到哪裡。</text>
+<text class="s-sm" x="20" y="218">如果記的是「大小加 512」，重做兩次就多 512。</text>
+</svg>
+<figcaption>@@FIG:f-redo@@ — 重做可以重來：這叫冪等（idempotent）。</figcaption>
+</figure>
+<!--/gen:f-redo-->
+<p>重做的程式和 commit 的後半段是<strong class="k">同一個函式</strong>。開機時的重做也可能斷電，但是標記要等全部寫完、flush 過才清，所以下一次會從頭再來。</p>
+<p>順序很重要：要先重做，才能讀 FAT。先把 FAT 讀進記憶體、再重做的話，記憶體裡的就是舊的，下一次寫入會把舊的又蓋回去。</p>
+
+<h2 id="batch">一個動作一批</h2>
+<h3>先跑一次：一批有多大</h3>
+@@O run=step39/crash lines=2-2 marks=2@@
+<ol class="marks">
+<li>一批 1 到 5 個磁區。建檔只改目錄項，是 1；建目錄要新的 cluster、兩份 FAT、上一層，是 4；一段資料跨在兩個磁區上、又要接一個新的 cluster 時最多：資料 2、FAT 2、目錄項 1。</li>
+</ol>
+<p><code>fat.c</code> 裡原本的程式幾乎不動，只是外面包一層，寫硬碟的地方改成「放進這一批」：</p>
+@@L path=kernel/fat.c lines=582-585 hot=583,584 cap="每一個會改硬碟的函式都長這樣"@@
+@@L path=kernel/fat.c lines=362-371 hot=363,364,365,369 cap="成功就 commit；失敗就把記憶體裡的 FAT 換回上一批做完的樣子"@@
+<!--gen:f-batch-->
+<figure class="fig" id="f-batch">
+<svg viewBox="0 0 900 260" role="img" aria-label="一個動作包成一批。begin 開始；中間改的都只在記憶體的 batch 與 FAT；成功就 commit 寫進硬碟；失敗就把 batch 丟掉、FAT 從上一批做完時的複本拿回來">
+<defs><marker id="f-batch-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="90" width="110" height="46" rx="6"/>
+<text class="s-lbl" x="75" y="117.5" text-anchor="middle">begin</text>
+<line x1="130" y1="113" x2="168" y2="113" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<rect class="s-box r-c" x="170" y="60" width="250" height="46" rx="6"/>
+<text class="s-lbl" x="295" y="80" text-anchor="middle">batch：要寫的磁區</text>
+<text class="s-sm" x="295" y="97" text-anchor="middle">同一個寫兩次，算後面的</text>
+<rect class="s-box r-c" x="170" y="120" width="250" height="46" rx="6"/>
+<text class="s-lbl" x="295" y="140" text-anchor="middle">記憶體裡的 FAT</text>
+<text class="s-sm" x="295" y="157" text-anchor="middle">配 cluster、接鏈</text>
+<path d="M420,83 L470,83 L470,60 L518,60" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<path d="M420,143 L470,143 L470,166 L518,166" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-batch-ar)"/>
+<text class="s-sm" x="490" y="48" text-anchor="middle">成功</text>
+<text class="s-sm" x="490" y="186" text-anchor="middle">失敗</text>
+<rect class="s-box r-dev" x="520" y="34" width="350" height="50" rx="6"/>
+<text class="s-lbl" x="695" y="56" text-anchor="middle">commit：①②③</text>
+<text class="s-sm" x="695" y="73" text-anchor="middle">FAT 的複本也更新</text>
+<rect class="s-box r-bios" x="520" y="140" width="350" height="50" rx="6"/>
+<text class="s-lbl" x="695" y="162" text-anchor="middle">全部不算</text>
+<text class="s-sm" x="695" y="179" text-anchor="middle">丟掉 batch，FAT 從複本拿回來</text>
+<text class="s-sm" x="20" y="222">以前 mkdir 做到一半失敗，要記得把配到的 cluster 還回去，漏一個地方就漏掉空間。</text>
+<text class="s-sm" x="20" y="244">現在不用：做到哪裡失敗都一樣，回到上一批做完的樣子。硬碟上什麼都還沒寫。</text>
+</svg>
+<figcaption>@@FIG:f-batch@@ — 日誌本來是為了斷電，順便讓「失敗」也變簡單了。</figcaption>
+</figure>
+<!--/gen:f-batch-->
+<p>同一批裡，改過的磁區可能又要讀。這時硬碟上的還是舊的，所以讀的時候要<strong class="k">先看這一批裡有沒有</strong>。同一個磁區改兩次，只留後面那一次：</p>
+@@L path=kernel/journal.c lines=110-126 hot=112,113,121,125 cap="寫：找到同一個就蓋掉。讀：這一批裡有就用它，沒有才去硬碟"@@
+<p>有一件事日誌沒有保證。一次 <code>write</code> 很長的時候，kernel 一段 512 bytes 一批，斷電之後可能只有前面幾段。每一段都是完整的，檔案系統也沒有壞，但是整個 <code>write</code> 可能只做了一部分。一般的檔案系統也是這樣。</p>
+<div class="ask"><p class="q">ext4 的 data=ordered、writeback、journal 差在哪裡？為什麼預設不把資料也放進日誌？</p>
+<p><strong>journal：資料和中繼資料都進日誌，最安全，但是資料要寫兩遍。ordered（預設）：只有中繼資料進日誌，但是保證資料先寫到真正的位置，才 commit 中繼資料，所以不會看到檔案裡有別人的舊內容。writeback：不管順序，最快，當機後可能看到舊內容。</strong></p>
+<p>myVibeOS：等於 <code>data=journal</code>，寫的量是兩倍多（65 變 186）。檔案系統很小，換來最簡單的規則。</p>
+<p>延伸：應用程式要「整個檔案一起換」，用寫到新檔、fsync、rename。rename 是一批中繼資料，不是全有就是全無。</p></div>
+
+<h2 id="error">硬碟說失敗的時候</h2>
+<p>斷電之外，還有一種麻煩：沒有斷電，但是硬碟回報失敗。</p>
+<!--gen:f-error-->
+<figure class="fig" id="f-error">
+<svg viewBox="0 0 900 270" role="img" aria-label="硬碟回報失敗的三種情況。寫日誌失敗：清掉標記，動作失敗，什麼都沒變。寫真正的位置失敗：動作算成功，內容留在記憶體裡，下一批之前再寫。連標記都清不掉：從此不准寫">
+<defs><marker id="f-error-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">硬碟說失敗</text>
+<text class="s-head" x="270" y="28">怎麼辦</text>
+<text class="s-head" x="600" y="28">程式看到</text>
+<rect class="s-box r-bios" x="20" y="42" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="68.5" text-anchor="middle">① 寫日誌失敗</text>
+<line x1="250" y1="64" x2="268" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-error-ar)"/>
+<rect class="s-box" x="270" y="42" width="310" height="44" rx="6"/>
+<text class="s-lbl" x="425" y="68.5" text-anchor="middle">清掉標記</text>
+<line x1="580" y1="64" x2="598" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-error-ar)"/>
+<rect class="s-box r-dev" x="600" y="42" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="735" y="68.5" text-anchor="middle">動作回 -5，什麼都沒變</text>
+<rect class="s-box r-bios" x="20" y="98" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="124.5" text-anchor="middle">② 真正的位置寫失敗</text>
+<line x1="250" y1="120" x2="268" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-error-ar)"/>
+<rect class="s-box" x="270" y="98" width="310" height="44" rx="6"/>
+<text class="s-lbl" x="425" y="124.5" text-anchor="middle">留著 batch，下一批之前再寫一次</text>
+<line x1="580" y1="120" x2="598" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-error-ar)"/>
+<rect class="s-box r-dev" x="600" y="98" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="735" y="124.5" text-anchor="middle">動作成功：日誌裡已經有了</text>
+<rect class="s-box r-bios" x="20" y="154" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="180.5" text-anchor="middle">① 失敗，標記也清不掉</text>
+<line x1="250" y1="176" x2="268" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-error-ar)"/>
+<rect class="s-box" x="270" y="154" width="310" height="44" rx="6"/>
+<text class="s-lbl" x="425" y="180.5" text-anchor="middle">不知道下次開機會不會重做</text>
+<line x1="580" y1="176" x2="598" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-error-ar)"/>
+<rect class="s-box r-bios" x="600" y="154" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="735" y="180.5" text-anchor="middle">從此不准寫，只能讀</text>
+<text class="s-sm" x="20" y="236">「失敗」可能是沒寫，也可能是寫了、只是沒有回報。第一種和第三種都要當成「說不定寫了」。</text>
+<text class="s-sm" x="20" y="258">已經說失敗的動作，如果下次開機被重做，程式會看到一個它以為不存在的目錄。</text>
+</svg>
+<figcaption>@@FIG:f-error@@ — 分界一樣是 ① 的 flush：之前算失敗，之後算成功。</figcaption>
+</figure>
+<!--/gen:f-error-->
+<h3>先跑一次：讓第幾次寫入失敗</h3>
+@@C run=step39/errors@@
+@@O run=step39/errors lines=1-1 marks=1@@
+<ol class="marks">
+<li>日誌或它的 flush 失敗：-5。真正的位置失敗：0，動作算成功。標記清不掉：-5，之後的動作也都是 -5。</li>
+</ol>
+<p>最難的是「說失敗，其實寫進去了」。例如 flush 等太久，kernel 放棄了，硬碟後來還是寫完了。這時程式已經收到 -5，以為目錄沒有建成。如果標記還留在硬碟上，下次開機就會重做，那個目錄會突然出現。所以失敗的時候要把標記清掉。連清都清不掉，就不知道下次會怎樣，只好不准再寫。真的 Linux 也是這樣：ext4 出錯時會把自己變成唯讀。</p>
+@@L path=kernel/journal.c lines=138-145 hot=140,142,144 cap="分界點之前的失敗要收回來；之後的失敗不算失敗"@@
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>日誌和真正的位置之間沒有 flush</h3><dl><dt>症狀</dt><dd>平常都對，真的斷電才壞</dd><dt>後果</dt><dd>硬碟先寫了真正的位置（@@S:flush@@ 的實驗）</dd><dt>正解</dt><dd>日誌 flush 回來，才碰真正的位置</dd></dl></div>
+<div class="pit"><h3>重做之後沒有清標記</h3><dl><dt>症狀</dt><dd>每次開機都說重做了一批</dd><dt>後果</dt><dd>下次開機把舊的內容又蓋回去</dd><dt>正解</dt><dd>真正的位置 flush 之後就清</dd></dl></div>
+<div class="pit"><h3>先讀 FAT 才重做</h3><dl><dt>症狀</dt><dd>重做成功，過一會兒檔案又壞了</dd><dt>後果</dt><dd>記憶體裡是重做之前的 FAT，下次寫入蓋回去</dd><dt>正解</dt><dd>掛上去的第一件事就是重做</dd></dl></div>
+<div class="pit"><h3>失敗的一批只丟掉日誌</h3><dl><dt>症狀</dt><dd>硬碟是對的，記憶體裡的空 cluster 越來越少</dd><dt>後果</dt><dd>記憶體裡的 FAT 還留著配到一半的樣子</dd><dt>正解</dt><dd>FAT 和磁區的快取都要還原（@@S:batch@@）</dd></dl></div>
+<div class="pit"><h3>殺掉 QEMU 就當成斷電</h3><dl><dt>症狀</dt><dd>拿掉 flush，測試還是過</dd><dt>後果</dt><dd>主機的快取一個都不會掉</dd><dt>正解</dt><dd>錄下寫入的順序，自己決定哪幾個落地（@@S:crash@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>安排順序只能選一種壞法；日誌讓好幾個磁區變成一個動作（@@S:wal@@）。</li>
+<li>分界點是日誌的 flush：之前等於沒做，之後一定做得完。</li>
+<li>flush 是唯一能要求順序的方法；檢查和讓寫到一半的日誌自己露出來（@@S:flush@@）。</li>
+<li>重做寫的是整個磁區的內容，做幾次都一樣（@@S:redo@@）。</li>
+<li>失敗的動作要連記憶體一起還原（@@S:batch@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：每個動作自己一批，不會合起來，所以慢；一次長的 <code>write</code> 斷電後可能只有前面幾段；一批最多 15 個磁區；日誌保護不了硬碟自己壞掉的磁區；斷電測試是照 QEMU 的紀錄推出來的，沒有在真的硬碟上拔過電源。</p>
+<p>檔案系統的三章到這裡結束：接得下去、分得開、斷電也不壞。下一個階段換一個方向：到現在為止，從頭到尾只有一顆 CPU 在跑。下一章去叫醒第二顆。</p>
+
+<details class="quiz"><summary>自我測驗 1：開機時日誌的檢查和不對。這是硬碟壞了嗎？要不要停下來？</summary><p>不是，也不用。這就是寫日誌寫到一半斷電的樣子。真正的位置還沒動過，當作沒有這一批就好。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼日誌要記「整個磁區的新內容」，不記「把第 26 個 byte 改成 6」？</summary><p>也可以，會省很多空間。但是要先確定磁區裡其他的 byte 是對的；寫到一半的磁區就沒辦法了。記整個磁區最簡單，重做時不用看原本是什麼。</p></details>
+<details class="quiz"><summary>自我測驗 3：第三步清標記的時候斷電，標記剛好沒寫進去。會怎樣？</summary><p>下次開機會再做一次。內容和現在的一樣，寫了等於沒寫。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>echo hi &gt; a.txt</code> 是幾批？斷電可能看到什麼？</summary><p>建檔（或清空）一批，寫內容一批。所以可能看到：沒有 a.txt、0 bytes 的 a.txt、寫好的 a.txt。不會看到寫到一半的。</p></details>

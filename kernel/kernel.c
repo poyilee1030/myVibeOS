@@ -45,6 +45,7 @@
 #include "ata.h"
 #include "layout.h"
 #include "disk.h"
+#include "journal.h"
 #include "fat.h"
 #include "uaccess.h"
 #include "elf.h"
@@ -1057,6 +1058,55 @@ static int abi_selftest(void) {
  * --------------------------------------------------------------------------- */
 static uint8_t fw_data[1300], fw_back[1300];
 
+/* journal_errors_ok：Step 39。寫硬碟出錯的時候，一批還是要「全有或全無」。mkdir 是一批 4 個磁區：
+ *  第 1 次是日誌、第 2 次是 flush，到這裡算數；第 3 次起是真正的位置 */
+static int half_there(void) {                    /* 走進去看：目錄自己的 cluster 也要是對的 */
+    struct fat_file f;
+    return fat_open(0, "half", &f) == 0 && fat_open(0, "half/..", &f) == 0;
+}
+
+static int journal_errors_ok(void) {
+    uint32_t free0 = fat_free_clusters();
+    struct fat_file f;
+    int ok = 1, r[5];
+    for (uint32_t nth = 1; nth <= 2; nth++) {    /* 算數之前：要說失敗，而且什麼都沒變，下次開機也不能重做它 */
+        disk_fail_write(nth, 1, 1);
+        r[nth - 1] = fat_mkdir(0, "half");
+        disk_fail_write(0, 0, 0);
+        ok &= !half_there() && fat_free_clusters() == free0 && journal_pending() == 0;
+    }
+    disk_fail_write(3, 1, 0);                    /* 算數之後：動作成功。真正的位置還沒寫，讀得到日誌裡的；下一個動作先把它寫完 */
+    r[2] = fat_mkdir(0, "half");
+    disk_fail_write(0, 0, 0);
+    ok &= half_there() && journal_pending() == 4;
+    ok &= fat_create(0, "half", &f) == -EISDIR && half_there() && journal_pending() == 0;   /* 這一個自己失敗了，前一個不能跟著不算 */
+    ok &= fat_rmdir(0, "half") == 0 && fat_free_clusters() == free0;
+    disk_fail_write(1, 9, 1);                    /* 日誌寫失敗、連標記都清不掉：不知道下次開機會不會重做，從此不能寫 */
+    r[3] = fat_mkdir(0, "half");
+    disk_fail_write(0, 0, 0);
+    r[4] = fat_mkdir(0, "other");
+    ok &= !half_there();
+    ok &= fat_mount() == 0;                      /* 重新掛上去（等於重開機）就好了 */
+    ok &= !half_there() && fat_free_clusters() == free0;
+
+    static uint8_t one[SECTOR_SIZE], back[SECTOR_SIZE];     /* 一批最多 15 個磁區；同一個寫兩次只算一個，讀到後面那一次的 */
+    int room = journal_begin() == 0 && journal_write(100, one) == 0;
+    one[0] = 1;
+    for (uint32_t i = 0; i < JOURNAL_MAX; i++) room &= journal_write(100 + i, one) == 0;
+    room &= journal_write(100 + JOURNAL_MAX, one) == -1 && journal_read(100, back) == 0 && back[0] == 1;
+    journal_abort();
+
+    vga_write("[test] journal: write errors: before the commit");
+    for (int i = 0; i < 5; i++) {
+        vga_write(i == 2 ? "; after it" : i == 3 ? "; cannot clear the mark" : "");
+        vga_putchar(' ');
+        print_code(r[i]);
+    }
+    vga_write(ok ? "; all or nothing every time" : "; HALF DONE");
+    vga_write(room ? "; 15 sectors fit, 16 do not\n" : "; the batch is WRONG\n");
+    return ok && room && r[0] == -EIO && r[1] == -EIO && r[2] == 0 && r[3] == -EIO && r[4] == -EIO;
+}
+
 static int fatw_selftest(void) {
     uint32_t free0 = fat_free_clusters();
     for (uint32_t i = 0; i < sizeof fw_data; i++) {
@@ -1069,6 +1119,23 @@ static int fatw_selftest(void) {
     uint32_t used = free0 - fat_free_clusters();
     uint32_t want = (sizeof fw_data + fat_cluster_bytes() - 1) / fat_cluster_bytes();   /* 一個 cluster 512 bytes 時是 3 */
     struct fat_file g;
+    fat_create(0, "none.txt", &g);               /* Step 39：一個 byte 都沒寫成，手上的大小與第一個 cluster 也不能變 */
+    disk_fail_write(1, 1, 1);
+    ok = ok && fat_write(&g, 0, fw_data, 100) == -1 && g.size == 0 && g.cluster == 0;
+    disk_fail_write(0, 0, 0);
+    ok = ok && fat_write(&g, 0, fw_data, 300) == 300;
+    int torn = 0;
+    for (uint32_t nth = 1; nth <= 3; nth++) {    /* 接 512 bytes，要多一個 cluster。中間讀不出來：不能長了一個 cluster、大小卻只到上一個 */
+        fat_read(&notes, 0, fw_back, 100);
+        disk_fail_read(nth);
+        fat_write(&g, g.size, fw_data, 512);
+        disk_fail_read(0);
+        uint32_t have = 0;
+        fat_refresh(&g);
+        for (uint16_t c = g.cluster; c >= 2 && c < FAT_EOC; c = fat_next(c)) have++;
+        torn += have != (g.size + 511) / 512;
+    }
+    ok = ok && torn == 0 && fat_unlink(0, "none.txt") == 0;
     g.size = 0;
     int found = ok && fat_open(0, "BIG.TXT", &g) == 0;
     int same = found && g.size == sizeof fw_data &&
@@ -1124,16 +1191,6 @@ static int fatw_selftest(void) {
     disk_fail_read(1);
     int lost = fat_mkdir(0, "docs");             /* Step 38：建目錄也一樣，讀不出來不能當成沒有 */
     disk_fail_read(0);
-    uint32_t before = fat_free_clusters();
-    int half = 0;                                /* mkdir 的第 4 次寫（新目錄、兩份 FAT、上一層）說失敗：上一層看得到它，它的 cluster 就不能還回去 */
-    disk_fail_write(4);
-    int failed = fat_mkdir(0, "half") == -EIO;
-    disk_fail_write(0);
-    if (fat_open(0, "half", &f) == 0) {
-        half = fat_next(f.cluster) == 0;
-        fat_rmdir(0, "half");
-    }
-    int leaked = fat_free_clusters() != before;
     vga_write("[test] fat: a read error while opening for append: ");
     vga_write(eio ? "-5" : "NO ERROR");
     vga_write(right == 4 ? ", NOTES.TXT still has " : ", NOTES.TXT is DAMAGED: ");
@@ -1143,12 +1200,8 @@ static int fatw_selftest(void) {
     vga_write(twins == 1 ? " file of that name" : " files of the SAME name");
     vga_write("; in mkdir: ");
     print_code(lost);
-    vga_write("\n[test] fat: a write error in mkdir: ");
-    print_dec((uint32_t)half);
-    vga_write(half == 1 ? " directory" : " directories");
-    vga_write(" on a free cluster, ");
-    vga_write(leaked ? "clusters are LOST\n" : "no cluster lost\n");
-    return failed && half == 0 && !leaked && twins == 1 && lost == -EIO && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
+    vga_putchar('\n');
+    return journal_errors_ok() && twins == 1 && lost == -EIO && ok && same && used == want && agree && gone && free1 == free0 && eio && right == 4;
 }
 
 /* wfile_selftest：Step 23 的 ring 3 那一半。WFILE.ELF（user/wfile.c）建檔、兩個 fd 寫同一個檔、

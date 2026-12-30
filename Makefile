@@ -62,7 +62,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/paging.o build/heap.o build/init.o \
               build/task.o build/switch.o build/gdt.o build/user_blob.o \
               build/syscall.o build/process.o \
-              build/ata.o build/disk.o build/fat.o build/elf.o \
+              build/ata.o build/disk.o build/fat.o build/journal.o build/elf.o \
               build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o \
               build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/socket.o build/vm.o build/swap.o
 HEADERS     = $(wildcard kernel/*.h)
@@ -140,7 +140,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -200,7 +200,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

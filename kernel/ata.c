@@ -174,6 +174,13 @@ int ata_write(uint32_t lba, uint32_t count, const void *buf) {
     return r;
 }
 
+int ata_flush(void) {
+    uint32_t irq = irq_save();
+    int r = present ? flush() : -1;
+    irq_restore(irq);
+    return r;
+}
+
 uint32_t ata_sectors(void) {
     return total_sectors;
 }

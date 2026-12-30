@@ -40,7 +40,7 @@ int      fat_read(const struct fat_file *f, uint32_t off, void *buf, uint32_t le
                                                            /* 從 off 起讀最多 len bytes，回傳讀了幾個；FAT 壞了 -1 */
 uint16_t fat_next(uint16_t cluster);                       /* FAT 裡這個 cluster 的下一個 */
 
-/* Step 23：寫入。都是「寫穿」：回傳的時候資料、FAT（兩份）、目錄項都已經寫到硬碟上 */
+/* Step 23：寫入。都是「寫穿」：回傳的時候已經在硬碟上，斷電也在。Step 39：每一個動作不是全有就是全無 */
 int      fat_create(uint16_t cwd, const char *path, struct fat_file *f);   /* 建檔；已經有就清成 0 bytes */
 int      fat_mkdir(uint16_t cwd, const char *path);        /* 建一個空的目錄（Step 38）*/
 int      fat_rmdir(uint16_t cwd, const char *path);        /* 刪掉一個空的目錄（Step 38）；有沒有人在裡面由呼叫的人看 */
