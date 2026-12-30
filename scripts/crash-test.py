@@ -130,7 +130,7 @@ def run(tmp, opt):
         if w:
             put(base, w)
     writes = [w for w in entries(f"{tmp}/log")[mark:] if w is None or fs <= w[0] < fs + size]
-    print(f"crash: 錄到 {sum(w is not None for w in writes)} 次寫入、{sum(w is None for w in writes)} 次 flush")
+    print(f"crash: 錄到 {sum(w is not None for w in writes)} 次寫入、{sum(w is None for w in writes)} 次 flush（各算一步）")
 
     # 每一批做完（標記清掉）之後，目錄樹是什麼樣子
     clears = [i for i, w in enumerate(writes) if w and fsck.is_clear(base, w)]
@@ -158,7 +158,7 @@ def run(tmp, opt):
         key = (hashlib.md5(img[fs * SECTOR:(fs + size) * SECTOR]).digest(), tuple(allowed))
         if key not in seen:
             seen.add(key)
-            jobs.append((f"第 {k} 次寫入之後斷電（{kind}）", img, allowed))
+            jobs.append((f"第 {k} 步之後斷電（{kind}）", img, allowed))
     print(f"crash: {len(jobs)} 種斷電後的硬碟")
     if has_log:                                        # 檢查和對、位置卻是 boot sector 的標記：不能照做
         img = bytearray(base)
@@ -209,7 +209,7 @@ def run(tmp, opt):
                 key = hashlib.md5(img).digest()
                 if key not in seen:
                     seen.add(key)
-                    again.append((f"{jobs[i][0]}，重做到第 {k} 次寫入又斷電（{kind}）", img, jobs[i][2]))
+                    again.append((f"{jobs[i][0]}，重做到第 {k} 步又斷電（{kind}）", img, jobs[i][2]))
         results += ex.map(one, again, [f"b{i}" for i in range(len(again))])
     problems = [p for r in results for p in r[0]]
     for p in problems[:12]:
