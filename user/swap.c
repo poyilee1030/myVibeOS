@@ -12,7 +12,7 @@
 #define KEEP  32                                /* kernel 自己留的 */
 
 static struct sysinfo was, now;
-static const volatile char table[2 * PAGE] = { 1 };   /* text 裡很少用到的兩頁：記憶體不夠時該丟的就是它 */
+static const volatile char table[PAGE] = { 1 };   /* text 裡很少用到的一頁：記憶體不夠時該丟的就是它。檔案系統只剩十幾 KB，不能再大 */
 static char buf[9000];
 static int ok = 1;
 
@@ -54,7 +54,7 @@ static void push_out(void) {                    /* 寫滿全部的頁框與 swap
 
 int main(void) {
     sysinfo(&was);
-    int sum = table[0] + table[PAGE];           /* 用一次 */
+    int sum = table[0] + table[PAGE - 1];           /* 用一次 */
     int n = room() + EXTRA;
     char *p = (char *)mmap(-1, n * PAGE, 0);
     if ((int)p < 0) {
@@ -66,8 +66,8 @@ int main(void) {
     puts("swap: wrote 300 pages more than there are frames, read them all: "); putd(bad); puts(" wrong\n");
     int out = (int)(now.swapped_out - was.swapped_out), in = (int)(now.swapped_in - was.swapped_in);
     puts("swap: pages went out: "); puts(out >= EXTRA ? "yes" : "NO"); puts(", came back: "); puts(in >= EXTRA ? "yes" : "NO");
-    puts(", text dropped: "); puts(now.text_dropped > was.text_dropped ? "yes" : "NO"); puts(", still there: "); putd(sum + table[0] + table[PAGE] == 2); puts("\n");
-    check(bad == 0 && full < EXTRA && out >= EXTRA && in >= EXTRA && now.text_dropped > was.text_dropped && sum + table[0] + table[PAGE] == 2);
+    puts(", text dropped: "); puts(now.text_dropped > was.text_dropped ? "yes" : "NO"); puts(", still there: "); putd(sum + table[0] + table[PAGE - 1] == 2); puts("\n");
+    check(bad == 0 && full < EXTRA && out >= EXTRA && in >= EXTRA && now.text_dropped > was.text_dropped && sum + table[0] + table[PAGE - 1] == 2);
     munmap((int)p);
     sysinfo(&now);
     puts("swap: after munmap: "); puts(now.swap_used < 20 ? "the slots are free again\n" : "the slots are still TAKEN\n");
