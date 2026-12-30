@@ -459,3 +459,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 慢硬碟的測試（一秒寫 2 次）只有 25 秒：fatw_selftest 裡每多一次 `mkdir` 加 `rmdir` 就是 3.5 秒，不要用迴圈試。
 - struct file 又多 16 bytes（串起來的指標、哪個目錄、屬性），shell 起來之後 heap 空 31616。
 - `spawn` 不給 argv 時，argv[0] 就是給的路徑：`[/ARGS.ELF]`。
+
+## Step 39（2026-12-30，替身工具鏈、QEMU 8.2.2）
+
+- payload 116652 bytes，上限 131072。檔案系統 528 個磁區（264 KB）：日誌在磁區 1–16，FAT 17–20，根目錄 21–24，資料區從 25 起；swap 區 LBA 785，測試用的磁區 LBA 4881，os.img 4882 個磁區、2499584 bytes。
+- `CRASH.ELF`：28 批、每批 1 到 5 個磁區、186 次寫入、57 次 flush（沒有日誌時 65 次與 65 次）。`scripts/crash-test.py` 4 核約 1 分鐘，真的開機 375 次左右，每次不到 1 秒（檔案系統很早就掛）。
+- QEMU 的 ATA 是 PIO：一個命令寫好幾個磁區，`blklogwrites` 記成好幾次，一次一個磁區。限速 `iops-write` 也是一個磁區算一次。
+- 慢硬碟的測試（一秒寫 2 次）現在要 52 秒左右，用 `tests/slow-disk.keys` 看到結果就關掉。
+- `blklogwrites` 的檔案：第一個磁區是標頭；每一筆一個磁區的描述（磁區號、幾個、旗標、長度，都是 u64；旗標 bit 0 = flush），後面接資料。
