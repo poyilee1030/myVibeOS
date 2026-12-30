@@ -1710,7 +1710,7 @@ static int e1000_selftest(uint32_t frames_before) {
     for (int i = 0; i < 6; i++) {
         arp_ask[6 + i] = arp_ask[22 + i] = e1000_mac()[i];
     }
-    uint32_t took = frames_before - pmm_free_count();
+    uint32_t took = frames_before - pmm_free_count(), left = memory_left();
     struct task *t = task_spawn("receiver", receiver, 1);
     if (!t) {
         return 0;
@@ -1750,6 +1750,8 @@ static int e1000_selftest(uint32_t frames_before) {
     }
     int32_t code;
     task_wait(pid, &code);
+    task_yield();                          /* 讓 schedule 把 receiver 回收掉：留著的話，它的堆疊會變成 heap 中間的一個洞 */
+    int same = memory_left() == left;
     vga_write("[test] e1000: ");
     print_dec(NIC_ROUNDS);
     vga_write(" more round trips, ");
@@ -1762,7 +1764,7 @@ static int e1000_selftest(uint32_t frames_before) {
     vga_write("[test] e1000: it took ");
     print_dec(took);
     vga_write(" frames: 21 for rings and buffers, 1 page table\n");
-    return ok && blocked && done == NIC_ROUNDS && irqs >= 1 + NIC_ROUNDS && s1.rx_missed == 0 && took == 22;
+    return ok && blocked && done == NIC_ROUNDS && irqs >= 1 + NIC_ROUNDS && s1.rx_missed == 0 && took == 22 && same;
 }
 
 void kernel_main(void) {
