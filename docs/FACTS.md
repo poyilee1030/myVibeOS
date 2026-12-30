@@ -391,3 +391,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 問完到睡著之間開一下中斷：0 ms → 1000 ms，每次都發生。
 - 沒有 packed：arp_pkt 32 bytes，封包 46 bytes；第二處補的空格帶出堆疊上的 `01 00`。
 - 沒還原的 ASKING 格子：下一個人還是會問（ask_again 早就過了），但會一直收沒人問過的回答。讀 code 得到的，沒有實測。
+
+## Step 32（2026-12-30，替身工具鏈、QEMU 8.2.2、libslirp 4.7.0）
+
+- payload 91176 bytes，上限 98304。開機測試 417 行期望，ping 另外 39 行；pid：SOCK.ELF 76、SHELL 82、run hello 85、第二個 shell 115；沒有網卡時 SHELL 72。`mem` 和 Step 31 一樣：17 頁、6 塊、28144 bytes 空。
+- 10.0.2.2 與 .3 回 ping 時 TTL 是 255；回應原封不動，1472 bytes 的內容也回得來。
+- 192.0.2.1：送得到閘道；這台測試機上有收到回應，別的機器不一定，所以測試不看。
+- 短封包後面補的 0 不影響檢查和：長度錯了檢查和抓不到。
+- `connect(fd, ip, 80)` 曾讓 ping 的 socket 什麼都收不到（記了 port，收到的永遠是 0）：審查時發現，已修，SOCK.ELF 有測。

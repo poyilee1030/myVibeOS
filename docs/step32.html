@@ -1,0 +1,1082 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 32：IP、ICMP 與 ping</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step31.html">← 前章 Step 31：Ethernet 與 ARP</a>
+  <span class="off">後章 → Step 33：UDP 與 DNS（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 32</span><span class="phase">階段八 · 網路，從網卡到 ping（選修）</span></div>
+  <h1>IP 與 ICMP：在 shell 裡打 ping</h1>
+  <div class="lede"><p>這一章在 Ethernet 裡面再放一層 <strong class="k">IP</strong>，在 IP 裡面放 <strong class="k">ICMP</strong>，然後在 shell 裡打 <code>ping 10.0.2.2</code>。kernel 這邊多三層標頭；ring 3 這邊需要一扇門，讓程式收送封包。這扇門叫 <strong class="k">socket</strong>，它是一種 fd，所以 <code>read</code>、<code>write</code>、<code>close</code> 都照用。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code class="new">tests/ping.keys</code></td><td>新檔：在 shell 裡打 ping</td></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code class="new">tests/ping.expect</code></td><td>新檔：它的期望</td></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code>tests/boot.expect</code>（修改）</td><td>IP、ICMP、socket 的期望</td></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code>scripts/pcap-check.py</code>（修改）</td><td>重算每一個檢查和，問與答配對</td></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code>.github/workflows/boot.yml</code>（修改）</td><td>多跑一次 ping</td></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code class="new">user/ping.c</code></td><td>新檔：<code>PING.ELF</code></td></tr>
+<tr><td class="num"><a href="#run">32.1</a></td><td><code>Makefile</code>（修改）</td><td>三個 .o、兩個 .elf</td></tr>
+<tr><td class="num"><a href="#ip">32.2</a></td><td><code class="new">kernel/ip.h</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#ip">32.2</a></td><td><code class="new">kernel/ip.c</code></td><td>新檔：標頭、檢查和、路由</td></tr>
+<tr><td class="num"><a href="#ip">32.2</a></td><td><code>kernel/net.c</code>（修改）</td><td>類型 0800 交給 <code>ip_input</code></td></tr>
+<tr><td class="num"><a href="#ip">32.2</a></td><td><code>kernel/net.h</code>（修改）</td><td>多幾個計數器</td></tr>
+<tr><td class="num"><a href="#ip">32.2</a></td><td><code>kernel/kernel.c</code>（修改）</td><td><code>ip_selftest</code></td></tr>
+<tr><td class="num"><a href="#icmp">32.3</a></td><td><code class="new">kernel/icmp.h</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#icmp">32.3</a></td><td><code class="new">kernel/icmp.c</code></td><td>新檔：問與答</td></tr>
+<tr><td class="num"><a href="#icmp">32.3</a></td><td><code>kernel/arp.c</code>（修改）</td><td><code>arp_lookup</code>：只查表，不睡</td></tr>
+<tr><td class="num"><a href="#icmp">32.3</a></td><td><code>kernel/arp.h</code>（修改）</td><td><code>arp_lookup</code></td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code class="new">user/sock.c</code></td><td>新檔：<code>SOCK.ELF</code>，測 socket 的規則</td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>socket</code>、<code>connect</code>、<code>parse_ip</code></td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code class="new">kernel/socket.h</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code class="new">kernel/socket.c</code></td><td>新檔：對方、佇列、期限</td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code>kernel/file.h</code>（修改）</td><td><code>FILE_SOCKET</code></td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code>kernel/file.c</code>（修改）</td><td>照種類分派</td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code>kernel/pit.h</code>（修改）</td><td><code>pit_ms_to_ticks</code></td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>SYS_SOCKET</code>、<code>SYS_CONNECT</code></td></tr>
+<tr><td class="num"><a href="#sock">32.4</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>兩個號碼、四個錯誤碼</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>shell 裡打得了 ping：閘道、DNS、自己都有回應，不存在的位址說連不到，兩個一起跑不會搞混，Ctrl+C 停得掉；別人 ping 我們，kernel 自己回答；線上每一個檢查和都由主機重算一次。</dd>
+<dt>誰和誰互動</dt><dd>送：<code>write</code> → <code>sock_write</code> → <code>icmp_send</code> → <code>ip_send</code> → <code>arp_resolve</code>、<code>eth_send</code>。收：<code>netd</code> → <code>net_input</code> → <code>ip_input</code> → <code>icmp_input</code> → <code>sock_deliver</code> → 叫醒 <code>sock_read</code>。</dd>
+<dt>這一章不講</dt><dd>UDP 與 port（下一步）；TCP；分片與重組；ICMP 的其他種類（連不到、超時）；真的路由表；DHCP；raw socket。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>d3bc401</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step32 d3bc401
+cd ../myvibeos-step32</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step32</code> 收掉。</p>
+</header>
+
+<h2 id="run"><span class="no">32.1</span>在 shell 裡打 ping</h2>
+<h3>先跑一次：打得到、打自己、打不到</h3>
+<div class="cmdblock" data-run="step32/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+scripts/qemu-check.sh -t 90 -k tests/ping.keys -p build/net.pcap tests/ping.expect
+tr -d '\r' &lt; build/serial.log | sed -n '/^.test. ip: checksum/,/PASS: socket/p'
+tr -d '\r' &lt; build/serial.log | sed -n '/^vibeOS&gt; ping/,$p'
+python3 scripts/pcap-check.py build/net.pcap ping
+python3 - &lt;&lt;'PY'
+import sys
+sys.path.insert(0, 'scripts')
+from importlib import import_module
+m = import_module('pcap-check')
+pkts = [(t, p) for t, p in m.packets('build/net.pcap') if p[12:14] == b'\x08\x00' and len(p) == 98]   # shell 裡的 ping：56 bytes 的內容
+print(pkts[0][1].hex(' '))
+t0 = pkts[8][0]                                              # 第三個指令：兩個 ping 同時跑
+for t, p in pkts[8:12] + pkts[12:14]:
+    print(f'{t - t0:5.2f} s  {m.ip(p[26:30])} -&gt; {m.ip(p[30:34])}', 'ask   ' if p[34] == 8 else 'answer', f'id {p[38:40].hex()} seq {p[41]}')
+PY</pre></div>
+<div class="outblock" data-run="step32/boot" data-lines="143-160"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">vibeOS&gt; ping 10.0.2.2  <span class="mk">①</span>
+seq 1: 56 bytes back in &lt;10 ms  <span class="mk">②</span>
+seq 2: 56 bytes back in &lt;10 ms
+seq 3: 56 bytes back in &lt;10 ms
+seq 4: 56 bytes back in &lt;10 ms
+10.0.2.2: 4 sent, 4 answered  <span class="mk">③</span>
+vibeOS&gt; ping 10.0.2.15  <span class="mk">④</span>
+seq 1: 56 bytes back in &lt;10 ms
+seq 2: 56 bytes back in &lt;10 ms
+seq 3: 56 bytes back in &lt;10 ms
+seq 4: 56 bytes back in &lt;10 ms
+10.0.2.15: 4 sent, 4 answered
+vibeOS&gt; ping 10.0.2.99
+ping: 10.0.2.99: cannot be reached (no answer to ARP)  <span class="mk">⑤</span>
+vibeOS&gt; ping 10.0.2
+usage: ping ADDRESS, for example ping 10.0.2.2
+vibeOS&gt; ping 10.0.2.255
+ping: cannot use that address (-22)  <span class="mk">⑥</span></pre></div><p class="outnote">節錄：只列出第 143–160 行，完整輸出共 187 行（存檔 docs/_build/runs/step32/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>就是磁碟上的一個程式，和 <code>cat</code> 一樣由 shell 執行。</li>
+<li><b>②</b>時鐘 10 毫秒跳一次，回應比那還快，所以只敢說「不到 10 毫秒」。</li>
+<li><b>③</b>四問四答。</li>
+<li><b>④</b>10.0.2.15 是自己，不經過網卡（<a href="#icmp">32.3</a>）。</li>
+<li><b>⑤</b>ARP 問了三次沒有人答（上一章），不用再等三次。</li>
+<li><b>⑥</b>255 是整個網段的廣播，不是一台機器。</li>
+</ol>
+<!--gen:f-nest-->
+<figure class="fig" id="f-nest">
+<svg viewBox="0 0 900 250" role="img" aria-label="一個 ping 的 98 bytes。最外面是 Ethernet 標頭 14 bytes，裡面是 IP 標頭 20 bytes，再裡面是 ICMP 標頭 8 bytes 與 56 bytes 內容">
+<defs><marker id="f-nest-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="860" height="150" rx="6"/>
+<rect class="s-box r-dev" x="30" y="60" width="120" height="100" rx="6"/>
+<text class="s-lbl" x="90" y="107" text-anchor="middle">Ethernet</text>
+<text class="s-sm" x="90" y="124" text-anchor="middle">14 bytes</text>
+<rect class="s-box r-c" x="160" y="50" width="710" height="120" rx="6"/>
+<rect class="s-box r-c" x="170" y="70" width="150" height="80" rx="6"/>
+<text class="s-lbl" x="245" y="107" text-anchor="middle">IP</text>
+<text class="s-sm" x="245" y="124" text-anchor="middle">20 bytes</text>
+<rect class="s-box r-asm" x="330" y="60" width="530" height="100" rx="6"/>
+<rect class="s-box r-asm" x="340" y="78" width="140" height="64" rx="6"/>
+<text class="s-lbl" x="410" y="107" text-anchor="middle">ICMP</text>
+<text class="s-sm" x="410" y="124" text-anchor="middle">8 bytes</text>
+<rect class="s-box" x="490" y="78" width="360" height="64" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="670" y="107" text-anchor="middle">內容</text>
+<text class="s-sm" x="670" y="124" text-anchor="middle">56 bytes，由 ping 決定</text>
+<text class="s-sm" x="20" y="210">Ethernet 說「這一段先交給誰」，IP 說「最後要給誰」，ICMP 說「這是問還是答、第幾個」。</text>
+<text class="s-sm" x="20" y="232">送的時候由裡往外包，收的時候由外往裡拆；每一層只看自己那一段，不管裡面裝什麼。</text>
+</svg>
+<figcaption>圖 32.1 — 這一章的圖：紫色是 kernel、綠色是線上與別的機器、藍綠是資料、橘色是出錯與時間。</figcaption>
+</figure>
+<!--/gen:f-nest-->
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 390" role="img" aria-label="ping 10.0.2.2 一次來回。程式 write，kernel 的 sock_write、icmp_send、ip_send、eth_send、e1000_send 一層一層加標頭；回來的路上 netd、ip_input、icmp_input、sock_deliver 一層一層拆，叫醒睡在 read 的程式">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<line x1="10" y1="92" x2="890" y2="92" stroke="var(--amber)" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text class="s-sm" x="20" y="88">ring 3</text>
+<text class="s-sm" x="20" y="108">kernel</text>
+<rect class="s-box" x="90" y="24" width="230" height="48" rx="6"/>
+<text class="s-key" x="205" y="52.5" text-anchor="middle">PING.ELF：write</text>
+<rect class="s-box" x="580" y="24" width="230" height="48" rx="6"/>
+<text class="s-key" x="695" y="52.5" text-anchor="middle">PING.ELF：read 返回</text>
+<rect class="s-box r-c" x="90" y="112" width="230" height="44" rx="6"/>
+<text class="s-key" x="205" y="131" text-anchor="middle">sock_write</text>
+<text class="s-sm" x="205" y="148" text-anchor="middle">從程式抄進來</text>
+<rect class="s-box r-c" x="580" y="112" width="230" height="44" rx="6"/>
+<text class="s-key" x="695" y="131" text-anchor="middle">sock_deliver</text>
+<text class="s-sm" x="695" y="148" text-anchor="middle">放進佇列、叫醒</text>
+<line x1="205" y1="72" x2="205" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="695" y1="112" x2="695" y2="74" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="90" y="170" width="230" height="44" rx="6"/>
+<text class="s-key" x="205" y="189" text-anchor="middle">icmp_send</text>
+<text class="s-sm" x="205" y="206" text-anchor="middle">識別碼、檢查和</text>
+<rect class="s-box r-c" x="580" y="170" width="230" height="44" rx="6"/>
+<text class="s-key" x="695" y="189" text-anchor="middle">icmp_input</text>
+<text class="s-sm" x="695" y="206" text-anchor="middle">問還是答</text>
+<line x1="205" y1="156" x2="205" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="695" y1="170" x2="695" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="90" y="228" width="230" height="44" rx="6"/>
+<text class="s-key" x="205" y="247" text-anchor="middle">ip_send</text>
+<text class="s-sm" x="205" y="264" text-anchor="middle">IP 標頭、下一站</text>
+<rect class="s-box r-c" x="580" y="228" width="230" height="44" rx="6"/>
+<text class="s-key" x="695" y="247" text-anchor="middle">ip_input</text>
+<text class="s-sm" x="695" y="264" text-anchor="middle">檢查標頭</text>
+<line x1="205" y1="214" x2="205" y2="226" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="695" y1="228" x2="695" y2="216" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-c" x="90" y="286" width="230" height="44" rx="6"/>
+<text class="s-key" x="205" y="305" text-anchor="middle">eth_send</text>
+<text class="s-sm" x="205" y="322" text-anchor="middle">MAC</text>
+<rect class="s-box r-c" x="580" y="286" width="230" height="44" rx="6"/>
+<text class="s-key" x="695" y="305" text-anchor="middle">netd</text>
+<text class="s-sm" x="695" y="322" text-anchor="middle">從環裡拿</text>
+<line x1="205" y1="272" x2="205" y2="284" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="695" y1="286" x2="695" y2="274" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<path d="M320,308 L578,308" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-dev" x="370" y="286" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="312.5" text-anchor="middle">網卡與線上</text>
+<text class="s-sm" x="20" y="362">左邊在 system call 裡跑，右邊在 netd 裡跑。中間那段時間，ping 睡在自己那個 socket 的佇列上。</text>
+<text class="s-sm" x="20" y="382">下一步的 UDP 只會換掉 icmp 那一格，上面和下面都不動：這就是分層的好處。</text>
+</svg>
+<figcaption>圖 32.2 — 下去一層一層包，上來一層一層拆。</figcaption>
+</figure>
+<!--/gen:f-path-->
+<p>接著是兩個一起跑，和打到一半按 Ctrl+C：</p>
+<div class="outblock" data-run="step32/boot" data-lines="161-171"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">vibeOS&gt; ping 10.0.2.2 | ping 10.0.2.3  <span class="mk">①</span>
+seq 1: 56 bytes back in &lt;10 ms
+seq 2: 56 bytes back in &lt;10 ms
+seq 3: 56 bytes back in &lt;10 ms
+seq 4: 56 bytes back in &lt;10 ms
+10.0.2.3: 4 sent, 4 answered  <span class="mk">②</span>
+vibeOS&gt; run ping 10.0.2.2  <span class="mk">③</span>
+seq 1: 56 bytes back in &lt;10 ms
+seq 2: 56 bytes back in &lt;10 ms
+
+ping exited with code 130  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 161–171 行，完整輸出共 187 行（存檔 docs/_build/runs/step32/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>用管線讓兩個 ping 同時跑。前一個印的字進了管線，畫面上看不到，它的封包要到線上去看。</li>
+<li><b>②</b>後一個四問四答，沒有收到前一個的。</li>
+<li><b>③</b>這一次送出第二個之後按 Ctrl+C。</li>
+<li><b>④</b>130 = 128 + 2，Step 28 的規則。</li>
+</ol>
+<div class="outblock" data-run="step32/boot" data-lines="182-187"><div class="tag">實際輸出（2026-12-30）</div><pre class="out"> 0.00 s  10.0.2.15 -&gt; 10.0.2.2 ask    id 0010 seq 1  <span class="mk">①</span>
+ 0.00 s  10.0.2.2 -&gt; 10.0.2.15 answer id 0010 seq 1
+ 0.00 s  10.0.2.15 -&gt; 10.0.2.3 ask    id 0011 seq 1  <span class="mk">②</span>
+ 0.00 s  10.0.2.3 -&gt; 10.0.2.15 answer id 0011 seq 1
+ 1.01 s  10.0.2.15 -&gt; 10.0.2.2 ask    id 0010 seq 2  <span class="mk">③</span>
+ 1.01 s  10.0.2.2 -&gt; 10.0.2.15 answer id 0010 seq 2</pre></div><p class="outnote">節錄：只列出第 182–187 行，完整輸出共 187 行（存檔 docs/_build/runs/step32/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>第一個 ping，識別碼 0010。</li>
+<li><b>②</b>第二個同一時間也送了「第 1 次」，識別碼是 0011。</li>
+<li><b>③</b>一秒之後各送第 2 次。</li>
+</ol>
+<!--gen:f-shell-->
+<figure class="fig" id="f-shell">
+<svg viewBox="0 0 900 230" role="img" aria-label="兩個 ping 同時跑，再打斷一個。管線裡兩個 ping 每秒各送一個，識別碼不同。之後 ping 10.0.2.2 送出兩個，按 Ctrl+C，睡著的 ping 被叫醒、結束碼 130">
+<defs><marker id="f-shell-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-key" x="20" y="26">ping 10.0.2.2 | ping 10.0.2.3</text>
+<rect class="s-box r-asm" x="90" y="38" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="115" y="58.5" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="98" y="78" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="123" y="98.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="210" y="38" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="235" y="58.5" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="218" y="78" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="243" y="98.5" text-anchor="middle">2</text>
+<rect class="s-box r-asm" x="330" y="38" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="355" y="58.5" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="338" y="78" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="363" y="98.5" text-anchor="middle">3</text>
+<rect class="s-box r-asm" x="450" y="38" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="475" y="58.5" text-anchor="middle">4</text>
+<rect class="s-box r-c" x="458" y="78" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="483" y="98.5" text-anchor="middle">4</text>
+<text class="s-mono" x="20" y="58">→ .2</text>
+<text class="s-mono" x="20" y="98">→ .3</text>
+<text class="s-key" x="620" y="26">run ping 10.0.2.2</text>
+<rect class="s-box r-asm" x="620" y="58" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="645" y="78.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="720" y="58" width="50" height="32" rx="6"/>
+<text class="s-lbl" x="745" y="78.5" text-anchor="middle">2</text>
+<line x1="800" y1="116" x2="800" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-shell-ar)"/>
+<text class="s-key" x="800" y="132" text-anchor="middle">Ctrl+C</text>
+<rect class="s-box r-bios" x="780" y="58" width="90" height="32" rx="6"/>
+<text class="s-lbl" x="825" y="78.5" text-anchor="middle">130</text>
+<text class="s-sm" x="20" y="168">兩個 ping 送的序號都是 1、2、3、4，間隔也一樣，線上完全交錯在一起；識別碼讓它們各收各的。</text>
+<text class="s-sm" x="20" y="192">ping 大部分的時間都睡著，睡在兩次之間、或睡在 read 裡，Ctrl+C 都叫得醒。</text>
+</svg>
+<figcaption>圖 32.3 — Step 27 的管線與 Step 28 的 Ctrl+C，一行都沒改就用得上。</figcaption>
+</figure>
+<!--/gen:f-shell-->
+<figure class="listing" data-src="user/ping.c" data-rev="d3bc401" data-lines="75-92"><figcaption>user/ping.c@d3bc401:75–92 — ping 的主迴圈：寫一個、等一個、睡到滿一秒</figcaption><pre><span class="ln" data-n="75">    <span class="t-kw">for</span> (<span class="t-kw">int</span> seq = <span class="t-num">1</span>; seq &lt;= COUNT; seq++) {</span><span class="ln hot" data-n="76">        <span class="t-kw">struct</span> echo m = { .type = <span class="t-num">8</span>, .seq = { <span class="t-num">0</span>, (<span class="t-kw">unsigned</span> <span class="t-kw">char</span>)seq } };</span><span class="ln" data-n="77">        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; BODY; i++) m.body[i] = (<span class="t-kw">unsigned</span> <span class="t-kw">char</span>)(<span class="t-str">' '</span> + i + seq);</span><span class="ln" data-n="78">        <span class="t-kw">unsigned</span> start = now();</span><span class="ln hot" data-n="79">        <span class="t-kw">int</span> n = write(fd, (<span class="t-kw">char</span> *)&amp;m, <span class="t-kw">sizeof</span> m);</span><span class="ln hot" data-n="80">        <span class="t-kw">if</span> (n &lt; <span class="t-num">0</span>) {                   <span class="t-cmt">/* 問不到下一站的 MAC（或沒有網卡）：再問三次也一樣 */</span></span><span class="ln" data-n="81">            eputs(<span class="t-str">"ping: "</span>);</span><span class="ln" data-n="82">            eputs(argv[<span class="t-num">1</span>]);</span><span class="ln" data-n="83">            eputs(n == -EHOSTUNREACH ? <span class="t-str">": cannot be reached (no answer to ARP)\n"</span> : <span class="t-str">": cannot send\n"</span>);</span><span class="ln" data-n="84">            <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="85">        }</span><span class="ln" data-n="86">        puts(<span class="t-str">"seq "</span>);</span><span class="ln" data-n="87">        putd(seq);</span><span class="ln" data-n="88">        puts(<span class="t-str">": "</span>);</span><span class="ln hot" data-n="89">        answered += wait_answer(fd, &amp;m, start);</span><span class="ln" data-n="90">        <span class="t-kw">unsigned</span> took = now() - start;</span><span class="ln hot" data-n="91">        <span class="t-kw">if</span> (seq &lt; COUNT &amp;&amp; took &lt; <span class="t-num">1000</span>) sleep((<span class="t-kw">int</span>)(<span class="t-num">1000</span> - took));</span><span class="ln" data-n="92">    }</span></pre></figure>
+<p>程式只寫了種類、序號與內容。識別碼與檢查和由 kernel 填；MAC、IP 標頭，它根本不知道有這些東西。</p>
+
+<h2 id="ip"><span class="no">32.2</span>IP：多一層，走得更遠</h2>
+<h3>先跑一次：檢查和沒先清 0</h3>
+<!--gen:f-iphdr-->
+<figure class="fig" id="f-iphdr">
+<svg viewBox="0 0 900 330" role="img" aria-label="IP 標頭 20 bytes。版本與標頭長度 45、總長度、識別碼、分片、TTL 64、協定 1、檢查和、來源位址 10.0.2.15、目的位址 10.0.2.2">
+<defs><marker id="f-iphdr-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-mono" x="30" y="50">0</text>
+<rect class="s-box r-c" x="90" y="24" width="156" height="45" rx="6"/>
+<text class="s-lbl" x="168" y="43.5" text-anchor="middle">4、5</text>
+<text class="s-sm" x="168" y="60.5" text-anchor="middle">版本、標頭長</text>
+<rect class="s-box" x="250" y="24" width="156" height="45" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="328" y="43.5" text-anchor="middle">TOS</text>
+<text class="s-sm" x="328" y="60.5" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="410" y="24" width="316" height="45" rx="6"/>
+<text class="s-lbl" x="568" y="43.5" text-anchor="middle">總長度</text>
+<text class="s-sm" x="568" y="60.5" text-anchor="middle">標頭＋內容</text>
+<text class="s-mono" x="30" y="100">4</text>
+<rect class="s-box" x="90" y="74" width="316" height="45" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="248" y="93.5" text-anchor="middle">識別碼</text>
+<text class="s-sm" x="248" y="110.5" text-anchor="middle">分片用</text>
+<rect class="s-box" x="410" y="74" width="316" height="45" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="568" y="93.5" text-anchor="middle">分片</text>
+<text class="s-sm" x="568" y="110.5" text-anchor="middle">0：沒有切</text>
+<text class="s-mono" x="30" y="150">8</text>
+<rect class="s-box r-bios" x="90" y="124" width="156" height="45" rx="6"/>
+<text class="s-lbl" x="168" y="143.5" text-anchor="middle">TTL</text>
+<text class="s-sm" x="168" y="160.5" text-anchor="middle">64</text>
+<rect class="s-box r-asm" x="250" y="124" width="156" height="45" rx="6"/>
+<text class="s-lbl" x="328" y="143.5" text-anchor="middle">協定</text>
+<text class="s-sm" x="328" y="160.5" text-anchor="middle">1 = ICMP</text>
+<rect class="s-box r-bios" x="410" y="124" width="316" height="45" rx="6"/>
+<text class="s-lbl" x="568" y="143.5" text-anchor="middle">檢查和</text>
+<text class="s-sm" x="568" y="160.5" text-anchor="middle">只算這 20 bytes</text>
+<text class="s-mono" x="30" y="200">12</text>
+<rect class="s-box r-c" x="90" y="174" width="636" height="45" rx="6"/>
+<text class="s-lbl" x="408" y="193.5" text-anchor="middle">來源位址</text>
+<text class="s-sm" x="408" y="210.5" text-anchor="middle">10.0.2.15</text>
+<text class="s-mono" x="30" y="250">16</text>
+<rect class="s-box r-dev" x="90" y="224" width="636" height="45" rx="6"/>
+<text class="s-lbl" x="408" y="243.5" text-anchor="middle">目的位址</text>
+<text class="s-sm" x="408" y="260.5" text-anchor="middle">10.0.2.2</text>
+<text class="s-sm" x="770" y="60" text-anchor="middle">每一列 4 bytes</text>
+<text class="s-sm" x="20" y="300">左邊的數字是位移。標頭長度的單位是 4 bytes，所以 5 就是 20 bytes；有選項的話會更長，</text>
+<text class="s-sm" x="20" y="320">收的時候要照它說的長度往後找內容，不能假設永遠是 20。</text>
+</svg>
+<figcaption>圖 32.4 — 虛線的三格我們不用，但位置要留著。</figcaption>
+</figure>
+<!--/gen:f-iphdr-->
+<p>每一層標頭裡都有一個欄位最麻煩，IP 的是檢查和。把「算之前先清成 0」那一行拿掉：</p>
+<div class="cmdblock" data-run="step32/clear"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/ip.c'
+s = open(p).read()
+old = '    h-&gt;sum     = 0;                    /* 算之前要先清掉 */\n'
+assert old in s
+open(p, 'w').write(s.replace(old, ''))                       # 實驗：算檢查和之前沒有清 0
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -p build/x.pcap -l build/x.log build/x.expect | sed -n 1p
+tr -d '\r' &lt; build/x.log | sed -n '/^sock: 10.0.2.2/,/^sock: two proc/p'
+python3 scripts/pcap-check.py build/x.pcap | sed -n 1,2p
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step32/clear" data-lines="2-8"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">sock: 10.0.2.2: wrote 40, got something else; the biggest one: 1480, NOT back  &lt;-- WRONG  <span class="mk">①</span>
+sock: read 10 of a 40-byte packet = -110, the next read is NOT the next packet  &lt;-- WRONG
+sock: 192.0.2.1 is not on this network: wrote 16 (it goes to the gateway)
+sock: two sockets got MIXED UP  &lt;-- WRONG
+sock: two processes at once, 20 each: 4 answers  &lt;-- WRONG  <span class="mk">②</span>
+FAIL: 第 9 個：IP 標頭不對：4500 0021 0000 0000 4001 a1e7 0a00 020f 0a00 024d  <span class="mk">③</span>
+FAIL: 第 12 個：IP 標頭不對：4500 003c 0002 0000 4001 ffe6 0a00 020f 0a00 0202</pre></div><p class="outnote">節錄：只列出第 2–8 行，完整輸出共 9 行（存檔 docs/_build/runs/step32/clear.txt）。</p>
+<ol class="marks">
+<li><b>①</b>收不到。對方看到檢查和不對，一聲不吭就丟了。</li>
+<li><b>②</b>四十個裡面居然有四個成功。</li>
+<li><b>③</b>主機重算才知道是我們送錯了。</li>
+</ol>
+<p>成功的那四個最值得想一下。那一格原本是什麼，要看 <code>kmalloc</code> 拿到的記憶體之前裝過什麼：剛好是 0 就對，不是 0 就錯。這種「有時候會動」的錯，換一台機器、多跑一個程式，症狀就變了。所以寫封包的規矩是每一格都要寫，用不到的也要明確寫 0。</p>
+<!--gen:f-sum-->
+<figure class="fig" id="f-sum">
+<svg viewBox="0 0 900 270" role="img" aria-label="檢查和的例子。十個 16 位元的數字相加得到 2479c，超過 16 位元的 2 加回最低位得到 479e，取反得到 b861。收的人連 b861 一起加，得到 ffff">
+<defs><marker id="f-sum-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="40" width="400" height="56" rx="6"/>
+<text class="s-mono" x="220" y="65" text-anchor="middle">4500 + 0073 + 0000 + 4000 + 4011</text>
+<text class="s-mono" x="220" y="82" text-anchor="middle">+ 0000 + c0a8 + 0001 + c0a8 + 00c7</text>
+<line x1="420" y1="68" x2="468" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sum-ar)"/>
+<rect class="s-box r-c" x="470" y="40" width="110" height="56" rx="6"/>
+<text class="s-key" x="525" y="65" text-anchor="middle">2479c</text>
+<text class="s-sm" x="525" y="82" text-anchor="middle">超過 16 位</text>
+<line x1="580" y1="68" x2="618" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sum-ar)"/>
+<rect class="s-box r-c" x="620" y="40" width="110" height="56" rx="6"/>
+<text class="s-key" x="675" y="65" text-anchor="middle">479e</text>
+<text class="s-sm" x="675" y="82" text-anchor="middle">2 加回去</text>
+<line x1="730" y1="68" x2="768" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sum-ar)"/>
+<rect class="s-box r-bios" x="770" y="40" width="110" height="56" rx="6"/>
+<text class="s-key" x="825" y="65" text-anchor="middle">b861</text>
+<text class="s-sm" x="825" y="82" text-anchor="middle">每一位取反</text>
+<text class="s-head" x="20" y="28">送的人：檢查和那一格先當 0</text>
+<text class="s-head" x="20" y="138">收的人：連檢查和一起加</text>
+<rect class="s-box r-asm" x="20" y="150" width="400" height="48" rx="6"/>
+<text class="s-mono" x="220" y="178.5" text-anchor="middle">479e + b861</text>
+<line x1="420" y1="174" x2="618" y2="174" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sum-ar)"/>
+<rect class="s-box r-dev" x="620" y="150" width="260" height="48" rx="6"/>
+<text class="s-lbl" x="750" y="178.5" text-anchor="middle">ffff，取反是 0：沒有壞</text>
+<text class="s-sm" x="20" y="230">一個數加上它的反，每一位都是 1。所以收的人不用知道檢查和放在哪裡，整段加起來就對了。</text>
+<text class="s-sm" x="20" y="252">它抓得到大部分的隨機錯誤，抓不到兩個欄位對調，也擋不了存心竄改的人：誰都能重算一次。</text>
+</svg>
+<figcaption>圖 32.5 — 開機測試的第一行就是這個例子。</figcaption>
+</figure>
+<!--/gen:f-sum-->
+<figure class="listing" data-src="kernel/ip.c" data-rev="d3bc401" data-lines="24-37"><figcaption>kernel/ip.c@d3bc401:24–37 — 檢查和：可以分段加，最後才收尾</figcaption><pre><span class="ln" data-n="24"><span class="t-kw">uint32_t</span> sum_add(<span class="t-kw">uint32_t</span> sum, <span class="t-kw">const</span> <span class="t-kw">void</span> *p, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="25">    <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *b = p;</span><span class="ln" data-n="26">    <span class="t-kw">for</span> (; len &gt; <span class="t-num">1</span>; len -= <span class="t-num">2</span>, b += <span class="t-num">2</span>) {</span><span class="ln hot" data-n="27">        sum += (<span class="t-kw">uint32_t</span>)(b[<span class="t-num">0</span>] | b[<span class="t-num">1</span>] &lt;&lt; <span class="t-num">8</span>);</span><span class="ln" data-n="28">    }</span><span class="ln hot" data-n="29">    <span class="t-kw">return</span> len ? sum + b[<span class="t-num">0</span>] : sum;     <span class="t-cmt">/* 奇數：當成後面補一個 0。最多 1500 bytes，32 位元不會滿 */</span></span><span class="ln" data-n="30">}</span><span class="ln" data-n="31"></span><span class="ln" data-n="32"><span class="t-kw">uint16_t</span> sum_end(<span class="t-kw">uint32_t</span> sum) {</span><span class="ln hot" data-n="33">    <span class="t-kw">while</span> (sum &gt;&gt; <span class="t-num">16</span>) {</span><span class="ln hot" data-n="34">        sum = (sum &amp; <span class="t-num">0xFFFF</span>) + (sum &gt;&gt; <span class="t-num">16</span>);</span><span class="ln" data-n="35">    }</span><span class="ln hot" data-n="36">    <span class="t-kw">return</span> (<span class="t-kw">uint16_t</span>)~sum;</span><span class="ln" data-n="37">}</span></pre></figure>
+<!--gen:f-swap-->
+<figure class="fig" id="f-swap">
+<svg viewBox="0 0 900 230" role="img" aria-label="照記憶體裡的順序加。x86 讀出來每個數字的兩個 byte 都是反的，加起來的結果也剛好是反的，再照原樣存回去，線上就是對的">
+<defs><marker id="f-swap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="74" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">網路的看法</text>
+<rect x="10" y="100" width="880" height="74" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="118">x86 的看法：每個數字都前後對調</text>
+<rect class="s-box r-asm" x="290" y="28" width="190" height="44" rx="6"/>
+<text class="s-mono" x="385" y="54.5" text-anchor="middle">4500 + 0073</text>
+<line x1="480" y1="50" x2="538" y2="50" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-swap-ar)"/>
+<rect class="s-box r-c" x="540" y="28" width="110" height="44" rx="6"/>
+<text class="s-mono" x="595" y="54.5" text-anchor="middle">4573</text>
+<line x1="650" y1="50" x2="708" y2="50" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-swap-ar)"/>
+<rect class="s-box r-bios" x="710" y="28" width="160" height="44" rx="6"/>
+<text class="s-mono" x="790" y="47" text-anchor="middle">ba8c</text>
+<text class="s-sm" x="790" y="64" text-anchor="middle">線上：ba 8c</text>
+<rect class="s-box r-asm" x="290" y="116" width="190" height="44" rx="6"/>
+<text class="s-mono" x="385" y="142.5" text-anchor="middle">0045 + 7300</text>
+<line x1="480" y1="138" x2="538" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-swap-ar)"/>
+<rect class="s-box r-c" x="540" y="116" width="110" height="44" rx="6"/>
+<text class="s-mono" x="595" y="142.5" text-anchor="middle">7345</text>
+<line x1="650" y1="138" x2="708" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-swap-ar)"/>
+<rect class="s-box r-bios" x="710" y="116" width="160" height="44" rx="6"/>
+<text class="s-mono" x="790" y="135" text-anchor="middle">8cba</text>
+<text class="s-sm" x="790" y="152" text-anchor="middle">線上：ba 8c</text>
+<text class="s-sm" x="20" y="200">進位加回最低位，所以高低兩半誰前誰後都一樣，結果只差一次對調，存回記憶體又對調回來。</text>
+<text class="s-sm" x="20" y="220">所以檢查和這一格不用 htons。多換一次就錯了。</text>
+</svg>
+<figcaption>圖 32.6 — 唯一不用換順序的 16 位元欄位。</figcaption>
+</figure>
+<!--/gen:f-swap-->
+<figure class="listing" data-src="kernel/ip.c" data-rev="d3bc401" data-lines="53-74"><figcaption>kernel/ip.c@d3bc401:53–74 — emit：填 20 bytes，交給 Ethernet 或直接交給自己</figcaption><pre><span class="ln" data-n="53"><span class="t-kw">static</span> <span class="t-kw">int</span> emit(<span class="t-kw">uint32_t</span> dst, <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *mac, <span class="t-kw">int</span> proto, <span class="t-kw">uint8_t</span> *frame, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="54">    <span class="t-kw">static</span> <span class="t-kw">uint16_t</span> next_id;</span><span class="ln" data-n="55">    <span class="t-kw">struct</span> ip_hdr *h = (<span class="t-kw">struct</span> ip_hdr *)(frame + ETH_HLEN);</span><span class="ln" data-n="56">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln" data-n="57">    h-&gt;id = htons(next_id++);          <span class="t-cmt">/* 分片用的；我們不分片，還是每個都不一樣 */</span></span><span class="ln" data-n="58">    irq_restore(flags);</span><span class="ln hot" data-n="59">    h-&gt;ver_len = <span class="t-num">0x45</span>;                 <span class="t-cmt">/* IPv4，標頭 5 × 4 bytes */</span></span><span class="ln" data-n="60">    h-&gt;tos     = <span class="t-num">0</span>;</span><span class="ln hot" data-n="61">    h-&gt;len     = htons((<span class="t-kw">uint16_t</span>)(IP_HLEN + len));</span><span class="ln" data-n="62">    h-&gt;frag    = <span class="t-num">0</span>;</span><span class="ln hot" data-n="63">    h-&gt;ttl     = <span class="t-num">64</span>;                   <span class="t-cmt">/* 最多過 64 台路由器：繞圈的封包總會被丟掉 */</span></span><span class="ln" data-n="64">    h-&gt;proto   = (<span class="t-kw">uint8_t</span>)proto;</span><span class="ln" data-n="65">    h-&gt;src     = htonl(NET_IP);</span><span class="ln" data-n="66">    h-&gt;dst     = htonl(dst);</span><span class="ln hot" data-n="67">    h-&gt;sum     = <span class="t-num">0</span>;                    <span class="t-cmt">/* 算之前要先清掉 */</span></span><span class="ln hot" data-n="68">    h-&gt;sum     = sum_end(sum_add(<span class="t-num">0</span>, h, IP_HLEN));</span><span class="ln hot" data-n="69">    <span class="t-kw">if</span> (dst == NET_IP) {</span><span class="ln" data-n="70">        receive((<span class="t-kw">uint8_t</span> *)h, IP_HLEN + len, <span class="t-num">0</span>);</span><span class="ln" data-n="71">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="72">    }</span><span class="ln hot" data-n="73">    <span class="t-kw">return</span> eth_send(mac, ETH_IP, frame, IP_SPACE + len) == <span class="t-num">0</span> ? <span class="t-num">0</span> : -ENOBUFS;</span><span class="ln" data-n="74">}</span></pre></figure>
+<h3>再跑一次：外面的位址也直接找</h3>
+<p>192.0.2.1 不在這個網段。如果不管三七二十一，都拿目的地去問 MAC：</p>
+<div class="cmdblock" data-run="step32/noroute"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/ip.c'
+s = open(p).read()
+old = '? dst : NET_GATEWAY;'
+assert old in s
+open(p, 'w').write(s.replace(old, '? dst : dst;'))           # 實驗：不管在哪裡，都直接找它
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -p build/x.pcap -l build/x.log build/x.expect | sed -n 1p
+tr -d '\r' &lt; build/x.log | grep '192.0.2.1'
+python3 - &lt;&lt;'PY'
+import sys
+sys.path.insert(0, 'scripts')
+from importlib import import_module
+m = import_module('pcap-check')
+pkts = [(t, p) for t, p in m.packets('build/x.pcap') if p[12:14] == b'\x08\x06' and m.ip(p[38:42]) == '192.0.2.1']
+for t, p in pkts:
+    print(f'{t - pkts[0][0]:5.2f} s  who is {m.ip(p[38:42])}? tell {m.ip(p[28:32])}')
+PY
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step32/noroute" data-lines="2-5"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">sock: 192.0.2.1 is not on this network: wrote -113 (it goes to the gateway)  &lt;-- WRONG  <span class="mk">①</span>
+ 0.00 s  who is 192.0.2.1? tell 10.0.2.15  <span class="mk">②</span>
+ 0.99 s  who is 192.0.2.1? tell 10.0.2.15
+ 1.99 s  who is 192.0.2.1? tell 10.0.2.15</pre></div><p class="outnote">節錄：只列出第 2–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step32/noroute.txt）。</p>
+<ol class="marks">
+<li><b>①</b>-113，連不到。</li>
+<li><b>②</b>在自己的線上大聲問一個遠方的位址。它聽不到，聽到的人又不是它。</li>
+</ol>
+<!--gen:f-route-->
+<figure class="fig" id="f-route">
+<svg viewBox="0 0 900 270" role="img" aria-label="路由。目的地在 10.0.2.x，直接問它的 MAC；不在的話，問閘道 10.0.2.2 的 MAC。兩種情況 IP 標頭的目的位址都不變">
+<defs><marker id="f-route-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="100" width="200" height="60" rx="6"/>
+<text class="s-lbl" x="120" y="134.5" text-anchor="middle">要送給 dst</text>
+<line x1="220" y1="130" x2="268" y2="130" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-route-ar)"/>
+<rect class="s-box r-c" x="270" y="90" width="240" height="80" rx="6"/>
+<text class="s-lbl" x="390" y="127" text-anchor="middle">dst 前 24 位是 10.0.2 嗎</text>
+<text class="s-sm" x="390" y="144" text-anchor="middle">dst &amp; 遮罩</text>
+<path d="M390,90 L390,54 L558,54" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-route-ar)"/>
+<path d="M390,170 L390,206 L558,206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-route-ar)"/>
+<text class="s-sm" x="400" y="78">是</text>
+<text class="s-sm" x="400" y="194">不是</text>
+<rect class="s-box r-dev" x="560" y="26" width="310" height="56" rx="6"/>
+<text class="s-lbl" x="715" y="51" text-anchor="middle">問 dst 的 MAC</text>
+<text class="s-sm" x="715" y="68" text-anchor="middle">10.0.2.3 → 52:55:0a:00:02:03</text>
+<rect class="s-box r-dev" x="560" y="178" width="310" height="56" rx="6"/>
+<text class="s-lbl" x="715" y="203" text-anchor="middle">問閘道的 MAC</text>
+<text class="s-sm" x="715" y="220" text-anchor="middle">192.0.2.1 → 52:55:0a:00:02:02</text>
+<text class="s-sm" x="20" y="258">一般電腦的路由表長得多，但最後一行幾乎都一樣：「其他的，交給閘道」。</text>
+</svg>
+<figcaption>圖 32.7 — 整張路由表就是一個 if。</figcaption>
+</figure>
+<!--/gen:f-route-->
+<!--gen:f-hops-->
+<figure class="fig" id="f-hops">
+<svg viewBox="0 0 900 290" role="img" aria-label="一個封包經過兩台路由器。IP 的來源與目的從頭到尾不變；Ethernet 的來源與目的每一段都換；TTL 每過一台減一">
+<defs><marker id="f-hops-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="24" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="53.5" text-anchor="middle">我們</text>
+<rect class="s-box r-dev" x="250" y="24" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="325" y="53.5" text-anchor="middle">閘道</text>
+<rect class="s-box r-dev" x="480" y="24" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="555" y="53.5" text-anchor="middle">路由器</text>
+<rect class="s-box r-dev" x="710" y="24" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="785" y="53.5" text-anchor="middle">192.0.2.1</text>
+<line x1="170" y1="49" x2="248" y2="49" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-hops-ar)"/>
+<line x1="400" y1="49" x2="478" y2="49" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-hops-ar)"/>
+<line x1="630" y1="49" x2="708" y2="49" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-hops-ar)"/>
+<text class="s-head" x="20" y="112">每一段的標頭</text>
+<text class="s-sm" x="20" y="146">MAC 給誰</text>
+<rect class="s-box r-dev" x="130" y="124" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="220" y="145.5" text-anchor="middle">閘道</text>
+<rect class="s-box r-dev" x="360" y="124" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="450" y="145.5" text-anchor="middle">路由器</text>
+<rect class="s-box r-dev" x="590" y="124" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="680" y="145.5" text-anchor="middle">目的地</text>
+<text class="s-sm" x="20" y="186">IP 給誰</text>
+<rect class="s-box r-c" x="130" y="164" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="220" y="185.5" text-anchor="middle">192.0.2.1</text>
+<rect class="s-box r-c" x="360" y="164" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="450" y="185.5" text-anchor="middle">192.0.2.1</text>
+<rect class="s-box r-c" x="590" y="164" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="680" y="185.5" text-anchor="middle">192.0.2.1</text>
+<text class="s-sm" x="20" y="226">TTL</text>
+<rect class="s-box r-bios" x="130" y="204" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="220" y="225.5" text-anchor="middle">64</text>
+<rect class="s-box r-bios" x="360" y="204" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="450" y="225.5" text-anchor="middle">63</text>
+<rect class="s-box r-bios" x="590" y="204" width="180" height="34" rx="6"/>
+<text class="s-lbl" x="680" y="225.5" text-anchor="middle">62</text>
+<text class="s-sm" x="20" y="276">一台路由器只看目的 IP、決定下一站、換掉外面那一層、TTL 減一。減到 0 就丟掉：設定錯了、繞圈的封包不會永遠活著。</text>
+</svg>
+<figcaption>圖 32.8 — 裡面那一層不變，外面那一層每一段都換。</figcaption>
+</figure>
+<!--/gen:f-hops-->
+<figure class="listing" data-src="kernel/ip.c" data-rev="d3bc401" data-lines="76-89"><figcaption>kernel/ip.c@d3bc401:76–89 — ip_send 會睡，ip_reply 不會</figcaption><pre><span class="ln" data-n="76"><span class="t-kw">int</span> ip_send(<span class="t-kw">uint32_t</span> dst, <span class="t-kw">int</span> proto, <span class="t-kw">uint8_t</span> *frame, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="77">    <span class="t-kw">uint8_t</span> mac[<span class="t-num">6</span>];</span><span class="ln hot" data-n="78">    <span class="t-kw">int</span> e = dst == NET_IP ? <span class="t-num">0</span> : arp_resolve(next_hop(dst), mac);</span><span class="ln hot" data-n="79">    <span class="t-kw">return</span> e ? e : emit(dst, mac, proto, frame, len);</span><span class="ln" data-n="80">}</span><span class="ln" data-n="81"></span><span class="ln" data-n="82"><span class="t-kw">int</span> ip_reply(<span class="t-kw">uint32_t</span> dst, <span class="t-kw">int</span> proto, <span class="t-kw">uint8_t</span> *frame, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="83">    <span class="t-kw">uint8_t</span> mac[<span class="t-num">6</span>];</span><span class="ln hot" data-n="84">    <span class="t-kw">if</span> (dst != NET_IP &amp;&amp; !arp_lookup(next_hop(dst), mac)) {</span><span class="ln hot" data-n="85">        net_drop(&amp;net_drops.no_mac);</span><span class="ln" data-n="86">        <span class="t-kw">return</span> -EHOSTUNREACH;</span><span class="ln" data-n="87">    }</span><span class="ln" data-n="88">    <span class="t-kw">return</span> emit(dst, mac, proto, frame, len);</span><span class="ln" data-n="89">}</span></pre></figure>
+<p>注意 <code>next_hop</code> 只用在問 MAC 的地方，<code>emit</code> 寫進標頭的還是原本的 <code>dst</code>。兩個都改成閘道的話，封包就停在閘道，它會以為是給自己的。</p>
+<div class="ask"><p class="q">在瀏覽器打一個網址，封包從你的電腦到對方，標頭裡哪些東西會變、哪些不會？</p>
+<p><strong>IP 的來源與目的位址一路不變（家裡的分享器做 NAT 時會換掉來源，是例外）。Ethernet 的來源與目的 MAC 每過一台路由器就換一次。TTL 每一台減一，所以 IP 的檢查和每一站都要重算。內容不變。</strong></p>
+<p>myVibeOS：每一站的「下一站」只有兩種答案，直接送或交給閘道。</p>
+<p>延伸：traceroute 就是故意把 TTL 設成 1、2、3……，讓沿路的路由器一台一台回報「在我這裡用完了」。</p></div>
+
+<h2 id="icmp"><span class="no">32.3</span>ICMP：問與答</h2>
+<h3>先跑一次：用收到的長度，不看標頭寫的</h3>
+<!--gen:f-echo-->
+<figure class="fig" id="f-echo">
+<svg viewBox="0 0 900 250" role="img" aria-label="ICMP echo 的 8 bytes 標頭。問：type 8；答：type 0。檢查和涵蓋標頭與內容；識別碼是哪一個 ping，序號是第幾次。答的人只改 type 與檢查和">
+<defs><marker id="f-echo-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="68">問</text>
+<rect class="s-box r-bios" x="70" y="34" width="86" height="56" rx="6"/>
+<text class="s-mono" x="113" y="59" text-anchor="middle">8</text>
+<text class="s-sm" x="113" y="76" text-anchor="middle">type</text>
+<rect class="s-box" x="160" y="34" width="86" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="203" y="59" text-anchor="middle">0</text>
+<text class="s-sm" x="203" y="76" text-anchor="middle">code</text>
+<rect class="s-box r-bios" x="250" y="34" width="126" height="56" rx="6"/>
+<text class="s-mono" x="313" y="59" text-anchor="middle">6140</text>
+<text class="s-sm" x="313" y="76" text-anchor="middle">檢查和</text>
+<rect class="s-box r-c" x="380" y="34" width="126" height="56" rx="6"/>
+<text class="s-mono" x="443" y="59" text-anchor="middle">000c</text>
+<text class="s-sm" x="443" y="76" text-anchor="middle">識別碼：誰問的</text>
+<rect class="s-box r-c" x="510" y="34" width="116" height="56" rx="6"/>
+<text class="s-mono" x="568" y="59" text-anchor="middle">0001</text>
+<text class="s-sm" x="568" y="76" text-anchor="middle">第幾次</text>
+<rect class="s-box r-asm" x="630" y="34" width="236" height="56" rx="6"/>
+<text class="s-mono" x="748" y="59" text-anchor="middle">21 22 23 24 …</text>
+<text class="s-sm" x="748" y="76" text-anchor="middle">內容，照抄</text>
+<text class="s-head" x="20" y="168">答</text>
+<rect class="s-box r-bios" x="70" y="134" width="86" height="56" rx="6"/>
+<text class="s-mono" x="113" y="159" text-anchor="middle">0</text>
+<text class="s-sm" x="113" y="176" text-anchor="middle">type</text>
+<rect class="s-box" x="160" y="134" width="86" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="203" y="159" text-anchor="middle">0</text>
+<text class="s-sm" x="203" y="176" text-anchor="middle">code</text>
+<rect class="s-box r-bios" x="250" y="134" width="126" height="56" rx="6"/>
+<text class="s-mono" x="313" y="159" text-anchor="middle">6940</text>
+<text class="s-sm" x="313" y="176" text-anchor="middle">檢查和</text>
+<rect class="s-box r-c" x="380" y="134" width="126" height="56" rx="6"/>
+<text class="s-mono" x="443" y="159" text-anchor="middle">000c</text>
+<text class="s-sm" x="443" y="176" text-anchor="middle">識別碼：誰問的</text>
+<rect class="s-box r-c" x="510" y="134" width="116" height="56" rx="6"/>
+<text class="s-mono" x="568" y="159" text-anchor="middle">0001</text>
+<text class="s-sm" x="568" y="176" text-anchor="middle">第幾次</text>
+<rect class="s-box r-asm" x="630" y="134" width="236" height="56" rx="6"/>
+<text class="s-mono" x="748" y="159" text-anchor="middle">21 22 23 24 …</text>
+<text class="s-sm" x="748" y="176" text-anchor="middle">內容，照抄</text>
+<path d="M190,92 L190,132" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-echo-ar)"/>
+<path d="M720,92 L720,132" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-echo-ar)"/>
+<path d="M500,92 L500,132" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-echo-ar)"/>
+<text class="s-sm" x="20" y="226">這是 shell 裡第一個 ping 的一問一答，直接從 pcap 抄的。type 少了 8，檢查和的高位就多了 8。</text>
+</svg>
+<figcaption>圖 32.9 — 答的人不用懂內容，抄回去就好。</figcaption>
+</figure>
+<!--/gen:f-echo-->
+<p>收到一個問題，把 type 改成 0，其他照抄回去就好。那要抄多長？直接用網卡說的長度試試：</p>
+<div class="cmdblock" data-run="step32/padding"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/ip.c'
+s = open(p).read()
+old = 'icmp_input(src, p + hlen, total - hlen);'
+assert old in s
+open(p, 'w').write(s.replace(old, 'icmp_input(src, p + hlen, len - hlen);'))   # 實驗：用收到的長度，不看標頭寫的
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -p build/x.pcap -l build/x.log build/x.expect | sed -n 1p
+tr -d '\r' &lt; build/x.log | sed -n '/^.test. icmp/p;/^sock: 10.0.2.2/p;/^.test. SOCK/p'
+python3 - &lt;&lt;'PY'
+import sys
+sys.path.insert(0, 'scripts')
+from importlib import import_module
+m = import_module('pcap-check')
+p = [p for t, p in m.packets('build/x.pcap') if p[30:34] == bytes([10, 0, 2, 77]) and p[12:14] == b'\x08\x00'][0]
+print('our answer to 10.0.2.77:', p[42:].hex(' '))
+PY
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step32/padding" data-lines="2-6"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">[test] icmp: 10.0.2.77 pinged us: we answered  <span class="mk">①</span>
+[test] icmp: an answer with the right id: from 10.0.2.77 dropped, from 10.0.2.2 delivered
+sock: 10.0.2.2: wrote 40, got the same bytes back; the biggest one: 1480, back too  <span class="mk">②</span>
+[test] SOCK.ELF (pid 76) exited with code 1; frames and heap as before  <span class="mk">③</span>
+our answer to 10.0.2.77: 61 62 63 64 65 00 00 00 00 00 00 00 00 00 00 00 00 00  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 2–6 行，完整輸出共 7 行（存檔 docs/_build/runs/step32/padding.txt）。</p>
+<ol class="marks">
+<li><b>①</b>有人 ping 我們，我們回了。看起來沒問題。</li>
+<li><b>②</b>大一點的封包也沒問題。</li>
+<li><b>③</b>可是小的封包對不起來，整個程式回報失敗。</li>
+<li><b>④</b>對方問了 5 個 byte（abcde），我們回了 18 個。</li>
+</ol>
+<!--gen:f-pad-->
+<figure class="fig" id="f-pad">
+<svg viewBox="0 0 900 240" role="img" aria-label="Ethernet 封包最短 60 bytes。47 bytes 的 ping 後面補了 13 個 0；IP 標頭的總長度寫 33，所以內容到哪裡為止只有它知道">
+<defs><marker id="f-pad-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="40" width="166" height="56" rx="6"/>
+<text class="s-lbl" x="103" y="65" text-anchor="middle">Ethernet</text>
+<text class="s-sm" x="103" y="82" text-anchor="middle">14</text>
+<rect class="s-box r-c" x="190" y="40" width="216" height="56" rx="6"/>
+<text class="s-lbl" x="298" y="65" text-anchor="middle">IP（總長度 = 33）</text>
+<text class="s-sm" x="298" y="82" text-anchor="middle">20</text>
+<rect class="s-box r-asm" x="410" y="40" width="116" height="56" rx="6"/>
+<text class="s-lbl" x="468" y="65" text-anchor="middle">ICMP</text>
+<text class="s-sm" x="468" y="82" text-anchor="middle">8</text>
+<rect class="s-box r-asm" x="530" y="40" width="96" height="56" rx="6"/>
+<text class="s-lbl" x="578" y="65" text-anchor="middle">abcde</text>
+<text class="s-sm" x="578" y="82" text-anchor="middle">5</text>
+<rect class="s-box" x="630" y="40" width="236" height="56" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="748" y="65" text-anchor="middle">0 0 0 0 0 0 …</text>
+<text class="s-sm" x="748" y="82" text-anchor="middle">補的 13 bytes</text>
+<path d="M190,120 L190,112 L626,112 L626,120" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-key" x="408" y="136" text-anchor="middle">33 bytes：IP 說的</text>
+<path d="M190,166 L190,158 L866,158 L866,166" fill="none" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-key" x="528" y="182" text-anchor="middle">46 bytes：網卡說的</text>
+<text class="s-sm" x="20" y="212">檢查和抓不到這個錯：多加的全是 0，總和不變。</text>
+<text class="s-sm" x="20" y="232">兩個長度都要看：比網卡說的還長，是說謊；比較短，就照 IP 說的。</text>
+</svg>
+<figcaption>圖 32.10 — 收到幾個 byte，和裡面有幾個 byte，是兩件事。</figcaption>
+</figure>
+<!--/gen:f-pad-->
+<p>檢查和抓不到，因為多出來的全是 0。這個錯只在封包很短的時候出現，平常的 ping 有 56 bytes 的內容，永遠測不到。所以測試故意用 5 個 byte：短、而且是奇數。</p>
+<figure class="listing" data-src="kernel/ip.c" data-rev="d3bc401" data-lines="92-113"><figcaption>kernel/ip.c@d3bc401:92–113 — receive：先檢查標頭，再照標頭寫的長度往下交</figcaption><pre><span class="ln" data-n="92"><span class="t-kw">static</span> <span class="t-kw">void</span> receive(<span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *p, <span class="t-kw">uint32_t</span> len, <span class="t-kw">int</span> from_wire) {</span><span class="ln" data-n="93">    <span class="t-kw">const</span> <span class="t-kw">struct</span> ip_hdr *h = (<span class="t-kw">const</span> <span class="t-kw">struct</span> ip_hdr *)p;</span><span class="ln hot" data-n="94">    <span class="t-kw">uint32_t</span> hlen = len &lt; IP_HLEN ? <span class="t-num">0</span> : (h-&gt;ver_len &amp; <span class="t-num">15u</span>) * <span class="t-num">4</span>, total = len &lt; IP_HLEN ? <span class="t-num">0</span> : ntohs(h-&gt;len);</span><span class="ln hot" data-n="95">    <span class="t-kw">if</span> (hlen &lt; IP_HLEN || h-&gt;ver_len &gt;&gt; <span class="t-num">4</span> != <span class="t-num">4</span> || total &lt; hlen || total &gt; len || sum_end(sum_add(<span class="t-num">0</span>, p, hlen)) != <span class="t-num">0</span>) {</span><span class="ln" data-n="96">        net_drop(&amp;net_drops.bad_ip);</span><span class="ln" data-n="97">        <span class="t-kw">return</span>;</span><span class="ln" data-n="98">    }</span><span class="ln" data-n="99">    <span class="t-kw">uint32_t</span> src = ntohl(h-&gt;src);</span><span class="ln hot" data-n="100">    <span class="t-kw">if</span> (ntohl(h-&gt;dst) != NET_IP || !ip_one_machine(src) || (from_wire &amp;&amp; src == NET_IP)) {</span><span class="ln" data-n="101">        net_drop(&amp;net_drops.not_our_ip);   <span class="t-cmt">/* 給別人的；或是冒充我們自己寄來的 */</span></span><span class="ln" data-n="102">        <span class="t-kw">return</span>;</span><span class="ln" data-n="103">    }</span><span class="ln hot" data-n="104">    <span class="t-kw">if</span> (ntohs(h-&gt;frag) &amp; <span class="t-num">0x3FFF</span>) {     <span class="t-cmt">/* 後面還有（bit 13），或不是第一片（低 13 位）*/</span></span><span class="ln" data-n="105">        net_drop(&amp;net_drops.fragment);</span><span class="ln" data-n="106">        <span class="t-kw">return</span>;</span><span class="ln" data-n="107">    }</span><span class="ln" data-n="108">    <span class="t-kw">if</span> (h-&gt;proto == IP_ICMP) {</span><span class="ln hot" data-n="109">        icmp_input(src, p + hlen, total - hlen);   <span class="t-cmt">/* 用標頭寫的長度：短的封包後面有 Ethernet 補的 0 */</span></span><span class="ln" data-n="110">    } <span class="t-kw">else</span> {</span><span class="ln" data-n="111">        net_drop(&amp;net_drops.unknown_proto);</span><span class="ln" data-n="112">    }</span><span class="ln" data-n="113">}</span></pre></figure>
+<figure class="listing" data-src="kernel/icmp.c" data-rev="d3bc401" data-lines="44-55"><figcaption>kernel/icmp.c@d3bc401:44–55 — icmp_input：問的就回答，答的交給問的人</figcaption><pre><span class="ln" data-n="44"><span class="t-kw">void</span> icmp_input(<span class="t-kw">uint32_t</span> src, <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *p, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="45">    <span class="t-kw">const</span> <span class="t-kw">struct</span> icmp_hdr *h = (<span class="t-kw">const</span> <span class="t-kw">struct</span> icmp_hdr *)p;</span><span class="ln hot" data-n="46">    <span class="t-kw">if</span> (len &lt; ICMP_HLEN || sum_end(sum_add(<span class="t-num">0</span>, p, len)) != <span class="t-num">0</span>) {</span><span class="ln" data-n="47">        net_drop(&amp;net_drops.bad_icmp);</span><span class="ln hot" data-n="48">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (h-&gt;type == ICMP_REQUEST &amp;&amp; h-&gt;code == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="49">        answer(src, p, len);</span><span class="ln hot" data-n="50">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (h-&gt;type == ICMP_REPLY &amp;&amp; h-&gt;code == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="51">        sock_deliver(SOCK_PING, ntohs(h-&gt;id), src, <span class="t-num">0</span>, p, len);</span><span class="ln" data-n="52">    } <span class="t-kw">else</span> {</span><span class="ln" data-n="53">        net_drop(&amp;net_drops.other_icmp);</span><span class="ln" data-n="54">    }</span><span class="ln" data-n="55">}</span></pre></figure>
+<h3>再跑一次：ping 自己、別人 ping 我們</h3>
+<div class="outblock" data-run="step32/boot" data-lines="123-126"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">[test] ip: checksum of a known header = 0xb861  <span class="mk">①</span>
+[test] icmp: 10.0.2.77 pinged us: we answered  <span class="mk">②</span>
+[test] ip: dropped 5 bad headers, 2 not for us, 2 fragments, 1 of unknown protocol, 1 we cannot answer, 1 bad ICMP, 1 answers nobody asked for  <span class="mk">③</span>
+[test] icmp: an answer with the right id: from 10.0.2.77 dropped, from 10.0.2.2 delivered  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 123–126 行，完整輸出共 187 行（存檔 docs/_build/runs/step32/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>檢查和先拿一個大家都用的例子對過，不靠「自己算、自己驗」。</li>
+<li><b>②</b>假裝是 10.0.2.77 寄來的，回答真的到了線上。</li>
+<li><b>③</b>十三個壞封包，七種原因，每一種都數到了。</li>
+<li><b>④</b>識別碼猜對了，但是寄的人不是我問的那一個：不收。</li>
+</ol>
+<!--gen:f-loop-->
+<figure class="fig" id="f-loop">
+<svg viewBox="0 0 900 260" role="img" aria-label="ping 自己。目的地是 10.0.2.15，emit 填好標頭之後不交給網卡，直接呼叫接收的那一段；回答也一樣繞回來。全部在同一次 write 裡做完">
+<defs><marker id="f-loop-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="40" width="170" height="50" rx="6"/>
+<text class="s-key" x="105" y="62" text-anchor="middle">write</text>
+<text class="s-sm" x="105" y="79" text-anchor="middle">ping 10.0.2.15</text>
+<line x1="190" y1="65" x2="238" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-c" x="240" y="40" width="170" height="50" rx="6"/>
+<text class="s-key" x="325" y="62" text-anchor="middle">emit</text>
+<text class="s-sm" x="325" y="79" text-anchor="middle">填 IP 標頭</text>
+<line x1="410" y1="65" x2="478" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-c" x="480" y="40" width="170" height="50" rx="6"/>
+<text class="s-key" x="565" y="62" text-anchor="middle">receive</text>
+<text class="s-sm" x="565" y="79" text-anchor="middle">這是給我的</text>
+<line x1="650" y1="65" x2="698" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-c" x="700" y="40" width="180" height="50" rx="6"/>
+<text class="s-key" x="790" y="62" text-anchor="middle">answer</text>
+<text class="s-sm" x="790" y="79" text-anchor="middle">type 改成 0</text>
+<path d="M790,90 L790,160 L652,160" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-c" x="480" y="136" width="170" height="50" rx="6"/>
+<text class="s-key" x="565" y="158" text-anchor="middle">emit → receive</text>
+<text class="s-sm" x="565" y="175" text-anchor="middle">又是給我的</text>
+<line x1="480" y1="160" x2="412" y2="160" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-asm" x="240" y="136" width="170" height="50" rx="6"/>
+<text class="s-key" x="325" y="158" text-anchor="middle">sock_deliver</text>
+<text class="s-sm" x="325" y="175" text-anchor="middle">放進佇列</text>
+<rect class="s-box r-dev" x="20" y="136" width="170" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="105" y="158" text-anchor="middle">網卡</text>
+<text class="s-sm" x="105" y="175" text-anchor="middle">完全沒碰到</text>
+<text class="s-sm" x="20" y="220">所以 write 還沒返回，答案已經在佇列裡。測試「只留 4 個」能數得很準，靠的就是這條路。</text>
+<text class="s-sm" x="20" y="242">user 網路裡沒有人會主動 ping 我們；自己問自己，兩邊的程式一次都測到了。</text>
+</svg>
+<figcaption>圖 32.11 — 繞一圈回來，問與答都是自己。</figcaption>
+</figure>
+<!--/gen:f-loop-->
+<!--gen:f-two-->
+<figure class="fig" id="f-two">
+<svg viewBox="0 0 900 230" role="img" aria-label="兩種送法。system call 用 ip_send，表裡沒有 MAC 就睡著問；netd 用 ip_reply，表裡沒有就放棄，因為收那個 ARP 回答的就是它自己">
+<defs><marker id="f-two-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect x="10" y="12" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="30">ip_send：system call 用</text>
+<rect class="s-box r-asm" x="240" y="32" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="325" y="61.5" text-anchor="middle">表裡沒有 MAC</text>
+<line x1="410" y1="57" x2="468" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-c" x="470" y="32" width="400" height="50" rx="6"/>
+<text class="s-lbl" x="670" y="54" text-anchor="middle">問，睡著等，最多三秒</text>
+<text class="s-sm" x="670" y="71" text-anchor="middle">netd 會把回答記下來、叫醒我</text>
+<rect x="10" y="108" width="880" height="84" rx="6" fill="var(--panel-2)" fill-opacity="0.35"/>
+<text class="s-head" x="20" y="126">ip_reply：netd 用</text>
+<rect class="s-box r-asm" x="240" y="128" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="325" y="157.5" text-anchor="middle">表裡沒有 MAC</text>
+<line x1="410" y1="153" x2="468" y2="153" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<rect class="s-box r-bios" x="470" y="128" width="400" height="50" rx="6"/>
+<text class="s-lbl" x="670" y="150" text-anchor="middle">放棄，no_mac 加一</text>
+<text class="s-sm" x="670" y="167" text-anchor="middle">沒有別人會收封包了</text>
+<text class="s-sm" x="20" y="218">平常不會走到放棄：對方要 ping 我們之前，得先用 ARP 問我們是誰，那時就把他記下來了。</text>
+</svg>
+<figcaption>圖 32.12 — 上一章的規則：收的人不能等。</figcaption>
+</figure>
+<!--/gen:f-two-->
+<p>回答別人是在 <code>netd</code> 裡做的，上一章的規矩用上了：它不能睡著等 ARP。所以多了一個只查表的 <code>arp_lookup</code>，沒有就放棄。這也是 <code>ip_send</code> 與 <code>ip_reply</code> 分開的原因，名字就告訴你能不能在 <code>netd</code> 裡用。</p>
+<div class="ask"><p class="q">ping 不通，代表對方關機了嗎？</p>
+<p><strong>不一定。很多機器與防火牆會故意不回 ICMP，但網頁照樣打得開。反過來，ping 得通也只代表對方的網路層活著，上面的服務可能早就掛了。要分層查：先看自己的位址與閘道，再 ping 閘道、ping 外面的位址，然後查 DNS，最後才試服務本身的 port。</strong></p>
+<p>myVibeOS：分得出兩種不通：<code>cannot be reached</code> 是連 MAC 都問不到，<code>no answer</code> 是送出去了但沒有回應。</p>
+<p>延伸：這個由下往上的順序，面試問「連不上網站怎麼查」時照著講就對了。</p></div>
+
+<h2 id="sock"><span class="no">32.4</span>socket：一種 fd</h2>
+<h3>先跑一次：各種用錯的方式</h3>
+<div class="outblock" data-run="step32/boot" data-lines="128-142"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">sock: socket(99) = -22, timeout -1 = -22; before connect: read = -107, write = -107  <span class="mk">①</span>
+sock: connect(stdout) = -88, connect(7) = -9; addresses that are not one machine: 6 of 6 refused  <span class="mk">②</span>
+sock: write 7 bytes = -22, 1481 bytes = -90, not a question = -22; kernel pointer: write = -14, read = -14, the packet is still there  <span class="mk">③</span>
+sock: 10.0.2.2: wrote 40, got the same bytes back; the biggest one: 1480, back too
+sock: read 10 of a 40-byte packet = 10, the next read is the next packet  <span class="mk">④</span>
+sock: 192.0.2.1 is not on this network: wrote 16 (it goes to the gateway)
+sock: two sockets, the same address and number: each got its own  <span class="mk">⑤</span>
+sock: two processes at once, 20 each: 40 answers
+sock: a signal while waiting: read = -4, write = -4  <span class="mk">⑥</span>
+sock: 10.0.2.15 is us: we answered ourselves
+sock: asked 6 times without reading: 4 kept, then read = -110 after 200 ms  <span class="mk">⑦</span>
+sock: connected to someone else, the old answer is gone: read = -110  <span class="mk">⑧</span>
+sock: a child asked and left, the parent read the answer
+[test] SOCK.ELF (pid 76) exited with code 0; frames and heap as before  <span class="mk">⑨</span>
+[test] PASS: socket</pre></div><p class="outnote">節錄：只列出第 128–142 行，完整輸出共 187 行（存檔 docs/_build/runs/step32/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>-22 參數不對；-107 還沒說要跟誰講話。</li>
+<li><b>②</b>-88：標準輸出不是 socket。六個不是「一台機器」的位址都拒絕。</li>
+<li><b>③</b>太大 -90；不是問題的不准送；kernel 的位址 -14，而且失敗的 read 沒有把封包弄丟。</li>
+<li><b>④</b>一次 read 拿一個封包，拿不完的不會混進下一次。這和檔案、pipe 不一樣。</li>
+<li><b>⑤</b>同一個對方、同一個序號，兩個 socket 反過來收，也沒有拿錯。</li>
+<li><b>⑥</b>睡著等封包、睡著等 ARP，按 Ctrl+C 都叫得醒。</li>
+<li><b>⑦</b>不來收的話只留 4 個。</li>
+<li><b>⑧</b>換了對方，上一個人的回答就不要了。</li>
+<li><b>⑨</b>故意留兩個沒關、裡面還有封包：結束之後記憶體一點都沒少。</li>
+</ol>
+<!--gen:f-sockfd-->
+<figure class="fig" id="f-sockfd">
+<svg viewBox="0 0 900 290" role="img" aria-label="socket 是一種 fd。fd 3 指到開檔物件，種類是 FILE_SOCKET，再指到 socket：對方是誰、識別碼、期限、一串封包。fd 1 是主控台、fd 4 是檔案，走同一張表">
+<defs><marker id="f-sockfd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="30" y="26">ping 的 fd 表</text>
+<rect class="s-box r-c" x="30" y="40" width="80" height="38" rx="6"/>
+<text class="s-key" x="70" y="63.5" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="30" y="84" width="80" height="38" rx="6"/>
+<text class="s-key" x="70" y="107.5" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="30" y="128" width="80" height="38" rx="6"/>
+<text class="s-key" x="70" y="151.5" text-anchor="middle">2</text>
+<rect class="s-box r-asm" x="30" y="172" width="80" height="38" rx="6"/>
+<text class="s-key" x="70" y="195.5" text-anchor="middle">3</text>
+<line x1="110" y1="81" x2="208" y2="81" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sockfd-ar)"/>
+<rect class="s-box" x="210" y="58" width="170" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="295" y="85.5" text-anchor="middle">FILE_CONSOLE</text>
+<line x1="110" y1="191" x2="208" y2="191" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sockfd-ar)"/>
+<rect class="s-box r-asm" x="210" y="166" width="170" height="50" rx="6"/>
+<text class="s-key" x="295" y="188" text-anchor="middle">FILE_SOCKET</text>
+<text class="s-sm" x="295" y="205" text-anchor="middle">refs = 1</text>
+<line x1="380" y1="191" x2="448" y2="191" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sockfd-ar)"/>
+<rect class="s-box r-c" x="450" y="130" width="230" height="120" rx="6"/>
+<text class="s-key" x="565" y="156" text-anchor="middle">peer = 10.0.2.2</text>
+<text class="s-key" x="565" y="182" text-anchor="middle">local = 識別碼</text>
+<text class="s-key" x="565" y="208" text-anchor="middle">timeout = 1 秒</text>
+<text class="s-key" x="565" y="234" text-anchor="middle">queued = 1</text>
+<line x1="680" y1="191" x2="728" y2="191" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-sockfd-ar)"/>
+<rect class="s-box r-dev" x="730" y="166" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="805" y="188" text-anchor="middle">封包</text>
+<text class="s-sm" x="805" y="205" text-anchor="middle">64 bytes</text>
+<text class="s-sm" x="20" y="278">read、write、close、fork、dup2、結束時全部關掉：Step 19 到 27 寫好的都照用，只多了一種 kind。</text>
+</svg>
+<figcaption>圖 32.13 — 「什麼都是檔案」省下來的工。</figcaption>
+</figure>
+<!--/gen:f-sockfd-->
+<figure class="listing" data-src="kernel/file.c" data-rev="d3bc401" data-lines="176-182"><figcaption>kernel/file.c@d3bc401:176–182 — file_read：每一種自己一條路</figcaption><pre><span class="ln hot" data-n="176">    <span class="t-kw">switch</span> (f-&gt;kind) {                  <span class="t-cmt">/* Step 32：每一種自己一條路，不再把「不是檔案」都當成 pipe */</span></span><span class="ln hot" data-n="177">    <span class="t-kw">case</span> FILE_CONSOLE:    <span class="t-kw">return</span> console_read(ubuf, len);</span><span class="ln" data-n="178">    <span class="t-kw">case</span> FILE_PIPE_READ:  <span class="t-kw">return</span> pipe_read(f-&gt;pipe, ubuf, len);</span><span class="ln" data-n="179">    <span class="t-kw">case</span> FILE_PIPE_WRITE: <span class="t-kw">return</span> -EBADF;                       <span class="t-cmt">/* 寫端不能讀 */</span></span><span class="ln hot" data-n="180">    <span class="t-kw">case</span> FILE_SOCKET:     <span class="t-kw">return</span> sock_read(f-&gt;sock, ubuf, len);</span><span class="ln" data-n="181">    <span class="t-kw">case</span> FILE_FAT:        <span class="t-kw">break</span>;</span><span class="ln" data-n="182">    }</span></pre></figure>
+<p>原本這裡寫的是「不是 FAT 檔案，就當成 pipe」。只有兩種的時候沒錯，多了第三種就會把 socket 的記憶體當成 pipe 來讀。改成 <code>switch</code> 之後，以後再加一種，漏掉的地方編譯器會警告。</p>
+<!--gen:f-demux-->
+<figure class="fig" id="f-demux">
+<svg viewBox="0 0 900 280" role="img" aria-label="收到回應要交給誰。同一個對方、同一個序號，兩個 socket 都在等；看識別碼才分得開。種類、識別碼、對方三個都要對">
+<defs><marker id="f-demux-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="50" width="230" height="54" rx="6"/>
+<text class="s-lbl" x="135" y="74" text-anchor="middle">回應：id 5、seq 1</text>
+<text class="s-sm" x="135" y="91" text-anchor="middle">內容 AAAA…</text>
+<rect class="s-box r-dev" x="20" y="150" width="230" height="54" rx="6"/>
+<text class="s-lbl" x="135" y="174" text-anchor="middle">回應：id 6、seq 1</text>
+<text class="s-sm" x="135" y="191" text-anchor="middle">內容 BBBB…</text>
+<rect class="s-box r-c" x="330" y="90" width="220" height="80" rx="6"/>
+<text class="s-key" x="440" y="127" text-anchor="middle">sock_deliver</text>
+<text class="s-sm" x="440" y="144" text-anchor="middle">種類、識別碼、對方</text>
+<line x1="250" y1="77" x2="328" y2="115" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-demux-ar)"/>
+<line x1="250" y1="177" x2="328" y2="145" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-demux-ar)"/>
+<rect class="s-box r-asm" x="640" y="50" width="240" height="54" rx="6"/>
+<text class="s-lbl" x="760" y="74" text-anchor="middle">socket a（id 5）</text>
+<text class="s-sm" x="760" y="91" text-anchor="middle">在等 A</text>
+<rect class="s-box r-asm" x="640" y="150" width="240" height="54" rx="6"/>
+<text class="s-lbl" x="760" y="174" text-anchor="middle">socket b（id 6）</text>
+<text class="s-sm" x="760" y="191" text-anchor="middle">在等 B</text>
+<line x1="550" y1="115" x2="638" y2="77" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-demux-ar)"/>
+<line x1="550" y1="145" x2="638" y2="177" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-demux-ar)"/>
+<text class="s-sm" x="20" y="244">識別碼由 kernel 發，不讓程式自己填：不然寫一個別人的號碼，就能收別人的回應。</text>
+<text class="s-sm" x="20" y="266">對方也要比：猜中識別碼、但不是我問的那台機器寄來的，不收。</text>
+</svg>
+<figcaption>圖 32.14 — 序號是「第幾次」，識別碼才是「誰的」。</figcaption>
+</figure>
+<!--/gen:f-demux-->
+<h3>再跑一次：不看識別碼</h3>
+<div class="cmdblock" data-run="step32/anyid"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/socket.c'
+s = open(p).read()
+old = '    struct socket *s = find(kind, local);\n    if (!s'
+assert old in s
+s = s.replace(old, '    struct socket *s = all;                                  /* 實驗：不看識別碼，只看位址 */\n    while (s &amp;&amp; s-&gt;peer != peer) s = s-&gt;next;\n    (void)local;\n    if (!s')
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -k tests/pmm-high.keys -p build/x.pcap -l build/x.log build/x.expect | sed -n 1p
+tr -d '\r' &lt; build/x.log | sed -n '/^sock: two sockets/p;/^sock: two proc/p'
+python3 scripts/pcap-check.py build/x.pcap | sed -n 1p
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step32/anyid" data-lines="2-4"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">sock: two sockets got MIXED UP  &lt;-- WRONG  <span class="mk">①</span>
+sock: two processes at once, 20 each: 40 answers  <span class="mk">②</span>
+PASS: build/x.pcap 有 310 個封包：101 組一問一答；ARP：10.0.2.2 與 .3 都問到了，.99 問 3 次沒有人答，回答了 .77；ping：49 問 49 答，回答了 .77  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 2–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step32/anyid.txt）。</p>
+<ol class="marks">
+<li><b>①</b>只看對方的位址，兩個 socket 就拿到彼此的回應。</li>
+<li><b>②</b>兩個行程問的對方不同，剛好沒事。</li>
+<li><b>③</b>線上完全正常：錯在 kernel 裡面，從外面看不到。</li>
+</ol>
+<figure class="listing" data-src="kernel/socket.c" data-rev="d3bc401" data-lines="145-169"><figcaption>kernel/socket.c@d3bc401:145–169 — sock_deliver：找到人、放進佇列、叫醒</figcaption><pre><span class="ln" data-n="145"><span class="t-kw">void</span> sock_deliver(<span class="t-kw">int</span> kind, <span class="t-kw">uint16_t</span> local, <span class="t-kw">uint32_t</span> peer, <span class="t-kw">uint16_t</span> peer_port, <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *data, <span class="t-kw">uint32_t</span> len) {</span><span class="ln hot" data-n="146">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln hot" data-n="147">    <span class="t-kw">struct</span> socket *s = find(kind, local);</span><span class="ln hot" data-n="148">    <span class="t-kw">if</span> (!s || s-&gt;peer != peer || s-&gt;peer_port != peer_port) {</span><span class="ln" data-n="149">        net_drop(&amp;net_drops.nobody);</span><span class="ln hot" data-n="150">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (s-&gt;queued == SOCK_QUEUE) {</span><span class="ln" data-n="151">        net_drop(&amp;net_drops.queue_full);</span><span class="ln" data-n="152">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="153">        <span class="t-kw">struct</span> packet *p = kmalloc(<span class="t-kw">sizeof</span> *p + len);</span><span class="ln" data-n="154">        <span class="t-kw">if</span> (!p) {</span><span class="ln" data-n="155">            net_drop(&amp;net_drops.no_memory);</span><span class="ln" data-n="156">        } <span class="t-kw">else</span> {</span><span class="ln" data-n="157">            <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; len; i++) {</span><span class="ln" data-n="158">                p-&gt;data[i] = data[i];</span><span class="ln" data-n="159">            }</span><span class="ln" data-n="160">            p-&gt;next = <span class="t-num">0</span>;</span><span class="ln" data-n="161">            p-&gt;len = len;</span><span class="ln hot" data-n="162">            <span class="t-kw">if</span> (s-&gt;tail) s-&gt;tail-&gt;next = p; <span class="t-kw">else</span> s-&gt;head = p;</span><span class="ln" data-n="163">            s-&gt;tail = p;</span><span class="ln" data-n="164">            s-&gt;queued++;</span><span class="ln hot" data-n="165">            wake_all(&amp;s-&gt;readers);</span><span class="ln" data-n="166">        }</span><span class="ln" data-n="167">    }</span><span class="ln" data-n="168">    irq_restore(flags);</span><span class="ln" data-n="169">}</span></pre></figure>
+<figure class="listing" data-src="kernel/socket.c" data-rev="d3bc401" data-lines="107-133"><figcaption>kernel/socket.c@d3bc401:107–133 — sock_read：沒有就睡，最多睡到期限</figcaption><pre><span class="ln" data-n="107"><span class="t-kw">int</span> sock_read(<span class="t-kw">struct</span> socket *s, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="108">    <span class="t-kw">if</span> (!s-&gt;peer) {</span><span class="ln" data-n="109">        <span class="t-kw">return</span> -ENOTCONN;</span><span class="ln" data-n="110">    }</span><span class="ln hot" data-n="111">    <span class="t-kw">if</span> (!user_range_ok(ubuf, len, <span class="t-num">1</span>)) {</span><span class="ln" data-n="112">        <span class="t-kw">return</span> -EFAULT;                <span class="t-cmt">/* 先看過：不要等了很久、拿到了才發現沒地方放 */</span></span><span class="ln" data-n="113">    }</span><span class="ln hot" data-n="114">    <span class="t-kw">uint32_t</span> give_up = pit_ticks() + s-&gt;timeout;</span><span class="ln" data-n="115">    <span class="t-kw">while</span> (!s-&gt;head) {</span><span class="ln hot" data-n="116">        <span class="t-kw">int</span> e = s-&gt;timeout ? sleep_on_until(&amp;s-&gt;readers, give_up) : sleep_on_intr(&amp;s-&gt;readers);</span><span class="ln hot" data-n="117">        <span class="t-kw">if</span> (e &amp;&amp; !s-&gt;head) {           <span class="t-cmt">/* 時間到的同一刻也可能剛好有東西來 */</span></span><span class="ln" data-n="118">            <span class="t-kw">return</span> e;</span><span class="ln" data-n="119">        }</span><span class="ln" data-n="120">    }</span><span class="ln" data-n="121">    <span class="t-kw">struct</span> packet *p = s-&gt;head;</span><span class="ln hot" data-n="122">    <span class="t-kw">uint32_t</span> n = p-&gt;len &lt; len ? p-&gt;len : len;</span><span class="ln" data-n="123">    <span class="t-kw">if</span> (copy_to_user(ubuf, p-&gt;data, n) != <span class="t-num">0</span>) {</span><span class="ln" data-n="124">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="125">    }</span><span class="ln hot" data-n="126">    s-&gt;head = p-&gt;next;</span><span class="ln" data-n="127">    <span class="t-kw">if</span> (!s-&gt;head) {</span><span class="ln" data-n="128">        s-&gt;tail = <span class="t-num">0</span>;</span><span class="ln" data-n="129">    }</span><span class="ln" data-n="130">    s-&gt;queued--;</span><span class="ln hot" data-n="131">    kfree(p);</span><span class="ln" data-n="132">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)n;</span><span class="ln" data-n="133">}</span></pre></figure>
+<p>第 148 行連對方的 port 也比，是替下一步準備的，也因此出過一個錯：程式呼叫 <code>connect(fd, ip, 80)</code>，照單全收記下了 80，而 ICMP 根本沒有 port，收到的永遠是 0，於是這個 ping 從此什麼都收不到。測試全過，因為每個地方剛好都傳 0；是審查的時候才發現的。現在 ping 的 socket 不管程式給什麼，都記成 0。</p>
+<p>第 114 行在迴圈外面算好期限，所以被吵醒幾次都不會多等，這是上一章 <code>sleep_on_until</code> 收絕對時間的好處。</p>
+<!--gen:f-queue-->
+<figure class="fig" id="f-queue">
+<svg viewBox="0 0 900 230" role="img" aria-label="一個 socket 的佇列最多 4 個封包。問了 6 次都沒讀，前 4 個放得下，第 5、6 個丟掉並計數。讀的時候照順序拿 1、2、3、4">
+<defs><marker id="f-queue-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="60" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="92.5" text-anchor="middle">netd 放進來</text>
+<line x1="170" y1="88" x2="218" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<rect class="s-box r-asm" x="220" y="60" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="260" y="92.5" text-anchor="middle">seq 1</text>
+<rect class="s-box r-asm" x="306" y="60" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="346" y="92.5" text-anchor="middle">seq 2</text>
+<rect class="s-box r-asm" x="392" y="60" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="432" y="92.5" text-anchor="middle">seq 3</text>
+<rect class="s-box r-asm" x="478" y="60" width="80" height="56" rx="6"/>
+<text class="s-lbl" x="518" y="92.5" text-anchor="middle">seq 4</text>
+<line x1="564" y1="88" x2="612" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<rect class="s-box" x="614" y="60" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="689" y="92.5" text-anchor="middle">read 拿走一個</text>
+<rect class="s-box r-bios" x="220" y="140" width="80" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="260" y="164.5" text-anchor="middle">seq 5</text>
+<rect class="s-box r-bios" x="306" y="140" width="80" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="346" y="164.5" text-anchor="middle">seq 6</text>
+<text class="s-sm" x="400" y="165">放不下：丟掉，queue_full 加一</text>
+<text class="s-sm" x="20" y="212">UDP 與 ping 本來就不保證送到，所以可以丟；要保證的話，得告訴對方「慢一點」，那是 TCP 的事。</text>
+</svg>
+<figcaption>圖 32.15 — 不來收的人，不能把 kernel 的記憶體吃光。</figcaption>
+</figure>
+<!--/gen:f-queue-->
+<h3>再跑一次：關掉時忘了佇列裡還有封包</h3>
+<div class="cmdblock" data-run="step32/leak"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/socket.c'
+s = open(p).read()
+old = '    *link = s-&gt;next;\n    flush(s);\n'
+assert old in s
+open(p, 'w').write(s.replace(old, '    *link = s-&gt;next;\n'))   # 實驗：關掉時忘了佇列裡還有封包
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k tests/pmm-high.keys -l build/x.log build/x.expect | sed -n 1p
+tr -d '\r' &lt; build/x.log | sed -n '/^sock: a child/p;/^.test. SOCK/p'
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step32/leak" data-lines="2-3"><div class="tag">實際輸出（2026-12-30）</div><pre class="out">sock: a child asked and left, the parent read the answer  <span class="mk">①</span>
+[test] SOCK.ELF (pid 76) exited with code 0; frames or heap are NOT as before  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 2–3 行，完整輸出共 4 行（存檔 docs/_build/runs/step32/leak.txt）。</p>
+<ol class="marks">
+<li><b>①</b>功能全部正常，每一項都過。</li>
+<li><b>②</b>只有記憶體少了。沒有這一行檢查，要等到 kernel 的 heap 用完才會發現。</li>
+</ol>
+<div class="ask"><p class="q">Unix 為什麼讓 socket 也是 fd？有什麼地方不像檔案？</p>
+<p><strong>好處是共用：<code>read</code>、<code>write</code>、<code>close</code>、<code>dup2</code>、<code>fork</code> 的規則都不用重寫，程式也可以不管對面是檔案、管線還是網路。不像的地方有：沒有位移、不能倒回去讀；要先 <code>connect</code>；datagram 的 socket 有邊界，一次 read 是一個封包，讀不完就丟；而且隨時可能要等很久。</strong></p>
+<p>myVibeOS：只多了 <code>socket</code> 與 <code>connect</code> 兩個 system call，其他全部沿用。</p>
+<p>延伸：fd 太多的時候要知道「哪一個有東西可以讀」，那就是 <code>select</code>、<code>poll</code>、<code>epoll</code>，也因為都是 fd 才做得到。</p></div>
+
+<h2 id="pitfalls"><span class="no">32.5</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>檢查和沒先清 0</h3><dl><dt>症狀</dt><dd>有時候通、有時候不通</dd><dt>後果</dt><dd>把舊的檢查和也加進去了（<a href="#ip">32.2</a> 的實驗）</dd><dt>正解</dt><dd>先寫 0 再算；不要 htons</dd></dl></div>
+<div class="pit"><h3>對外面的位址送 ARP</h3><dl><dt>症狀</dt><dd>同網段都通，外面全部 -113</dd><dt>後果</dt><dd>遠方的機器聽不到廣播</dd><dt>正解</dt><dd>不在同一個網段就問閘道的 MAC，IP 標頭不變</dd></dl></div>
+<div class="pit"><h3>把補的 0 當內容</h3><dl><dt>症狀</dt><dd>只有很短的封包不對</dd><dt>後果</dt><dd>內容變長，檢查和還是對的（<a href="#icmp">32.3</a> 的實驗）</dd><dt>正解</dt><dd>長度看 IP 標頭，並且不能超過收到的</dd></dl></div>
+<div class="pit"><h3>只比序號</h3><dl><dt>症狀</dt><dd>一個 ping 正常，兩個就亂</dd><dt>後果</dt><dd>拿到別人的回應（<a href="#sock">32.4</a> 的實驗）</dd><dt>正解</dt><dd>種類、識別碼、對方都要對，識別碼由 kernel 發</dd></dl></div>
+<div class="pit"><h3>關掉時沒清佇列</h3><dl><dt>症狀</dt><dd>功能全對，heap 越來越小</dd><dt>後果</dt><dd>跑久了什麼都配不到</dd><dt>正解</dt><dd>close 時一個一個還；測試要比記憶體</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">32.6</span>小結與下一步</h2>
+<ul>
+<li>每一層加自己的標頭，不管裡面是什麼（<a href="#run">32.1</a>）。</li>
+<li>檢查和：相加、進位加回去、取反；收的人整段再加一次（<a href="#ip">32.2</a>）。</li>
+<li>不在同一個網段就交給閘道；換的是 MAC，不是 IP（<a href="#ip">32.2</a>）。</li>
+<li>別人 ping 我們由 kernel 回答，在 netd 裡做，不能睡（<a href="#icmp">32.3</a>）。</li>
+<li>socket 是一種 fd，後面有一條佇列、一個期限（<a href="#sock">32.4</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：不做分片，收到就丟；「連不到」「TTL 用完」這些 ICMP 只計數，不告訴程式；ping 的對方如果在外面，要不要通看主機的設定；位址只能打數字。</p>
+<p>ping 能證明路是通的，但不能傳自己的資料。下一步換上 UDP：加上 port，讓封包交到某一個程式手上，然後用它問 DNS，把 <code>example.com</code> 這種名字變成位址。</p>
+
+<details class="quiz"><summary>自我測驗 1：收到一個 IP 封包，怎麼用一個動作知道標頭有沒有壞？</summary><p>把整個標頭（包含檢查和）照 16 位元加起來、進位加回去，應該是 ffff，取反是 0。不用先把檢查和拿出來再比。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼 <code>sock_read</code> 在睡著之前就檢查使用者的指標？</summary><p>不然可能等了一秒、拿到封包了，才發現沒有地方放。先檢查，失敗的時候什麼都還沒發生。</p></details>
+<details class="quiz"><summary>自我測驗 3：netd 在 <code>icmp_input</code> 裡呼叫 <code>ip_send</code> 而不是 <code>ip_reply</code>，平常看得出來嗎？</summary><p>看不出來，因為對方的 MAC 多半已經在表裡，不會睡。等到表裡沒有的那一次，netd 會睡著等一個只有它自己收得到的回答，三秒內整台機器收不到任何封包。</p></details>
+<details class="quiz"><summary>自我測驗 4：一個程式開了 socket 之後 fork，父子都呼叫 <code>read</code>，會怎樣？</summary><p>兩個都睡在同一條佇列上。來一個封包，兩個都被叫醒，先跑的那個拿走，另一個看到還是空的，繼續睡。每個封包只會交給其中一個。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step31.html">← 前章 Step 31：Ethernet 與 ARP</a>
+  <span class="off">後章 → Step 33：UDP 與 DNS（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>d3bc401</code>（<code>git show d3bc401:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step32/</code>，實跑日期 2026-12-30，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step32.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

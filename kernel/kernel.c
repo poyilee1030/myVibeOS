@@ -56,6 +56,9 @@
 #include "e1000.h"
 #include "net.h"
 #include "arp.h"
+#include "icmp.h"
+#include "ip.h"
+#include "socket.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1590,7 +1593,7 @@ static int cow_selftest(void) {
     return tables == 2 && seen == 1 && bits && f0 - f1 == 1 && f1 == f2 && apart && alone && back;
 }
 
-/* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF、SIGNAL.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
+/* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF、SIGNAL.ELF、SOCK.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
 static int run_checked(const char *name) {
     uint32_t pid, start = memory_left();
     int32_t code;
@@ -1952,6 +1955,126 @@ static int arp_selftest(void) {
     return strange_packets_ok() && ok;
 }
 
+/* -----------------------------------------------------------------------------
+ * Step 32：IP 與 ICMP。自己組封包塞給 net_input：user 網路裡沒有人會主動 ping 我們，也沒有人會寄壞的來。
+ * 一般的收送（socket、read、write）由 ring 3 的 SOCK.ELF 測
+ * --------------------------------------------------------------------------- */
+#define ECHO_BODY 5u                   /* 奇數，而且整個封包比 60 bytes 短：檢查和與「補的 0」都會測到 */
+
+/* 10.0.2.77 問我們的一個 echo，放在 f，補 0 到 60 bytes */
+static struct ip_hdr *echo_from_77(uint8_t *f) {
+    for (int i = 0; i < 60; i++) f[i] = 0;
+    struct eth_hdr *e = (struct eth_hdr *)f;
+    for (int i = 0; i < 6; i++) e->dst[i] = e1000_mac()[i];
+    e->src[0] = 2;
+    e->src[5] = 0x77;
+    e->type = htons(ETH_IP);
+    struct ip_hdr *h = (struct ip_hdr *)(f + ETH_HLEN);
+    h->ver_len = 0x45;
+    h->len = htons(IP_HLEN + ICMP_HLEN + ECHO_BODY);
+    h->ttl = 64;
+    h->proto = IP_ICMP;
+    h->src = htonl(IP4(10, 0, 2, 77));
+    h->dst = htonl(NET_IP);
+    struct icmp_hdr *c = (struct icmp_hdr *)(f + IP_SPACE);
+    c->type = ICMP_REQUEST;
+    c->id = htons(0x7777);
+    c->seq = htons(3);
+    for (uint32_t i = 0; i < ECHO_BODY; i++) f[IP_SPACE + ICMP_HLEN + i] = (uint8_t)('a' + i);
+    return h;
+}
+
+static void sign(uint8_t *f) {         /* 內容改完了才算檢查和 */
+    struct ip_hdr *h = (struct ip_hdr *)(f + ETH_HLEN);
+    struct icmp_hdr *c = (struct icmp_hdr *)(f + IP_SPACE);
+    c->sum = 0;
+    c->sum = sum_end(sum_add(0, c, ICMP_HLEN + ECHO_BODY));
+    h->sum = 0;
+    h->sum = sum_end(sum_add(0, h, IP_HLEN));
+}
+
+static int ip_selftest(void) {
+    /* RFC 1071 之後大家都拿來對的例子：4500 0073 0000 4000 4011 (檢查和) c0a8 0001 c0a8 00c7 → b861 */
+    static const uint8_t known[20] = { 0x45, 0, 0, 0x73, 0, 0, 0x40, 0, 0x40, 0x11, 0, 0, 0xC0, 0xA8, 0, 1, 0xC0, 0xA8, 0, 0xC7 };
+    uint16_t sum = ntohs(sum_end(sum_add(0, known, 20)));
+    vga_write("[test] ip: checksum of a known header = 0x");
+    print_hex8((uint8_t)(sum >> 8));
+    print_hex8((uint8_t)sum);
+    vga_putchar('\n');
+    if (!e1000_present()) {
+        return sum == 0xB861;
+    }
+
+    uint8_t f[60];
+    uint32_t left = memory_left(), sent = packets_sent();
+    echo_from_77(f);
+    sign(f);
+    net_input(f, sizeof f);
+    int answered = packets_sent() == sent + 1;
+    vga_write(answered ? "[test] icmp: 10.0.2.77 pinged us: we answered\n" : "[test] icmp: 10.0.2.77 pinged us: we did NOT answer\n");
+
+    struct net_stats a, b;
+    net_get_stats(&a);
+    for (int i = 0; i < 13; i++) {
+        struct ip_hdr *h = echo_from_77(f);
+        struct icmp_hdr *c = (struct icmp_hdr *)(f + IP_SPACE);
+        switch (i) {                   /* 先改內容、再算檢查和：檢查和是對的，錯的只有那一處 */
+        case 0: h->ver_len = 0x65; break;                       /* 版本 6 */
+        case 1: h->ver_len = 0x44; break;                       /* 標頭只有 16 bytes */
+        case 2: h->len = htons(47); break;                      /* 說自己有 47 bytes，其實只到得了 46 */
+        case 3: h->len = htons(19); break;                      /* 比標頭還短 */
+        case 5: h->dst = htonl(NET_GATEWAY); break;             /* 給別人的 */
+        case 6: h->src = htonl(NET_IP); break;                  /* 從線上來，卻說是我們自己寄的 */
+        case 7: h->frag = htons(0x2000); break;                 /* 後面還有 */
+        case 8: h->frag = htons(3); break;                      /* 不是第一片 */
+        case 9: h->proto = 6; break;                            /* TCP */
+        case 10: h->src = htonl(IP4(10, 0, 2, 88)); break;      /* 不知道他的 MAC：netd 不能停下來問 */
+        case 12: c->type = ICMP_REPLY; break;                   /* 沒有人問過的回答 */
+        }
+        sign(f);
+        if (i == 4) h->ttl ^= 1;                                /* 檢查和算完才被改了一個位元 */
+        if (i == 11) f[IP_SPACE + ICMP_HLEN] ^= 1;
+        net_input(f, sizeof f);
+    }
+    net_get_stats(&b);
+    uint32_t n[] = { b.bad_ip - a.bad_ip, b.not_our_ip - a.not_our_ip, b.fragment - a.fragment, b.unknown_proto - a.unknown_proto,
+                     b.no_mac - a.no_mac, b.bad_icmp - a.bad_icmp, b.nobody - a.nobody };
+    static const char *const what[] = { " bad headers, ", " not for us, ", " fragments, ", " of unknown protocol, ", " we cannot answer, ",
+                                        " bad ICMP, ", " answers nobody asked for\n" };
+    static const uint8_t want[] = { 5, 2, 2, 1, 1, 1, 1 };
+    int ok = sum == 0xB861 && answered && packets_sent() == sent + 1;
+    vga_write("[test] ip: dropped ");
+    for (int i = 0; i < 7; i++) {
+        print_dec(n[i]);
+        vga_write(what[i]);
+        ok &= n[i] == want[i];
+    }
+
+    /* 開機後的第一個 socket，識別碼是 1。回答的識別碼對、寄的人不對：不收 */
+    struct socket *s;
+    if (sock_create(SOCK_PING, 0, &s) != 0) {
+        return 0;
+    }
+    sock_connect(s, NET_GATEWAY, 0);
+    int took[2];
+    for (int i = 0; i < 2; i++) {
+        struct ip_hdr *h = echo_from_77(f);
+        struct icmp_hdr *c = (struct icmp_hdr *)(f + IP_SPACE);
+        c->type = ICMP_REPLY;
+        c->id = htons(1);
+        if (i) h->src = htonl(NET_GATEWAY);
+        sign(f);
+        uint32_t used = memory_left();
+        net_input(f, sizeof f);
+        took[i] = memory_left() != used;   /* 收下的那一份從 heap 拿 */
+    }
+    sock_close(s);
+    vga_write("[test] icmp: an answer with the right id: from 10.0.2.77 ");
+    vga_write(took[0] ? "DELIVERED" : "dropped");
+    vga_write(took[1] ? ", from 10.0.2.2 delivered\n" : ", from 10.0.2.2 NOT delivered\n");
+    return ok && !took[0] && took[1] && memory_left() == left;
+}
+
 void kernel_main(void) {
     vga_init();
 
@@ -2038,5 +2161,7 @@ void kernel_main(void) {
     int deadline_ok = deadline_selftest();   /* Step 31：sleep_on_until */
     net_init();                         /* Step 31：netd 從這裡開始收封包 */
     print_result("arp", arp_selftest() && deadline_ok);
+    print_result("ip", ip_selftest());  /* Step 32：檢查和、回 ping、壞的封包 */
+    print_result("socket", !e1000_present() || run_checked("SOCK.ELF"));   /* Step 32：ring 3 用 socket 收送 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

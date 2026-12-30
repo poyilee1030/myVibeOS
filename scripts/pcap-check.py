@@ -8,8 +8,11 @@ QEMU 的 filter-dump 站在網卡外面，把進出的每一個封包存成 pcap
   Step 30  前 101 組是一問一答：問的都是寫死的那 42 bytes，回覆 64 bytes。
   Step 31  之後 kernel 自己組的 ARP：每個欄位都對；問到了的位址只問過一次；
            沒有人回答的 10.0.2.99 剛好問三次、間隔約一秒；10.0.2.77 問我們，我們回答了。
+  Step 32  每一個 IP 與 ICMP 檢查和都重算一次；送給同一個網段的寫對方的 MAC，其他的寫閘道的；
+           10.0.2.2 與 .3 的每一問都剛好有一答，識別碼、序號、內容一模一樣。
 
-用法：python3 scripts/pcap-check.py build/net.pcap
+用法：python3 scripts/pcap-check.py build/net.pcap [ping]
+      加上 ping：檢查的是 tests/ping.keys 那一次開機，多看 shell 裡每個 ping 送了幾次、有沒有真的同時跑
 """
 import struct
 import sys
@@ -64,13 +67,13 @@ def ip(b):
     return ".".join(str(x) for x in b)
 
 
-def check_arp(pkts):
-    """Step 31：kernel 自己組的 ARP。回傳（錯誤, 說明）"""
+def check_arp(pkts, lost_times):
+    """Step 31：kernel 自己組的 ARP；.99 前後問了 lost_times 輪。回傳（錯誤, 說明）"""
     bad, asks, answers, ours = [], {}, {}, []
     for i, (t, p) in enumerate(pkts, 1):
         if p[12:14] != b"\x08\x06":
-            if p[6:12] == OUR_MAC:
-                bad.append(f"我們送了一個不是 ARP 的封包（類型 {p[12:14].hex()}）")
+            if p[6:12] == OUR_MAC and p[12:14] != b"\x08\x00":
+                bad.append(f"我們送了一個不認得的封包（類型 {p[12:14].hex()}）")
             continue
         fixed, op = p[14:20], int.from_bytes(p[20:22], "big")
         smac, sip, tmac, tip = p[22:28], ip(p[28:32]), p[32:38], ip(p[38:42])
@@ -89,16 +92,98 @@ def check_arp(pkts):
                 bad.append(f"ARP 第 {i} 個：回答應該只寄給問的人")
             ours.append((tip, tmac.hex(":")))
     for who in ("10.0.2.2", "10.0.2.3"):
-        if len(asks.get(who, [])) != 1 or answers.get(who) != 1:
-            bad.append(f"{who} 應該問一次、答一次，實際問 {len(asks.get(who, []))} 次、答 {answers.get(who, 0)} 次")
+        t = asks.get(who, [])
+        if not t or answers.get(who) != len(t) or any(b - a < 50 for a, b in zip(t, t[1:])):   # 答案記 60 秒，之後才會再問
+            bad.append(f"{who} 應該問一次、答一次（60 秒內不再問），實際問 {len(t)} 次、答 {answers.get(who, 0)} 次")
     lost = asks.get("10.0.2.99", [])
     # kernel 用自己的 tick 量過剛好 3 秒；這裡是主機的時鐘，機器忙的時候會差很多，所以放得寬
-    gaps = [b - a for a, b in zip(lost, lost[1:])]
-    if len(lost) != 3 or not all(0.5 < g < 3 for g in gaps):
-        bad.append(f"10.0.2.99 應該每秒問一次、共三次，實際 {len(lost)} 次，間隔 {[round(g, 2) for g in gaps]}")
+    gaps = [b - a for i, (a, b) in enumerate(zip(lost, lost[1:])) if i % 3 != 2]
+    if len(lost) != 3 * lost_times or not all(0.5 < g < 3 for g in gaps):
+        bad.append(f"10.0.2.99 應該每秒問一次、共 {3 * lost_times} 次，實際 {len(lost)} 次，間隔 {[round(g, 2) for g in gaps]}")
     if ours != [("10.0.2.77", "02:00:00:00:00:77")]:
         bad.append(f"我們應該只回答過 10.0.2.77，實際 {ours}")
-    return bad, "10.0.2.2 與 .3 各問一次，.99 問三次沒有人答，回答了 .77"
+    return bad, f"10.0.2.2 與 .3 都問到了，.99 問 {len(lost)} 次沒有人答，回答了 .77"
+
+
+def checksum(b):
+    """整段（連檢查和一起）加完、取反：對的話是 0"""
+    b += b"\0" * (len(b) % 2)
+    total = sum(struct.unpack(f">{len(b) // 2}H", b))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+def mac_of(dst):
+    """封包最後要給 dst，這一段應該先交給誰"""
+    if not dst.startswith("10.0.2."):
+        dst = "10.0.2.2"
+    return bytes.fromhex("020000000077") if dst == "10.0.2.77" else bytes([0x52, 0x55, 10, 0, 2, int(dst.split(".")[3])])
+
+
+def ip_packets(pkts):
+    """[(時間, 是不是我們送的, 對方, IP 協定, 內容), …]，順便檢查標頭。回傳（錯誤, 封包）"""
+    bad, out = [], []
+    for i, (t, p) in enumerate(pkts, 1):
+        if p[12:14] != b"\x08\x00":
+            continue
+        h, mine = p[14:34], p[6:12] == OUR_MAC
+        total, src, dst = int.from_bytes(h[2:4], "big"), ip(h[12:16]), ip(h[16:20])
+        if h[0] != 0x45 or checksum(h) != 0 or total > len(p) - 14:
+            bad.append(f"第 {i} 個：IP 標頭不對：{h.hex(' ', 2)}")
+        elif mine and (src != OUR_IP or h[8] != 64 or h[6:8] != b"\0\0" or p[:6] != mac_of(dst)):
+            bad.append(f"第 {i} 個：送給 {dst} 的封包不對：MAC {p[:6].hex(':')}，IP 標頭 {h.hex(' ', 2)}")
+        elif not mine and dst != OUR_IP:
+            bad.append(f"第 {i} 個：有人送給 {dst}")
+        else:
+            out.append((t, mine, dst if mine else src, h[9], p[34:14 + total]))
+    return bad, out
+
+
+def check_ping(pkts):
+    """Step 32：回傳（錯誤, 說明, {識別碼: (對方, 內容長度, [送出的時間])}）"""
+    bad, packets = ip_packets(pkts)
+    open_, runs, asked, answered, ours = {}, {}, 0, 0, []
+    for t, mine, who, proto, d in packets:
+        if proto != 1:
+            continue
+        if checksum(d) != 0:
+            bad.append(f"和 {who} 之間有一個 ICMP 檢查和不對：{d[:16].hex(' ', 2)}")
+            continue
+        key = (who, d[4:])                       # 識別碼、序號、內容
+        if mine and d[0] == 8:
+            asked += 1
+            open_[key] = open_.get(key, 0) + 1
+            runs.setdefault(d[4:6].hex(), (who, len(d) - 8, []))[2].append(t)
+        elif mine:
+            ours.append((who, d))
+        elif d[0] == 0:
+            if not open_.get(key):
+                bad.append(f"{who} 回了一個我們沒問過的：{d[:16].hex(' ', 2)}")
+            else:
+                open_[key] -= 1
+                answered += 1
+    left = [k[0] for k, n in open_.items() for _ in range(n) if k[0].startswith("10.0.2.")]
+    if left:
+        bad.append(f"有 {len(left)} 個 ping 沒有回應：{sorted(set(left))}")
+    if not any(k[0] == "192.0.2.1" for k in open_):
+        bad.append("沒有看到送給 192.0.2.1（外面的網段）的封包")
+    if len(ours) != 1 or ours[0][0] != "10.0.2.77" or ours[0][1][:1] + ours[0][1][4:] != b"\0\x77\x77\0\3abcde":
+        bad.append(f"我們應該只回答過 10.0.2.77 一次，內容照抄，實際 {ours}")
+    return bad, f"ping：{asked} 問 {answered} 答，回答了 .77", runs
+
+
+def check_shell(runs):
+    """tests/ping.keys：56 bytes 的是 shell 裡的 ping，照順序"""
+    got = [(who, len(t)) for who, n, t in runs.values() if n == 56]
+    want = [("10.0.2.2", 4), ("10.0.2.2", 4), ("10.0.2.3", 4), ("10.0.2.2", 2), ("10.0.2.3", 4)]
+    # 按了 Ctrl+C 的那一個：機器很忙的話按鍵晚到，可能送到第 3 個。不到 4 個就是真的被打斷了
+    if sorted((who, 2 if n == 3 else n) for who, n in got) != sorted(want):
+        return [f"shell 裡的 ping 應該是 {want}，實際 {got}"], ""
+    a, b = [t for _, n, t in runs.values() if n == 56][1:3]
+    if not (a[0] < b[-1] and b[0] < a[-1]):
+        return ["管線裡的兩個 ping 沒有同時跑"], ""
+    return [], "；shell 裡的 5 個 ping 次數都對，其中兩個同時跑"
 
 
 def main():
@@ -109,12 +194,18 @@ def main():
         print(f"FAIL: {e}")
         return 1
     bad, used = check_rounds(pkts)
-    more, arp = check_arp(pkts[used:])
+    shell = "ping" in sys.argv[2:]
+    more, arp = check_arp(pkts[used:], 2 if shell else 1)
     bad += more
+    more, ping, runs = check_ping(pkts[used:])
+    bad += more
+    if shell and not bad:
+        bad, more = check_shell(runs)
+        ping += more
     for line in bad[:10]:
         print("FAIL:", line)
     if not bad:
-        print(f"PASS: {path} 有 {len(pkts)} 個封包：{ROUNDS} 組一問一答；ARP：{arp}")
+        print(f"PASS: {path} 有 {len(pkts)} 個封包：{ROUNDS} 組一問一答；ARP：{arp}；{ping}")
     return 1 if bad else 0
 
 

@@ -52,6 +52,7 @@
 | Step 29 | 完成 | 中文約 3110 字；13 張 SVG（產生器 tools/svg_step29.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 30 | 完成 | 中文約 3430 字；14 張 SVG（產生器 tools/svg_step30.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 31 | 完成 | 中文約 3900 字；15 張 SVG（產生器 tools/svg_step31.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
+| Step 32 | 完成 | 中文約 3060 字；15 張 SVG（產生器 tools/svg_step32.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 

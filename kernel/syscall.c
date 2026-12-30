@@ -267,14 +267,16 @@ static int32_t sys_sbrk(struct regs *r) {
     return brk_grow(t->cr3, &t->brk, r->ebx);
 }
 
-/* Step 25：毫秒換成 tick 要無條件進位，再加 1：現在這個 tick 已經過了一部分，只等 N 個「下一個 tick」會少睡最多一個 tick */
 static int32_t sys_sleep(struct regs *r) {
-    uint32_t ms = r->ebx, per_tick = 1000 / PIT_HZ;
-    if ((int32_t)ms < 0) {
+    if ((int32_t)r->ebx < 0) {
         return -EINVAL;
     }
-    return task_sleep(ms / per_tick + (ms % per_tick != 0) + 1);
+    return task_sleep(r->ebx ? pit_ms_to_ticks(r->ebx) : 1);   /* sleep(0) 也睡到下一個 tick */
 }
+
+/* Step 32：網路。收送用 read、write，所以只多兩個 system call */
+static int32_t sys_socket(struct regs *r)  { return file_socket(task_current(), (int)r->ebx, r->ecx); }
+static int32_t sys_connect(struct regs *r) { return file_connect(task_current(), (int)r->ebx, r->ecx, r->edx); }
 
 /* Step 28：signal 與 process group，實作在 signal.c */
 static int32_t sys_kill(struct regs *r)      { return signal_kill(r->ebx, (int)r->ecx); }
@@ -325,6 +327,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_SIGRETURN] = sys_sigreturn,
     [SYS_SETPGID] = sys_setpgid,
     [SYS_TCSETPGRP] = sys_tcsetpgrp,
+    [SYS_SOCKET] = sys_socket,
+    [SYS_CONNECT] = sys_connect,
 };
 
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */
