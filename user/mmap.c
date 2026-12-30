@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 2; k++) {
         if ((pid = fork()) == 0) {
             sysinfo(&now);
-            int len = (int)(now.free_frames - now.promised - 32 - k * 100) * PAGE;   /* 32：kernel 自己留的 */
+            int len = (int)(now.free_frames + now.swap_pages - now.swap_used - now.promised - 32 - k * 100) * PAGE;   /* 32：kernel 自己留的 */
             char *all = (char *)mmap(-1, len, 0);
             if ((int)all < 0) return -(int)all;
             for (int at = 0; at < len; at += 1 << 22) all[at] = 1;
@@ -275,7 +275,7 @@ int main(int argc, char **argv) {
         }
         codes[k] = code_of(pid);
     }
-    puts("mmap: all the memory there is: "); puts(codes[0] < 0 ? "PROMISED, but not there" : codes[0] ? "refused" : "every page is there"); puts(", 100 pages less: "); putd(codes[1]); puts("\n");
+    puts("mmap: all the memory there is: "); puts(codes[0] < 0 ? "PROMISED, but not there" : "no promise was broken"); puts(", 100 pages less: "); putd(codes[1]); puts("\n");
     check((codes[0] == 0 || codes[0] == ENOMEM) && codes[1] == 0);
 
     /* 執行中的程式檔不能改；行程一結束（還沒有人 wait）檔案就放開了 */

@@ -1,0 +1,33 @@
+# tests/swap.expect — Step 36：8 MB 的機器（qemu-check.sh -m 8），程式要的記憶體比全部的頁框還多
+swap: 512 pages (2048 KB) at LBA 513
+# 8 MB 放不下 VM.ELF 的 3.5 MB 再 fork 一份；有 swap 才答應得起
+[test] PASS: vm
+[test] PASS: mmap
+# kernel 自己拿頁框時要留幾個：答應出去的可以靠 swap 還，但是搬頁也要有頁框輪流用
+[test] swap: 40 pages promised, the kernel takes all it can get: 8 frames left
+swap: wrote 300 pages more than there are frames, read them all: 0 wrong
+swap: pages went out: yes, came back: yes, text dropped: yes, still there: 1
+swap: after munmap: the slots are free again
+# fork 的時候頁在硬碟上：兩邊指著同一格，誰要用誰讀一份
+swap: fork with 200 pages on the disk: child 0, parent 0 wrong
+swap: two more children: 0, parent 0 wrong
+# system call 的緩衝區在硬碟上，而且跨兩頁
+swap: write() and read() with buffers on the disk: 9000, 9000, the same bytes
+swap: a pipe, the same way: 400, 400, the same bytes
+swap: shared memory while others are pushed out: 42 and 43; all but 10 frames, shared: -12
+# 挑誰出去：一直在用的 60 頁要留下來
+swap: 6 times more than the memory, 60 pages in use all the time: they stayed
+swap: two processes at once, more than the memory together: 0 and 0
+swap: one page too many: -12; all of it: 0 wrong, then one more page: -12, fork: -12
+; frames and heap as before
+[test] swap: every slot is free again
+[test] PASS: swap
+init: started SHELL.ELF
+vibeOS> mem
+swap: 0 of 512 pages used, 
+# 在 shell 裡再跑一次：shell 自己的頁也會被擠出去，回來照樣能用
+vibeOS> swap
+swap: wrote 300 pages more than there are frames, read them all: 0 wrong
+swap: one page too many: -12; all of it: 0 wrong, then one more page: -12, fork: -12
+vibeOS> echo ok
+ok

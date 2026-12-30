@@ -125,6 +125,40 @@ int main(void) {
     check(w == 400 && r == 400 && same);
     munmap((int)q);
 
+    /* 共用的頁不搬：搬了之後父子各讀一份回來，就不是同一份了。也不能把最後幾個頁框都拿去共用 */
+    volatile int *sh = (volatile int *)mmap(-1, 4 * PAGE, MAP_SHARED);
+    sh[0] = 1;
+    push_out();
+    if ((pid = fork()) == 0) {
+        sh[0] = 42;
+        sh[3 * PAGE / 4] = 43;
+        return 0;
+    }
+    c = code_of(pid);
+    int greedy = mmap(-1, (room() - 10) * PAGE, MAP_SHARED);
+    puts("swap: shared memory while others are pushed out: "); putd(sh[0]); puts(" and "); putd(sh[3 * PAGE / 4]); puts("; all but 10 frames, shared: "); putd(greedy); puts("\n");
+    check(c == 0 && sh[0] == 42 && sh[3 * PAGE / 4] == 43 && greedy == -ENOMEM);
+    munmap((int)sh);
+
+    /* 一直在用的頁留著，只用過一次的走：寫一大堆新的頁，中間不停回來碰這 60 頁 */
+    char *hot = (char *)mmap(-1, 60 * PAGE, 0);
+    fill(hot, 60, 1);
+    sysinfo(&was);
+    for (int lap = 0; lap < 6; lap++) {
+        n = room() + EXTRA;
+        p = (char *)mmap(-1, n * PAGE, 0);
+        for (int i = 0; i < n; i++) {
+            page(p, i)[0] = i;
+            page(hot, i % 60)[1]++;
+        }
+        munmap((int)p);
+    }
+    sysinfo(&now);
+    in = (int)(now.swapped_in - was.swapped_in);
+    puts("swap: 6 times more than the memory, 60 pages in use all the time: "); puts(in < 60 ? "they stayed\n" : "they went out AGAIN AND AGAIN\n");
+    check(in < 60 && wrong(hot, 60, 1) == 0);
+    munmap((int)hot);
+
     /* 兩個一起跑，加起來比頁框多 */
     int kid[2], each = room() / 2 + 100;
     for (int k = 0; k < 2; k++) {

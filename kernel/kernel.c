@@ -1671,8 +1671,20 @@ static int swap_selftest(void) {
         vga_write(quiet ? "[test] swap: enough memory, nothing was moved\n" : "[test] swap: enough memory, but pages WERE moved\n");
         return quiet;
     }
+    /* 有 40 頁答應出去了，kernel 自己一直拿：要留 PMM_FLOOR 個。swap 還很空，但是搬頁也要有頁框輪流用 */
+    uint32_t *took = kmalloc(pmm_total_frames() * 4), n = 0, irq = irq_save();
+    int promised = took && pmm_promise(40) == 0;
+    while (promised && (took[n] = pmm_alloc_frame()) != 0) n++;
+    uint32_t floor = pmm_free_count();
+    while (n) pmm_free_frame(took[--n]);
+    if (promised) pmm_unpromise(40);
+    irq_restore(irq);
+    kfree(took);
+    vga_write("[test] swap: 40 pages promised, the kernel takes all it can get: ");
+    print_dec(floor);
+    vga_write(" frames left\n");
     uint32_t free0 = swap_free_slots();
-    int ok = run_checked("SWAP.ELF");
+    int ok = run_checked("SWAP.ELF") && floor == PMM_FLOOR;
     vga_write(swap_free_slots() == free0 ? "[test] swap: every slot is free again\n" : "[test] swap: some slots are still TAKEN\n");
     return ok && swap_free_slots() == free0;
 }
