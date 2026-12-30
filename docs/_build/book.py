@@ -122,7 +122,7 @@ CHAPTERS = [
          title="signal 與 Ctrl+C：停掉一個不理你的程式", rev="1b8ed80", tools=TOOLS_SHIM),
     dict(key="step29", file="step29.html", num="29", badge="STEP 29", phase=PHASE8,
          label="Step 29", short="PCI 掃描",
-         title="PCI 掃描：讓 kernel 自己找到網卡", rev="d1b771b", tools=TOOLS_SHIM),
+         title="PCI 掃描：讓 kernel 自己找到網卡", rev="105310c", tools=TOOLS_SHIM),
     dict(key="step30", file="step30.html", num="30", badge="STEP 30", phase=PHASE8,
          label="Step 30", short="e1000 網卡驅動",
          title="e1000 網卡驅動：讓網卡自己搬封包", rev="aab9f84", tools=TOOLS_SHIM),
