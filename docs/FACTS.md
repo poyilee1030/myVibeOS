@@ -405,5 +405,5 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 93544 bytes，上限 98304（剩 4760）。開機測試 424 行期望，查名字另外 51 行；pid 和 Step 32 一樣（SOCK.ELF 76、SHELL 82、run hello 85、第二個 shell 115）。
 - 開機後 UDP 的本機 port 從 49152 起：49152 是 udp_selftest，49153–49155 是 SOCK.ELF。
 - libslirp 會檢查 UDP 檢查和：漏了假的標頭，封包到不了主機。
-- kernel heap 長大不會縮：同時最多行程的那一次之後 19 頁、36336 bytes 空，之後就不變。
+- kernel heap 長大不會縮，長到幾頁要看當時同時有幾個行程：同一份測試在這台機器是 19 頁，GitHub 上有一次是 18 頁（期望檔寫死 19 頁，main 紅了一次；PR 上那次剛好也是 19）。不變的是「空頁框＋heap 頁」32442 與「heap 用掉」41488 bytes，mem-check.py 比這兩個。
 - 10.0.2.3:53 有把問題轉給主機的 DNS、也有回答回來（這台機器查外面的名字一律「沒有這個名字」，主機自己查也一樣）。

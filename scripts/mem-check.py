@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""mem-check.py — 序列埠紀錄裡第一次與最後一次 mem 印的數字要一模一樣（Step 33）。
+"""mem-check.py — 序列埠紀錄裡第一次與最後一次 mem，用掉的記憶體要一樣多（Step 33）。
 
-期望檔只能比固定的文字，空頁框的數目會跟著 kernel 的大小變，所以另外比：跑了一堆程式之後，頁框與 heap 一點都沒少。
+不能直接比印出來的數字：kernel heap 會長大、不會縮，長到幾頁要看當時同時有幾個行程，機器快慢不同就不一樣。
+所以比兩個不受它影響的：空頁框加 heap 佔的頁（heap 長一頁，空頁框就少一個），和 heap 裡用掉的 bytes。
 用法：python3 scripts/mem-check.py build/serial-dns.log
 """
+import re
 import sys
 
-lines = [x.strip() for x in open(sys.argv[1], encoding="utf-8", errors="replace") if x.startswith("mem: ")]
-if len(lines) < 2 or lines[0] != lines[-1]:
-    print("FAIL: 前後的 mem 不一樣（或沒有打兩次）：", *lines, sep="\n  ")
+LINE = re.compile(r"^mem: (\d+) free frames .*; heap (\d+) pages, \d+ blocks, (\d+) bytes free", re.M)
+log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+seen = [(int(f) + int(p), int(p) * 4096 - int(b)) for f, p, b in LINE.findall(log)]
+if len(seen) < 2 or seen[0] != seen[-1]:
+    print(f"FAIL: 前後的 mem 不一樣（或沒有打兩次）。（空頁框＋heap 頁, heap 用掉的 bytes）：{seen}")
     sys.exit(1)
-print(f"PASS: 前後的 mem 一樣：{lines[0]}")
+print(f"PASS: 前後用掉的記憶體一樣：空頁框＋heap {seen[0][0]} 頁，heap 用掉 {seen[0][1]} bytes")
