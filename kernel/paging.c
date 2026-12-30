@@ -318,18 +318,21 @@ uint32_t pd_fork(uint32_t from) {
         }
         uint32_t *st = (uint32_t *)FRAME(s[i]);
         uint32_t *dt = get_table_in(d, i << 22, 1);
-        if (dt) {
-            d[i] |= s[i] & PG_USER;
+        if (!dt) {
+            pd_destroy(to);                        /* 沒有頁框放這張 page table：整個不算，不能少抄 4 MB 還說成功 */
+            to = 0;
+            break;
         }
+        d[i] |= s[i] & PG_USER;
         for (uint32_t j = 0; j < 1024; j++) {
             if (!(st[j] & PG_PRESENT)) {
-                if (dt && (st[j] & PG_SWAPPED)) {  /* Step 36：在硬碟上的也要給：兩邊指著同一格，誰要用誰讀一份 */
+                if (st[j] & PG_SWAPPED) {  /* Step 36：在硬碟上的也要給：兩邊指著同一格，誰要用誰讀一份 */
                     swap_share(st[j]);
                     dt[j] = st[j];
                 }
                 continue;
             }
-            if (!dt || pmm_share_frame(FRAME(st[j])) != 0) {
+            if (pmm_share_frame(FRAME(st[j])) != 0) {
                 pd_destroy(to);                    /* 已經抄的都還回去；來源那邊標了 COW 也沒關係：寫的時候發現只剩自己，直接改回可寫 */
                 to = 0;
                 break;

@@ -152,10 +152,8 @@ static int32_t sys_wait(struct regs *r) {
     if (e != 0) {
         return e == -EINTR ? -EINTR : -ECHILD;
     }
-    if (ucode) {
-        copy_to_user(ucode, &code, sizeof code);   /* 上面檢查過、等的期間頁表沒人會動：不會失敗 */
-    }
-    return 0;
+    /* 位址沒問題，只剩一種會失敗：那一頁在硬碟上，讀不出來（Step 35）。結束碼沒交到，不能說成功 */
+    return ucode && copy_to_user(ucode, &code, sizeof code) != 0 ? -EFAULT : 0;
 }
 
 /* Step 27：fds 指到兩個 int：fds[0] 是讀端、fds[1] 是寫端。先確定放得下才建 */
@@ -165,7 +163,12 @@ static int32_t sys_pipe(struct regs *r) {
         return -EFAULT;
     }
     int e = file_pipe(task_current(), fds);
-    return e ? e : copy_to_user(r->ebx, fds, sizeof fds);
+    if (e == 0 && copy_to_user(r->ebx, fds, sizeof fds) != 0) {
+        file_close(task_current(), fds[0]);    /* 號碼交不到程式手上，它就沒辦法關 */
+        file_close(task_current(), fds[1]);
+        return -EFAULT;
+    }
+    return e;
 }
 
 static int32_t sys_dup2(struct regs *r) {
@@ -253,7 +256,9 @@ static int32_t sys_ps(struct regs *r) {
         e.pid = info[i].pid;
         copy_name(e.state, task_state_name(info[i].state), sizeof e.state);
         copy_name(e.name, info[i].name, sizeof e.name);
-        copy_to_user(ubuf + i * sizeof e, &e, sizeof e);   /* 上面檢查過整段：不會失敗 */
+        if (copy_to_user(ubuf + i * sizeof e, &e, sizeof e) != 0) {
+            return -EFAULT;            /* 位址看過了，但是那一頁可能在硬碟上、讀不出來 */
+        }
     }
     return (int32_t)n;
 }

@@ -4,7 +4,8 @@
  *
  * 【#PF 時先問「是不是你的」，再配頁】順序反過來，任何野指標都會變成合法的記憶體。
  *
- * 【不多答應】kernel 記一個數字：答應了、還沒配的頁有幾頁（pmm.c 的 promised），它不能超過空的頁框。
+ * 【不多答應】kernel 記一個數字：答應了、還沒配的頁有幾頁（pmm.c 的 promised），它不能超過空的頁框
+ *  （Step 36 起：加上空的 swap 格）。
  *  所以 sbrk 成功之後，寫的時候一定配得到；配不到的事在 sbrk、fork 的當下就用 -12 說清楚。
  *  帳是這樣走的（Step 35 起每一段都算，text 也是用到才讀進來）：
  *      vm_add、vm_sbrk        n 頁                              +n
@@ -217,6 +218,9 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
     struct vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | (flags ? VM_SHARED : 0),
                          .file = f, .data = at, .data_end = at + (size < len ? size : len), .off = 0 };
     /* 共用的頁不會被搬走。所以只給真的空著的頁框，而且之後還要留一些讓別人的頁輪流用（Step 36）*/
+    if (flags && pmm_free_count() + swap_free_slots() < pmm_promised() + pages_of(&a) + 2 * PMM_LOW_KEEP) {
+        return -ENOMEM;                            /* 全部搬走也不夠：先說，不要搬了一大堆才發現 */
+    }
     while (flags && swap_total() && pmm_free_count() < pages_of(&a) + 2 * PMM_LOW_KEEP) {
         if (swap_make_room() != 0) {
             return -ENOMEM;

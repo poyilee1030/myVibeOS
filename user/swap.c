@@ -140,6 +140,46 @@ int main(void) {
     check(c == 0 && sh[0] == 42 && sh[3 * PAGE / 4] == 43 && greedy == -ENOMEM);
     munmap((int)sh);
 
+    /* 給不起的共用映射當場說不夠，不要先把大家的頁搬光才說 */
+    sysinfo(&was);
+    greedy = mmap(-1, (room() + (int)(now.swap_pages - now.swap_used)) * PAGE, MAP_SHARED);
+    sysinfo(&now);
+    puts("swap: more shared memory than there can be: "); putd(greedy); puts(", pages moved for nothing: "); putd((int)(now.swapped_out - was.swapped_out)); puts("\n");
+    check(greedy == -ENOMEM && now.swapped_out == was.swapped_out);
+
+    /* 有人把頁框用光、去睡了：別人還是可以 fork，它放著不用的頁先搬走 */
+    int go[2], ready[2], more[8], kids[5], started = 0;
+    pipe(go);
+    pipe(ready);
+    if ((pid = fork()) == 0) {
+        close(go[1]);
+        n = room() + 60;
+        p = (char *)mmap(-1, n * PAGE, 0);
+        if ((int)p > 0) fill(p, n, 9);
+        write(ready[1], "x", 1);
+        read(go[0], buf, 1);                    /* 沒有人寫：大家都關掉寫端才醒 */
+        return (int)p < 0 || wrong(p, n, 9);
+    }
+    read(ready[0], buf, 1);
+    for (int i = 0; i < 4; i++) pipe(more + 2 * i);   /* kernel 自己也再拿幾頁 */
+    for (int i = 0; i < 5; i++) {
+        if ((kids[i] = fork()) == 0) {
+            close(go[1]);
+            read(go[0], buf, 1);
+            return 0;
+        }
+        started += kids[i] > 0;
+    }
+    close(go[0]);
+    close(go[1]);
+    close(ready[0]);
+    close(ready[1]);
+    for (int i = 0; i < 8; i++) close(more[i]);
+    c = code_of(pid);
+    for (int i = 0; i < 5; i++) if (kids[i] > 0) c |= code_of(kids[i]);
+    puts("swap: one process took all the frames and sleeps, then 5 forks: "); putd(started); puts(" started, "); putd(c); puts("\n");
+    check(started == 5 && c == 0);
+
     /* 一直在用的頁留著，只用過一次的走：寫一大堆新的頁，中間不停回來碰這 60 頁 */
     char *hot = (char *)mmap(-1, 60 * PAGE, 0);
     fill(hot, 60, 1);

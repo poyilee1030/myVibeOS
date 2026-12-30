@@ -47,7 +47,7 @@ static uint32_t *bitmap;              /* 放在 kernel 後面、對齊 4 KB（pm
 static uint32_t  total_frames;        /* bitmap 管幾格（0 到最高的可用位址）*/
 static uint8_t  *extra;               /* 每個頁框「多出來」的使用者數（Step 26）；0 = 還沒有這張表 */
 static uint32_t  free_frames;         /* 現在有幾格是 0 */
-static uint32_t  promised;            /* 答應了行程、還沒配的頁數；永遠不超過 free_frames（Step 34）*/
+static uint32_t  promised;            /* 答應了行程、還沒配的頁數；永遠不超過空的頁框加空的 swap 格（Step 34、36）*/
 static uint32_t  next_word;           /* 下一次從 bitmap 的第幾個 word 開始找（找空格的起點）*/
 static uint32_t  next_user;           /* 同上，pmm_alloc_user_frame 用的起點：不會小於 4 MB 那一個 word（Step 24）*/
 static uint32_t  bm_first, bm_frames;  /* bitmap 放在 1 MB 以上時，它佔的頁框 [bm_first, bm_first + bm_frames)；放在低處時 0 */
@@ -243,8 +243,10 @@ static uint32_t alloc_from(uint32_t *next) {
  * system call 裡中斷本來就關著，但 pid 0 是開著中斷跑 process_spawn 的（Step 21 起重啟 shell）。 */
 uint32_t pmm_alloc_frame(void) {
     uint32_t flags = irq_save();
-    /* 答應過的不能拿。Step 36 起答應的可以靠 swap 還，但是搬頁也要有頁框可以輪流用：至少留 PMM_FLOOR 個給它們 */
-    uint32_t floor = promised < PMM_FLOOR ? promised : PMM_FLOOR;
+    /* 答應過的不能拿。Step 36 起答應的可以靠 swap 還，但是搬頁也要有頁框可以輪流用：至少留 PMM_FLOOR 個。
+     * 在硬碟上的頁也算：它們不在 promised 裡，可是一樣要有頁框才回得來 */
+    uint32_t owed = promised + swap_total() - swap_free_slots();
+    uint32_t floor = owed < PMM_FLOOR ? owed : PMM_FLOOR;
     uint32_t frame = free_frames + swap_free_slots() > promised && free_frames > floor ? alloc_from(&next_word) : 0;
     irq_restore(flags);
     return frame;
@@ -286,12 +288,11 @@ void pmm_unpromise(uint32_t n) {
     irq_restore(flags);
 }
 
-/* Step 36：給使用者的頁一個頁框。只剩 PMM_LOW_KEEP 個時先搬走一頁；真的沒有可以搬的，才動那幾個 */
+/* Step 36：給使用者的頁一個頁框。先搬到空的比 PMM_LOW_KEEP 多為止，不是只搬一頁：
+ * kernel 自己也會拿（fork 一次要好幾個），它拿掉的也在這裡補回來。真的沒有可以搬的，才動留著的那幾個 */
 uint32_t pmm_take_user_frame(void) {
     uint32_t flags = irq_save();
-    if (free_frames <= PMM_LOW_KEEP) {
-        swap_make_room();
-    }
+    while (free_frames <= PMM_LOW_KEEP && swap_make_room() == 0) { }
     uint32_t frame = alloc_user();
     irq_restore(flags);
     return frame;
