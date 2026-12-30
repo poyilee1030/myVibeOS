@@ -18,6 +18,7 @@
  *    spawn_selftest()             Step 20：SPAWN.ELF 在 ring 3 啟動、等待別的程式；它留下的孤兒由 pid 0 收
  *    abi_selftest()               Step 21：給 shell 用的新 system call 不信任使用者的指標與個數
  *    pci_init()                   Step 29：掃描 PCI 匯流排 0，找到網卡
+ *    e1000_init()                 Step 30：網卡驅動，DMA 與中斷收送封包
  *    init_run()                   Step 21：pid 0 變成 init，啟動 SHELL.ELF（ring 3）、等它、再啟動；收孤兒（不會返回）
  *
  *  驗證方式：Step 9–12 的自我測試與 shell 照跑（回歸）；Step 13 的 tasks_selftest 驗合作式讓出、
@@ -51,6 +52,7 @@
 #include "wait.h"
 #include "file.h"
 #include "pci.h"
+#include "e1000.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1612,9 +1614,6 @@ static int run_checked(const char *name) {
 /* -----------------------------------------------------------------------------
  * Step 29：PCI。清單對不對由 scripts/pci-check.py 和 QEMU 的 info pci 比；這裡看 kernel 自己看得出來的
  * --------------------------------------------------------------------------- */
-#define E1000_VENDOR 0x8086
-#define E1000_DEVICE 0x100E
-
 static int pci_selftest(void) {
     int ok = 1;
     const struct pci_dev *nic = pci_find(E1000_VENDOR, E1000_DEVICE);
@@ -1646,6 +1645,116 @@ static int pci_selftest(void) {
     print_hex32(empty);
     vga_putchar('\n');
     return ok && empty == 0xFFFFFFFFu && pci_find(0xFFFF, 0xFFFF) == 0;
+}
+
+/* -----------------------------------------------------------------------------
+ * Step 30：e1000。送一個寫死的封包、收它的回覆；線上真的有沒有，由 scripts/pcap-check.py 看 QEMU 存下來的
+ * --------------------------------------------------------------------------- */
+#define NIC_ROUNDS 100u
+
+/* 「10.0.2.2 是誰？請告訴 10.0.2.15」。每個 byte 的意思下一步才講 */
+static const uint8_t arp_ask[42] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff,   0x52, 0x54, 0x00, 0x12, 0x34, 0x56,   0x08, 0x06,
+    0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01,
+    0x52, 0x54, 0x00, 0x12, 0x34, 0x56,   10, 0, 2, 15,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   10, 0, 2, 2,
+};
+static uint8_t  first_reply[16];
+static uint32_t first_len;
+static volatile uint32_t replies;
+
+static void keep_reply(const uint8_t *frame, uint32_t len) {
+    if (replies == 0) {
+        first_len = len;
+        for (uint32_t i = 0; i < sizeof first_reply; i++) first_reply[i] = frame[i];
+    }
+    replies++;
+}
+
+static void receiver(void) {
+    while (replies < 1 + NIC_ROUNDS) {
+        uint32_t flags = irq_save();
+        while (!e1000_rx_ready()) {
+            sleep_on(&e1000_rxq);
+        }
+        irq_restore(flags);
+        e1000_poll(keep_reply);
+    }
+}
+
+static void print_bytes(const uint8_t *p, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        vga_putchar(' ');
+        print_hex8(p[i]);
+    }
+    vga_putchar('\n');
+}
+
+/* pid 0 等到收到 n 個，最多 3 秒（打開接收後的第一秒，QEMU 還不交封包）*/
+static int wait_replies(uint32_t n) {
+    uint32_t t0 = pit_ticks();
+    while (replies < n && pit_ticks() - t0 < 3 * PIT_HZ) {
+        run_others(1);
+    }
+    return replies >= n;
+}
+
+static int e1000_selftest(uint32_t frames_before) {
+    if (!e1000_present()) {
+        return 1;                          /* 沒有網卡的機器也是正常的機器 */
+    }
+    uint32_t took = frames_before - pmm_free_count();
+    struct task *t = task_spawn("receiver", receiver, 1);
+    if (!t) {
+        return 0;
+    }
+    uint32_t pid = t->pid;
+    run_others(2);
+    int blocked = t->state == TASK_BLOCKED;
+    vga_write("[test] e1000: receiver pid ");
+    print_dec(pid);
+    vga_write(blocked ? " is blocked, waiting for a packet\n" : " is NOT blocked\n");
+
+    struct e1000_stats s0, s1;
+    e1000_get_stats(&s0);
+    int ok = e1000_send(arp_ask, sizeof arp_ask) == 0;
+    vga_write("[test] e1000: sent 42 bytes:");
+    print_bytes(arp_ask, 16);
+    if (!wait_replies(1)) {
+        vga_write("[test] e1000: NOTHING came back in 3 s\n");
+        task_kill(pid);
+        int32_t code;
+        task_wait(pid, &code);
+        return 0;
+    }
+    vga_write("[test] e1000: received ");
+    print_dec(first_len);
+    vga_write(" bytes:");
+    print_bytes(first_reply, 16);
+
+    uint32_t done = 0;
+    while (done < NIC_ROUNDS && e1000_send(arp_ask, sizeof arp_ask) == 0 && wait_replies(2 + done)) {
+        done++;
+    }
+    e1000_get_stats(&s1);
+    uint32_t irqs = s1.irqs - s0.irqs;
+    if (done < NIC_ROUNDS) {
+        task_kill(pid);
+    }
+    int32_t code;
+    task_wait(pid, &code);
+    vga_write("[test] e1000: ");
+    print_dec(NIC_ROUNDS);
+    vga_write(" more round trips, ");
+    print_dec(done);
+    vga_write(" replies, ");
+    print_dec(s1.rx_missed);
+    vga_write(irqs >= 1 + NIC_ROUNDS ? " missed; the receiver was woken by IRQ 11 every time\n" : " missed; NOT every packet raised an interrupt\n");
+    vga_write("[test] e1000: it took ");
+    print_dec(took);
+    vga_write(" frames: 21 for rings and buffers, 1 page table\n");
+    return ok && blocked && done == NIC_ROUNDS && irqs >= 1 + NIC_ROUNDS && s1.rx_missed == 0 &&
+           s1.received - s0.received == 1 + NIC_ROUNDS && took == 22;
 }
 
 void kernel_main(void) {
@@ -1728,5 +1837,8 @@ void kernel_main(void) {
     print_result("signal", run_checked("SIGNAL.ELF"));   /* Step 28：處理函式、叫醒睡著的、sigreturn 不相信使用者 */
     pci_init();                         /* Step 29：匯流排 0 上有哪些裝置 */
     print_result("pci", pci_selftest());
+    uint32_t before_nic = pmm_free_count();
+    e1000_init();                       /* Step 30：映射暫存器、架環、開中斷 */
+    print_result("e1000", e1000_selftest(before_nic));
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }
