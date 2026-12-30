@@ -64,7 +64,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/syscall.o build/process.o \
               build/ata.o build/disk.o build/fat.o build/elf.o \
               build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o \
-              build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/socket.o
+              build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/socket.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
@@ -139,7 +139,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf
+            build/ping.elf build/sock.elf build/host.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -156,6 +156,9 @@ build/%.elf: build/crt0.o build/user_%.o user/elf.ld
 
 # Step 24：用到 malloc 的程式多連一個 malloc.o（上面的規則連結所有 .o 的依賴）
 build/heap.elf: build/user_malloc.o
+
+# Step 33：會查名字的程式多連一個 dns.o
+build/host.elf build/ping.elf: build/user_dns.o
 
 # loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF（scripts/badelf.py）
 build/bad.elf: build/hello.elf scripts/badelf.py
@@ -192,7 +195,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf \
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
-		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf
+		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

@@ -52,6 +52,7 @@
 
 /* socket 的種類（Step 32）。timeout 是 read 最多等幾毫秒，0 = 一直等。位址是平常的數字：10.0.2.2 就是 0x0A000202 */
 #define SOCK_PING   1     /* 收送 ICMP echo：程式寫 8 bytes 標頭與內容，kernel 填識別碼與檢查和；port 用不到 */
+#define SOCK_UDP    2     /* UDP：一次 write 一個封包，最多 1472 bytes；port 是對方的，自己的由 kernel 配（Step 33）*/
 
 #define EPERM       1     /* 不准：pid 0 與 kernel thread 不收 signal（Step 28）*/
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/

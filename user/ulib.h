@@ -61,6 +61,16 @@ static void __attribute__((naked, unused)) sig_return(void) {
 void *malloc(unsigned size);                              /* user/malloc.c：要的話 Makefile 裡多連一個 malloc.o */
 void free(void *p);
 
+/* Step 33：user/dns.c。查到回 0；不然是下面的其中一個，或 kernel 的錯誤碼 */
+int resolve(const char *name, unsigned *ip);
+const char *resolve_error(int e);
+#define DNS_NO_NAME    (-1001)         /* 名稱伺服器說沒有這個名字 */
+#define DNS_NO_ADDRESS (-1002)
+#define DNS_TIMEOUT    (-1003)         /* 問了三次都沒有回答 */
+#define DNS_REFUSED    (-1004)
+#define DNS_BAD        (-1005)         /* 回答是壞的 */
+#define DNS_TOO_LONG   (-1006)         /* 超過 512 bytes，要改用 TCP 問（我們沒有）*/
+
 static inline int strlen(const char *s) {
     int n = 0;
     while (s[n]) n++;

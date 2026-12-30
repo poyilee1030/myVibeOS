@@ -132,11 +132,13 @@ CHAPTERS = [
     dict(key="step32", file="step32.html", num="32", badge="STEP 32", phase=PHASE8,
          label="Step 32", short="IP、ICMP 與 ping",
          title="IP 與 ICMP：在 shell 裡打 ping", rev="b5f35a4", tools=TOOLS_SHIM),
+    dict(key="step33", file="step33.html", num="33", badge="STEP 33", phase=PHASE8,
+         label="Step 33", short="UDP 與 DNS",
+         title="UDP 與 DNS：把名字變成位址", rev="44d883d", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 33", "Step 33", "UDP 與 DNS"),
     ("STEP 34", "Step 34", "需求分頁：用到才配頁"),
     ("STEP 35", "Step 35", "mmap：把檔案當記憶體"),
     ("STEP 36", "Step 36", "swap：頁框不夠時搬到硬碟"),

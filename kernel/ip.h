@@ -9,6 +9,7 @@
 
 #define IP_HLEN  20u
 #define IP_ICMP  1
+#define IP_UDP   17                    /* Step 33 */
 #define IP_MTU   1500u                 /* Ethernet 一次最多裝這麼多；不切片，所以這就是一個 IP 封包的上限 */
 #define IP_SPACE (ETH_HLEN + IP_HLEN)  /* 送出去的緩衝區，前面要空下來的 bytes */
 

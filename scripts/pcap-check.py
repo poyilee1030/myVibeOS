@@ -11,8 +11,11 @@ QEMU 的 filter-dump 站在網卡外面，把進出的每一個封包存成 pcap
   Step 32  每一個 IP 與 ICMP 檢查和都重算一次；送給同一個網段的寫對方的 MAC，其他的寫閘道的；
            10.0.2.2 與 .3 的每一問都剛好有一答，識別碼、序號、內容一模一樣。
 
-用法：python3 scripts/pcap-check.py build/net.pcap [ping]
+  Step 33  每一個 UDP 檢查和都連同假的標頭重算；我們的 port 在 49152 以上。
+
+用法：python3 scripts/pcap-check.py build/net.pcap [ping | dns]
       加上 ping：檢查的是 tests/ping.keys 那一次開機，多看 shell 裡每個 ping 送了幾次、有沒有真的同時跑
+      加上 dns：檢查的是 tests/dns.keys 那一次開機，多看每個名字問了幾次、重送有沒有換識別碼
 """
 import struct
 import sys
@@ -173,6 +176,56 @@ def check_ping(pkts):
     return bad, f"ping：{asked} 問 {answered} 答，回答了 .77", runs
 
 
+def check_udp(pkts):
+    """Step 33：檢查和與 port。回傳（錯誤, [(時間, 我們的 port, 內容), …] 我們送的）"""
+    bad, sent = [], []
+    for t, mine, who, proto, d in ip_packets(pkts)[1]:
+        if proto != 17:
+            continue
+        sport, dport, n, total = struct.unpack(">HHHH", d[:8])
+        src, dst = (OUR_IP, who) if mine else (who, OUR_IP)
+        fake = bytes(int(x) for x in (src + "." + dst).split(".")) + bytes([0, 17]) + d[4:6]
+        if n != len(d) or (total == 0 and mine) or (total and checksum(fake + d) != 0):
+            bad.append(f"和 {who} 之間有一個 UDP 封包不對：長度 {n}（實際 {len(d)}），檢查和 {total:04x}")
+        elif mine and sport < 49152:
+            bad.append(f"我們用了 port {sport}")
+        elif mine:
+            sent.append((t, sport, d[8:]))
+    return bad, sent
+
+
+def check_names(sent):
+    """tests/dns.keys：每個名字問了幾次、重送時 port 與內容（連識別碼）一不一樣、隔多久"""
+    asks, bad = {}, []
+    for t, port, d in sent:
+        name, at = [], 12
+        while at < len(d) and d[at]:
+            name.append(d[at + 1:at + 1 + d[at]].decode("ascii", "replace"))
+            at += 1 + d[at]
+        asks.setdefault((".".join(name), port), []).append((t, d))
+    times = {}
+    for (name, _), tries in asks.items():
+        times.setdefault(name, []).append(len(tries))
+        if any(d[at + 1:] != b"\0\1\0\1" for _, d in tries for at in [d.index(0, 12)]):
+            bad.append(f"{name}：問的不是 A、IN：{tries[0][1][-4:].hex(' ')}")
+        if any(d != tries[0][1] for _, d in tries):
+            bad.append(f"{name}：重送的內容和第一次不一樣")
+        if any(not 1 < b[0] - a[0] < 6 for a, b in zip(tries, tries[1:])):
+            bad.append(f"{name}：應該隔 2 秒才重送")
+    names = "plain alias swapped slow late wrongid nosuch noaddr refused toolong loop circle cut empty silent slow2 other gateway".split()
+    want = {n + ".test": [1] for n in names}
+    want.update({"slow.test": [2], "late.test": [2], "slow2.test": [2], "silent.test": [3], "plain.test": [1, 1], "nosuch.test": [1, 1],
+                 "a.test": [1, 1, 1], "bb.test": [1, 1], "ccc.test": [1, 1]})
+    # 專門測重送的要剛好；其他的本來一次就夠，但主機卡住兩秒的話會多問，那不是錯
+    exact = ("slow.test", "late.test", "slow2.test", "silent.test")
+    if set(times) != set(want) or any(len(t) != len(want[n]) or (t != want[n] if n in exact else max(t) > 3) for n, t in times.items()):
+        bad.append(f"每個名字問的次數應該是 {want}，實際 {times}")
+    ports = [p for _, p in asks]
+    if len(set(ports)) != len(ports):
+        bad.append(f"兩次查詢用了同一個 port：{sorted(ports)}")
+    return bad, f"；{len(asks)} 次查詢，共 {len(sent)} 個 UDP 詢問，重送的都沒換識別碼"
+
+
 def check_shell(runs):
     """tests/ping.keys：56 bytes 的是 shell 裡的 ping，照順序"""
     got = [(who, len(t)) for who, n, t in runs.values() if n == 56]
@@ -199,6 +252,12 @@ def main():
     bad += more
     more, ping, runs = check_ping(pkts[used:])
     bad += more
+    more, sent = check_udp(pkts[used:])
+    bad += more
+    if "dns" in sys.argv[2:]:
+        more, names = check_names(sent)
+        bad += more
+        ping += names
     if shell and not bad:
         bad, more = check_shell(runs)
         ping += more
