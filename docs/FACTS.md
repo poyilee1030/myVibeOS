@@ -443,3 +443,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 5 個 `fork` 出來的小行程，每個要 5 個頁框（page directory、page table、堆疊）；一次騰一頁的話，第 5 個就 -12。
 - swap 滿了、頁框 0 個的時候讀不回任何一頁：`PMM_FLOOR` 8 個不給 kernel。
 - 檔案系統 249 個 cluster：真的工具鏈（CI）做出來的程式比替身大，SWAP.ELF 14660 bytes 時剩 16 個，MMAP.ELF 寫 9000 bytes（18 個）回 -28；改小之後剩 24 個。
+
+## Step 37（2026-12-30，替身工具鏈、QEMU 8.2.2）
+
+- payload 106884 bytes，上限 131072。檔案系統 512 個磁區（256 KB），LBA 257 起：FAT 兩個磁區、資料區從磁區 9 起、503 個 cluster；swap 區 LBA 769，測試用的磁區 LBA 4865，os.img 4866 個磁區。
+- FAT12 第 341 項跨在兩個磁區上（byte 511 的後半與 byte 512）。
+- 開機之後空 271 個 cluster（28 個檔案）；`cat a>>a` 讀到 0 才停的話，2 bytes 變成 138752 bytes 才因為滿了停下來。
+- 讓第 n 次 disk_read 失敗（`disk_fail_read`）：打開目錄第二個磁區裡的檔案，每一項都從頭找起，要失敗好幾十次才會走到 `fat_create`。
+- 開機測試 481 行期望；pid 沒有變（APPEND.ELF 只在 shell 裡跑）。

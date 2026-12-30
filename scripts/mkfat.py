@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mkfat.py — 把一個目錄做成 FAT12 磁碟映像（Step 16）
 
-  python3 scripts/mkfat.py fs build/fs.img 256 [名稱=路徑 ...]
+  python3 scripts/mkfat.py fs build/fs.img 512 [名稱=路徑 ...]
 
 後面的「名稱=路徑」是額外放進根目錄的檔案（Step 17：建置出來的 ELF），排在 fs/ 的檔案之後：
 fs/ 裡的檔案先配 cluster，所以它們的位置不會因為 ELF 的大小（依工具鏈而不同）而改變。
@@ -10,13 +10,13 @@ fs/ 裡的檔案先配 cluster，所以它們的位置不會因為 ELF 的大小
 
 佈局（每個磁區 512 bytes，一個 cluster = 1 個磁區）：
   磁區 0        boot sector（BPB：其他部分有多大）
-  磁區 1        FAT #1
-  磁區 2        FAT #2（一模一樣的備份）
-  磁區 3–6      根目錄：64 個目錄項 × 32 bytes = 2048 bytes
-  磁區 7 起     資料區：cluster 2 = 磁區 7，cluster n = 磁區 7 + (n − 2)
+  磁區 1–2      FAT #1
+  磁區 3–4      FAT #2（一模一樣的備份）
+  磁區 5–8      根目錄：64 個目錄項 × 32 bytes = 2048 bytes
+  磁區 9 起     資料區：cluster 2 = 磁區 9，cluster n = 磁區 9 + (n − 2)
 
 為了讓 kernel 的 FAT 驅動「一定要照 FAT 走」，cluster 故意不連續配：
-第 k 個配出去的 cluster 是 2 + (7k mod 249)。7 與 249 互質，所以每個 cluster 剛好輪到一次，
+第 k 個配出去的 cluster 是 2 + (7k mod 503)。7 與 503 互質，所以每個 cluster 剛好輪到一次，
 相鄰兩個差 7（奇數），FAT12 的奇數項與偶數項都會用到。
 
 根目錄裡另外放兩個「不是檔案」的目錄項，測驅動有沒有跳過：
@@ -29,7 +29,7 @@ import sys
 SECTOR = 512
 RESERVED = 1          # boot sector
 NFATS = 2
-FAT_SECTORS = 1       # 249 個 cluster × 1.5 bytes = 374 bytes，一個磁區放得下
+FAT_SECTORS = 2       # 503 個 cluster × 1.5 bytes = 758 bytes；第 341 項剛好跨在兩個磁區上
 ROOT_ENTRIES = 64
 ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR
 MEDIA = 0xF8          # 硬碟
@@ -67,7 +67,7 @@ def main():
     if not (STRIDE < nclusters < 4085) or nclusters % STRIDE == 0:
         sys.exit(f"mkfat: {nclusters} data clusters does not fit this layout")
     if (nclusters + 1) * 3 // 2 + 2 > FAT_SECTORS * SECTOR:     # 最後一項要讀 2 bytes
-        sys.exit("mkfat: FAT does not fit in one sector")
+        sys.exit("mkfat: too many clusters for the FAT")
 
     img = bytearray(total * SECTOR)
     fat = [0] * (nclusters + 2)

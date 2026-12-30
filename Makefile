@@ -140,7 +140,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -151,7 +151,7 @@ build/crt0.o: user/crt0.S
 	$(AS) -o $@ $<
 
 # -n（Step 28）：段在檔案裡不對齊 4 KB。loader 是用讀的、不是把檔案的頁直接映射進來，用不到對齊；
-#  不加的話每個 ELF 開頭都有約 4 KB 的空白，128 KB 的檔案系統放不下這麼多程式
+#  不加的話每個 ELF 開頭都有約 4 KB 的空白，檔案系統放不下這麼多程式
 build/%.elf: build/crt0.o build/user_%.o user/elf.ld
 	$(LD) $(LDFLAGS) -n -T user/elf.ld -o $@ $(filter %.o,$^)
 
@@ -199,7 +199,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		SHELL.ELF=build/shell.elf WFILE.ELF=build/wfile.elf \
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
-		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf
+		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

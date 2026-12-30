@@ -20,6 +20,7 @@ PHASE6 = "階段六 · shell 進 ring 3、檔案寫回硬碟（選修）"
 PHASE7 = "階段七 · 行程之間怎麼合作（選修）"
 PHASE8 = "階段八 · 網路，從網卡到 ping（選修）"
 PHASE9 = "階段九 · 虛擬記憶體進階（選修）"
+PHASE10 = "階段十 · 檔案系統進階（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -145,11 +146,13 @@ CHAPTERS = [
     dict(key="step36", file="step36.html", num="36", badge="STEP 36", phase=PHASE9,
          label="Step 36", short="swap",
          title="swap：頁框不夠時，把頁搬到硬碟", rev="7be3350", tools=TOOLS_SHIM),
+    dict(key="step37", file="step37.html", num="37", badge="STEP 37", phase=PHASE10,
+         label="Step 37", short="接在檔尾寫",
+         title="接在檔尾寫：lseek、O_APPEND 與 >>", rev="2a3db5a", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 37", "Step 37", "接在檔尾寫：lseek 與附加重導向"),
     ("STEP 38", "Step 38", "子目錄與路徑"),
     ("STEP 39", "Step 39", "日誌：寫到一半斷電也不壞"),
     ("STEP 40", "Step 40", "叫醒第二顆 CPU"),

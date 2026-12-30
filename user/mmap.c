@@ -194,7 +194,9 @@ int main(int argc, char **argv) {
             char *from = (char *)mmap(fd, 3 * PAGE, 0) + (k + 1) * PAGE - 50;
             from[-1] = 0;                           /* 理由同上：第一頁先進來 */
             together(sh, 2);
-            return write(p[1], from, 100) == 100 ? 0 : 1;
+            int put = write(p[1], from, 100), log = append("rec.tmp");
+            from = (char *)mmap(fd, 3 * PAGE, 0) + (k + 1) * PAGE - 512;   /* kernel 抄第二段的時候要讀硬碟、會換人 */
+            return put == 100 && write(log, from, 1000) == 1000 ? 0 : 1;
         }
     }
     code_of(kid[0]);
@@ -206,6 +208,16 @@ int main(int argc, char **argv) {
     int whole2 = n == 200 && same(back, (one + 1) * PAGE - 50, 100) && same(back + 100, (2 - one) * PAGE - 50, 100);
     puts("mmap: two writers into one pipe: "); putd(n); puts(whole2 ? " bytes, both in one piece\n" : " bytes, MIXED UP\n");
     check(whole2);
+
+    /* Step 37：順便各接 1000 bytes 在同一個檔案後面。放在這裡是因為 kernel 跑這支程式時，每讀一個磁區就換別人 */
+    int log = open("rec.tmp");
+    n = read(log, back, 2000);
+    one = back[0] == byte(PAGE - 512) ? 0 : 1;
+    int cut = n != 2000 || !same(back, (one + 1) * PAGE - 512, 1000) || !same(back + 1000, (2 - one) * PAGE - 512, 1000);
+    close(log);
+    unlink("rec.tmp");
+    puts("mmap: two processes append 1000 bytes: "); putd(n); puts(cut ? " bytes, one CUT IN TWO\n" : " bytes, both in one piece\n");
+    check(!cut);
 
     /* 兩個子行程從同一個 fd 讀：一次 read 是連續的一段。第三個只碰一頁檔案：
      * 讀的人抄到一半，要等它把那一頁讀完，位移還沒往前推的時候就輪到另一個人 */

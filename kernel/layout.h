@@ -25,11 +25,11 @@
 #define KERNEL_SECTORS   256          /* 128 KB：0x7E00 – 0x27DFF（Step 34 之前是 192，快滿了）*/
 #define KERNEL_LOAD_SEG  0x07E0       /* real mode 的段：0x07E0 × 16 = 0x7E00 */
 
-#define FS_SECTORS       256          /* 128 KB 的 FAT12 */
+#define FS_SECTORS       512          /* 256 KB 的 FAT12（Step 37 之前是 128 KB，程式越來越多，快滿了）*/
 #define FS_LBA           (1 + KERNEL_SECTORS)          /* 257 */
 #define SWAP_SECTORS     4096         /* 2 MB = 512 頁 */
-#define SWAP_LBA         (FS_LBA + FS_SECTORS)         /* 513 */
-#define SCRATCH_LBA      (SWAP_LBA + SWAP_SECTORS)     /* 4609：os.img 的最後一個磁區 */
+#define SWAP_LBA         (FS_LBA + FS_SECTORS)         /* 769 */
+#define SCRATCH_LBA      (SWAP_LBA + SWAP_SECTORS)     /* 4865：os.img 的最後一個磁區 */
 
 #define LOWMEM_LIMIT     0x80000      /* PMM 的 bitmap 不准超過這裡：之後是 kernel_main 的堆疊 */
 

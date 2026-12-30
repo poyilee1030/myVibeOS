@@ -15,10 +15,14 @@
 
 static int ready;
 static void (*probe)(void);
-static uint32_t nread;
+static uint32_t nread, fail_in;
 
 void disk_set_probe(void (*fn)(void)) {
     probe = fn;
+}
+
+void disk_fail_read(uint32_t nth) {
+    fail_in = nth;
 }
 
 int disk_init(void) {
@@ -51,6 +55,9 @@ static int in_range(uint32_t lba, uint32_t count) {
 
 int disk_read(uint32_t lba, uint32_t count, void *buf) {
     if (!in_range(lba, count)) {
+        return -1;
+    }
+    if (fail_in && --fail_in == 0) {
         return -1;
     }
     nread += count;

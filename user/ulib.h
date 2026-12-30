@@ -32,7 +32,10 @@ static inline int readdir(int i, struct dirent *d)        { return syscall3(SYS_
 static inline int sysinfo(struct sysinfo *info)           { return syscall3(SYS_SYSINFO, (long)info, 0, 0); }
 static inline int ps(struct psent *list, int max)         { return syscall3(SYS_PS, (long)list, max, 0); }
 static inline int reboot(void)                            { return syscall3(SYS_REBOOT, 0, 0, 0); }
-static inline int creat(const char *name)                 { return syscall3(SYS_OPEN, (long)name, O_CREATE, 0); }   /* Step 23 */
+static inline int creat(const char *name)                 { return syscall3(SYS_OPEN, (long)name, O_CREATE | O_TRUNC, 0); }   /* Step 23 */
+/* Step 37：append 開來接在後面寫（沒有就建）；lseek 移動位移，回傳新的位移 */
+static inline int append(const char *name)                { return syscall3(SYS_OPEN, (long)name, O_CREATE | O_APPEND, 0); }
+static inline int lseek(int fd, int off, int whence)      { return syscall3(SYS_LSEEK, fd, off, whence); }
 static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (long)name, 0, 0); }
 
 /* Step 24：argv 以 0 結尾；argv[0] 照慣例是程式的名字。上面的 spawn(name) 不給 argv，新程式只有 argv[0] = 檔名 */

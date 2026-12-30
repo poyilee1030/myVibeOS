@@ -43,9 +43,8 @@ static uint8_t open_count[MAX_ENTRIES];
 /* Step 35：這個檔案正在被幾個行程執行。text 是跑到才讀進來的，這時改檔案等於改執行中的程式，所以不准寫 */
 static uint8_t run_count[MAX_ENTRIES];
 
-static int is_open(const char *name) {
-    struct fat_file ff;
-    return fat_open(name, &ff) == 0 && ff.entry < MAX_ENTRIES && open_count[ff.entry];
+static int is_open(const struct fat_file *ff) {
+    return ff->entry < MAX_ENTRIES && open_count[ff->entry];
 }
 
 /* 主控台：大家共用這一個，從不釋放（refs 從 1 起，那一個是 kernel 自己的）*/
@@ -75,15 +74,18 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         return 0;
     }
     mutex_lock(&fat_lock);             /* Step 25：到 open_count 加一為止是同一件事：中間不能有別人來刪這個檔 */
-    if (flags & O_CREATE) {
-        if (is_open(name)) {
-            err = -EBUSY;              /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
-        } else {
-            int r = fat_create(name, &ff);
-            err = r == 0 ? 0 : r == -2 ? -EINVAL : r == -3 ? -ENOSPC : -EIO;
-        }
-    } else if (fat_open(name, &ff) != 0) {
+    int found = fat_open(name, &ff), there = found == 0;
+    if (flags & ~(uint32_t)(O_CREATE | O_TRUNC | O_APPEND)) {
+        err = -EINVAL;
+    } else if (found == -2) {
+        err = -EIO;                    /* 讀不出目錄：說不定有這個檔，不能去建一個、順便把它清空 */
+    } else if (!there && !(flags & O_CREATE)) {
         err = -ENOENT;
+    } else if (there && (flags & O_TRUNC) && is_open(&ff)) {
+        err = -EBUSY;                  /* 別的 fd 開著它：清空會讓那個 fd 指著還回去的 cluster */
+    } else if (!there || (flags & O_TRUNC)) {
+        int r = fat_create(name, &ff); /* 沒有就建，有就清空 */
+        err = r == 0 ? 0 : r == -2 ? -EINVAL : r == -3 ? -ENOSPC : -EIO;
     }
     if (err == 0 && ff.entry >= MAX_ENTRIES) {
         err = -EIO;
@@ -104,6 +106,7 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
     f->pos = (struct mutex){ .owner = 0 };
     f->pipe = 0;
     f->running = 0;
+    f->append = (flags & O_APPEND) != 0;
     return f;
 }
 
@@ -127,8 +130,9 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
 
 int file_unlink(const char *name) {
     mutex_lock(&fat_lock);
-    int busy = is_open(name);
-    int r = busy ? 0 : fat_unlink(name);
+    struct fat_file ff;
+    int r = fat_open(name, &ff), busy = r == 0 && is_open(&ff);
+    if (r == 0 && !busy) r = fat_unlink(name);
     mutex_unlock(&fat_lock);
     return busy ? -EBUSY : r == 0 ? 0 : r == -1 ? -ENOENT : -EIO;
 }
@@ -139,6 +143,8 @@ int file_unlink(const char *name) {
  *    fat_lock  只在「硬碟 ↔ kernel 的緩衝區」那一小段拿著，碰使用者的記憶體時一定已經放掉。
  *  使用者的緩衝區可能是一頁還沒讀進來的檔案（mmap）：抄過去的時候會 #PF、去讀硬碟、去拿 fat_lock。
  *  那時自己還拿著它的話，就是自己等自己。
+ *  Step 37 再加一把 append_lock：O_APPEND 的一次 write 從頭到尾拿著（全部的檔案共用一把，夠用了）。
+ *  不然超過 512 bytes 的一次 write 在兩段之間會夾進別人接的東西。順序：pos → append_lock → load_lock → fat_lock。
  *  do_read、do_write 中途返回的地方很多，pos 放在外面一層拿、一層放，不會漏放。 */
 int file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len) {
     mutex_lock(&fat_lock);
@@ -169,6 +175,8 @@ int file_to_map(struct task *t, int fd, struct file **f, uint32_t *size) {
     *size = (*f)->f.size;
     return 0;
 }
+
+static struct mutex append_lock;
 
 static int do_read(struct file *f, uint32_t ubuf, uint32_t len) {
     uint8_t buf[READ_CHUNK];           /* kernel 堆疊上（每個 task 4 KB，夠用）*/
@@ -211,7 +219,11 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
             return done ? (int)done : -EBUSY;    /* Linux 是 ETXTBSY */
         }
         mutex_lock(&fat_lock);
-        int fresh = fat_refresh(&f->f), put = fresh == 0 ? fat_write(&f->f, f->off, buf, n) : -1;
+        int fresh = fat_refresh(&f->f);
+        if (f->append) {
+            f->off = f->f.size;        /* Step 37：看檔尾在哪裡、寫下去，中間不能放掉鎖，不然兩個人會看到同一個檔尾 */
+        }
+        int put = fresh == 0 ? fat_write(&f->f, f->off, buf, n) : -1;
         int full = put != (int)n && fat_free_clusters() == 0;   /* 要在放掉鎖之前看：別人可能剛好刪掉一個檔 */
         mutex_unlock(&fat_lock);
         if (fresh != 0) {
@@ -262,7 +274,34 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
+    if (f->append) mutex_lock(&append_lock);
     int r = do_write(f, ubuf, len);
+    if (f->append) mutex_unlock(&append_lock);
+    mutex_unlock(&f->pos);
+    return r;
+}
+
+/* lseek（Step 37）：只改 off 這個數字，不碰檔案。大小要問目錄項：別的 fd 可能剛把它寫長了。
+ *  超過檔尾不行：fat_write 不能在檔尾之後留一個洞（Linux 可以，洞讀起來是 0）*/
+int file_lseek(struct task *t, int fd, int32_t off, uint32_t whence) {
+    struct file *f = lookup(t, fd);
+    if (!f) {
+        return -EBADF;
+    }
+    if (f->kind != FILE_FAT) {
+        return -ESPIPE;
+    }
+    if (whence > SEEK_END) {
+        return -EINVAL;
+    }
+    mutex_lock(&f->pos);               /* 別人正在用這個 fd 讀寫的話，等他推完位移 */
+    int r = refresh(f) != 0 ? -EIO : -EINVAL;
+    uint32_t size = f->f.size, from = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f->off : size;
+    /* 不先加起來再比：off 是使用者給的，加起來可能繞回去 */
+    if (r == -EINVAL && from <= size && (off < 0 ? 0u - (uint32_t)off <= from : (uint32_t)off <= size - from)) {
+        f->off = from + (uint32_t)off;
+        r = (int)f->off;
+    }
     mutex_unlock(&f->pos);
     return r;
 }

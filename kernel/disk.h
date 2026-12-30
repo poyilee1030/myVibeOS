@@ -21,5 +21,6 @@ uint32_t disk_reads(void);                                           /* 開機�
 
 /* 測試用（Step 25）：每次 disk_read 讀完之後呼叫 fn；0 = 不用。拿來把「讀到一半被換走」變成每次都發生 */
 void disk_set_probe(void (*fn)(void));
+void disk_fail_read(uint32_t nth);         /* 測試用：從現在起第 nth 次 disk_read 說讀不出來；0 = 不要（Step 37）*/
 
 #endif /* DISK_H */
