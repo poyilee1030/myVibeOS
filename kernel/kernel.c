@@ -2121,9 +2121,11 @@ static uint32_t touched(struct vm *vm, int clear) {
 }
 
 /* cow_race_test：一頁兩個人用，只多答應了一個頁框，兩顆 CPU 同時寫它。
- *  一個拿新的、另一個用舊的，兩邊都要成功，答應的剛好用完。做很多次，因為要剛好撞在一起 */
+ *  一個拿新的、另一個用舊的，兩邊都要成功，答應的剛好用完。單數的那幾次，別顆不是寫，是不要那一頁了：
+ *  看它走的時候還有沒有別人，用掉答應的那個，或還掉。做很多次，因為要剛好撞在一起 */
 #define RACES 300
 static volatile int race_go, race_r;
+static int race_drop;
 static uint32_t race_pd;
 
 static void racer(void) {
@@ -2137,7 +2139,12 @@ static void racer(void) {
         paging_switch(race_pd);
         race_go = 2;
         while (race_go == 2) __asm__ volatile ("pause");
-        race_r = cow_break(COW_RACE);
+        if (race_drop) {
+            race_r = pd_unmap(race_pd, COW_RACE);
+            pmm_unpromise((uint32_t)race_r);
+        } else {
+            race_r = cow_break(COW_RACE);
+        }
         paging_switch(0);
         race_go = 0;
     }
@@ -2161,6 +2168,7 @@ static int cow_race_test(void) {
         }
         if (child) {
             race_pd = child->pd;
+            race_drop = i & 1;
             race_r = -99;
             klock_release();
             race_go = 1;
@@ -2169,8 +2177,9 @@ static int cow_race_test(void) {
             int r = cow_break(COW_RACE);
             while (race_go == 3) __asm__ volatile ("pause");
             klock_acquire();
-            killed += r != 0 || race_r != 0;
+            killed += r != 0 || (!race_drop && race_r != 0);
             lost += pmm_promised() != promised;
+            if (race_drop) pmm_promise(1);             /* 那一頁又變成「還沒配」：child 結束時會還掉它 */
             done++;
         }
         paging_switch(0);
@@ -2184,7 +2193,7 @@ static int cow_race_test(void) {
         task_sleep(1);
     }
     ok = done == RACES && !killed && !lost && pmm_promised() == promised;
-    vga_write("[test] split: two CPUs write one shared page, ");
+    vga_write("[test] split: two CPUs write or drop one shared page, ");
     print_dec(RACES);
     vga_write(ok ? " times: one copy each time\n" : " times: ");
     if (!ok) {
