@@ -2269,7 +2269,7 @@ static void print_blockers(void) {
 static int split_selftest(void) {
     static const char *const work[] = { "memory", "heap", "fork", "pipe", "getpid" };
     uint32_t left = memory_left(), promised = pmm_promised();
-    int bad = 0, slow = 0;
+    int bad = !cow_race_test(), slow = 0;
     process_set_verbose(0);
     for (int k = 0; k < 5; k++) {
         klock_only = 1;
@@ -2303,7 +2303,6 @@ static int split_selftest(void) {
     before = bad;
     busy("crowd", "1", &bad);
     vga_write(bad == before ? "[test] split: 2 writers and 2 readers on one pipe: every byte once\n" : "[test] split: 2 writers and 2 readers on one pipe: WRONG\n");
-    bad |= !cow_race_test();
     bad |= !still_test();
     process_set_verbose(1);
     if (slow) vga_write("[test] split: NOT faster than with only the big lock\n");
