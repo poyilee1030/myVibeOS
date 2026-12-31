@@ -8,11 +8,22 @@ smp: 4 of 4 CPUs up
 # Step 41：每顆把同一個數字加一百萬次。只關中斷會少（少多少每次不同，所以不寫死），用 spinlock 才對
 [test] locks: only interrupts off: 
 [test] locks: with a spinlock:    4000000 of 4000000
+# Step 43：TLB 是每顆自己的：解除映射之後，別顆也不能再讀到
+[test] locks: a kernel page unmapped by one CPU: the other one gets #PF
 # 別顆睡著的 task 由第 0 顆叫醒，再反過來
 [test] locks: woken by another CPU, both ways
 # 每顆在 ring 3 跑一份 CALLS.ELF，同時一直 getpid、sbrk、write、#PF：大鎖讓 kernel 裡一次只有一顆
 [test] locks: CALLS.ELF on every CPU at once: all exited with code 0; frames and heap as before
 [test] PASS: locks
+# Step 43：同樣的工作兩份一起做，全部靠大鎖、拆開之後，前四種都要快八分之一
+busy memory: kept the other CPU waiting (M cycles): #PF 
+busy memory, two at once: 
+busy heap, two at once: 
+busy fork, two at once: 
+busy pipe, two at once: 
+busy getpid, two at once: 
+[test] split: frames and heap as before
+[test] PASS: smaller locks
 # Step 42：每顆自己的時鐘；叫醒別顆靠 IPI，不用等它的下一個 tick；兩份計算同時跑至少快四分之一
 [test] smp: every CPU has its own clock, all at 100 ticks a second
 [test] smp: a sleeping CPU is called when there is work

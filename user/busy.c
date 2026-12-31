@@ -34,6 +34,18 @@ static int heap(int n) {
     return bad;
 }
 
+/* heap 縮不回去，所以每一輪換一個行程，結束時全部還掉 */
+static int heaps(int n) {
+    int bad = 0;
+    while (n--) {
+        int code = -1, pid = fork();
+        if (pid == 0) exit(heap(500));
+        wait(pid, &code);
+        bad |= code != 0;
+    }
+    return bad;
+}
+
 /* 生一個，兩邊各寫 8 頁（每一頁都要分開），收掉它 */
 static int forks(int n) {
     static int page[8 * 1024];
@@ -81,7 +93,7 @@ static int same(const char *a, const char *b) {
 }
 
 static const struct { const char *name; int (*fn)(int); int n; } work[] = {
-    { "memory", memory, 2000 }, { "heap", heap, 600 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 },
+    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 },
 };
 
 int main(int argc, char **argv) {

@@ -105,7 +105,7 @@ disk: file system at LBA 321, 528 sectors (264 KB)
 journal: nothing to redo
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root entries, data from sector 25, 503 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF CRASH.ELF CALLS.ELF TWO.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF CRASH.ELF CALLS.ELF TWO.ELF BUSY.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -304,6 +304,9 @@ heap: spawn("COUNTER.ELF") now = 25, exit code 25
 counter: value is at 0x40001000
 [test] fat: loaded COUNTER.ELF (pid 38) while pid 37 wanted to open a file: it waited for the lock, exit code 38
 [test] PASS: races
+# Step 43：鎖有固定的順序，拿反了當場抓到
+[test] locks: the wrong order is caught, the right one is not
+[test] PASS: lock order
 # Step 40：有幾顆 CPU 從 ACPI 的 MADT 看。這裡只有一顆；兩顆、四顆在 tests/smp*.expect
 acpi: RSDP at 0x000f
 MADT lists 1 CPU, local APIC at 0xfee00000
@@ -636,7 +639,7 @@ vibeOS> ls
   APPEND.ELF
   DIRS.ELF
   CRASH.ELF
-32 files, 
+33 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -678,7 +681,7 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-33 files, 
+34 files, 
 # Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
 vibeOS> cat notes.txt | wc
 30 335 1600
@@ -692,7 +695,7 @@ vibeOS> wc copy.txt
 vibeOS> help | wc
 18 
 vibeOS> ls | wc
-36 76 
+37 78 
 # 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
 vibeOS> cat nosuch.txt | wc
 cat: nosuch.txt: no such file

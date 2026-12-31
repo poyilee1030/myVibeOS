@@ -1820,6 +1820,85 @@ static int run_checked(const char *name) {
     return code == 0 && same;
 }
 
+/* order_selftest（Step 43）：先拿排在後面的，再拿前面的。這一次還沒有人在等，所以不會真的卡住，可是要抓得到 */
+static int order_selftest(void) {
+    static struct spinlock first = { .rank = RANK_PIPE }, second = { .rank = RANK_SCHED };
+    uint32_t irq = irq_save();
+    int caught[2];
+    for (int wrong = 0; wrong < 2; wrong++) {
+        struct spinlock *a = wrong ? &second : &first, *b = wrong ? &first : &second;
+        lock_trap = 1;
+        spin_lock(a);
+        spin_lock(b);
+        caught[wrong] = lock_trap == 2;
+        spin_unlock(b);
+        spin_unlock(a);
+    }
+    lock_trap = 0;
+    irq_restore(irq);
+    int ok = !caught[0] && caught[1];
+    vga_write(ok ? "[test] locks: the wrong order is caught, the right one is not\n" : "[test] locks: the wrong order is NOT caught, or the right one is\n");
+    return ok;
+}
+
+/* unmap_test（Step 43）：第 1 顆讀過一頁，TLB 記住了；第 0 顆把那一頁解除映射；第 1 顆再讀，要 #PF，不能讀到舊的 */
+#define GONE 0xC0002000u
+static volatile int peek_go, peek_faults;
+static uint32_t peek_frame;
+static volatile uint32_t peek[2];
+
+static int peek_fault(struct regs *r) {
+    uint32_t addr;
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
+    if (addr != GONE) {
+        return wp_old(r);
+    }
+    peek_faults++;
+    map_page(GONE, peek_frame, PG_WRITE);      /* 映射回去，讓那條指令做得完 */
+    return 1;
+}
+
+static void peeker(void) {
+    uint32_t irq = irq_save();
+    peek[0] = *(volatile uint32_t *)GONE;
+    peek_go = 1;
+    klock_release();
+    while (peek_go == 1) __asm__ volatile ("pause");
+    klock_acquire();                           /* 第 0 顆這時在等我們走到這裡 */
+    peek[1] = *(volatile uint32_t *)GONE;
+    peek_go = 3;
+    irq_restore(irq);
+}
+
+static int unmap_test(void) {
+    uint32_t left = memory_left(), tasks = task_count();
+    peek_frame = pmm_alloc_frame();
+    if (!peek_frame || map_page(GONE, peek_frame, PG_WRITE) != 0) {
+        return 0;
+    }
+    *(volatile uint32_t *)GONE = 43;
+    uint32_t irq = irq_save();                 /* 第 0 顆自己不讓出，所以 peeker 一定在別顆上 */
+    wp_old = isr_set_handler(14, peek_fault);
+    int made = task_create("peeker", peeker) != 0;
+    klock_release();
+    while (made && peek_go == 0) __asm__ volatile ("pause");
+    klock_acquire();
+    peek_go = 2;
+    unmap_page(GONE);
+    irq_restore(irq);
+    while (task_count() > tasks) {
+        task_yield();
+        task_sleep(1);
+    }
+    isr_set_handler(14, wp_old);
+    unmap_page(GONE);
+    pmm_free_frame(peek_frame);
+    int ok = made && peek[0] == 43 && peek_faults == 1 && memory_left() == left;
+    vga_write(ok ? "[test] locks: a kernel page unmapped by one CPU: the other one gets #PF\n"
+                 : "[test] locks: a kernel page unmapped by one CPU: the other one still READS it\n");
+    return ok;
+}
+
 /* locks_selftest（Step 41）：每一顆 CPU 同時做同一件事 */
 #define ADDS 1000000u
 static struct spinlock add_lock;
@@ -1904,6 +1983,7 @@ static int locks_selftest(void) {
     uint32_t t0 = pit_ticks();
     ok &= on_every_cpu(wait_across);
     int quick = pit_ticks() - t0 < 50;
+    ok &= unmap_test();
     vga_write(quick ? "[test] locks: woken by another CPU, both ways\n" : "[test] locks: woken by another CPU, but far too LATE\n");
     ok &= quick;
     calls_bad = 0;
@@ -2021,7 +2101,7 @@ static const char *why_name(uint32_t why) {
 /* 讓別人等最久的那三個 */
 static void print_blockers(void) {
     uint32_t used[3] = { LOCK_WHY, LOCK_WHY, LOCK_WHY };
-    vga_write("  kept the other CPU waiting (M cycles):");
+    vga_write("kept the other CPU waiting (M cycles):");
     for (int k = 0; k < 3; k++) {
         uint32_t top = LOCK_WHY, most = 0;
         for (uint32_t i = 0; i < LOCK_WHY; i++) {
@@ -2040,37 +2120,43 @@ static void print_blockers(void) {
     vga_putchar('\n');
 }
 
+/* 量的時候每次拿鎖都要多讀兩次時間，所以「為了什麼在等」與「花了多久」分開跑 */
 static int split_selftest(void) {
     static const char *const work[] = { "memory", "heap", "fork", "pipe", "getpid" };
     uint32_t left = memory_left(), promised = pmm_promised();
-    int bad = 0;
+    int bad = 0, slow = 0;
     process_set_verbose(0);
     for (int k = 0; k < 5; k++) {
-        uint32_t t[2];
-        for (klock_only = 1; klock_only >= 0; klock_only--) {
-            lock_measure(klock_only);
-            t[klock_only] = busy(work[k], &bad);
-            lock_measure(0);
-            if (klock_only) {
-                vga_write("busy ");
-                vga_write(work[k]);
-                vga_putchar(':');
-                print_blockers();
-            }
-        }
-        klock_only = 0;
+        klock_only = 1;
+        lock_measure(1);
+        busy(work[k], &bad);
+        lock_measure(0);
         vga_write("busy ");
         vga_write(work[k]);
-        vga_write(", two at once: ");
-        print_dec(t[1]);
-        vga_write(" ticks with only the big lock, ");
-        print_dec(t[0]);
-        vga_write(" with smaller ones\n");
+        vga_write(": ");
+        print_blockers();
+        uint32_t big = 0, small = 1;
+        int must = k < 4;                      /* getpid 只看不管：它拿著鎖的時間太短，差別比主機的忙閒還小 */
+        for (int tries = 0; tries < (must ? 5 : 1) && small * 8 > big * 7; tries++) {   /* 要快八分之一；主機忙的時候會量不準，多試幾次 */
+            klock_only = 1;
+            big = busy(work[k], &bad);
+            klock_only = 0;
+            small = busy(work[k], &bad);
+            vga_write("busy ");
+            vga_write(work[k]);
+            vga_write(", two at once: ");
+            print_dec(big);
+            vga_write(" ticks with only the big lock, ");
+            print_dec(small);
+            vga_write(" with smaller ones\n");
+        }
+        slow |= must && small * 8 > big * 7;
     }
     process_set_verbose(1);
+    if (slow) vga_write("[test] split: NOT faster than with only the big lock\n");
     int same = memory_left() == left && pmm_promised() == promised;
     vga_write(same ? "[test] split: frames and heap as before\n" : "[test] split: frames or heap are NOT as before\n");
-    return !bad && same;
+    return !bad && !slow && same;
 }
 
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
@@ -2812,6 +2898,7 @@ void kernel_main(void) {
     print_result("sync", sync_selftest());         /* Step 25：mutex、semaphore、殺掉睡著的 task */
     int pmm_ok = pmm_race_ok();                    /* Step 25：兩個一直都在、只是沒抓到過的競爭 */
     print_result("races", fat_race_ok() && pmm_ok);
+    print_result("lock order", order_selftest());
     smp_init();                         /* Step 40：叫醒其他的 CPU */
     print_result("smp", smp_selftest());
     if (smp_count() > 1) {              /* Step 41：spinlock 與大鎖，要兩顆才測得出來 */
