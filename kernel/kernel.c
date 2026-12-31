@@ -2067,15 +2067,21 @@ static int together_selftest(void) {
 }
 
 /* split_selftest（Step 43）：同樣的工作兩份一起做，全部靠大鎖一次、拆開之後一次 */
-static uint32_t busy(const char *what, int *bad) {
+static struct exec_args *busy_args(const char *what, const char *copies) {
     struct exec_args *a = kmalloc(sizeof *a);
-    uint32_t pid, t0 = pit_ticks();
-    int32_t code = -1;
     if (a) {
         a->argc = a->len = 0;
         args_add(a, "busy");
         args_add(a, what);
+        args_add(a, copies);
     }
+    return a;
+}
+
+static uint32_t busy(const char *what, const char *copies, int *bad) {
+    struct exec_args *a = busy_args(what, copies);
+    uint32_t pid, t0 = pit_ticks();
+    int32_t code = -1;
     *bad |= !a || process_run("BUSY.ELF", a, &pid, &code) != 0 || code != 0;
     kfree(a);
     return pit_ticks() - t0;
@@ -2096,6 +2102,58 @@ static const char *why_name(uint32_t why) {
     case 64 + 32:    return "IRQ0";
     }
     return "other";
+}
+
+/* 這個行程碰過幾頁：PTE 的 A 位元。clear = 1：順便清掉 */
+static uint32_t touched(struct vm *vm, int clear) {
+    uint32_t n = 0;
+    for (int i = 0; i < VM_AREAS; i++) {
+        for (uint32_t v = vm->area[i].start; v < vm->area[i].end; v += PAGE_SIZE) {
+            uint32_t pte = pd_lookup(vm->pd, v);
+            if ((pte & (PG_PRESENT | PG_ACCESSED)) == (PG_PRESENT | PG_ACCESSED)) {
+                n++;
+                if (clear) pd_set(vm->pd, v, pte & ~PG_ACCESSED);
+            }
+        }
+    }
+    return n;
+}
+
+/* still_test：兩個行程隔著 pipe 一來一往，都不拿大鎖。挑正在睡的那一個，照 swap 的做法說「要動它的頁了」（task_stop）。
+ *  另一個這時會叫醒它、換它上來：在我們放掉大鎖之前，它一頁都不能碰 */
+static int still_test(void) {
+    struct exec_args *a = busy_args("talk", "1");
+    uint32_t pid, moved = 0, tries = 0;
+    int32_t code = -1;
+    int ok = a && process_spawn("BUSY.ELF", a, &pid) == 0;
+    kfree(a);
+    for (uint32_t t0 = pit_ticks(), k = 0; ok && tries < 100 && pit_ticks() - t0 < 500; k++) {
+        uint32_t irq = irq_save(), last = 0;
+        struct task *me = task_current(), *it = 0;
+        for (struct task *t = me->next; t != me; t = t->next) {
+            if (t->vm && t->pid > pid + 1 - (k & 1) && t->state == TASK_BLOCKED && t->pid > last) {   /* pid 自己在 wait，後面兩個在說話 */
+                it = t;
+                last = t->pid;
+            }
+        }
+        if (it) {
+            task_stop(it->vm);
+            touched(it->vm, 1);
+            for (int i = 0; i < 5000; i++) __asm__ volatile ("pause");
+            moved += touched(it->vm, 0) != 0;
+            tries++;
+            task_stop(0);
+        }
+        klock_release();                       /* 沒有別人在等這一顆的話，task_yield 不會放掉它 */
+        for (int i = 0; i < 5000; i++) __asm__ volatile ("pause");
+        klock_acquire();
+        irq_restore(irq);
+        task_yield();
+    }
+    ok &= ok && process_wait(pid, &code) == 0 && code == 0 && tries > 20 && moved == 0;
+    vga_write(ok ? "[test] split: while its pages are being moved, a program that is woken up waits\n"
+                 : "[test] split: while its pages are being moved, a program that is woken up USES them\n");
+    return ok;
 }
 
 /* 讓別人等最久的那三個 */
@@ -2129,7 +2187,7 @@ static int split_selftest(void) {
     for (int k = 0; k < 5; k++) {
         klock_only = 1;
         lock_measure(1);
-        busy(work[k], &bad);
+        busy(work[k], "2", &bad);
         lock_measure(0);
         vga_write("busy ");
         vga_write(work[k]);
@@ -2139,9 +2197,9 @@ static int split_selftest(void) {
         int must = k < 4;                      /* getpid 只看不管：它拿著鎖的時間太短，差別比主機的忙閒還小 */
         for (int tries = 0; tries < (must ? 5 : 1) && small * 8 > big * 7; tries++) {   /* 要快八分之一；主機忙的時候會量不準，多試幾次 */
             klock_only = 1;
-            big = busy(work[k], &bad);
+            big = busy(work[k], "2", &bad);
             klock_only = 0;
-            small = busy(work[k], &bad);
+            small = busy(work[k], "2", &bad);
             vga_write("busy ");
             vga_write(work[k]);
             vga_write(", two at once: ");
@@ -2153,8 +2211,12 @@ static int split_selftest(void) {
         slow |= must && small * 8 > big * 7;
     }
     int before = bad;
-    busy("talk", &bad);
+    busy("talk", "2", &bad);
     vga_write(bad == before ? "[test] split: 2 pairs talk through pipes, 20000 times each: nobody was left asleep\n" : "[test] split: 2 pairs talk through pipes: WRONG\n");
+    before = bad;
+    busy("crowd", "1", &bad);
+    vga_write(bad == before ? "[test] split: 2 writers and 2 readers on one pipe: every byte once\n" : "[test] split: 2 writers and 2 readers on one pipe: WRONG\n");
+    bad |= !still_test();
     process_set_verbose(1);
     if (slow) vga_write("[test] split: NOT faster than with only the big lock\n");
     int same = memory_left() == left && pmm_promised() == promised;

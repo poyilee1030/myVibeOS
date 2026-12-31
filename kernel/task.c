@@ -390,8 +390,11 @@ void task_stop(const struct vm *vm) {
     }
 }
 
-/* 拿著 ring_lock */
+/* 拿著 ring_lock：沒拿的話，t 可能還沒換走（堆疊上還有人），也可能兩顆同時在叫醒它。這種錯很難撞到，所以每次都查 */
 void task_ready(struct task *t) {
+    if (ring_lock.cpu != cpu_id() + 1) {
+        spin_unlock(&ring_lock);         /* 它會說是哪一種錯，然後停機 */
+    }
     t->state = TASK_READY;
     if (!wake_idle()) {
         cpu[cpu_id()].need_resched = 1;             /* 大家都忙：這一顆盡快重排（irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick）*/
@@ -412,6 +415,7 @@ int task_sleep(uint32_t ticks) {
 
 void task_exit_with(int32_t code) {
     irq_save();
+    klock_assert("task_exit");           /* Step 43：從環上收掉、交出子行程，都是大鎖保護的 */
     current->exit_code = code;
     task_exit();
 }

@@ -1,7 +1,7 @@
 /* =============================================================================
  * busy.c — 一直進 kernel 的工作，兩份一起做（Step 43）
  * =============================================================================
- *  busy memory | heap | fork | pipe | getpid | talk [幾份]。結束碼 0 = 每一份的結果都對。快慢由 kernel 的開機測試量。
+ *  busy memory | heap | fork | pipe | getpid | talk | crowd [幾份]。結束碼 0 = 每一份的結果都對。快慢由 kernel 的開機測試量。
  * ========================================================================== */
 #include "ulib.h"
 
@@ -103,6 +103,42 @@ static int talk(int n) {
     return bad | code;
 }
 
+/* 兩個寫、兩個讀，同一條 pipe：睡著的和叫醒的都不只一個。每個 byte 剛好給一個人 */
+static int crowd(int n) {
+    int p[2], sum[2], got[2], all[2] = { 0, 0 }, pid[4], bad = 0;
+    if (pipe(p) != 0 || pipe(sum) != 0) return 1;
+    for (int k = 0; k < 4; k++) {
+        if ((pid[k] = fork()) == 0) {
+            unsigned char c = 0;
+            close(p[k < 2 ? 0 : 1]);
+            for (int i = 0; k < 2 && i < n; i++) {
+                c = (unsigned char)i;
+                if (write(p[1], (char *)&c, 1) != 1) exit(1);
+            }
+            got[0] = got[1] = 0;
+            while (k >= 2 && read(p[0], (char *)&c, 1) == 1) {
+                got[0]++;
+                got[1] += c;
+            }
+            if (k >= 2) write(sum[1], (char *)got, sizeof got);
+            exit(0);
+        }
+        if (pid[k] < 0) return 1;           /* 位址空間不夠了；我們一結束，別人也都讀到檔尾 */
+    }
+    close(p[0]);
+    close(p[1]);
+    for (int k = 0; k < 2; k++) {
+        bad |= read(sum[0], (char *)got, sizeof got) != sizeof got;
+        all[0] += got[0];
+        all[1] += got[1];
+    }
+    for (int i = 0; i < n; i++) all[1] -= 2 * (i & 255);
+    for (int k = 0, code = -1; k < 4; k++) bad |= wait(pid[k], &code) != 0 || code != 0;
+    close(sum[0]);
+    close(sum[1]);
+    return bad | (all[0] != 2 * n) | (all[1] != 0);
+}
+
 static int calls(int n) {
     int me = getpid(), bad = 0;
     while (n--) bad |= getpid() != me;
@@ -115,7 +151,7 @@ static int same(const char *a, const char *b) {
 }
 
 static const struct { const char *name; int (*fn)(int); int n; } work[] = {
-    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 }, { "talk", talk, 20000 },
+    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 }, { "talk", talk, 20000 }, { "crowd", crowd, 20000 },
 };
 
 int main(int argc, char **argv) {
