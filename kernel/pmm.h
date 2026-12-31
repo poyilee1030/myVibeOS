@@ -24,6 +24,9 @@ void     pmm_unpromise(uint32_t n);    /* 答應過、沒用到的 n 頁不要�
 uint32_t pmm_take_user_frame(void);    /* 不用承諾的一個：把搬到硬碟的頁讀回來時用（Step 36）。頁框不夠就先搬走一頁 */
 #define  PMM_FLOOR    8u               /* Step 36：kernel 自己拿的時候，至少留這麼多給答應過的頁輪流用 */
 uint32_t pmm_alloc_promised(void);     /* 兌現一頁：promised 少一，回傳頁框 */
+uint32_t pmm_alloc_promised_now(void); /* 同上，但是不騰位子：手上有 cow_lock、不能去等大鎖的時候用（Step 43）。先看 pmm_low */
+int      pmm_low(void);                /* 空的頁框只剩留著的那幾個，而且有 swap：該騰位子了 */
+void     pmm_make_room(void);          /* 搬到夠為止。會去等大鎖：手上不能有小鎖，回來之後之前看到的 PTE 要重看 */
 void     pmm_put_back(uint32_t frame); /* 剛兌現的一頁映射不進去：頁框還掉，承諾還在 */
 uint32_t pmm_promised(void);
 

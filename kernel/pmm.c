@@ -257,7 +257,7 @@ static void give(uint32_t flags) {
 
 /* Step 25：「看到空格」與「標成用掉」之間不能被換走，不然另一個 task 會拿到同一頁；bitmap、計數、起點是一起改的。
  * system call 裡中斷本來就關著，但 pid 0 是開著中斷跑 process_spawn 的（Step 21 起重啟 shell）。 */
-uint32_t pmm_alloc_frame(void) {
+static uint32_t alloc_frame(void) {
     uint32_t flags = take();
     /* 答應過的不能拿。Step 36 起答應的可以靠 swap 還，但是搬頁也要有頁框可以輪流用：至少留 PMM_FLOOR 個。
      * 在硬碟上的頁也算：它們不在 promised 裡，可是一樣要有頁框才回得來 */
@@ -266,6 +266,21 @@ uint32_t pmm_alloc_frame(void) {
     uint32_t frame = free_frames + swap_free_slots() > promised && free_frames > floor ? alloc_from(&next_word) : 0;
     give(flags);
     return frame;
+}
+
+/* steady（Step 43）：「不夠」不一定是真的。別顆可能正在搬一頁：頁框先拿走，讀完硬碟才空出 swap 的那一格，中間少算一個。
+ *  搬的人拿著大鎖，所以拿到大鎖再問一次，看到的就是搬完的樣子。1 = 剛剛才拿到，值得再問 */
+static int steady(void) {
+    uint32_t flags = irq_save();
+    int again = !klock_mine();
+    klock_need();
+    irq_restore(flags);
+    return again;
+}
+
+uint32_t pmm_alloc_frame(void) {
+    uint32_t frame = alloc_frame();
+    return frame || !steady() ? frame : alloc_frame();
 }
 
 /* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），
@@ -286,7 +301,7 @@ uint32_t pmm_alloc_user_frame(void) {
     return frame;
 }
 
-int pmm_promise(uint32_t n) {
+static int promise(uint32_t n) {
     uint32_t flags = take();
     uint32_t have = free_frames + swap_free_slots();   /* Step 36：放不下的可以搬到硬碟 */
     int ok = n == 0 ||                    /* sbrk(0)、break 還在同一頁裡：什麼都沒多要 */
@@ -295,7 +310,11 @@ int pmm_promise(uint32_t n) {
         promised += n;
     }
     give(flags);
-    return ok ? 0 : -1;
+    return ok;
+}
+
+int pmm_promise(uint32_t n) {
+    return promise(n) || (steady() && promise(n)) ? 0 : -1;
 }
 
 void pmm_unpromise(uint32_t n) {
@@ -306,15 +325,23 @@ void pmm_unpromise(uint32_t n) {
 
 /* Step 36：給使用者的頁一個頁框。先搬到空的比 PMM_LOW_KEEP 多為止，不是只搬一頁：
  * kernel 自己也會拿（fork 一次要好幾個），它拿掉的也在這裡補回來。真的沒有可以搬的，才動留著的那幾個 */
+int pmm_low(void) {
+    return free_frames <= PMM_LOW_KEEP && swap_total();
+}
+
+void pmm_make_room(void) {
+    uint32_t flags = irq_save();
+    klock_need();                         /* 騰位子要動別的行程的頁、用硬碟：這些還是大鎖保護的 */
+    while (pmm_low() && swap_make_room() == 0) { }
+    irq_restore(flags);
+}
+
 static uint32_t take_user(int from_promised) {
+    if (pmm_low()) {
+        pmm_make_room();                  /* 在拿自己的鎖之前：大鎖排在前面 */
+    }
     uint32_t flags = take(), frame = 0;
     if (!from_promised || promised) {
-        if (free_frames <= PMM_LOW_KEEP && swap_total()) {
-            spin_unlock(&lock);
-            klock_need();                 /* 騰位子要動別的行程的頁、用硬碟：這些還是大鎖保護的 */
-            while (free_frames <= PMM_LOW_KEEP && swap_make_room() == 0) { }
-            spin_lock(&lock);
-        }
         frame = alloc_user();
     }
     if (frame && from_promised) {
@@ -330,6 +357,13 @@ uint32_t pmm_take_user_frame(void) {
 
 uint32_t pmm_alloc_promised(void) {
     return take_user(1);
+}
+
+uint32_t pmm_alloc_promised_now(void) {
+    uint32_t flags = take(), frame = promised ? alloc_user() : 0;
+    promised -= frame != 0;
+    give(flags);
+    return frame;
 }
 
 static int free_frame(uint32_t addr) {
