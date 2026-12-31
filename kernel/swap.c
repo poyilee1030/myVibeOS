@@ -25,6 +25,7 @@
 #include "paging.h"
 #include "pmm.h"
 #include "print.h"
+#include "task.h"
 #include "vga.h"
 #include "vm.h"
 
@@ -152,6 +153,7 @@ int swap_make_room(void) {
     for (int laps = 0; total && all && r != 0 && laps < 3; ) {   /* 剩下的這一圈、清 A 的一圈、一定找得到的一圈 */
         laps += advance();
         const struct vm_area *a = &hand.vm->area[hand.area];
+        task_stop(hand.vm);                     /* Step 42：它可能正在別顆上跑：停住了才看，不然看完它又寫了 */
         uint32_t pte = hand.va >= a->start && hand.va < a->end ? pd_lookup(hand.vm->pd, hand.va) : 0;
         if (!(pte & PG_PRESENT) || (a->flags & VM_SHARED) || pmm_frame_shared(pte & ~(PAGE_SIZE - 1))) {
             continue;

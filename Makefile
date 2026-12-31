@@ -141,7 +141,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -201,7 +201,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

@@ -135,6 +135,7 @@ struct sysinfo {
 
 struct psent {
     unsigned int pid;
+    int cpu;                        /* 正在第幾顆 CPU 上跑；沒在跑是 -1（Step 42）*/
     char state[12];                 /* "running"、"ready"、"blocked"、"zombie"…… */
     char name[16];
 };

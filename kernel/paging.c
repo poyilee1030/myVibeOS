@@ -230,6 +230,10 @@ void paging_switch(uint32_t pd) {
     }
 }
 
+void paging_flush(void) {
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(read_cr3()) : "memory");
+}
+
 uint32_t pd_create(void) {
     uint32_t slot = 0, irq = irq_save();       /* Step 26：找空格與填進去之間不能被換走（pid 0 開著中斷 spawn，別人這時可以 fork）*/
     while (slot < MAX_PDS && live_pds[slot]) {

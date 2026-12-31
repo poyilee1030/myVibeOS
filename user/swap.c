@@ -223,6 +223,28 @@ int main(void) {
     puts("swap: two processes at once, more than the memory together: "); putd(c); puts(" and "); putd(c2); puts("\n");
     check(c == 0 && c2 == 0);
 
+    /* 一個一直寫同一頁，另一個繞著全部的記憶體走。兩顆 CPU 時，那一頁會在它正在寫的時候被搬走（Step 42）：一筆都不能少 */
+    int *stop = (int *)mmap(-1, PAGE, MAP_SHARED);
+    if ((pid = fork()) == 0) {
+        volatile int *hit = (int *)mmap(-1, PAGE, 0);
+        int mine = 0, lost = 0;
+        while (!*(volatile int *)stop) {
+            (*hit)++;
+            lost |= *hit != ++mine;
+        }
+        return lost;
+    }
+    n = room() + 100;
+    p = (char *)mmap(-1, n * PAGE, 0);
+    for (int i = 0; i < 3; i++) fill(p, n, i);
+    *stop = 1;
+    c = code_of(pid);
+    bad = wrong(p, n, 2);
+    puts("swap: a page written all the time while others push it out: "); putd(c); puts(" lost, "); putd(bad); puts(" wrong\n");
+    check(c == 0 && bad == 0);
+    munmap((int)p);
+    munmap((int)stop);
+
     /* 用到滿：多一頁都不行，但是答應了的都要給得出來 */
     sysinfo(&now);
     int most = (int)(now.free_frames + now.swap_pages - now.swap_used - now.promised) - KEEP;

@@ -31,6 +31,7 @@
  * =============================================================================
  */
 
+#include "apic.h"
 #include "pic.h"                /* PIC_IRQ_BASE：與 C 端共用同一份向量基底 */
 
 .set DATA_SEL, 0x10             /* GDT kernel data 段選擇子（見 boot/stage2.S）*/
@@ -171,6 +172,20 @@ IRQ 15      /* 次 ATA（spurious IRQ 也走這條）*/
 INT_COMMON isr_common, isr_handler      /* CPU 例外 0~31 → kernel/isr.c */
 INT_COMMON irq_common, irq_handler      /* 硬體中斷 32~47 → kernel/irq.c */
 INT_COMMON syscall_common, syscall_handler  /* int 0x80 → kernel/syscall.c（Step 15）*/
+INT_COMMON lapic_common, lapic_handler  /* local APIC 的計時器與 IPI → kernel/smp.c（Step 42）*/
+
+/* local APIC 的中斷（Step 42）：同樣補 0、推向量 */
+.global lapic_tick_stub, lapic_kick_stub, lapic_spurious_stub
+lapic_tick_stub:
+    pushl   $0
+    pushl   $VEC_TICK
+    jmp     lapic_common
+lapic_kick_stub:
+    pushl   $0
+    pushl   $VEC_KICK
+    jmp     lapic_common
+lapic_spurious_stub:            /* 假的中斷：不能送 EOI，什麼都不做 */
+    iret
 
 /* -----------------------------------------------------------------------------
  * system call 的 stub（Step 15）：和 IRQ 一樣補 0、推向量，匯流到 syscall_common。

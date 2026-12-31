@@ -223,13 +223,15 @@ static void cmd_ps(int argc, char **argv) {
     (void)argc; (void)argv;
     static struct psent list[PS_MAX];
     int n = ps(list, PS_MAX);
-    puts("  PID  STATE    NAME\n");
+    puts("  PID  STATE    CPU  NAME\n");
     for (int i = 0; i < n; i++) {
         pad(dec_len(list[i].pid), 5);
         putd((int)list[i].pid);
         puts("  ");
         puts(list[i].state);
         pad(strlen(list[i].state), 9);
+        if (list[i].cpu < 0) puts("  -"); else { pad(dec_len((unsigned)list[i].cpu), 3); putd(list[i].cpu); }
+        puts("  ");
         puts(list[i].name);
         putc('\n');
     }

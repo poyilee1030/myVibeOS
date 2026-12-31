@@ -1869,13 +1869,13 @@ static void wait_across(void) {
     finished++;
 }
 
-/* on_every_cpu：別顆各建一個 task 跑 fn，自己也跑一次，等大家都做完、task 也收乾淨 */
+/* on_every_cpu：有幾顆 CPU 就有幾個 task 一起跑 fn（自己是其中一個），等大家都做完、task 也收乾淨 */
 static int on_every_cpu(void (*fn)(void)) {
     uint32_t tasks = task_count(), made = 1;
     ready = finished = 0;
     team = smp_count();
     for (uint32_t i = 1; i < smp_count(); i++) {
-        made += task_spawn_on(i, "worker", fn) != 0;
+        made += task_create("worker", fn) != 0;
     }
     team = made;                               /* 有人建不起來就不等他：這一次算錯，但是不能停在這裡 */
     fn();
@@ -1912,6 +1912,47 @@ static int locks_selftest(void) {
     vga_write(called ? "[test] locks: CALLS.ELF on every CPU at once: all exited with code 0" : "[test] locks: CALLS.ELF on every CPU at once: WRONG");
     vga_write(same ? "; frames and heap as before\n" : "; frames or heap are NOT as before\n");
     return ok && called && same;
+}
+
+/* together_selftest（Step 42）：每顆的時鐘、叫醒閒著的 CPU 要多久、兩份計算一起跑有沒有比較快 */
+#define WAKES 20
+static struct semaphore ping_up;
+static volatile uint32_t pings;
+static void pinger(void) {
+    for (int i = 0; i < WAKES; i++) {
+        sem_down(&ping_up);
+        pings++;
+    }
+}
+
+static int together_selftest(void) {
+    uint32_t from[MAX_CPUS], t0 = pit_ticks();
+    for (uint32_t n = 0; n < smp_count(); n++) from[n] = task_cpu_ticks(n);
+    task_sleep(PIT_HZ);
+    int clocks = 1;
+    for (uint32_t n = 0; n < smp_count(); n++) {
+        uint32_t got = (task_cpu_ticks(n) - from[n]) * 100 / (pit_ticks() - t0);
+        clocks &= got >= 80 && got <= 120;
+    }
+    vga_write(clocks ? "[test] smp: every CPU has its own clock, all at 100 ticks a second\n" : "[test] smp: some CPU's clock has the WRONG speed\n");
+
+    /* 叫醒別顆 20 次，自己關著中斷等，所以只有別顆能跑它。它要是等到自己的下一個 tick 才發現，兩顆的時候要 20 個 tick */
+    pings = 0;
+    int made = task_create("pinger", pinger) != 0;
+    task_sleep(2);
+    uint32_t irq = irq_save();
+    t0 = task_cpu_ticks(1);                    /* 用第 1 顆的時鐘量：自己的中斷關著，PIT 不會走 */
+    for (uint32_t i = 0; made && i < WAKES; i++) {
+        sem_up(&ping_up);
+        klock_release();
+        while (pings == i) __asm__ volatile ("pause");
+        klock_acquire();
+    }
+    int quick = made && task_cpu_ticks(1) - t0 < WAKES / 2;
+    irq_restore(irq);
+    vga_write(quick ? "[test] smp: a sleeping CPU wakes up as soon as there is work\n" : "[test] smp: a sleeping CPU wakes up LATE\n");
+    task_sleep(2);                             /* pinger 結束、被收走 */
+    return run_checked("TWO.ELF") && clocks && quick;
 }
 
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
@@ -2625,7 +2666,7 @@ void kernel_main(void) {
     print_result("smp", smp_selftest());
     if (smp_count() > 1) {              /* Step 41：spinlock 與大鎖，要兩顆才測得出來 */
         print_result("locks", locks_selftest());
-        smp_park();                     /* 別的 CPU 還沒有自己的時鐘，先去睡 */
+        print_result("two at once", together_selftest());   /* Step 42：從這裡起，後面的測試都可能跑在任何一顆上 */
     }
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */
     print_result("fork", run_checked("FORK.ELF") && cow_ok);   /* Step 26：fork、exec、共用的 fd */

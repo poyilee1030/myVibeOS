@@ -45,6 +45,7 @@ int  user_pages_in(uint32_t addr, uint32_t len, int write); /* 整段同時都�
 #define USER_SPACE_END   0x80000000u  /*           到第 511 格為止 */
 uint32_t paging_kernel_pd(void);                            /* kernel 那一份 page directory */
 uint32_t paging_current(void);                              /* 目前的 CR3 */
+void     paging_flush(void);                              /* 重寫一次 CR3：這一顆的 TLB 整個清掉（Step 42）*/
 void     paging_switch(uint32_t pd);                        /* 換 CR3（0 = kernel 那一份）；一樣就不寫 */
 uint32_t pd_create(void);                                   /* 新的 page directory：抄 kernel 的 PDE，使用者區全空；沒頁框回 0 */
 int      pd_map(uint32_t pd, uint32_t virt, uint32_t phys, uint32_t flags);  /* 只准映射使用者區；0 / -1 */

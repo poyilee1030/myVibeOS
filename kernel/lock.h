@@ -28,6 +28,8 @@ void klock_release(void);
 void klock_enter(const struct regs *r);   /* 中斷、例外、system call 的入口（isr_stubs.S）：被打斷的那邊沒有拿著，就拿 */
 void klock_exit(const struct regs *r);    /* 出口：要回去的那邊不該拿著，就放 */
 
+void klock_stop(uint32_t n);              /* 拿著大鎖叫第 n 顆停在門口（Step 42）：回來之後它不在 ring 3 了，進來時會先清 TLB */
+
 void cpu_idle(void);                  /* 放掉大鎖、hlt 到下一個中斷、再拿回來（isr_stubs.S；中斷要關著）*/
 
 #endif /* LOCK_H */
