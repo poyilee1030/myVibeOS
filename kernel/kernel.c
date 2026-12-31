@@ -1705,9 +1705,10 @@ static int smp_selftest(void) {
     if (me->up) {                              /* 沒有 ACPI 的表就沒有映射 local APIC，送不了 */
         struct cpu nobody = { .apic_id = 254 };
         uint32_t b0, f0, p0, b1, f1, p1;
+        kfree(kmalloc(CPU_STACK));             /* heap 要長大就現在長，前後才比得起來 */
         ok &= heap_report(&b0, &f0, &p0) == 0;
         int gone = smp_start(MAX_CPUS - 1, &nobody, 2) == -1;
-        gone &= heap_report(&b1, &f1, &p1) == 0 && b1 == b0 && f1 == f0 + (p1 - p0) * PAGE_SIZE;
+        gone &= heap_report(&b1, &f1, &p1) == 0 && b1 == b0 && f1 == f0 && p1 == p0;
         vga_write("[test] smp: nobody answers at APIC ID 254: ");
         vga_write(gone ? "gave up, the heap is as before\n" : "NOT as expected\n");
         ok &= gone;

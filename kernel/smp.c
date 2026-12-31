@@ -96,6 +96,7 @@ int smp_start(uint32_t n, struct cpu *c, uint32_t ticks) {
         }
     }
     lapic_ipi(c->apic_id, IPI_INIT);
+    task_sleep(2);                                   /* 送出去不等於它停了：現在就還堆疊，它可能還在上面寫 */
     kfree(c->stack);
     c->stack = 0;
     return -1;
@@ -122,8 +123,10 @@ void smp_init(void) {
     for (uint32_t i = 0; i < (uint32_t)(ap_end - ap_start); i++) {
         ((uint8_t *)AP_BOOT_ADDR)[i] = ap_start[i];
     }
-    if (acpi_find_cpus(&found, ids, MAX_CPUS) != 0 || lapic_map(found.lapic) != 0) {
+    if (acpi_find_cpus(&found, ids, MAX_CPUS) != 0) {
         vga_write("acpi: no tables found, using only this CPU\n");
+    } else if (lapic_map(found.lapic) != 0) {
+        vga_write("smp: no page table for the local APIC, using only this CPU\n");
     } else {
         want = found.count < MAX_CPUS ? found.count : MAX_CPUS;
         if (found.count > MAX_CPUS) {
@@ -135,7 +138,7 @@ void smp_init(void) {
         read_own(&cpus[0]);
         cpus[0].up = 1;
         print_cpu(0);
-        for (uint32_t i = 0; i < want; i++) {
+        for (uint32_t i = 0; i < want && ncpu < MAX_CPUS; i++) {   /* 自己不在抄來的那幾個裡時，不能多叫一顆 */
             if (ids[i] == cpus[0].apic_id) {
                 continue;                            /* 自己：表上不一定排第一個 */
             }

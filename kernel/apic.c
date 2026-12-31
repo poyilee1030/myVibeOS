@@ -30,7 +30,7 @@ void lapic_ipi(uint8_t apic_id, uint32_t what) {
     uint32_t flags = irq_save();                      /* 收件人與內容分兩次寫，中間不能插進另一個 IPI */
     *reg(REG_ICR_HIGH) = (uint32_t)apic_id << 24;
     *reg(REG_ICR_LOW) = what;
-    while (*reg(REG_ICR_LOW) & ICR_PENDING) {
+    for (int i = 0; i < 1000000 && (*reg(REG_ICR_LOW) & ICR_PENDING); i++) {   /* 送不出去就算了：呼叫者等不到回答，自己會放棄 */
         __asm__ volatile ("pause");
     }
     irq_restore(flags);
