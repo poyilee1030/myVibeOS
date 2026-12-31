@@ -23,6 +23,7 @@
 #include "file.h"
 #include "heap.h"
 #include "io.h"
+#include "lock.h"
 #include "paging.h"
 #include "pmm.h"
 #include "swap.h"
@@ -37,19 +38,34 @@ static uint32_t pages_of(const struct vm_area *a) {
     return (PAGE_UP(a->end) - a->start) / PAGE_SIZE;
 }
 
-/* 這一頁還欠一個頁框嗎。沒配過的都欠；配過、但是和別的行程共用的 COW 頁也欠：誰寫就要多一份。
- * Step 36：搬到硬碟上的，佔著的是 swap 的一格，不欠；和別人指著同一格的，和 COW 一樣 */
-static int page_owed(const struct vm *vm, const struct vm_area *a, uint32_t v) {
-    uint32_t pte = pd_lookup(vm->pd, v);
-    if (!(pte & PG_PRESENT)) return !(pte & PG_SWAPPED) || swap_shared(pte);
-    return a->flags == VM_WRITE && pmm_frame_shared(PAGE_DOWN(pte));
+/* 不在記憶體裡的這一頁，還欠一個頁框嗎。沒配過的都欠。
+ * Step 36：搬到硬碟上的，佔著的是 swap 的一格，不欠；和別人指著同一格的欠：誰要用誰讀一份 */
+static int page_owed(uint32_t pte) {
+    return !(pte & PG_SWAPPED) || swap_shared(pte);
 }
 
-/* 照 VMA 表數，不看 PTE 可不可寫：答應是一段一段答應的，還也要照同一張表 */
 static uint32_t owed(const struct vm *vm, const struct vm_area *a) {
     uint32_t n = 0;
     for (uint32_t v = a->start; v < PAGE_UP(a->end); v += PAGE_SIZE) {
-        n += (uint32_t)page_owed(vm, a, v);
+        uint32_t pte = pd_lookup(vm->pd, v);
+        n += !(pte & PG_PRESENT) && page_owed(pte);
+    }
+    return n;
+}
+
+/* 一段的頁全部不要了：清 PTE、清 TLB、還頁框。回傳這一段還欠幾個：沒配過的，加上和別的行程共用的 COW 頁（誰寫就要多一份）。
+ * 照 VMA 表數，不看 PTE 可不可寫：答應是一段一段答應的，還也要照同一張表。
+ * Step 43：邊還邊數，不能先數完再還：共用的另一邊可能正在別顆上把那一頁分開，數的時候有兩個人、還的時候只剩一個 */
+static uint32_t drop_pages(struct vm *vm, const struct vm_area *a) {
+    uint32_t n = 0;
+    for (uint32_t v = a->start; v < PAGE_UP(a->end); v += PAGE_SIZE) {
+        uint32_t pte = pd_lookup(vm->pd, v);
+        if (pte & PG_PRESENT) {
+            n += pd_unmap(vm->pd, v) == 1 && a->flags == VM_WRITE;
+        } else {
+            n += (uint32_t)page_owed(pte);
+            pd_unmap(vm->pd, v);                   /* 在硬碟上的：還那一格 */
+        }
     }
     return n;
 }
@@ -169,10 +185,15 @@ int vm_fault(struct vm *vm, uint32_t virt, int write) {
         return VM_NOT_MINE;                        /* 先查完才配頁 */
     }
     uint32_t pte = pd_lookup(vm->pd, virt);
+    int from_file = a->file && virt < a->data_end && virt + PAGE_SIZE > a->data;
+    if ((pte & PG_SWAPPED) || from_file) {
+        klock_need();                              /* Step 43：硬碟、swap、檔案都還是大鎖保護的。只有「給一頁全 0 的」不用 */
+        pte = pd_lookup(vm->pd, virt);
+    }
     if (!(pte & PG_PRESENT) && (pte & PG_SWAPPED)) {
         return bring_back(vm, a, virt, pte);
     }
-    if (!a->file || virt >= a->data_end || virt + PAGE_SIZE <= a->data) {
+    if (!from_file) {
         return fill_page(vm, a, virt, 0);
     }
     mutex_lock(&load_lock);
@@ -247,11 +268,8 @@ int32_t vm_munmap(struct vm *vm, uint32_t addr) {
     for (int i = VM_MAPS; i < VM_AREAS; i++) {
         struct vm_area *a = &vm->area[i];
         if (a->end && a->start == addr) {
-            uint32_t irq = irq_save(), unused = owed(vm, a);
-            for (uint32_t v = a->start; v < a->end; v += PAGE_SIZE) {
-                pd_unmap(vm->pd, v);               /* 清 PTE、清 TLB、還頁框；沒配過的它不理 */
-            }
-            forget(a, unused);
+            uint32_t irq = irq_save();
+            forget(a, drop_pages(vm, a));
             irq_restore(irq);
             return 0;
         }
@@ -301,11 +319,10 @@ void vm_close_files(struct vm *vm) {
 }
 
 void vm_destroy(struct vm *vm) {
-    uint32_t irq = irq_save(), unused[VM_AREAS];   /* 數頁、還頁、改帳是同一件事：中間別的行程也可能放掉同一個共用的頁框 */
+    uint32_t irq = irq_save();
     swap_remove(vm);
-    for (int i = 0; i < VM_AREAS; i++) unused[i] = owed(vm, &vm->area[i]);
-    pd_destroy(vm->pd);
-    for (int i = 0; i < VM_AREAS; i++) forget(&vm->area[i], unused[i]);
+    for (int i = 0; i < VM_AREAS; i++) forget(&vm->area[i], drop_pages(vm, &vm->area[i]));
+    pd_destroy(vm->pd);                            /* 剩下 page table 與 page directory */
     irq_restore(irq);
     kfree(vm);
 }

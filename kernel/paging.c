@@ -25,7 +25,9 @@
 #include "pmm.h"
 #include "io.h"
 #include "isr.h"
+#include "lock.h"
 #include "print.h"
+#include "smp.h"
 #include "vga.h"
 #include "vm.h"
 #include "swap.h"
@@ -142,15 +144,10 @@ int user_range_ok(uint32_t addr, uint32_t len, int write) {
     }
 }
 
+static int fix_page(uint32_t virt, int write);
+
 int user_page_in(uint32_t addr, int write) {
-    uint32_t v = addr & 0xFFFFF000u, pte = pd_lookup(read_cr3(), v);
-    if (!(pte & PG_PRESENT)) {
-        return vm_fault(task_current()->vm, v, write) == 0 ? 0 : -1;   /* kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
-    }
-    if (write && (pte & PG_COW)) {
-        return cow_break(v) == 0 ? 0 : -1;          /* Step 26：kernel 等一下要替它寫，現在就先分開 */
-    }
-    return 0;
+    return fix_page(addr & 0xFFFFF000u, write) == 0 ? 0 : -1;   /* kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
 }
 
 int user_pages_in(uint32_t addr, uint32_t len, int write) {
@@ -169,6 +166,8 @@ int user_pages_in(uint32_t addr, uint32_t len, int write) {
     return -1;
 }
 
+/* Step 43：這裡改的是大家共用的 kernel 區。別顆的 TLB 也可能記得這一頁：先讓它們都停在大鎖外面，進來時清掉。
+ *  回來之後，呼叫的人就可以把那個頁框還掉，不會有人還看得到它 */
 void unmap_page(uint32_t virt) {
     uint32_t *table = get_table(virt, 0);
     if (!table) {
@@ -177,6 +176,11 @@ void unmap_page(uint32_t virt) {
     table[PT_INDEX(virt)] = 0;
     /* 不清 TLB 的話，CPU 可能繼續用快取裡的舊翻譯，「已經解除」的頁照樣讀得到 */
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    if (smp_count() > 1) {
+        uint32_t irq = irq_save();
+        klock_stop_others();
+        irq_restore(irq);
+    }
 }
 
 uint32_t virt_to_phys(uint32_t virt) {
@@ -286,6 +290,27 @@ void pd_set(uint32_t pd, uint32_t virt, uint32_t pte) {
     }
 }
 
+/* cow_locks（Step 43）：共用一個頁框的幾個行程，可能同時在不同的 CPU 上要分開它，或一個要分開、一個要結束。
+ *  「看還有沒有別人」到「照那個答案做完」之間要拿著鎖：不然兩邊都看到有別人，都去用掉一個答應過的頁框，帳就少一個。
+ *  鎖照頁框的號碼分成 16 把：不同的頁框多半不會撞在一起 */
+#define COW_LOCKS 16
+static struct spinlock cow_locks[COW_LOCKS] = { [0 ... COW_LOCKS - 1] = { .rank = RANK_COW } };
+
+static struct spinlock *cow_lock(uint32_t frame) {
+    return &cow_locks[frame / PAGE_SIZE % COW_LOCKS];
+}
+
+/* 使用者的頁不要了。1 = 還有別人在用（所以沒有真的空出來）*/
+static int user_frame_free(uint32_t frame) {
+    uint32_t irq = irq_save();
+    spin_lock(cow_lock(frame));
+    int shared = pmm_frame_shared(frame);
+    pmm_free_frame(frame);
+    spin_unlock(cow_lock(frame));
+    irq_restore(irq);
+    return shared;
+}
+
 int pd_unmap(uint32_t pd, uint32_t virt) {
     if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
         return -1;
@@ -304,8 +329,7 @@ int pd_unmap(uint32_t pd, uint32_t virt) {
     if (read_cr3() == pd) {
         __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
     }
-    pmm_free_frame(frame);                     /* 先拿掉翻譯、再還頁框：順序反了，別人可能拿到還看得到的頁 */
-    return 0;
+    return user_frame_free(frame);             /* 先拿掉翻譯、再還頁框：順序反了，別人可能拿到還看得到的頁 */
 }
 
 /* -----------------------------------------------------------------------------
@@ -353,34 +377,70 @@ uint32_t pd_fork(uint32_t from) {
     return to;
 }
 
-static uint8_t cow_buf[PAGE_SIZE];                 /* 複製用的中繼站：新舊兩個頁框同一時間只有一個看得到 */
+/* 複製用的中繼站：新舊兩個頁框同一時間只有一個看得到。每顆 CPU 一份（Step 43）；第 0 顆的在這裡，其他的醒來之前從 heap 拿 */
+static uint8_t first_buf[PAGE_SIZE];
+static uint8_t *page_buf[MAX_CPUS] = { first_buf };
+
+void paging_cpu(uint32_t n, uint8_t *buf) {
+    page_buf[n] = buf;
+}
+
+#define COW_AGAIN 1                                /* 等鎖的時候這一頁變了：從頭再看一次 */
 
 int cow_break(uint32_t virt) {
     virt &= 0xFFFFF000u;
     if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
         return -1;
     }
+    uint32_t flags = irq_save(), pd = read_cr3(), pte = pd_lookup(pd, virt);
     int r = -1;
-    uint32_t flags = irq_save();                   /* cow_buf 只有一份 */
-    uint32_t pd = read_cr3(), pte = pd_lookup(pd, virt), old = FRAME(pte);
     if ((pte & (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW)) {
-        uint32_t keep = ((pte & 0xFFF) & ~PG_COW) | PG_WRITE;
-        if (!pmm_frame_shared(old)) {
-            r = pd_map(pd, virt, old, keep);       /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
-        } else {
-            uint32_t frame = pmm_alloc_promised();
+        uint32_t old = FRAME(pte), keep = ((pte & 0xFFF) & ~PG_COW) | PG_WRITE, frame = 0;
+        r = 0;
+        if (pmm_frame_shared(old) && (frame = pmm_alloc_promised()) == 0) {   /* 先拿好：要頁框可能要等大鎖，等的時候手上不能有 cow_lock */
             r = -2;
-            if (frame) {
-                uint8_t *p = (uint8_t *)virt;
-                for (uint32_t i = 0; i < PAGE_SIZE; i++) cow_buf[i] = p[i];
-                r = pd_map(pd, virt, frame, keep); /* 順便 invlpg：下一行寫的就是新的頁框 */
-                for (uint32_t i = 0; i < PAGE_SIZE; i++) p[i] = cow_buf[i];
+        } else {
+            spin_lock(cow_lock(old));
+            if (pd_lookup(pd, virt) != pte) {
+                r = COW_AGAIN;                     /* 等大鎖的時候，這一頁被搬走了 */
+            } else if (!pmm_frame_shared(old)) {
+                pd_map(pd, virt, old, keep);       /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
+            } else if (!frame) {
+                r = COW_AGAIN;                     /* 剛才沒有別人，現在有？只有自己 fork 才會多一個人，不會走到這裡 */
+            } else {
+                uint8_t *p = (uint8_t *)virt, *buf = page_buf[cpu_id()];
+                for (uint32_t i = 0; i < PAGE_SIZE; i++) buf[i] = p[i];
+                pd_map(pd, virt, frame, keep);     /* 順便 invlpg：下一行寫的就是新的頁框 */
+                for (uint32_t i = 0; i < PAGE_SIZE; i++) p[i] = buf[i];
                 pmm_free_frame(old);               /* 舊的少一個人用 */
+                frame = 0;
             }
+            spin_unlock(cow_lock(old));
+        }
+        if (frame) {
+            pmm_put_back(frame);                   /* 拿了沒用到 */
         }
     }
     irq_restore(flags);
     return r;
+}
+
+/* fix_page（Step 43）：讓 virt 這一頁現在就可以讀（write = 1：可以寫）。0 = 好了，-1 = 不准，-2 = 沒有頁框。
+ *  看的是現在的 PTE，不是出事那一刻的；中途可能等了大鎖，所以做完一步就從頭再看 */
+static int fix_page(uint32_t virt, int write) {
+    for (;;) {
+        uint32_t pd = read_cr3(), pte = pd_lookup(pd, virt);
+        if (!(pte & PG_PRESENT)) {
+            return vm_fault(task_current()->vm, virt, write) == 0 ? 0 : -1;
+        }
+        if (!write || !(pte & PG_COW)) {
+            return page_allowed(pd, virt & 0xFFFFF000u, write) ? 0 : -1;
+        }
+        int r = cow_break(virt);
+        if (r != COW_AGAIN) {
+            return r;
+        }
+    }
 }
 
 uint32_t pd_destroy(uint32_t pd) {
@@ -395,7 +455,7 @@ uint32_t pd_destroy(uint32_t pd) {
         uint32_t *t = (uint32_t *)FRAME(d[i]);
         for (uint32_t j = 0; j < 1024; j++) {
             if (t[j] & PG_PRESENT) {
-                pmm_free_frame(FRAME(t[j]));   /* 程式的頁、堆疊頁 */
+                user_frame_free(FRAME(t[j]));  /* 程式的頁、堆疊頁 */
                 freed++;
             } else if (t[j] & PG_SWAPPED) {
                 swap_drop(t[j]);               /* Step 36 */
@@ -417,24 +477,20 @@ static int page_fault(struct regs *r) {
     uint32_t addr;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
 
-    /* Step 42：err_code 說的是那條指令執行時的樣子。之後我們在大鎖外面等，別顆可能剛好把那一頁搬到硬碟上：要看現在的 */
-    struct vm *vm = task_current()->vm;
-    uint32_t err = r->err_code;
-    if ((err & PF_USER) && vm && !(pd_lookup(vm->pd, addr) & PG_PRESENT)) {
-        err &= ~PF_PRESENT;
+    /* ring 3 碰到還沒有頁框的位址（Step 34）、寫到共用中的頁（Step 26）、碰到在硬碟上的頁（Step 36）：都是正常的事，
+     * 弄好、回去重做那條指令，什麼都不印。沒答應過的才是程式的錯。
+     * 只收 ring 3 的：kernel 碰使用者的記憶體之前都先經過 user_range_ok，在那之後還會 #PF 就是 kernel 有 bug。
+     * Step 42：看現在的 PTE，不看 err_code。等鎖的時候，別顆可能把那一頁搬走了 */
+    int bad = -1;
+    if (r->err_code & PF_USER) {
+        bad = fix_page(addr, (r->err_code & PF_WRITE) != 0);
+    } else if ((r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE)) {
+        bad = cow_break(addr);             /* kernel 直接寫到共用的頁（Step 26 的測試）*/
     }
-
-    /* Step 26：寫到共用中的頁，是正常的事：複製那一頁、回去重做那條指令，什麼都不印 */
-    int cow = (err & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) ? cow_break(addr) : -1;
-    if (cow == 0) {
+    if (bad == 0) {
         return 1;
     }
-
-    /* Step 34：ring 3 碰到還沒有頁框的位址。答應過的就配一頁、回去重做，也什麼都不印；沒答應過的才是程式的錯。
-     * 只收 ring 3 的：kernel 碰使用者的記憶體之前都先經過 user_range_ok，在那之後還會 #PF 就是 kernel 有 bug */
-    if ((err & (PF_PRESENT | PF_USER)) == PF_USER && vm_fault(vm, addr, err & PF_WRITE) == 0) {
-        return 1;
-    }
+    klock_need();                          /* Step 43：下面要印字，之後還要結束這個行程 */
 
     vga_write("#PF at ");
     print_hex32(addr);
@@ -464,7 +520,7 @@ static int page_fault(struct regs *r) {
         vga_write(": no frame below 4 MB for it or its page table\n");
         return 0;
     }
-    vga_write(cow == -2 ? ": copy-on-write, out of memory\n" : ": not handled\n");   /* 程式沒有錯，是沒有頁框可以複製 */
+    vga_write(bad == -2 ? ": copy-on-write, out of memory\n" : ": not handled\n");   /* 程式沒有錯，是沒有頁框可以複製 */
     return 0;
 }
 

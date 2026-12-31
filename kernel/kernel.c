@@ -1986,6 +1986,93 @@ static int together_selftest(void) {
     return run_checked("TWO.ELF") && clocks && kicked;
 }
 
+/* split_selftest（Step 43）：同樣的工作兩份一起做，全部靠大鎖一次、拆開之後一次 */
+static uint32_t busy(const char *what, int *bad) {
+    struct exec_args *a = kmalloc(sizeof *a);
+    uint32_t pid, t0 = pit_ticks();
+    int32_t code = -1;
+    if (a) {
+        a->argc = a->len = 0;
+        args_add(a, "busy");
+        args_add(a, what);
+    }
+    *bad |= !a || process_run("BUSY.ELF", a, &pid, &code) != 0 || code != 0;
+    kfree(a);
+    return pit_ticks() - t0;
+}
+
+static const char *why_name(uint32_t why) {
+    switch (why) {
+    case SYS_EXIT:   return "exit";
+    case SYS_READ:   return "read";
+    case SYS_WRITE:  return "write";
+    case SYS_WAIT:   return "wait";
+    case SYS_FORK:   return "fork";
+    case SYS_GETPID: return "getpid";
+    case SYS_MMAP:   return "mmap";
+    case SYS_MUNMAP: return "munmap";
+    case SYS_SBRK:   return "sbrk";
+    case 64 + 14:    return "#PF";
+    case 64 + 32:    return "IRQ0";
+    }
+    return "other";
+}
+
+/* 讓別人等最久的那三個 */
+static void print_blockers(void) {
+    uint32_t used[3] = { LOCK_WHY, LOCK_WHY, LOCK_WHY };
+    vga_write("  kept the other CPU waiting (M cycles):");
+    for (int k = 0; k < 3; k++) {
+        uint32_t top = LOCK_WHY, most = 0;
+        for (uint32_t i = 0; i < LOCK_WHY; i++) {
+            if (i != used[0] && i != used[1] && lock_measured(i).waited > most) {
+                most = lock_measured(i).waited;
+                top = i;
+            }
+        }
+        if (top == LOCK_WHY) break;
+        used[k] = top;
+        vga_putchar(' ');
+        vga_write(why_name(top));
+        vga_putchar(' ');
+        print_dec(most >> 10);
+    }
+    vga_putchar('\n');
+}
+
+static int split_selftest(void) {
+    static const char *const work[] = { "memory", "heap", "fork", "pipe", "getpid" };
+    uint32_t left = memory_left(), promised = pmm_promised();
+    int bad = 0;
+    process_set_verbose(0);
+    for (int k = 0; k < 5; k++) {
+        uint32_t t[2];
+        for (klock_only = 1; klock_only >= 0; klock_only--) {
+            lock_measure(klock_only);
+            t[klock_only] = busy(work[k], &bad);
+            lock_measure(0);
+            if (klock_only) {
+                vga_write("busy ");
+                vga_write(work[k]);
+                vga_putchar(':');
+                print_blockers();
+            }
+        }
+        klock_only = 0;
+        vga_write("busy ");
+        vga_write(work[k]);
+        vga_write(", two at once: ");
+        print_dec(t[1]);
+        vga_write(" ticks with only the big lock, ");
+        print_dec(t[0]);
+        vga_write(" with smaller ones\n");
+    }
+    process_set_verbose(1);
+    int same = memory_left() == left && pmm_promised() == promised;
+    vga_write(same ? "[test] split: frames and heap as before\n" : "[test] split: frames or heap are NOT as before\n");
+    return !bad && same;
+}
+
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
 static uint32_t take_all(uint32_t *took) {
     uint32_t n = 0;
@@ -2729,6 +2816,7 @@ void kernel_main(void) {
     print_result("smp", smp_selftest());
     if (smp_count() > 1) {              /* Step 41：spinlock 與大鎖，要兩顆才測得出來 */
         print_result("locks", locks_selftest());
+        print_result("smaller locks", split_selftest());
         print_result("two at once", together_selftest());   /* Step 42：從這裡起，後面的測試都可能跑在任何一顆上 */
     }
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */

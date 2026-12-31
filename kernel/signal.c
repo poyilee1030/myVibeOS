@@ -19,6 +19,7 @@
 #include "signal.h"
 #include "io.h"
 #include "isr.h"
+#include "lock.h"
 #include "print.h"
 #include "process.h"
 #include "syscall_nr.h"
@@ -50,6 +51,7 @@ int signal_pending(const struct task *t) {
 
 void signal_send(struct task *t, int sig) {
     uint32_t flags = irq_save();
+    sched_lock();                      /* Step 43：和「看有沒有、再睡下去」（wait.c）用同一把，中間插不進來 */
     if (t->handler[sig] != SIG_IGN) {  /* 忽略的連記都不記，也不把它吵醒 */
         t->pending |= BIT(sig);
         if (t->state == TASK_BLOCKED && t->interruptible && signal_pending(t)) {
@@ -57,6 +59,7 @@ void signal_send(struct task *t, int sig) {
             task_ready(t);
         }
     }
+    sched_unlock();
     irq_restore(flags);
 }
 
@@ -145,6 +148,7 @@ void signal_deliver(struct regs *r) {
     if ((r->cs & 3) != 3 || !signal_pending(t)) {
         return;                        /* 回 ring 0：kernel 做到一半，等它做完 */
     }
+    klock_need();                      /* Step 43：有的 system call 沒有拿大鎖就進來了 */
     uint32_t ready = t->pending & ~t->blocked;
     int sig = SIGKILL;
     if (!(ready & BIT(SIGKILL))) {

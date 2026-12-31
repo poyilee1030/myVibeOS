@@ -22,6 +22,7 @@
  * ========================================================================== */
 
 #include "heap.h"
+#include "lock.h"
 #include "paging.h"
 #include "pmm.h"
 #include "print.h"
@@ -231,6 +232,7 @@ static void heap_free(void *p) {
  *  記下 IF、cli，做完照原樣還原（呼叫前本來就關著的，例如 schedule 裡的 reap，還原後仍然關著）。
  * --------------------------------------------------------------------------- */
 void *kmalloc(uint32_t size) {
+    klock_assert("kmalloc");
     uint32_t flags = irq_save();
     void *p = heap_alloc(size);
     irq_restore(flags);
@@ -238,6 +240,7 @@ void *kmalloc(uint32_t size) {
 }
 
 void kfree(void *p) {
+    klock_assert("kfree");
     uint32_t flags = irq_save();
     heap_free(p);
     irq_restore(flags);

@@ -19,6 +19,7 @@
 #include "heap.h"
 #include "idt.h"
 #include "layout.h"
+#include "pmm.h"
 #include "lock.h"
 #include "isr.h"
 #include "paging.h"
@@ -83,10 +84,11 @@ static int answered(const struct cpu *c, uint32_t ticks) {
 int smp_start(uint32_t n, struct cpu *c, uint32_t ticks) {
     c->up = 0;
     c->tick_counts = 0;
-    c->stack = kmalloc(CPU_STACK);
+    c->stack = kmalloc(CPU_STACK + PAGE_SIZE);
     if (!c->stack) {
         return -1;
     }
+    paging_cpu(n, c->stack + CPU_STACK);
     waking = c;
     waking_n = n;
     *boot_page(&ap_cr3) = paging_kernel_pd();

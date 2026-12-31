@@ -22,11 +22,14 @@ struct wait_queue {                    /* 先睡的先醒；串在 PCB 的 wait_
 /* 下面幾個都要在關中斷的時候呼叫 */
 void sleep_on(struct wait_queue *q);   /* 睡在 q 上、換別人跑；被叫醒才返回。條件要自己再檢查一次 */
 int  sleep_on_intr(struct wait_queue *q);   /* 同上，但收到 signal 也會醒：回 -EINTR，呼叫者要放棄、一路返回（Step 28）*/
+/* 同 sleep_on_intr，但「條件」是 l 保護的，不是大鎖（Step 43）：拿著 l 進來，排好隊才放掉，醒來拿回來才返回 */
+struct spinlock;
+int  sleep_on_lock(struct wait_queue *q, struct spinlock *l);
 /* 同上，最多睡到 tick 這個時刻：時間到回 -ETIMEDOUT（Step 31）。一個 task 一次只能睡在一條 queue 上，所以「等人叫」和「等時間」要合在一起 */
 int  sleep_on_until(struct wait_queue *q, unsigned tick);
 void wake_one(struct wait_queue *q);   /* 叫醒最早睡的那一個；沒有人在睡就什麼都不做 */
 void wake_all(struct wait_queue *q);
-void wait_remove(struct task *t);      /* 把 t 從它睡的那一條拿掉（task_kill、時間到）；沒在睡就不做事 */
+void wait_remove(struct task *t);      /* 把 t 從它睡的那一條拿掉（task_kill、時間到）；沒在睡就不做事。要拿著 sched_lock */
 
 /* mutex：一次只有一個 task 能拿著。拿不到就睡；只有拿著的人能放。中斷 handler 裡不能用（handler 不能睡）*/
 struct mutex {
