@@ -1918,11 +1918,35 @@ static int locks_selftest(void) {
 #define WAKES 20
 static struct semaphore ping_up;
 static volatile uint32_t pings;
+static void one_ping(void) {
+    pings++;
+}
 static void pinger(void) {
-    for (int i = 0; i < WAKES; i++) {
+    for (int i = 0; i < WAKES; i += 2) {
         sem_down(&ping_up);
         pings++;
     }
+}
+
+/* 叫醒別顆 20 次，一次是叫醒睡著的 task，一次是新建一個。自己關著中斷等，所以只有別顆能跑它們。
+ *  別顆要是等到自己的下一個 tick 才發現有事做，兩顆的時候要 20 個 tick */
+static int wakes_quickly(void) {
+    pings = 0;
+    int made = task_create("pinger", pinger) != 0;
+    task_sleep(2);
+    uint32_t irq = irq_save(), t0 = task_cpu_ticks(1);   /* 用第 1 顆的時鐘量：自己的中斷關著，PIT 不會走 */
+    for (uint32_t i = 0; made && i < WAKES; i++) {
+        if (i & 1) made = task_create("one", one_ping) != 0;
+        else sem_up(&ping_up);
+        if (!made) break;
+        klock_release();
+        while (pings == i) __asm__ volatile ("pause");
+        klock_acquire();
+    }
+    int quick = made && task_cpu_ticks(1) - t0 < WAKES / 2;
+    irq_restore(irq);
+    task_sleep(2);                             /* 都結束了、被收走 */
+    return quick;
 }
 
 static int together_selftest(void) {
@@ -1936,22 +1960,9 @@ static int together_selftest(void) {
     }
     vga_write(clocks ? "[test] smp: every CPU has its own clock, all at 100 ticks a second\n" : "[test] smp: some CPU's clock has the WRONG speed\n");
 
-    /* 叫醒別顆 20 次，自己關著中斷等，所以只有別顆能跑它。它要是等到自己的下一個 tick 才發現，兩顆的時候要 20 個 tick */
-    pings = 0;
-    int made = task_create("pinger", pinger) != 0;
-    task_sleep(2);
-    uint32_t irq = irq_save();
-    t0 = task_cpu_ticks(1);                    /* 用第 1 顆的時鐘量：自己的中斷關著，PIT 不會走 */
-    for (uint32_t i = 0; made && i < WAKES; i++) {
-        sem_up(&ping_up);
-        klock_release();
-        while (pings == i) __asm__ volatile ("pause");
-        klock_acquire();
-    }
-    int quick = made && task_cpu_ticks(1) - t0 < WAKES / 2;
-    irq_restore(irq);
+    int quick = 0;
+    for (int tries = 0; tries < 3 && !quick; tries++) quick = wakes_quickly();   /* 主機很忙時，QEMU 的第二顆可能真的晚醒 */
     vga_write(quick ? "[test] smp: a sleeping CPU wakes up as soon as there is work\n" : "[test] smp: a sleeping CPU wakes up LATE\n");
-    task_sleep(2);                             /* pinger 結束、被收走 */
     return run_checked("TWO.ELF") && clocks && quick;
 }
 

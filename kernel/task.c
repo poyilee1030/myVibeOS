@@ -257,9 +257,6 @@ void schedule(void) {
     }
     if (prev->state == TASK_RUNNING) {
         prev->state = TASK_READY;        /* blocked、zombie 保持原樣 */
-        if (prev != cpu[n].idle) {
-            wake_idle();                 /* Step 42：prev 還想跑，看有沒有閒著的要它 */
-        }
     }
     next->state = TASK_RUNNING;
     next->cpu = n;

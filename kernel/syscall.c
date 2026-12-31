@@ -30,6 +30,7 @@
 #include "pit.h"
 #include "io.h"
 #include "signal.h"
+#include "smp.h"
 #include "vm.h"
 #include "disk.h"
 #include "swap.h"
@@ -241,6 +242,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     info.swapped_out = swap_stats.out;
     info.swapped_in = swap_stats.in;
     info.text_dropped = swap_stats.dropped;
+    info.cpus = smp_count();
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
