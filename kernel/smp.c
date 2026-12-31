@@ -8,8 +8,8 @@
  * 【一次一顆】ap_boot.S 只有一格放堆疊、這裡只有一個 waking，所以前一顆報到之後才叫下一顆。
  *  等不到的那一顆，先送 INIT 讓它停回原位，才把堆疊還掉：不然它晚一點醒來，用的就是別人的堆疊。
  *
- * 【這一步 AP 不能做什麼】螢幕、heap、排程都還只靠「關中斷」保護，那只管得到自己這一顆。
- *  所以 AP 只寫自己的 struct cpu，印字由第 0 顆來，然後關著中斷 hlt。
+ * 【報到之前】還沒有拿大鎖（Step 41），kernel 的東西都不能碰：只寫自己的 struct cpu，印字由第 0 顆來。
+ *  報到之後拿到大鎖，就可以進 kernel：跑自己的 idle，等別人給它 task。
  * ========================================================================== */
 
 #include "smp.h"
@@ -19,6 +19,7 @@
 #include "heap.h"
 #include "idt.h"
 #include "layout.h"
+#include "lock.h"
 #include "paging.h"
 #include "print.h"
 #include "task.h"
@@ -58,14 +59,13 @@ static void read_own(struct cpu *c) {
 
 void ap_main(void) {
     struct cpu *c = waking;
-    gdt_load(waking_n, (uint32_t)c->stack + CPU_STACK);
+    gdt_load(waking_n, (uint32_t)c->stack + CPU_STACK);     /* 從這裡起 cpu_id() 是對的 */
     idt_load();
     read_own(c);
     __asm__ volatile ("" : : : "memory");            /* 上面都寫完了才報到 */
     c->up = 1;
-    for (;;) {
-        __asm__ volatile ("cli; hlt");
-    }
+    klock_acquire();                                 /* 第 0 顆這時拿著；等它 hlt 或回 ring 3 */
+    task_cpu_loop((uint32_t)c->stack + CPU_STACK);
 }
 
 static int answered(const struct cpu *c, uint32_t ticks) {
@@ -157,6 +157,10 @@ void smp_init(void) {
     vga_write(" of ");
     print_dec(want);
     vga_write(" CPUs up\n");
+}
+
+void smp_park(void) {
+    task_cpus_parked = 1;
 }
 
 uint32_t smp_count(void) {

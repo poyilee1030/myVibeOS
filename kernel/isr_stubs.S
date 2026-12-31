@@ -147,11 +147,18 @@ IRQ 15      /* 次 ATA（spurious IRQ 也走這條）*/
 
     movl    %esp, %eax          /* 此刻 esp 指向框架最低處 = struct regs 的起點 */
     pushl   %eax                /* cdecl：參數（regs*）推上堆疊 */
+    call    klock_enter         /* Step 41：從 ring 3 進來的（或把 hlt 叫醒的）先拿大鎖 */
+    movl    %esp, %eax
+    addl    $4, %eax
+    movl    %eax, (%esp)        /* 參數的那一格被呼叫的函式可以改掉，所以重放一次 */
     call    \c_handler          /* → C 的世界（isr.c 或 irq.c）*/
     addl    $4, %esp            /* 丟掉參數 */
 
     .global \label\()_return
 \label\()_return:              /* Step 26：fork 的子行程第一次被換進來就從 syscall_common_return 開始：esp 指著 struct regs */
+    pushl   %esp                /* 推進去的是推之前的 esp = regs* */
+    call    klock_exit          /* Step 41：回 ring 3 之前放掉大鎖。放在標籤後面：fork 的子行程第一次也走這裡 */
+    addl    $4, %esp
     pop     %gs                 /* 以下嚴格逆序還原 */
     pop     %fs
     pop     %es
@@ -174,6 +181,21 @@ syscall_stub:
     pushl   $0
     pushl   $0x80
     jmp     syscall_common
+
+/* -----------------------------------------------------------------------------
+ * cpu_idle（Step 41）：沒事做的 CPU。放掉大鎖才 hlt，不然別顆永遠進不了 kernel。
+ *  把它叫醒的中斷，回來的位址一定是 cpu_idle_wake；klock_enter 靠這個位址認出「它沒有拿著」。
+ *  sti 要到下一條指令之後才生效，所以 sti 與 hlt 之間不會漏掉中斷；cli 之前就算再來一個，位址也還是這裡。
+ * --------------------------------------------------------------------------- */
+.global cpu_idle, cpu_idle_wake
+cpu_idle:
+    call    klock_release
+    sti
+    hlt
+cpu_idle_wake:
+    cli
+    call    klock_acquire
+    ret
 
 /* -----------------------------------------------------------------------------
  * stub 位址表：C 那邊直接迴圈讀表填 IDT，免得寫幾十行 extern 宣告。

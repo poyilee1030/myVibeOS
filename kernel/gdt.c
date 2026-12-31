@@ -88,7 +88,7 @@ void gdt_load(uint32_t cpu, uint32_t esp0) {
 }
 
 void tss_set_kernel_stack(uint32_t esp0) {
-    tss[0].esp0 = esp0;                               /* 會換 task 的只有第 0 顆（Step 40 的其他 CPU 只報到）*/
+    tss[cpu_id()].esp0 = esp0;
 }
 
 /* enter_user：用 iret「返回」到一個從來沒去過的 ring 3。
@@ -100,6 +100,8 @@ __asm__ (
     ".text\n"                        /* 明講放在 .text：檔案層級的 asm 會落在 gcc 當時所在的 section */
     ".global enter_user\n"
     "enter_user:\n\t"
+    "cli\n\t"                         /* 放掉大鎖到 iret 之間不能被中斷：handler 會以為 ring 0 都拿著（Step 41）*/
+    "call klock_release\n\t"
     "mov 4(%esp), %ecx\n\t"          /* eip */
     "mov 8(%esp), %edx\n\t"          /* esp */
     "mov $0x23, %ax\n\t"

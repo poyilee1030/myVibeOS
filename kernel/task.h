@@ -33,7 +33,7 @@ struct user_image {
 };
 
 enum task_state {
-    TASK_RUNNING,   /* 正在 CPU 上跑（同一時間只有一個）*/
+    TASK_RUNNING,   /* 正在 CPU 上跑（每顆 CPU 一個）*/
     TASK_READY,     /* 可以跑，排隊等輪到它 */
     TASK_BLOCKED,   /* 睡在一條 wait queue 上，等別人叫醒：排程跳過它（Step 25）*/
     TASK_ZOMBIE,    /* 結束了，等別的 task 回收它的堆疊與 PCB */
@@ -48,6 +48,7 @@ struct task {
     void (*entry)(void);          /* 第一次被換進來時要呼叫的函式 */
     uint8_t *stack;               /* kmalloc 來的堆疊底（pid 0 用開機堆疊，這裡是 0）*/
     uint32_t kstack_top;          /* kernel 堆疊頂：換到這個 task 時寫進 TSS 的 esp0（Step 14）*/
+    uint32_t cpu;                 /* 只在第幾顆 CPU 上跑（Step 41）*/
     uint32_t runs;                /* 被換進來幾次（觀察用）*/
     int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
@@ -76,6 +77,8 @@ struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 REA
 /* task_spawn：同上，joinable = 1 時在 task 上環「之前」就標好（不然它可能在你標之前就跑完、被回收）。
  * joinable 的 task 一定要有人 task_wait：結束碼沒被收走之前，它的 PCB 與堆疊不會被回收。 */
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
+/* task_spawn_on（Step 41）：在第 cpu 顆上跑。它 spawn、fork 出來的也都在同一顆 */
+struct task *task_spawn_on(uint32_t cpu, const char *name, void (*fn)(void));
 /* task_spawn_in：同上，再指定使用者程式的位址空間與起點（Step 17）。u = 0：kernel thread，用 kernel 那一份。
  * 也是上環「之前」就填好：上環之後隨時可能被換進去，那時 user_eip、user_esp 都要已經在了。 */
 struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u);
@@ -90,6 +93,8 @@ void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶�
 int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid，-EINTR = 收到 signal */
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
 int  task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）；0，或被 signal 打斷 -EINTR */
+void task_cpu_loop(uint32_t kstack_top) __attribute__((noreturn));   /* 其他 CPU 的 idle：拿著大鎖、關著中斷進來（Step 41）*/
+extern volatile int task_cpus_parked;                  /* 1 = 其他 CPU 的 idle 不用再看了，去睡（smp_park）*/
 void task_idle(void);                                  /* 只給 pid 0（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
 void task_ready(struct task *t);                       /* BLOCKED → READY，並要求盡快重排（wait.c 用，中斷要關著）*/
 struct task *task_current(void);

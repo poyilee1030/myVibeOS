@@ -65,6 +65,7 @@
 #include "udp.h"
 #include "vm.h"
 #include "smp.h"
+#include "lock.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1819,6 +1820,99 @@ static int run_checked(const char *name) {
     return code == 0 && same;
 }
 
+/* locks_selftest（Step 41）：每一顆 CPU 同時做同一件事 */
+#define ADDS 1000000u
+static struct spinlock add_lock;
+static int add_locked, calls_bad;
+static volatile uint32_t sum, ready, finished;
+
+/* 每顆把 sum 加 ADDS 次。先放掉大鎖：拿著的話一次只有一顆在這裡 */
+static void add_many(void) {
+    uint32_t irq = irq_save();
+    ready++;
+    klock_release();
+    while (ready < smp_count()) {              /* 等大家都到了才一起開始 */
+        __asm__ volatile ("pause");
+    }
+    for (uint32_t i = 0; i < ADDS; i++) {
+        uint32_t flags = irq_save();
+        if (add_locked) spin_lock(&add_lock);
+        sum++;
+        if (add_locked) spin_unlock(&add_lock);
+        irq_restore(flags);
+    }
+    klock_acquire();
+    finished++;
+    irq_restore(irq);
+}
+
+/* 每顆跑一份 CALLS.ELF：在 ring 3，一直進 kernel */
+static void call_many(void) {
+    uint32_t pid;
+    int32_t code = -1;
+    int r = process_run("CALLS.ELF", 0, &pid, &code);
+    calls_bad |= r != 0 || code != 0;
+    finished++;
+}
+
+/* 別顆在這裡睡著，由第 0 顆叫醒；叫醒之後再回頭叫第 0 顆 */
+static struct semaphore wake_them, wake_me;
+static void wait_across(void) {
+    if (task_current()->pid == 0) {
+        task_sleep(3);                         /* 讓別顆都睡著：沒有人給事做時，idle 要看得到之後的叫醒 */
+        for (uint32_t i = 1; i < smp_count(); i++) sem_up(&wake_them);
+        for (uint32_t i = 1; i < smp_count(); i++) sem_down(&wake_me);
+    } else {
+        sem_down(&wake_them);
+        sem_up(&wake_me);
+    }
+    finished++;
+}
+
+/* on_every_cpu：別顆各建一個 task 跑 fn，自己也跑一次，等大家都做完、task 也收乾淨 */
+static int on_every_cpu(void (*fn)(void)) {
+    uint32_t tasks = task_count(), want = 1;
+    ready = finished = 0;
+    for (uint32_t i = 1; i < smp_count(); i++) {
+        want += task_spawn_on(i, "worker", fn) != 0;
+    }
+    if (want != smp_count()) return 0;
+    fn();
+    while (finished < want || task_count() > tasks) {
+        task_yield();                          /* schedule 裡的 reap 收掉做完的 */
+        task_sleep(1);
+    }
+    return 1;
+}
+
+static int locks_selftest(void) {
+    uint32_t all = ADDS * smp_count(), left = memory_left(), promised = pmm_promised();
+    int ok = 1;
+    for (add_locked = 0; add_locked < 2; add_locked++) {
+        sum = 0;
+        ok &= on_every_cpu(add_many);
+        vga_write(add_locked ? "[test] locks: with a spinlock:    " : "[test] locks: only interrupts off: ");
+        print_dec(sum);
+        vga_write(" of ");
+        print_dec(all);
+        vga_putchar('\n');
+        ok &= !add_locked || sum == all;       /* 沒有鎖的那一次不算錯：少了多少每次不一樣，運氣好也可能沒少 */
+    }
+    uint32_t t0 = pit_ticks();
+    ok &= on_every_cpu(wait_across);
+    int quick = pit_ticks() - t0 < 50;
+    vga_write(quick ? "[test] locks: woken by another CPU, both ways\n" : "[test] locks: woken by another CPU, but far too LATE\n");
+    ok &= quick;
+    calls_bad = 0;
+    process_set_verbose(0);
+    ok &= on_every_cpu(call_many) && !calls_bad;
+    process_set_verbose(1);
+    int same = memory_left() == left && pmm_promised() == promised;
+    vga_write(calls_bad ? "[test] locks: CALLS.ELF on every CPU at once: WRONG" : "[test] locks: CALLS.ELF on every CPU at once: all exited with code 0");
+    vga_write(same ? "; frames and heap as before\n" : "; frames or heap are NOT as before\n");
+    return ok && same;
+}
+
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
 static uint32_t take_all(uint32_t *took) {
     uint32_t n = 0;
@@ -2452,6 +2546,7 @@ static int ip_selftest(void) {
 }
 
 void kernel_main(void) {
+    klock_acquire();                    /* Step 41：在 ring 0 就拿著大鎖 */
     vga_init();
 
     vga_set_color(VGA_LIGHT_CYAN, VGA_BLACK);
@@ -2527,6 +2622,10 @@ void kernel_main(void) {
     print_result("races", fat_race_ok() && pmm_ok);
     smp_init();                         /* Step 40：叫醒其他的 CPU */
     print_result("smp", smp_selftest());
+    if (smp_count() > 1) {              /* Step 41：spinlock 與大鎖，要兩顆才測得出來 */
+        print_result("locks", locks_selftest());
+        smp_park();                     /* 別的 CPU 還沒有自己的時鐘，先去睡 */
+    }
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */
     print_result("fork", run_checked("FORK.ELF") && cow_ok);   /* Step 26：fork、exec、共用的 fd */
     print_result("pipe", run_checked("PIPE.ELF"));   /* Step 27：檔尾、EPIPE、比緩衝區大的資料、dup2 */

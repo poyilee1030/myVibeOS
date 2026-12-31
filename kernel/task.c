@@ -16,6 +16,7 @@
  *
  * 【關中斷】環、current、時間片會被 IRQ0（schedule）與一般程式碼同時碰到，
  *  改它們的地方一律先關中斷（irq_save），改完再還原：單一 CPU 上，這就是鎖。
+ *  Step 41 起別顆 CPU 也會來：靠的是大鎖（lock.h），在 ring 0 就拿著，所以這裡的寫法不用改。
  * ========================================================================== */
 
 #include "task.h"
@@ -31,14 +32,24 @@
 #include "signal.h"
 #include "syscall_nr.h"
 #include "vm.h"
+#include "smp.h"
+#include "lock.h"
 
 void task_switch(uint32_t *old_esp, uint32_t new_esp);   /* switch.S */
 
 static struct task  task0;              /* pid 0：開機以來的 kernel_main，用開機堆疊（0x90000 往下）*/
-static struct task *current;
 static uint32_t     next_pid = 1;
-static uint32_t     slice;              /* 目前的 task 還剩幾個 tick */
-static volatile int need_resched;       /* IRQ0 設、irq_handler 讀 */
+
+/* Step 41：每顆 CPU 一份 */
+static struct {
+    struct task *running;
+    struct task *idle;                  /* 沒有別的可跑時跑它：第 0 顆是 pid 0，其他的是下面的 idles，不在環上 */
+    uint32_t slice;                     /* running 還剩幾個 tick */
+    volatile int need_resched;          /* IRQ0 或叫醒 task 的人設，irq_handler 讀 */
+} cpu[MAX_CPUS];
+static struct task idles[MAX_CPUS];
+volatile int task_cpus_parked;
+#define current (cpu[cpu_id()].running)   /* 只在關中斷的時候用；其他地方用 task_current() */
 static uint32_t     switches;
 static struct wait_queue sleepers;      /* task_sleep 的人：沒有人會來叫，只等時間到 */
 
@@ -58,16 +69,18 @@ void task_init(void) {
     task0.next  = &task0;               /* 環上只有自己 */
     task0.kstack_top = 0x90000;         /* stage2 設的開機堆疊頂 */
     current     = &task0;
+    cpu[0].idle = &task0;
     file_init(&task0);
-    slice       = TASK_SLICE;
+    cpu[0].slice = TASK_SLICE;
 }
 
 /* task_trampoline：每個新 task 第一次被換進來時 ret 到這裡。
  *  它是從 schedule() 裡換進來的，那時中斷是關著的（schedule 在 IRQ0 裡、或 task_yield 關了中斷），
  *  而新 task 沒有「呼叫 schedule 的那一層」可以返回、把 IF 還原——所以這裡自己 sti。 */
 static void task_trampoline(void) {
+    void (*entry)(void) = current->entry;
     __asm__ volatile ("sti");
-    current->entry();
+    entry();
     task_exit();
 }
 
@@ -81,7 +94,7 @@ struct task *task_spawn(const char *name, void (*fn)(void), int joinable) {
 
 /* task_new：配好、填好一個 PCB 與它的堆疊，還沒上環（Step 26 起分成兩半：fork 要在上環之前改堆疊）*/
 static struct task *task_new(const char *name, void (*fn)(void), int joinable, const struct user_image *u) {
-    struct task *t = kmalloc(sizeof(struct task));
+    struct task *me = task_current(), *t = kmalloc(sizeof(struct task));
     uint8_t *stack = kmalloc(TASK_STACK_SIZE);
     if (!t || !stack) {
         kfree(t);
@@ -94,6 +107,7 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->kstack_top = (uint32_t)(stack + TASK_STACK_SIZE);
     t->runs  = 0;
     t->exit_code = 0;
+    t->cpu = me->cpu;
     t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
     t->vm        = u ? u->vm : 0;
     t->cr3       = u ? u->vm->pd : 0;
@@ -104,8 +118,8 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->interruptible = t->has_deadline = t->timed_out = 0;
     t->pending = t->blocked = 0;
     t->restorer = 0;
-    t->pgid = current->pgid;           /* 和建立它的人同一組 */
-    t->cwd = current->cwd;             /* 也在同一個目錄（Step 38）。建立它的人還在那裡，所以目錄不會剛好被刪掉 */
+    t->pgid = me->pgid;           /* 和建立它的人同一組 */
+    t->cwd = me->cwd;             /* 也在同一個目錄（Step 38）。建立它的人還在那裡，所以目錄不會剛好被刪掉 */
     for (int i = 0; i < NSIG; i++) {
         t->handler[i] = SIG_DFL;
     }
@@ -147,8 +161,22 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
     if (!t) {
         return 0;
     }
-    file_share(t, current, 3);          /* Step 27：標準輸入、輸出、錯誤跟建立它的人一樣；其他的 fd 不給 */
+    file_share(t, task_current(), 3);          /* Step 27：標準輸入、輸出、錯誤跟建立它的人一樣；其他的 fd 不給 */
     return task_link(t);
+}
+
+struct task *task_spawn_on(uint32_t n, const char *name, void (*fn)(void)) {
+    struct task *t = task_new(name, fn, 0, 0);
+    if (!t) {
+        return 0;
+    }
+    t->cpu = n;
+    file_share(t, task_current(), 3);
+    uint32_t flags = irq_save();
+    task_link(t);
+    cpu[n].need_resched = 1;
+    irq_restore(flags);
+    return t;
 }
 
 /* task_fork：子行程的 kernel 堆疊頂端放一份 struct regs（和父行程這次 system call 的一模一樣，只有 eax 是 0），
@@ -157,7 +185,7 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
 void syscall_common_return(void);       /* isr_stubs.S */
 
 struct task *task_fork(const struct regs *r, const struct user_image *u) {
-    struct task *t = task_new(current->name, 0, 1, u);
+    struct task *me = task_current(), *t = task_new(me->name, 0, 1, u);
     if (!t) {
         return 0;
     }
@@ -170,12 +198,12 @@ struct task *task_fork(const struct regs *r, const struct user_image *u) {
         *--sp = 0;                      /* ebp、ebx、esi、edi：等一下 popa 會蓋掉 */
     }
     t->esp = (uint32_t)sp;
-    t->blocked = current->blocked;     /* Step 28：怎麼處理 signal 也是父行程的一份；還沒處理的不複製 */
-    t->restorer = current->restorer;
+    t->blocked = me->blocked;     /* Step 28：怎麼處理 signal 也是父行程的一份；還沒處理的不複製 */
+    t->restorer = me->restorer;
     for (int i = 0; i < NSIG; i++) {
-        t->handler[i] = current->handler[i];
+        t->handler[i] = me->handler[i];
     }
-    file_share(t, current, TASK_MAX_FILES);
+    file_share(t, me, TASK_MAX_FILES);
     return task_link(t);
 }
 
@@ -190,6 +218,7 @@ void task_exec(const char *name, const struct user_image *u) {
 }
 
 /* reap：把 zombie 從環上拿掉、釋放（不包括目前的 task——它可能正是剛 exit 的那個，還站在自己的堆疊上）。
+ *  別顆 CPU 上剛 exit 的不用擔心：它換到別的堆疊之前都拿著大鎖，那段時間這裡進不來（Step 41）。
  *  在 schedule 裡呼叫，中斷關著；kmalloc / kfree 自己也會關中斷，不會在改 heap 改到一半時被打斷。 */
 static void reap(void) {
     struct task *prev = &task0;
@@ -208,20 +237,31 @@ static void reap(void) {
     }
 }
 
+/* pick（Step 41）：第 n 顆 CPU 的下一個。從 prev 的下一個找起；prev 不在環上（是 idle）就從頭。沒有回 0 */
+static struct task *pick(uint32_t n, struct task *prev) {
+    struct task *first = prev->next ? prev->next : &task0, *t = first;
+    do {
+        if (t->state == TASK_READY && t->cpu == n) {
+            return t;                    /* blocked、zombie 與別顆的都跳過 */
+        }
+        t = t->next;
+    } while (t != first);
+    return 0;
+}
+
 void schedule(void) {
-    uint32_t flags = irq_save();
-    need_resched = 0;
-    slice = TASK_SLICE;
+    uint32_t flags = irq_save(), n = cpu_id();
+    cpu[n].need_resched = 0;
+    cpu[n].slice = TASK_SLICE;
     reap();
 
-    struct task *prev = current;
-    struct task *next = prev->next;
-    while (next != prev && next->state != TASK_READY) {
-        next = next->next;               /* 跳過 blocked 與 zombie */
-    }
-    if (next == prev || next->state != TASK_READY) {
-        irq_restore(flags);              /* 沒有別人可以跑：繼續跑自己 */
-        return;
+    struct task *prev = current, *next = pick(n, prev);
+    if (!next) {
+        if (prev->state == TASK_RUNNING || prev == cpu[n].idle || n == 0) {
+            irq_restore(flags);          /* 沒有別人可以跑：繼續跑自己。第 0 顆的 idle 是 pid 0，在環上：找不到它是出了事，task_exit 會說 */
+            return;
+        }
+        next = cpu[n].idle;              /* 自己睡著或結束了，又沒有別人：換回這一顆的 idle */
     }
     if (prev->state == TASK_RUNNING) {
         prev->state = TASK_READY;        /* blocked、zombie 保持原樣 */
@@ -229,7 +269,7 @@ void schedule(void) {
     next->state = TASK_RUNNING;
     next->runs++;
     switches++;
-    current = next;
+    cpu[n].running = next;
     tss_set_kernel_stack(next->kstack_top);   /* Step 14：next 若在 ring 3 被中斷，CPU 要換到 next 自己的 kernel 堆疊 */
     paging_switch(next->cr3);                 /* Step 17：next 的位址空間。kernel 的區域每一份都一樣，所以換完照樣跑得下去 */
     task_switch(&prev->esp, next->esp);
@@ -245,17 +285,39 @@ void task_yield(void) {
  *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，看完「沒有人 READY」與 hlt 之間不會漏掉叫醒別人的中斷。 */
 void task_idle(void) {
     for (struct task *t = task0.next; t != &task0; t = t->next) {
-        if (t->state == TASK_READY) {
+        if (t->state == TASK_READY && t->cpu == 0) {
             schedule();
             return;
         }
     }
-    __asm__ volatile ("sti; hlt; cli");
+    cpu_idle();                         /* Step 41：hlt 的時候要放掉大鎖 */
+}
+
+/* task_cpu_loop（Step 41）：其他 CPU 的 idle。它們還沒有自己的時鐘，也收不到通知，所以只能空轉，一直看有沒有人給它 task；
+ *  看的時候不拿大鎖：拿著看，別人就進不來；拿了又放、放了又拿，忙的那一顆會被拖慢。 */
+void task_cpu_loop(uint32_t kstack_top) {
+    uint32_t n = cpu_id();
+    copy_name(idles[n].name, "idle");
+    idles[n].state = TASK_RUNNING;
+    idles[n].cpu = n;
+    idles[n].kstack_top = kstack_top;
+    cpu[n].idle = cpu[n].running = &idles[n];
+    for (;;) {
+        klock_release();
+        while (!cpu[n].need_resched && !task_cpus_parked) {
+            __asm__ volatile ("pause");
+        }
+        while (task_cpus_parked) {
+            __asm__ volatile ("cli; hlt");
+        }
+        klock_acquire();
+        schedule();
+    }
 }
 
 void task_ready(struct task *t) {
     t->state = TASK_READY;
-    need_resched = 1;                   /* irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick */
+    cpu[t->cpu].need_resched = 1;                   /* irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick */
 }
 
 /* task_sleep：睡在一條沒有人會來叫的 queue 上，直到期限（Step 31 起和 sleep_on_until 是同一套）。
@@ -328,7 +390,7 @@ int task_kill(uint32_t pid) {
     if (pid == 0) {
         return -1;                       /* kernel 自己不能殺 */
     }
-    if (pid == current->pid) {
+    if (pid == task_current()->pid) {
         task_exit_with(-1);
     }
     uint32_t flags = irq_save();
@@ -385,7 +447,13 @@ uint32_t task_count(void) {
     return n;
 }
 
-struct task *task_current(void) { return current; }
+struct task *task_current(void) {
+    uint32_t flags = irq_save();         /* 問「第幾顆」與讀那一格之間不能被換走 */
+    struct task *t = current;
+    irq_restore(flags);
+    return t;
+}
+
 uint32_t task_switches(void)    { return switches; }
 
 uint32_t task_snapshot(struct task_info *out, uint32_t max) {
@@ -424,11 +492,11 @@ void sched_tick(void) {
             task_ready(t);
         }
     }
-    if (current && slice > 0 && --slice == 0) {
-        need_resched = 1;
+    if (cpu[0].running && cpu[0].slice > 0 && --cpu[0].slice == 0) {   /* IRQ0 只進第 0 顆 */
+        cpu[0].need_resched = 1;
     }
 }
 
 int sched_need_resched(void) {
-    return need_resched;
+    return cpu[cpu_id()].need_resched;
 }
