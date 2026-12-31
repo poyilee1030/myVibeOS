@@ -1931,6 +1931,7 @@ static void pinger(void) {
 /* 叫醒別顆 20 次，一次是叫醒睡著的 task，一次是新建一個。自己關著中斷等，所以只有別顆能跑它們。
  *  別顆要是等到自己的下一個 tick 才發現有事做，兩顆的時候要 20 個 tick */
 static int wakes_quickly(void) {
+    uint32_t tasks = task_count();
     pings = 0;
     int made = task_create("pinger", pinger) != 0;
     task_sleep(2);
@@ -1945,7 +1946,10 @@ static int wakes_quickly(void) {
     }
     int quick = made && task_cpu_ticks(1) - t0 < WAKES / 2;
     irq_restore(irq);
-    task_sleep(2);                             /* 都結束了、被收走 */
+    while (task_count() > tasks) {             /* 做完的要有人呼叫 schedule 才會被收走 */
+        task_yield();
+        task_sleep(1);
+    }
     return quick;
 }
 
