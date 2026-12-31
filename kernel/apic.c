@@ -45,20 +45,32 @@ void lapic_on(void) {
     *reg(REG_SVR) = on | VEC_SPURIOUS;
 }
 
-/* lapic_timer：它數得多快每台機器不一樣，手冊沒有寫。讓它從最大的數往下數，等 PIT 走 10 個 tick，看它數了多少 */
+/* 等 PIT 走到下一步，那一刻的計時器是多少；*tick 是走到第幾步。讀數字的前後那一步又走了，就不知道讀的是什麼時候：重來。
+ *  QEMU 的主機很忙時，這一顆可能在任何兩條指令之間停上幾十 ms */
+static uint32_t at_tick(uint32_t *tick) {
+    uint32_t now;
+    do {
+        uint32_t t = pit_ticks();
+        while (pit_ticks() == t) {
+            __asm__ volatile ("pause");
+        }
+        *tick = pit_ticks();
+        now = *reg(REG_TIMER_NOW);
+    } while (pit_ticks() != *tick);
+    return now;
+}
+
+/* lapic_timer：它數得多快每台機器不一樣，手冊沒有寫。讓它從最大的數往下數，等 PIT 走大約 10 個 tick，看它數了多少 */
 uint32_t lapic_timer(void) {
+    uint32_t t0, t1;
     *reg(REG_TIMER_DIV) = DIV_16;
     *reg(REG_LVT_TIMER) = LVT_MASKED | VEC_TICK;
     *reg(REG_TIMER_INIT) = 0xFFFFFFFFu;
-    uint32_t from = 0, t0 = pit_ticks(), edge = t0;
-    while (pit_ticks() - t0 < 11) {
-        if (edge == t0 && pit_ticks() != t0) {       /* 從剛走一步的那一刻量起 */
-            edge = pit_ticks();
-            from = *reg(REG_TIMER_NOW);
-        }
-        __asm__ volatile ("pause");
-    }
-    uint32_t each = (from - *reg(REG_TIMER_NOW)) / (t0 + 11 - edge);
+    uint32_t from = at_tick(&t0), to;
+    do {
+        to = at_tick(&t1);
+    } while (t1 - t0 < 10);
+    uint32_t each = (from - to) / (t1 - t0);
     *reg(REG_LVT_TIMER) = LVT_PERIODIC | VEC_TICK;
     *reg(REG_TIMER_INIT) = each;
     return each;

@@ -48,6 +48,7 @@ static struct {
     int need_resched;                   /* 自己的 tick 或叫醒 task 的人設，中斷處理完會看 */
     int halted;                         /* 找不到事做，正要 hlt 或已經 hlt（Step 42）：有事做時先叫它 */
     uint32_t ticks;                     /* 自己的時鐘走了幾步 */
+    uint32_t kicks;                     /* 收到幾次 VEC_KICK */
 } cpu[MAX_CPUS];
 static struct task idles[MAX_CPUS];
 #define current (cpu[cpu_id()].running)   /* 只在關中斷的時候用；其他地方用 task_current() */
@@ -518,6 +519,18 @@ void sched_slice(void) {
     if (cpu[n].running && cpu[n].slice > 0 && --cpu[n].slice == 0) {
         cpu[n].need_resched = 1;
     }
+}
+
+void sched_kicked(void) {
+    cpu[cpu_id()].kicks++;
+}
+
+int task_cpu_halted(uint32_t n) {
+    return cpu[n].halted;
+}
+
+uint32_t task_cpu_kicks(uint32_t n) {
+    return cpu[n].kicks;
 }
 
 uint32_t task_cpu_ticks(uint32_t n) {

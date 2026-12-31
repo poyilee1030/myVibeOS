@@ -1874,11 +1874,13 @@ static int on_every_cpu(void (*fn)(void)) {
     uint32_t tasks = task_count(), made = 1;
     ready = finished = 0;
     team = smp_count();
+    uint32_t irq = irq_save();                 /* 自己走到 fn 之前不能被換走：fn 可能要等大家都到，別人佔住第 0 顆的話，pid 0 就到不了 */
     for (uint32_t i = 1; i < smp_count(); i++) {
         made += task_create("worker", fn) != 0;
     }
     team = made;                               /* 有人建不起來就不等他：這一次算錯，但是不能停在這裡 */
     fn();
+    irq_restore(irq);
     while (finished < made || task_count() > tasks) {
         task_yield();                          /* schedule 裡的 reap 收掉做完的 */
         task_sleep(1);
@@ -1928,29 +1930,44 @@ static void pinger(void) {
     }
 }
 
-/* 叫醒別顆 20 次，一次是叫醒睡著的 task，一次是新建一個。自己關著中斷等，所以只有別顆能跑它們。
- *  別顆要是等到自己的下一個 tick 才發現有事做，兩顆的時候要 20 個 tick */
-static int wakes_quickly(void) {
-    uint32_t tasks = task_count();
+/* 給別顆事做 20 次，一次是叫醒睡著的 task，一次是新建一個。自己關著中斷等，所以只有別顆能跑它們。
+ *  數它們收到幾次 VEC_KICK，不量時間：別顆等到自己的下一個 tick 也會發現有事做，只是慢，而主機很忙時什麼都慢。
+ *  偶爾它自己的 tick 剛好先到，那一次會算到後面去，所以只要求一半 */
+static uint32_t all_kicks(void) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < smp_count(); i++) n += task_cpu_kicks(i);
+    return n;
+}
+
+static int gets_kicked(void) {
+    uint32_t tasks = task_count(), kicks[2] = { 0, 0 };          /* [0] 叫醒的，[1] 新建的 */
     pings = 0;
     int made = task_create("pinger", pinger) != 0;
     task_sleep(2);
-    uint32_t irq = irq_save(), t0 = task_cpu_ticks(1);   /* 用第 1 顆的時鐘量：自己的中斷關著，PIT 不會走 */
+    uint32_t irq = irq_save();
     for (uint32_t i = 0; made && i < WAKES; i++) {
+        for (uint32_t n = 1; n < smp_count(); n++) {
+            while (!task_cpu_halted(n)) {      /* 等大家都睡下去：還沒睡的自己會看到，不用叫 */
+                klock_release();
+                __asm__ volatile ("pause");
+                klock_acquire();
+            }
+        }
+        uint32_t before = all_kicks();
         if (i & 1) made = task_create("one", one_ping) != 0;
         else sem_up(&ping_up);
-        if (!made) break;
         klock_release();
-        while (pings == i) __asm__ volatile ("pause");
+        while (made && pings == i) __asm__ volatile ("pause");
         klock_acquire();
+        kicks[i & 1] += all_kicks() - before;
     }
-    int quick = made && task_cpu_ticks(1) - t0 < WAKES / 2;
     irq_restore(irq);
+    for (int i = 0; !made && i < WAKES; i++) sem_up(&ping_up);   /* 建不起來：讓 pinger 也做完，不然下面等不到它 */
     while (task_count() > tasks) {             /* 做完的要有人呼叫 schedule 才會被收走 */
         task_yield();
         task_sleep(1);
     }
-    return quick;
+    return kicks[0] >= WAKES / 4 && kicks[1] >= WAKES / 4;
 }
 
 static int together_selftest(void) {
@@ -1964,10 +1981,9 @@ static int together_selftest(void) {
     }
     vga_write(clocks ? "[test] smp: every CPU has its own clock, all at 100 ticks a second\n" : "[test] smp: some CPU's clock has the WRONG speed\n");
 
-    int quick = 0;
-    for (int tries = 0; tries < 3 && !quick; tries++) quick = wakes_quickly();   /* 主機很忙時，QEMU 的第二顆可能真的晚醒 */
-    vga_write(quick ? "[test] smp: a sleeping CPU wakes up as soon as there is work\n" : "[test] smp: a sleeping CPU wakes up LATE\n");
-    return run_checked("TWO.ELF") && clocks && quick;
+    int kicked = gets_kicked();
+    vga_write(kicked ? "[test] smp: a sleeping CPU is called when there is work\n" : "[test] smp: a sleeping CPU is NOT called when there is work\n");
+    return run_checked("TWO.ELF") && clocks && kicked;
 }
 
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
@@ -2014,15 +2030,47 @@ static int swap_floor_test(void) {
 
 /* Step 36：SWAP.ELF 要寫滿比全部的頁框還多的記憶體，只在記憶體少的機器上跑（tests/swap.expect 用 8 MB）。
  *  一般的 128 MB：到這裡為止一頁都不該搬過 */
+/* Step 42：寫一頁共用過的頁 → #PF（那時頁在，err_code 說「不准寫」）→ 在大鎖外面等 → 別顆把那一頁搬到硬碟 → 才輪到 handler。
+ *  真的發生的機會很小，所以自己排出這個順序：先搬走，再拿當時的 err_code 去叫 handler */
+static int swap_late_fault_test(void) {
+    struct vm *vm = vm_create();
+    struct vm_area a = { .start = SWAP_TEST, .end = SWAP_TEST + PAGE_SIZE, .flags = VM_WRITE };
+    uint32_t promised = pmm_promised();
+    int ok = 0;
+    if (vm) {
+        uint32_t irq = irq_save();
+        paging_switch(vm->pd);
+        task_current()->vm = vm;               /* handler 看的是現在這個行程的 */
+        if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, SWAP_TEST, 1) == 0) {
+            *(volatile uint32_t *)SWAP_TEST = 42;
+            if (swap_make_room() == 0 && !(pd_lookup(vm->pd, SWAP_TEST) & PG_PRESENT)) {
+                struct regs r = { .int_no = 14, .err_code = 7 };   /* 頁在、寫、ring 3 */
+                exc_handler_t h = isr_set_handler(14, 0);
+                isr_set_handler(14, h);
+                __asm__ volatile ("mov %0, %%cr2" : : "r"(SWAP_TEST));
+                ok = h(&r) == 1 && *(volatile uint32_t *)SWAP_TEST == 42;
+            }
+        }
+        task_current()->vm = 0;
+        paging_switch(0);
+        irq_restore(irq);
+    }
+    if (vm) vm_destroy(vm);
+    ok &= pmm_promised() == promised;
+    vga_write(ok ? "[test] swap: a page moved out between a write fault and its handler: brought back\n"
+                 : "[test] swap: a page moved out between a write fault and its handler: the program would be KILLED\n");
+    return ok;
+}
+
 static int swap_selftest(void) {
     int quiet = swap_stats.out + swap_stats.dropped == 0;
     if (pmm_total_frames() > 16 * 256) {
         vga_write(quiet ? "[test] swap: enough memory, nothing was moved\n" : "[test] swap: enough memory, but pages WERE moved\n");
         return quiet;
     }
-    int floor = swap_floor_test();
+    int floor = swap_floor_test(), late = swap_late_fault_test();
     uint32_t free0 = swap_free_slots();
-    int ok = run_checked("SWAP.ELF") && floor;
+    int ok = run_checked("SWAP.ELF") && floor && late;
     vga_write(swap_free_slots() == free0 ? "[test] swap: every slot is free again\n" : "[test] swap: some slots are still TAKEN\n");
     return ok && swap_free_slots() == free0;
 }

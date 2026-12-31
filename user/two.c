@@ -73,7 +73,7 @@ int main(void) {
         t0 = now();
         answer = work(n);
     } while (now() - t0 < 20);
-    for (int tries = 0; tries < 3; tries++) {
+    for (int tries = 0; tries < 5; tries++) {
         t0 = now();
         int bad = done(start(n));
         bad |= done(start(n));

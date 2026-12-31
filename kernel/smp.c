@@ -175,7 +175,7 @@ void smp_init(void) {
 }
 
 void smp_kick(uint32_t n) {
-    lapic_ipi(cpus[n].apic_id, VEC_KICK);
+    lapic_ipi(cpus[n].apic_id, IPI_VECTOR | VEC_KICK);
 }
 
 /* lapic_handler（Step 42）：走 local APIC 進來的中斷，由 isr_stubs.S 的 lapic_common 呼叫。
@@ -186,6 +186,8 @@ void lapic_handler(struct regs *r);
 void lapic_handler(struct regs *r) {
     if (r->int_no == VEC_TICK) {
         sched_slice();
+    } else {
+        sched_kicked();
     }
     lapic_eoi();
     if (sched_need_resched()) {

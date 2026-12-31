@@ -2,7 +2,7 @@
 # smp-suite.sh — 原本在一顆 CPU 上的測試，用好幾顆 CPU 再跑一次（Step 42）：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap
 #
 # 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns swap；不給就全部）
-#   打的字與期望都和一顆的時候同一份。只有 pid 不同：開機時多跑了幾個多核心的測試，所以 signal 的 pid 要往後移。
+#   打的字與期望都和一顆的時候同一份；只有 signal 的期望要放寬幾行（見下面）。
 set -euo pipefail
 N="$1"; shift
 
@@ -28,22 +28,11 @@ dns() {
 }
 dns-inside() { run dns -t 180 -p build/smp-dns.pcap -k tests/dns.keys tests/dns.expect; }
 
-# 期望檔裡 shell 是 pid 102、它留下的 loop 是 109。先開一次機看 shell 是幾號，再把兩份檔案裡的號碼換掉。
-# ps 裡 shell 在哪一顆每次不同；loop 有自己的 CPU，所以是 running，不是 ready
+# 三種行要放寬：ps 裡 shell 在哪一顆每次不同；留下的 loop 有自己的 CPU，是 running 不是 ready；
+# 「ps | wc」的行數不一定：兩顆的時候，ps 可能在 shell 建立 wc 之前就跑完了
 signal() {
-  echo "init: started SHELL.ELF" > build/smp-first.expect
-  run first -t 90 -k tests/until-init.keys build/smp-first.expect
-  local first; first="$(grep -aoP 'started SHELL.ELF \(pid \K[0-9]+' "build/serial-smp$N-first.log")"
-  python3 - "$first" <<'PY'
-import re, sys
-shell = int(sys.argv[1]); loop = shell + 109 - 102
-expect = open("tests/signal.expect", encoding="utf-8").read().replace("102", str(shell)).replace("109", str(loop))
-expect = expect.replace("running    0  SHELL.ELF", "running").replace("ready      -  LOOP.ELF", "running")
-keys = open("tests/signal.keys", encoding="utf-8").read().replace("sendkey 1\nsendkey 0\nsendkey 9\n", "".join(f"sendkey {c}\n" for c in str(loop)))
-open("build/smp-signal.expect", "w", encoding="utf-8").write(expect)
-open("build/smp-signal.keys", "w", encoding="utf-8").write(keys)
-PY
-  run signal -t 120 -k build/smp-signal.keys build/smp-signal.expect
+  sed -E 's/running    0  SHELL.ELF/running/; s/ready      -  LOOP.ELF/running/; /^[0-9]+ [0-9]+ $/d' tests/signal.expect > build/smp-signal.expect
+  run signal -t 120 -k tests/signal.keys build/smp-signal.expect
 }
 
 for t in ${@:-signal files dirs ping dns swap}; do "$t"; done

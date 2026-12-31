@@ -417,15 +417,22 @@ static int page_fault(struct regs *r) {
     uint32_t addr;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
 
+    /* Step 42：err_code 說的是那條指令執行時的樣子。之後我們在大鎖外面等，別顆可能剛好把那一頁搬到硬碟上：要看現在的 */
+    struct vm *vm = task_current()->vm;
+    uint32_t err = r->err_code;
+    if ((err & PF_USER) && vm && !(pd_lookup(vm->pd, addr) & PG_PRESENT)) {
+        err &= ~PF_PRESENT;
+    }
+
     /* Step 26：寫到共用中的頁，是正常的事：複製那一頁、回去重做那條指令，什麼都不印 */
-    int cow = (r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) ? cow_break(addr) : -1;
+    int cow = (err & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE) ? cow_break(addr) : -1;
     if (cow == 0) {
         return 1;
     }
 
     /* Step 34：ring 3 碰到還沒有頁框的位址。答應過的就配一頁、回去重做，也什麼都不印；沒答應過的才是程式的錯。
      * 只收 ring 3 的：kernel 碰使用者的記憶體之前都先經過 user_range_ok，在那之後還會 #PF 就是 kernel 有 bug */
-    if ((r->err_code & (PF_PRESENT | PF_USER)) == PF_USER && vm_fault(task_current()->vm, addr, r->err_code & PF_WRITE) == 0) {
+    if ((err & (PF_PRESENT | PF_USER)) == PF_USER && vm_fault(vm, addr, err & PF_WRITE) == 0) {
         return 1;
     }
 

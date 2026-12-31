@@ -114,6 +114,9 @@ uint32_t task_snapshot(struct task_info *out, uint32_t max);
 /* 給 PIT 與 irq.c 用 */
 void sched_tick(void);                                 /* IRQ0 每 tick 呼叫：叫醒睡到時間的、扣時間片，用完就設「需要重排」*/
 void sched_slice(void);                                /* 每一顆自己的 tick：只扣自己的時間片（Step 42）*/
+void sched_kicked(void);                               /* 這一顆收到 VEC_KICK：只記次數 */
+int  task_cpu_halted(uint32_t n);                      /* 第 n 顆現在沒事做（拿著大鎖問）*/
+uint32_t task_cpu_kicks(uint32_t n);                   /* 第 n 顆收到幾次 */
 uint32_t task_cpu_ticks(uint32_t n);                   /* 第 n 顆自己的時鐘走了幾步 */
 int  sched_need_resched(void);
 void schedule(void);                                   /* 選下一個 READY 的 task 並換過去（呼叫時中斷要關著）*/

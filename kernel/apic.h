@@ -16,6 +16,7 @@
 #include "types.h"
 
 #define IPI_INIT     0x4500u          /* 回到剛通電的樣子，等 STARTUP */
+#define IPI_VECTOR   0x4000u          /* 一般的中斷：低 8 位元是向量。bit 14 除了一種 INIT 之外都要是 1 */
 #define IPI_STARTUP  0x4600u          /* 低 8 位元是頁號：從實體位址 頁號 × 4096 開始跑（real mode）*/
 
 int      lapic_map(uint32_t phys);                    /* 映射那一頁；0，沒頁框 -1 */
