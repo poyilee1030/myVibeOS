@@ -35,7 +35,7 @@ user/swap.c | 一邊用 pipe 傳東西，一邊被別人擠到硬碟上 | sleep
 <h3>先跑一次：兩份工作，誰在等誰</h3>
 <p><code>busy</code> 把同一種工作做兩份，一顆 CPU 一份。每一種先全部靠大鎖跑一次，記下「我在等的時候，拿著鎖的人是為了什麼進 kernel」；再把這一章做好的小鎖打開，比一次時間：</p>
 @@C run=step43/split@@
-@@O run=step43/split lines=1-10 marks=1,2,7,8,10@@
+@@O run=step43/split lines=2-11 marks=2,3,8,9,11@@
 <ol class="marks">
 <li>一直要記憶體、還記憶體。讓別人等最久的是 #PF，也就是第一次碰到一頁的時候。單位是百萬個 CPU 週期。</li>
 <li>拆開之後，時間少了四成。</li>
@@ -109,40 +109,40 @@ user/swap.c | 一邊用 pipe 傳東西，一邊被別人擠到硬碟上 | sleep
 <p>量的方法很簡單。每顆 CPU 進 kernel 時，記下自己是為了什麼（哪一個 system call、哪一種中斷）。拿不到鎖的人，等到之後看看花了幾個週期，記在<strong>拿著鎖的那個人</strong>的帳上，不是記在自己的帳上。我們想知道的是誰擋路，不是誰倒楣。</p>
 <!--gen:f-who-->
 <figure class="fig" id="f-who">
-<svg viewBox="0 0 900 300" role="img" aria-label="讓別人等最久的，單位是百萬個週期。memory：#PF 726、munmap 113。heap：#PF 440、exit 57。fork：#PF 261、exit 192、fork 124。pipe：read 245、write 219">
+<svg viewBox="0 0 900 300" role="img" aria-label="讓別人等最久的，單位是百萬個週期。memory：#PF 808、munmap 112。heap：#PF 430、getpid 70。fork：#PF 268、exit 191、fork 128。pipe：read 248、write 216">
 <defs><marker id="f-who-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <text class="s-head" x="20" y="51">memory</text>
-<rect class="s-box r-bios" x="110" y="24" width="577.8" height="42" rx="6"/>
-<text class="s-lbl" x="398.9" y="42" text-anchor="middle">#PF</text>
-<text class="s-sm" x="398.9" y="59" text-anchor="middle">726</text>
-<rect class="s-box" x="690.8" y="24" width="87.4" height="42" rx="6"/>
-<text class="s-lbl" x="734.5" y="42" text-anchor="middle">munmap</text>
-<text class="s-sm" x="734.5" y="59" text-anchor="middle">113</text>
+<rect class="s-box r-bios" x="110" y="24" width="643.4" height="42" rx="6"/>
+<text class="s-lbl" x="431.7" y="42" text-anchor="middle">#PF</text>
+<text class="s-sm" x="431.7" y="59" text-anchor="middle">808</text>
+<rect class="s-box" x="756.4" y="24" width="86.6" height="42" rx="6"/>
+<text class="s-lbl" x="799.7" y="42" text-anchor="middle">munmap</text>
+<text class="s-sm" x="799.7" y="59" text-anchor="middle">112</text>
 <text class="s-head" x="20" y="107">heap</text>
-<rect class="s-box r-bios" x="110" y="80" width="349" height="42" rx="6"/>
-<text class="s-lbl" x="284.5" y="98" text-anchor="middle">#PF</text>
-<text class="s-sm" x="284.5" y="115" text-anchor="middle">440</text>
-<rect class="s-box" x="462" y="80" width="42.6" height="42" rx="6"/>
-<text class="s-lbl" x="483.3" y="98" text-anchor="middle">exit</text>
-<text class="s-sm" x="483.3" y="115" text-anchor="middle">57</text>
+<rect class="s-box r-bios" x="110" y="80" width="341" height="42" rx="6"/>
+<text class="s-lbl" x="280.5" y="98" text-anchor="middle">#PF</text>
+<text class="s-sm" x="280.5" y="115" text-anchor="middle">430</text>
+<rect class="s-box r-asm" x="454" y="80" width="53" height="42" rx="6"/>
+<text class="s-lbl" x="480.5" y="98" text-anchor="middle">getpid</text>
+<text class="s-sm" x="480.5" y="115" text-anchor="middle">70</text>
 <text class="s-head" x="20" y="163">fork</text>
-<rect class="s-box r-bios" x="110" y="136" width="205.8" height="42" rx="6"/>
-<text class="s-lbl" x="212.9" y="154" text-anchor="middle">#PF</text>
-<text class="s-sm" x="212.9" y="171" text-anchor="middle">261</text>
-<rect class="s-box" x="318.8" y="136" width="150.6" height="42" rx="6"/>
-<text class="s-lbl" x="394.1" y="154" text-anchor="middle">exit</text>
-<text class="s-sm" x="394.1" y="171" text-anchor="middle">192</text>
-<rect class="s-box" x="472.4" y="136" width="96.2" height="42" rx="6"/>
-<text class="s-lbl" x="520.5" y="154" text-anchor="middle">fork</text>
-<text class="s-sm" x="520.5" y="171" text-anchor="middle">124</text>
+<rect class="s-box r-bios" x="110" y="136" width="211.4" height="42" rx="6"/>
+<text class="s-lbl" x="215.7" y="154" text-anchor="middle">#PF</text>
+<text class="s-sm" x="215.7" y="171" text-anchor="middle">268</text>
+<rect class="s-box" x="324.4" y="136" width="149.8" height="42" rx="6"/>
+<text class="s-lbl" x="399.3" y="154" text-anchor="middle">exit</text>
+<text class="s-sm" x="399.3" y="171" text-anchor="middle">191</text>
+<rect class="s-box" x="477.2" y="136" width="99.4" height="42" rx="6"/>
+<text class="s-lbl" x="526.9" y="154" text-anchor="middle">fork</text>
+<text class="s-sm" x="526.9" y="171" text-anchor="middle">128</text>
 <text class="s-head" x="20" y="219">pipe</text>
-<rect class="s-box r-asm" x="110" y="192" width="193" height="42" rx="6"/>
-<text class="s-lbl" x="206.5" y="210" text-anchor="middle">read</text>
-<text class="s-sm" x="206.5" y="227" text-anchor="middle">245</text>
-<rect class="s-box r-asm" x="306" y="192" width="172.2" height="42" rx="6"/>
-<text class="s-lbl" x="392.1" y="210" text-anchor="middle">write</text>
-<text class="s-sm" x="392.1" y="227" text-anchor="middle">219</text>
-<text class="s-sm" x="20" y="276">橘色和藍綠色的，這一章都拿出大鎖了。灰色的還在裡面。getpid 沒有畫：它拆了也沒有比較快。</text>
+<rect class="s-box r-asm" x="110" y="192" width="195.4" height="42" rx="6"/>
+<text class="s-lbl" x="207.7" y="210" text-anchor="middle">read</text>
+<text class="s-sm" x="207.7" y="227" text-anchor="middle">248</text>
+<rect class="s-box r-asm" x="308.4" y="192" width="169.8" height="42" rx="6"/>
+<text class="s-lbl" x="393.3" y="210" text-anchor="middle">write</text>
+<text class="s-sm" x="393.3" y="227" text-anchor="middle">216</text>
+<text class="s-sm" x="20" y="276">橘色和藍綠色的，這一章都拿出大鎖了。灰色的還在裡面。只呼叫 getpid 的那一種沒有畫：拆了也沒有比較快。</text>
 </svg>
 <figcaption>@@FIG:f-who@@ — 先看數字再決定，不然會去拆 kernel heap。</figcaption>
 </figure>

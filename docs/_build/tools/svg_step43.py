@@ -50,11 +50,11 @@ def f_queue():
 
 
 def f_who():
-    f = Fig("f-who", 300, "讓別人等最久的，單位是百萬個週期。memory：#PF 726、munmap 113。heap：#PF 440、exit 57。fork：#PF 261、exit 192、fork 124。pipe：read 245、write 219")
-    rows = (("memory", (("#PF", 726, "bios"), ("munmap", 113, None))),
-            ("heap", (("#PF", 440, "bios"), ("exit", 57, None))),
-            ("fork", (("#PF", 261, "bios"), ("exit", 192, None), ("fork", 124, None))),
-            ("pipe", (("read", 245, "asm"), ("write", 219, "asm"))))
+    f = Fig("f-who", 300, "讓別人等最久的，單位是百萬個週期。memory：#PF 808、munmap 112。heap：#PF 430、getpid 70。fork：#PF 268、exit 191、fork 128。pipe：read 248、write 216")
+    rows = (("memory", (("#PF", 808, "bios"), ("munmap", 112, None))),
+            ("heap", (("#PF", 430, "bios"), ("getpid", 70, "asm"))),
+            ("fork", (("#PF", 268, "bios"), ("exit", 191, None), ("fork", 128, None))),
+            ("pipe", (("read", 248, "asm"), ("write", 216, "asm"))))
     k = 0.8
     for i, (name, parts) in enumerate(rows):
         y, x = 24 + i * 56, 110.0
@@ -62,7 +62,7 @@ def f_who():
         for what, n, role in parts:
             f.labeled(x, y, n * k - 3, 42, what, sub=str(n), role=role)
             x += n * k
-    f.text(20, 276, "橘色和藍綠色的，這一章都拿出大鎖了。灰色的還在裡面。getpid 沒有畫：它拆了也沒有比較快。", "s-sm")
+    f.text(20, 276, "橘色和藍綠色的，這一章都拿出大鎖了。灰色的還在裡面。只呼叫 getpid 的那一種沒有畫：拆了也沒有比較快。", "s-sm")
     return figure(f, "先看數字再決定，不然會去拆 kernel heap。")
 
 
