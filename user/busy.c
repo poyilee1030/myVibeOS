@@ -151,7 +151,7 @@ static int same(const char *a, const char *b) {
 }
 
 static const struct { const char *name; int (*fn)(int); int n; } work[] = {
-    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 }, { "talk", talk, 20000 }, { "crowd", crowd, 20000 },
+    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 1000 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 }, { "talk", talk, 20000 }, { "crowd", crowd, 20000 },
 };
 
 int main(int argc, char **argv) {
