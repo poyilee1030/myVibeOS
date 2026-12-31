@@ -2150,10 +2150,11 @@ static int still_test(void) {
         irq_restore(irq);
         task_yield();
     }
-    ok &= ok && process_wait(pid, &code) == 0 && code == 0 && tries > 20 && moved == 0;
-    vga_write(ok ? "[test] split: while its pages are being moved, a program that is woken up waits\n"
-                 : "[test] split: while its pages are being moved, a program that is woken up USES them\n");
-    return ok;
+    int ran = ok && process_wait(pid, &code) == 0 && code == 0 && tries > 20;
+    vga_write(moved ? "[test] split: while its pages are being moved, a program that is woken up USES them\n"
+              : ran ? "[test] split: while its pages are being moved, a program that is woken up waits\n"
+                    : "[test] split: the two programs did not run long enough to try\n");
+    return ran && moved == 0;
 }
 
 /* 讓別人等最久的那三個 */
