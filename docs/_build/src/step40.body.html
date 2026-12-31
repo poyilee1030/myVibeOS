@@ -1,0 +1,464 @@
+<!--LEDE-->
+<p>電腦裡早就不只一顆 CPU，可是到目前為止，從 boot sector 到 shell，全部都是同一顆在跑。其他的一直都在，只是睡著，等人用中斷叫它。這一章從韌體留下的表找出有幾顆，一顆一顆<strong class="k">叫醒</strong>。醒來的那一顆在 real mode，所以 Step 1 到 Step 10 走過的路，它要自己再走一遍。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>從 ACPI 的表問出有幾顆 CPU，送 INIT 與 STARTUP 叫醒，讓每一顆換上自己的堆疊與 TSS，報到，然後睡著。</dd>
+<dt>誰和誰互動</dt><dd>第一顆 CPU（BSP）：找表、準備一頁程式、送中斷。其他的 CPU（AP）：從那一頁跑起，走到 C。韌體：開機時把表留在記憶體裡。</dd>
+<dt>這一章不講</dt><dd>鎖、讓第二顆跑行程（後面三章）、I/O APIC、超過 255 顆要用的 x2APIC。</dd>
+<!--FILES-->
+kernel/acpi.c | 新檔：RSDP → RSDT → MADT，抄出每一顆的 APIC ID | count
+kernel/acpi.h | 新檔：介面 | count
+kernel/apic.c | 新檔：讀自己的 ID、送中斷給另一顆 | wake
+kernel/apic.h | 新檔：INIT 與 STARTUP 的值 | wake
+kernel/smp.c | 新檔：一次叫一顆，等它報到 | wake
+kernel/smp.h | 新檔：<code>struct cpu</code> | own
+kernel/ap_boot.S | 新檔：醒來的 CPU 跑的第一段 | tramp
+kernel/gdt.c | 每顆 CPU 一個 TSS | own
+kernel/gdt.h | 同上 | own
+kernel/idt.c | <code>lidt</code> 每顆都要做一次 | own
+kernel/idt.h | 同上 | own
+kernel/layout.h | 0x1000 那一頁給醒來的 CPU | tramp
+kernel/kernel.c | 開機時叫醒、比對每一顆讀回來的值 | check
+Makefile | 多四個檔 | wake
+scripts/qemu-check.sh | <code>-c</code>：幾顆 CPU | check
+scripts/smp-check.py | 新檔：和 QEMU 自己說的比 | check
+tests/smp.expect | 新檔：兩顆 | check
+<!--BODY-->
+<h2 id="count">有幾顆 CPU</h2>
+<h3>先跑一次：兩張表，兩個答案</h3>
+<p>PC 上有兩張表寫著有幾顆 CPU。舊的叫 MP table，格式簡單，一百多行就讀得完。先看它說什麼。<code>info cpus</code> 是 QEMU 自己數的，拿來對照：</p>
+@@C run=step40/mp@@
+@@O run=step40/mp lines=1-6 marks=2,3,6@@
+<ol class="marks">
+<li>QEMU 說有兩顆。</li>
+<li>MP table 只列了一顆。<code>-smp 2</code> 是「一個插槽、裡面兩個核心」，這個 BIOS 每個插槽只寫第一個核心。</li>
+<li>改成兩個插槽，它才列出兩顆。</li>
+</ol>
+<p>照 MP table 做，在一般的機器上會以為只有一顆，而且看起來完全正常。所以這裡用新的那一套：<strong class="k">ACPI</strong>。</p>
+<div class="note"><p class="t">先認識 ACPI</p>
+<p>ACPI 是韌體告訴作業系統「這台機器長什麼樣子」的規格：有幾顆 CPU、怎麼關機、電池剩多少。大部分的內容是一組放在記憶體裡的表，每張表開頭有四個字的簽名。這一章只看簽名是 <code>APIC</code> 的那一張，規格裡叫 MADT（Multiple APIC Description Table）。</p></div>
+<!--gen:f-acpi-->
+<figure class="fig" id="f-acpi">
+<svg viewBox="0 0 900 250" role="img" aria-label="從 RSDP 走到 MADT。RSDP 在 0xF5290，指到 RSDT；RSDT 列出好幾張表的位址；其中簽名是 APIC 的那一張列出每一顆 CPU 的 APIC ID">
+<defs><marker id="f-acpi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="20" y="60" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="110" y="85" text-anchor="middle">RSDP</text>
+<text class="s-sm" x="110" y="102" text-anchor="middle">0x000F5290</text>
+<text class="s-sm" x="20" y="44">掃 0xE0000–0xFFFFF</text>
+<rect class="s-box r-bios" x="270" y="60" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="360" y="85" text-anchor="middle">RSDT</text>
+<text class="s-sm" x="360" y="102" text-anchor="middle">0x07FE1CAD</text>
+<line x1="200" y1="88" x2="268" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-acpi-ar)"/>
+<text class="s-sm" x="234" y="78" text-anchor="middle">rsdt</text>
+<text class="s-sm" x="270" y="44">一串位址，每個 4 bytes</text>
+<rect class="s-box" x="520" y="20" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="595" y="42" text-anchor="middle">FACP</text>
+<text class="s-sm" x="595" y="59" text-anchor="middle">電源</text>
+<line x1="450" y1="88" x2="518" y2="45" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-acpi-ar)"/>
+<rect class="s-box r-bios" x="520" y="82" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="595" y="104" text-anchor="middle">APIC</text>
+<text class="s-sm" x="595" y="121" text-anchor="middle">這就是 MADT</text>
+<line x1="450" y1="88" x2="518" y2="107" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-acpi-ar)"/>
+<rect class="s-box" x="520" y="144" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="595" y="166" text-anchor="middle">HPET</text>
+<text class="s-sm" x="595" y="183" text-anchor="middle">計時器</text>
+<line x1="450" y1="88" x2="518" y2="169" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-acpi-ar)"/>
+<rect class="s-box r-c" x="740" y="40" width="140" height="40" rx="6"/>
+<text class="s-lbl" x="810" y="64.5" text-anchor="middle">APIC ID 0</text>
+<rect class="s-box r-asm" x="740" y="94" width="140" height="40" rx="6"/>
+<text class="s-lbl" x="810" y="118.5" text-anchor="middle">APIC ID 1</text>
+<line x1="670" y1="107" x2="738" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-acpi-ar)"/>
+<line x1="670" y1="107" x2="738" y2="114" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-acpi-ar)"/>
+<text class="s-sm" x="20" y="226">每一張表都有簽名與檢查和：全部的 byte 加起來，低 8 位元是 0。不對就當作沒有這張表。</text>
+</svg>
+<figcaption>@@FIG:f-acpi@@ — 三步走到一份名單。中間的箭頭都是實體位址。</figcaption>
+</figure>
+<!--/gen:f-acpi-->
+<p>要走三步。RSDP 藏在 BIOS 的區域裡，要自己掃：每 16 bytes 看一次，有沒有 <code>RSD PTR </code> 這八個字，加起來的檢查和是不是 0。它指到 RSDT，一張「其他的表在哪裡」的清單。再從清單裡找簽名是 <code>APIC</code> 的。</p>
+<h3>表在一對一映射的外面</h3>
+<p>RSDT 在 <code>0x07FE1CAD</code>，快到 128 MB 了。開了分頁之後，kernel 只有前 4 MB 是虛擬位址等於實體位址，直接拿這個位址去讀會 #PF。所以留四頁虛擬位址當<strong class="k">窗口</strong>：要看哪裡，就把窗口對過去。</p>
+<!--gen:f-window-->
+<figure class="fig" id="f-window">
+<svg viewBox="0 0 900 280" role="img" aria-label="窗口。實體記憶體 128 MB，前 4 MB 一對一映射；RSDT 在最高處。虛擬位址 0xFEF00000 起四頁是窗口，現在對到 RSDT 那一頁">
+<defs><marker id="f-window-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">虛擬位址（kernel 用的）</text>
+<text class="s-head" x="20" y="178">實體記憶體</text>
+<rect class="s-box r-c" x="20" y="42" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="62" text-anchor="middle">0 – 4 MB</text>
+<text class="s-sm" x="95" y="79" text-anchor="middle">kernel 在這裡</text>
+<rect class="s-box r-c" x="330" y="42" width="130" height="46" rx="6"/>
+<text class="s-lbl" x="395" y="62" text-anchor="middle">0xE0000000</text>
+<text class="s-sm" x="395" y="79" text-anchor="middle">heap</text>
+<rect class="s-box r-dev" x="520" y="42" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="595" y="62" text-anchor="middle">0xFEE00000</text>
+<text class="s-sm" x="595" y="79" text-anchor="middle">local APIC</text>
+<rect class="s-box r-asm" x="700" y="42" width="180" height="46" rx="6"/>
+<text class="s-lbl" x="790" y="62" text-anchor="middle">0xFEF00000</text>
+<text class="s-sm" x="790" y="79" text-anchor="middle">窗口，4 頁</text>
+<rect class="s-box r-c" x="20" y="192" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="219.5" text-anchor="middle">0 – 4 MB</text>
+<rect class="s-box" x="170" y="192" width="480" height="46" rx="6"/>
+<text class="s-sm" x="410" y="219" text-anchor="middle">其他的 RAM</text>
+<rect class="s-box r-bios" x="650" y="192" width="160" height="46" rx="6"/>
+<text class="s-lbl" x="730" y="212" text-anchor="middle">0x07FE1000</text>
+<text class="s-sm" x="730" y="229" text-anchor="middle">RSDT 從 0xCAD 開始</text>
+<line x1="95" y1="88" x2="95" y2="190" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-window-ar)"/>
+<text class="s-sm" x="105" y="140">一樣的位址</text>
+<path d="M790,88 L735,190" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-window-ar)"/>
+<text class="s-sm" x="780" y="140">要看才對過去</text>
+<text class="s-sm" x="20" y="266">直接讀 0x07FE1CAD 會 #PF：那個虛擬位址沒有映射到任何東西。</text>
+</svg>
+<figcaption>@@FIG:f-window@@ — 看完一張表，窗口就可以移去看下一張。</figcaption>
+</figure>
+<!--/gen:f-window-->
+@@L path=kernel/acpi.c lines=71-93 hot=77,81,86,91,92 cap="先對到標頭看有多長，再對一次把整張都放進來，算檢查和"@@
+<p>表不一定對齊 4 KB（<code>0x07FE1CAD</code> 就不是），所以窗口要從那一頁的開頭映射起，回傳時再加上頁內的位移。窗口只有一個，看別的表之後，原本拿到的指標就指到別的東西了。</p>
+<h3>MADT 裡的一項一項</h3>
+<p>MADT 後面是一串長度不同的紀錄。每一項的第一個 byte 是種類，第二個是長度。種類 0 是一顆 CPU，裡面有它的 <strong class="k">APIC ID</strong>。不認識的種類就照長度跳過去：</p>
+@@L path=kernel/acpi.c lines=132-141 hot=132,134,136 cap="flags 的 bit 0 是「真的插著」。空的插槽也會列在表上"@@
+<p>有兩個地方容易漏。空的插槽也會出現在表上，只是 <code>flags</code> 的第 0 位是 0，去叫它不會有人回答。長度如果是 0，迴圈就永遠停在同一項，所以小於 2 就不往下走。</p>
+<div class="ask"><p class="q">作業系統怎麼知道機器有哪些硬體？</p>
+<p><strong>兩種來源。匯流排自己問得出來的，例如 PCI、USB，掃一遍就好。問不出來的，要靠別人寫好的描述：PC 上是韌體給的 ACPI 表，嵌入式的 ARM 或 RISC-V 上是 device tree。</strong></p>
+<p>myVibeOS：網卡是掃 PCI 找到的（Step 29），記憶體地圖是問 BIOS 的（Step 9），有幾顆 CPU 是從 ACPI 看的。</p>
+<p>代價：描述是人寫的，會寫錯。這一章的 MP table 就是例子。</p></div>
+
+<h2 id="wake">叫醒：兩個中斷</h2>
+<h3>先跑一次：只叫一聲不會醒</h3>
+<p>叫醒要送兩個中斷：先 INIT，再 STARTUP。只送後面那個試試看：</p>
+@@C run=step40/noinit@@
+@@O run=step40/noinit lines=3-5 marks=3,4,5@@
+<ol class="marks">
+<li>等了 0.4 秒，沒有人報到。</li>
+<li>放棄那一顆，用剩下的繼續。這是故意的：叫不醒不該讓整台機器停住。</li>
+<li>有起來的（只有第一顆）都是對的，所以測試照樣過。會不會少一顆，要看上面那一行。</li>
+</ol>
+<p>那一顆其實跑過一小段：BIOS 開機時叫過它，做完自己的事就讓它 <code>hlt</code>。STARTUP 只對「剛通電、在等 STARTUP」的 CPU 有用，對一顆已經在跑的，它會被忽略。INIT 就是用來讓它回到剛通電的樣子。</p>
+<!--gen:f-seq-->
+<figure class="fig" id="f-seq">
+<svg viewBox="0 0 900 300" role="img" aria-label="叫醒的順序。第一顆送 INIT，第二顆回到剛通電的樣子；等 10 ms；送 STARTUP 帶頁號 1；第二顆從 0x1000 開始跑，走到 C，把 up 設成 1；第一顆看到就叫下一顆">
+<defs><marker id="f-seq-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="58">第 0 顆</text>
+<text class="s-head" x="20" y="218">第 1 顆</text>
+<line x1="90" y1="74" x2="880" y2="74" stroke="var(--muted)" stroke-width="1.5"/>
+<line x1="90" y1="234" x2="880" y2="234" stroke="var(--muted)" stroke-width="1.5"/>
+<rect class="s-box r-c" x="100" y="40" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="155" y="64.5" text-anchor="middle">INIT</text>
+<rect class="s-box" x="225" y="40" width="170" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="310" y="64.5" text-anchor="middle">等至少 10 ms</text>
+<rect class="s-box r-c" x="410" y="40" width="140" height="40" rx="6"/>
+<text class="s-lbl" x="480" y="64.5" text-anchor="middle">STARTUP 頁 1</text>
+<rect class="s-box" x="565" y="40" width="190" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="660" y="64.5" text-anchor="middle">等 up 變成 1</text>
+<rect class="s-box r-c" x="770" y="40" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="825" y="64.5" text-anchor="middle">叫下一顆</text>
+<rect class="s-box" x="90" y="200" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="120" y="224.5" text-anchor="middle">hlt</text>
+<rect class="s-box" x="165" y="200" width="290" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="310" y="224.5" text-anchor="middle">剛通電的樣子，等 STARTUP</text>
+<rect class="s-box r-asm" x="490" y="200" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="555" y="217" text-anchor="middle">0x1000</text>
+<text class="s-sm" x="555" y="234" text-anchor="middle">real mode</text>
+<rect class="s-box r-asm" x="630" y="200" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="685" y="224.5" text-anchor="middle">ap_main</text>
+<rect class="s-box r-asm" x="750" y="200" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="780" y="224.5" text-anchor="middle">up=1</text>
+<rect class="s-box" x="820" y="200" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="850" y="224.5" text-anchor="middle">hlt</text>
+<line x1="155" y1="80" x2="175" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seq-ar)"/>
+<line x1="480" y1="80" x2="510" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seq-ar)"/>
+<path d="M780,200 L758,84" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-seq-ar)"/>
+<text class="s-sm" x="180" y="144">中斷（IPI）</text>
+<text class="s-sm" x="510" y="144">中斷（IPI）</text>
+<text class="s-sm" x="780" y="144">寫記憶體</text>
+<text class="s-sm" x="20" y="280">去的時候用中斷，因為它還沒有在執行程式。回來的時候只要寫一格記憶體，第一顆一直在看。</text>
+</svg>
+<figcaption>@@FIG:f-seq@@ — 一次叫一顆，等它報到再叫下一顆。</figcaption>
+</figure>
+<!--/gen:f-seq-->
+<p>STARTUP 只帶 8 個位元：頁號。CPU 從「頁號 × 4096」開始跑，所以程式一定要放在 1 MB 以下，而且對齊 4 KB。這裡用 <code>0x1000</code>，前面是 E820 的地圖（<code>0x500</code> 起），後面是 Stage 1，中間剛好空著。</p>
+@@L path=kernel/smp.c lines=86-103 hot=90,93,94,98,99 cap="叫一顆：INIT、等、STARTUP、等它報到；沒有回答就再試一次"@@
+<p>放棄之前要再送一次 INIT，還要等一下才把堆疊還掉。不然它要是晚一點才醒來，用的就是已經還給別人的記憶體。</p>
+<h3>同一個位址，每顆看到自己的</h3>
+<p>送中斷給另一顆 CPU，要靠 <strong class="k">local APIC</strong>。每顆 CPU 裡面都有一個自己的中斷控制器，暫存器都在實體位址 <code>0xFEE00000</code>。</p>
+<!--gen:f-lapic-->
+<figure class="fig" id="f-lapic">
+<svg viewBox="0 0 900 270" role="img" aria-label="兩顆 CPU 各有一個 local APIC。都讀 0xFEE00020，第 0 顆讀到 0，第 1 顆讀到 1。第 0 顆寫 ICR，中斷經過匯流排送到第 1 顆">
+<defs><marker id="f-lapic-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="40" y="40" width="380" height="150" rx="6"/>
+<text class="s-head" x="56" y="62">第 0 顆 CPU</text>
+<rect class="s-box" x="56" y="80" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="131" y="99" text-anchor="middle">mov 0xFEE00020</text>
+<text class="s-sm" x="131" y="116" text-anchor="middle">讀 ID</text>
+<rect class="s-box r-dev" x="256" y="76" width="148" height="100" rx="6"/>
+<text class="s-lbl" x="330" y="123" text-anchor="middle">local APIC</text>
+<text class="s-sm" x="330" y="140" text-anchor="middle">ID = 0</text>
+<line x1="206" y1="102" x2="254" y2="102" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lapic-ar)"/>
+<rect class="s-box r-asm" x="480" y="40" width="380" height="150" rx="6"/>
+<text class="s-head" x="496" y="62">第 1 顆 CPU</text>
+<rect class="s-box" x="496" y="80" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="571" y="99" text-anchor="middle">mov 0xFEE00020</text>
+<text class="s-sm" x="571" y="116" text-anchor="middle">讀 ID</text>
+<rect class="s-box r-dev" x="696" y="76" width="148" height="100" rx="6"/>
+<text class="s-lbl" x="770" y="123" text-anchor="middle">local APIC</text>
+<text class="s-sm" x="770" y="140" text-anchor="middle">ID = 1</text>
+<line x1="646" y1="102" x2="694" y2="102" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lapic-ar)"/>
+<rect class="s-box" x="56" y="134" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="131" y="158.5" text-anchor="middle">寫 ICR：給 1</text>
+<line x1="206" y1="154" x2="254" y2="154" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lapic-ar)"/>
+<path d="M330,176 L330,222 L770,222 L770,178" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lapic-ar)"/>
+<text class="s-lbl" x="550" y="214" text-anchor="middle">INIT、STARTUP</text>
+<text class="s-sm" x="20" y="256">讀寫 0xFEE00000 那一頁不會到記憶體去，在 CPU 裡面就被自己的 local APIC 接走了。</text>
+</svg>
+<figcaption>@@FIG:f-lapic@@ — 同一條指令，在哪一顆上跑，就讀到哪一顆的 ID。</figcaption>
+</figure>
+<!--/gen:f-lapic-->
+<p>這個位址很特別：兩顆 CPU 讀同一個位址，讀到的是不同的東西，因為這個讀取根本不會離開 CPU。「我是哪一顆」就是這樣問出來的。</p>
+@@L path=kernel/apic.c lines=25-37 hot=26,31,32,33 cap="先寫收件人，再寫內容。寫下內容的那一刻就送出去了"@@
+<p>收件人和內容要分兩次寫。如果中間插進一個中斷，它也送了別的，收件人就被改掉了，所以這裡關著中斷。</p>
+<div class="note warn"><p class="t">不要去動 LINT0</p>
+<p>鍵盤、計時器、網卡的中斷還是走 8259，再從第一顆 CPU 的 LINT0 這支腳進來。BIOS 已經把它設好了。很多範例會順手把 local APIC 整個重設一次，8259 的中斷就再也進不來。這一章只讀 ID、送中斷，別的都不碰。</p></div>
+
+<h2 id="tramp">從 real mode 再走一次</h2>
+<p>醒來的 CPU 和 1978 年的 8086 一樣：16 位元、沒有保護、沒有分頁。它的第一段程式叫 <strong class="k">trampoline</strong>（跳板），<code>smp.c</code> 先把它從 kernel 裡複製到 <code>0x1000</code>。</p>
+<h3>先跑一次：<code>call</code> 會跳到別的地方</h3>
+<p>最後要跳進 C 的 <code>ap_main</code>。把那兩行換成平常的 <code>call ap_main</code>，看起來一模一樣：</p>
+@@C run=step40/call@@
+@@O run=step40/call lines=3-8 marks=4,5@@
+<ol class="marks">
+<li>剛找到兩顆 CPU，準備叫第二顆。</li>
+<li>整台機器重開了，而且一直重來。</li>
+</ol>
+<!--gen:f-call-->
+<figure class="fig" id="f-call">
+<svg viewBox="0 0 900 290" role="img" aria-label="相對的 call 搬家之後跳錯。在連結的位置，往回跳 d 就到 ap_main；複製到 0x1000 之後，同樣往回跳 d，落在 0xBE8 附近，那裡沒有程式">
+<defs><marker id="f-call-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">linker 算的時候</text>
+<rect class="s-box" x="20" y="40" width="860" height="50" rx="6"/>
+<rect class="s-box r-c" x="520" y="40" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="585" y="69.5" text-anchor="middle">ap_main</text>
+<rect class="s-box r-asm" x="700" y="40" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="780" y="62" text-anchor="middle">跳板</text>
+<text class="s-sm" x="780" y="79" text-anchor="middle">在 kernel 裡</text>
+<path d="M780,90 L780,112 L540,112 L540,92" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-call-ar)"/>
+<text class="s-lbl" x="660" y="128" text-anchor="middle">往回跳 d</text>
+<text class="s-head" x="20" y="168">真的執行的時候</text>
+<rect class="s-box" x="20" y="180" width="860" height="50" rx="6"/>
+<rect class="s-box r-bios" x="40" y="180" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="105" y="202" text-anchor="middle">空的</text>
+<text class="s-sm" x="105" y="219" text-anchor="middle">0xBE8</text>
+<rect class="s-box r-asm" x="220" y="180" width="160" height="50" rx="6"/>
+<text class="s-lbl" x="300" y="202" text-anchor="middle">複製過去的</text>
+<text class="s-sm" x="300" y="219" text-anchor="middle">0x1000</text>
+<rect class="s-box r-c" x="520" y="180" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="585" y="209.5" text-anchor="middle">ap_main</text>
+<rect class="s-box" x="700" y="180" width="160" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="780" y="209.5" text-anchor="middle">原本的</text>
+<path d="M300,230 L300,252 L60,252 L60,232" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-call-ar)"/>
+<text class="s-lbl" x="180" y="268" text-anchor="middle">一樣往回跳 d</text>
+</svg>
+<figcaption>@@FIG:f-call@@ — 距離沒有變，起點變了。</figcaption>
+</figure>
+<!--/gen:f-call-->
+<p><code>call</code> 的機器碼裡存的不是「去哪裡」，是「離這裡多遠」。linker 是照 kernel 裡的位置算的，<code>ap_main</code> 剛好在前面約 1 KB。程式搬到 <code>0x1000</code> 之後，同樣的距離就跳到 <code>0xBE8</code> 附近，那裡什麼都沒有。那顆 CPU 執行到一堆不是程式的 bytes，出了例外，可是它還沒有 IDT，於是 triple fault。一顆 CPU 的 triple fault 會讓<strong class="k">整台機器</strong>重開，第一顆也一起。</p>
+@@L path=kernel/ap_boot.S lines=21-46 hot=22,26,30,42,43,45,46 cap="Step 1 到 Step 10，濃縮成二十幾行"@@
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 270" role="img" aria-label="第二顆走的路和第一顆當初的對照。GDT、protected mode、載入 CR3、開分頁、堆疊、C。A20、讀磁碟、建頁表、填 IDT 都不用再做">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">第 1 顆 CPU 走的</text>
+<rect class="s-box r-asm" x="20" y="42" width="125" height="52" rx="6"/>
+<text class="s-lbl" x="82.5" y="65" text-anchor="middle">real mode</text>
+<text class="s-sm" x="82.5" y="82" text-anchor="middle">Step 1</text>
+<rect class="s-box r-asm" x="167" y="42" width="125" height="52" rx="6"/>
+<text class="s-lbl" x="229.5" y="65" text-anchor="middle">GDT</text>
+<text class="s-sm" x="229.5" y="82" text-anchor="middle">Step 3</text>
+<line x1="145" y1="68" x2="165" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="314" y="42" width="125" height="52" rx="6"/>
+<text class="s-lbl" x="376.5" y="65" text-anchor="middle">CR0.PE</text>
+<text class="s-sm" x="376.5" y="82" text-anchor="middle">Step 3</text>
+<line x1="292" y1="68" x2="312" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="461" y="42" width="125" height="52" rx="6"/>
+<text class="s-lbl" x="523.5" y="65" text-anchor="middle">CR3、CR0.PG</text>
+<text class="s-sm" x="523.5" y="82" text-anchor="middle">Step 10</text>
+<line x1="439" y1="68" x2="459" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="608" y="42" width="125" height="52" rx="6"/>
+<text class="s-lbl" x="670.5" y="65" text-anchor="middle">自己的堆疊</text>
+<text class="s-sm" x="670.5" y="82" text-anchor="middle">Step 4</text>
+<line x1="586" y1="68" x2="606" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<rect class="s-box r-asm" x="755" y="42" width="125" height="52" rx="6"/>
+<text class="s-lbl" x="817.5" y="65" text-anchor="middle">ap_main</text>
+<text class="s-sm" x="817.5" y="82" text-anchor="middle">C</text>
+<line x1="733" y1="68" x2="753" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-head" x="20" y="138">第 0 顆做過、不用再做的</text>
+<rect class="s-box r-c" x="20" y="152" width="158" height="52" rx="6"/>
+<text class="s-lbl" x="99" y="175" text-anchor="middle">從磁碟讀 kernel</text>
+<text class="s-sm" x="99" y="192" text-anchor="middle">Step 2</text>
+<rect class="s-box r-c" x="193" y="152" width="158" height="52" rx="6"/>
+<text class="s-lbl" x="272" y="175" text-anchor="middle">開 A20</text>
+<text class="s-sm" x="272" y="192" text-anchor="middle">Step 3</text>
+<rect class="s-box r-c" x="366" y="152" width="158" height="52" rx="6"/>
+<text class="s-lbl" x="445" y="175" text-anchor="middle">清 .bss</text>
+<text class="s-sm" x="445" y="192" text-anchor="middle">Step 4</text>
+<rect class="s-box r-c" x="539" y="152" width="158" height="52" rx="6"/>
+<text class="s-lbl" x="618" y="175" text-anchor="middle">填 IDT</text>
+<text class="s-sm" x="618" y="192" text-anchor="middle">Step 6</text>
+<rect class="s-box r-c" x="712" y="152" width="158" height="52" rx="6"/>
+<text class="s-lbl" x="791" y="175" text-anchor="middle">建頁表</text>
+<text class="s-sm" x="791" y="192" text-anchor="middle">Step 10</text>
+<text class="s-sm" x="20" y="240">清 .bss 尤其不能再做一次：kernel 的全域變數都在那裡，第一顆正在用。</text>
+</svg>
+<figcaption>@@FIG:f-path@@ — 東西都是現成的，它只要把自己的暫存器指過去。</figcaption>
+</figure>
+<!--/gen:f-path-->
+<p>路短了很多，因為第一顆已經把東西準備好了。A20 開著，頁表建好了，IDT 填滿了。剩下的只是把每一個暫存器指過去。</p>
+<p><code>AT(標籤)</code> 是這段程式的重點。它被連結在 kernel 裡，卻在別的地方執行，所以每一個自己的標籤都要換算成 <code>0x1000</code> 起的位址。GDT 的位址、<code>ljmp</code> 的目標，都是這樣。</p>
+<h3>CR0 要整個照抄</h3>
+<p>開分頁只要設 CR0 的一個位元。只設那一個，其他的不管，會怎樣？</p>
+@@C run=step40/cr0@@
+@@O run=step40/cr0 lines=3-5 marks=3,4,5@@
+<ol class="marks">
+<li>第一顆：<code>0x80010011</code>。</li>
+<li>第二顆：<code>0xE0000011</code>。它跑得起來，可是有三個位元不一樣。</li>
+<li>開機測試比對每一顆讀回來的值，抓到了。</li>
+</ol>
+<!--gen:f-cr0-->
+<figure class="fig" id="f-cr0">
+<svg viewBox="0 0 900 250" role="img" aria-label="CR0 的五個位元。第一顆 PG 1、CD 0、NW 0、WP 1、PE 1。只開 PG 的第二顆 PG 1、CD 1、NW 1、WP 0、PE 1">
+<defs><marker id="f-cr0-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="100">第 0 顆</text>
+<text class="s-mono" x="20" y="118">0x80010011</text>
+<text class="s-lbl" x="20" y="170">只開分頁的</text>
+<text class="s-mono" x="20" y="188">0xE0000011</text>
+<text class="s-head" x="215" y="34" text-anchor="middle">PG</text>
+<text class="s-sm" x="215" y="54" text-anchor="middle">分頁</text>
+<rect class="s-box r-c" x="150" y="82" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="215" y="108.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="150" y="152" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="215" y="178.5" text-anchor="middle">1</text>
+<text class="s-head" x="363" y="34" text-anchor="middle">CD</text>
+<text class="s-sm" x="363" y="54" text-anchor="middle">關快取</text>
+<rect class="s-box r-c" x="298" y="82" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="363" y="108.5" text-anchor="middle">0</text>
+<rect class="s-box r-bios" x="298" y="152" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="363" y="178.5" text-anchor="middle">1</text>
+<text class="s-head" x="511" y="34" text-anchor="middle">NW</text>
+<text class="s-sm" x="511" y="54" text-anchor="middle">不寫回</text>
+<rect class="s-box r-c" x="446" y="82" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="511" y="108.5" text-anchor="middle">0</text>
+<rect class="s-box r-bios" x="446" y="152" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="511" y="178.5" text-anchor="middle">1</text>
+<text class="s-head" x="659" y="34" text-anchor="middle">WP</text>
+<text class="s-sm" x="659" y="54" text-anchor="middle">ring 0 守唯讀</text>
+<rect class="s-box r-c" x="594" y="82" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="659" y="108.5" text-anchor="middle">1</text>
+<rect class="s-box r-bios" x="594" y="152" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="659" y="178.5" text-anchor="middle">0</text>
+<text class="s-head" x="807" y="34" text-anchor="middle">PE</text>
+<text class="s-sm" x="807" y="54" text-anchor="middle">protected mode</text>
+<rect class="s-box r-c" x="742" y="82" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="807" y="108.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="742" y="152" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="807" y="178.5" text-anchor="middle">1</text>
+<text class="s-sm" x="20" y="230">橘色是不一樣的。通電（INIT）之後 CD 與 NW 是 1，要軟體自己清掉。</text>
+</svg>
+<figcaption>@@FIG:f-cr0@@ — 跑得起來，不代表一樣。</figcaption>
+</figure>
+<!--/gen:f-cr0-->
+<p>WP 沒開，ring 0 就可以寫唯讀的頁。之後這顆 CPU 上的 copy-on-write（Step 26）會悄悄失效：kernel 寫進共用的頁，父行程和子行程都看到。CD 與 NW 是 1，快取是關的，真的機器上會慢幾十倍；QEMU 不模擬快取，看不出差別。直接照抄第一顆的 CR0，就不會漏掉任何一個。</p>
+
+<h2 id="own">哪些要自己一份</h2>
+<h3>先跑一次：兩顆用同一個 TSS</h3>
+@@C run=step40/tss@@
+@@O run=step40/tss lines=3-8 marks=5@@
+<ol class="marks">
+<li>一樣是整台重開。<code>ltr</code> 會把 GDT 裡的那一格標成「使用中」，第二顆再載入同一格就是 #GP，那時它還沒有 IDT。</li>
+</ol>
+<p>CPU 不讓兩顆共用一個 TSS，是有道理的。TSS 裡的 <code>esp0</code> 是「從 ring 3 進 kernel 時用哪一塊堆疊」。兩顆同時進來，寫在同一塊堆疊上，兩邊都會壞掉。</p>
+<!--gen:f-own-->
+<figure class="fig" id="f-own">
+<svg viewBox="0 0 900 290" role="img" aria-label="哪些共用、哪些自己一份。中間共用：kernel 程式、頁表、IDT 的內容、GDT。兩邊各自一份：CR3、GDTR、IDTR、TR 暫存器，TSS，堆疊">
+<defs><marker id="f-own-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">第 0 顆</text>
+<rect class="s-box r-c" x="20" y="42" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="140" y="61" text-anchor="middle">CR0 CR3 GDTR IDTR TR</text>
+<text class="s-sm" x="140" y="78" text-anchor="middle">CPU 裡面的暫存器</text>
+<rect class="s-box r-c" x="20" y="112" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="140" y="131" text-anchor="middle">TSS，第 5 格</text>
+<text class="s-sm" x="140" y="148" text-anchor="middle">TR = 0x28</text>
+<rect class="s-box r-c" x="20" y="182" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="140" y="201" text-anchor="middle">堆疊</text>
+<text class="s-sm" x="140" y="218" text-anchor="middle">0x90000 往下</text>
+<text class="s-head" x="640" y="28">第 1 顆</text>
+<rect class="s-box r-asm" x="640" y="42" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="760" y="61" text-anchor="middle">CR0 CR3 GDTR IDTR TR</text>
+<text class="s-sm" x="760" y="78" text-anchor="middle">CPU 裡面的暫存器</text>
+<rect class="s-box r-asm" x="640" y="112" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="760" y="131" text-anchor="middle">TSS，第 6 格</text>
+<text class="s-sm" x="760" y="148" text-anchor="middle">TR = 0x30</text>
+<rect class="s-box r-asm" x="640" y="182" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="760" y="201" text-anchor="middle">堆疊</text>
+<text class="s-sm" x="760" y="218" text-anchor="middle">kmalloc 來的 4 KB</text>
+<text class="s-head" x="450" y="28" text-anchor="middle">共用</text>
+<rect class="s-box r-dev" x="350" y="42" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="450" y="65.5" text-anchor="middle">kernel 的程式</text>
+<rect class="s-box r-dev" x="350" y="90" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="450" y="113.5" text-anchor="middle">頁表</text>
+<rect class="s-box r-dev" x="350" y="138" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="450" y="161.5" text-anchor="middle">IDT 的 256 格</text>
+<rect class="s-box r-dev" x="350" y="186" width="200" height="38" rx="6"/>
+<text class="s-lbl" x="450" y="209.5" text-anchor="middle">GDT</text>
+<line x1="260" y1="64" x2="348" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-own-ar)"/>
+<line x1="640" y1="64" x2="552" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-own-ar)"/>
+<text class="s-sm" x="20" y="266">暫存器各自一份，指到的卻是同一份表。所以每顆都要自己 lgdt、lidt、載入 CR3，但是表只要填一次。</text>
+</svg>
+<figcaption>@@FIG:f-own@@ — 只讀的共用；會寫的自己一份。</figcaption>
+</figure>
+<!--/gen:f-own-->
+<p>判斷的方法很簡單：<strong class="k">只讀的可以共用，會寫的要自己一份</strong>。頁表、IDT 的內容、kernel 的程式，兩顆看同一份就好。堆疊與 TSS 不行。至於 CR3、GDTR、IDTR 這些暫存器，本來就長在每顆 CPU 裡面，要各自載入一次。</p>
+@@L path=kernel/gdt.c lines=69-88 hot=70,74,87 cap="GDT 還是一份，裡面多留了 8 格 TSS。第 n 顆 CPU 用第 5 + n 格"@@
+@@L path=kernel/smp.c lines=59-69 hot=61,62,63,65,67 cap="醒來的 CPU 在 C 裡做的全部：換上自己的那一份，讀回來，報到，睡著"@@
+<p>注意它沒有印任何字。螢幕的游標、heap、排程，現在都只靠「關中斷」保護，而關中斷只管得到自己這一顆。第二顆只要一碰，就會和第一顆撞在一起。所以它只寫屬於自己的那一格，由第一顆替它印出來。</p>
+<div class="ask"><p class="q">關中斷（cli）為什麼在多核心上不能當鎖？</p>
+<p><strong>cli 只改這一顆 CPU 的 IF。它保證「這顆不會被打斷」，不保證「別顆不會同時碰同一塊記憶體」。要擋別顆，得用大家都看得到的東西：記憶體裡的一個變數，加上原子指令，也就是 spinlock。</strong></p>
+<p>myVibeOS：這一章先不讓第二顆碰共用的東西，下一章才加鎖。</p>
+<p>延伸：spinlock 通常要連中斷一起關。拿著鎖的時候被中斷，handler 又要同一把鎖，就會自己等自己。</p></div>
+
+<h2 id="check">驗證：和 QEMU 自己說的比</h2>
+<h3>先跑一次：兩顆 CPU 開機</h3>
+@@C run=step40/up@@
+@@O run=step40/up lines=159-172 marks=160,162,163,164,166,170@@
+<ol class="marks">
+<li>從 ACPI 的表看到兩顆。</li>
+<li>第二顆自己讀回來的 CR0、CR3 和第一顆一樣，TR 是自己的 <code>0x30</code>。</li>
+<li>兩顆都起來了。</li>
+<li>這一行不是 kernel 說的。<code>smp-check.py</code> 拿 QEMU 的 <code>info registers -a</code>，和 kernel 印的逐一比對。</li>
+<li>第一顆現在在跑 shell，剛好閒著。</li>
+<li>第二顆停在 <code>hlt</code>，<code>II=0</code>，中斷關著：除非再送一次 INIT，它不會再動。</li>
+</ol>
+<p>為什麼要多一支程式來比？因為 kernel 印的字，也可能是第一顆替第二顆「猜」的。QEMU 是從外面看，它說第二顆的 TR 是 <code>0x30</code>，就真的有一顆 CPU 執行過那條 <code>ltr</code>。</p>
+<div class="ask"><p class="q">BSP 和 AP 有什麼不同？開機之後還有差別嗎？</p>
+<p><strong>通電時硬體選出一顆當 BSP，由它執行韌體；其他的是 AP，停著等 INIT 與 STARTUP。醒來之後硬體上沒有差別，都能跑任何程式。差別是軟體給的：誰收外部中斷、誰負責時間。</strong></p>
+<p>myVibeOS：8259 的中斷只接在 BSP 上，所以計時器和鍵盤都由它處理。要平均分配，得改用 I/O APIC。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>看 MP table 數 CPU</h3><dl><dt>症狀</dt><dd>怎麼開都只有一顆</dd><dt>後果</dt><dd>每個插槽只列一個核心（@@S:count@@）</dd><dt>正解</dt><dd>用 ACPI 的 MADT</dd></dl></div>
+<div class="pit"><h3>跳板裡直接用自己的標籤</h3><dl><dt>症狀</dt><dd>一叫醒第二顆就整台重開</dd><dt>後果</dt><dd>位址是照連結的地方算的（@@S:tramp@@）</dd><dt>正解</dt><dd>換算成複製過去的位址；跳去 C 用絕對位址</dd></dl></div>
+<div class="pit"><h3>忘了 WP</h3><dl><dt>症狀</dt><dd>平常都對，fork 之後偶爾父行程的資料被改掉</dd><dt>後果</dt><dd>只有在第二顆上跑的時候才會</dd><dt>正解</dt><dd>CR0 整個照抄</dd></dl></div>
+<div class="pit"><h3>兩顆同時叫，用同一塊堆疊</h3><dl><dt>症狀</dt><dd>有時候起得來，有時候重開</dd><dt>後果</dt><dd>跳板裡放堆疊的格子只有一格</dd><dt>正解</dt><dd>等前一顆報到，才叫下一顆</dd></dl></div>
+<div class="pit"><h3>讓第二顆印一行字</h3><dl><dt>症狀</dt><dd>畫面上兩行字混在一起</dd><dt>後果</dt><dd>游標的位置兩顆同時改</dd><dt>正解</dt><dd>有鎖之前，只寫自己的那一格</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>有幾顆 CPU，要從韌體的表看；表在高處，要先映射才讀得到（@@S:count@@）。</li>
+<li>INIT 讓它回到剛通電的樣子，STARTUP 告訴它從哪一頁開始（@@S:wake@@）。</li>
+<li>醒來在 real mode；程式被搬過家，每個位址都要重算（@@S:tramp@@）。</li>
+<li>只讀的共用，會寫的各自一份：堆疊、TSS（@@S:own@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：醒來的 CPU 只報到，不做事；最多 8 顆；中斷還是只進第一顆；只在 QEMU 上試過，沒有真的機器。</p>
+<p>現在有兩顆醒著的 CPU，第二顆卻什麼都不能碰。整個 kernel 的共用資料都靠「關中斷」保護，這句話在兩顆 CPU 上不成立了。下一章先親眼看它壞掉，再做出真正的鎖。</p>
+
+<details class="quiz"><summary>自我測驗 1：為什麼跳板一定要放在 1 MB 以下？</summary><p>兩個理由。STARTUP 只帶 8 個位元的頁號，最多指到 <code>0xFF000</code>。而且醒來時是 real mode，本來就只看得到 1 MB。</p></details>
+<details class="quiz"><summary>自我測驗 2：跳板打開分頁之後，下一條指令為什麼還讀得到？</summary><p>因為 <code>0x1000</code> 在前 4 MB 的一對一映射裡，虛擬位址等於實體位址。和 Step 10 第一次開分頁是同一個道理。</p></details>
+<details class="quiz"><summary>自我測驗 3：第二顆的堆疊是 <code>kmalloc</code> 來的，位址在 <code>0xE0000000</code> 附近。跳板可以一開始就用它嗎？</summary><p>不行。那是虛擬位址，要載入 CR3、打開分頁之後才存在。所以跳板先開分頁，最後才設 <code>esp</code>；在那之前一次都沒有用到堆疊。</p></details>
+<details class="quiz"><summary>自我測驗 4：兩顆 CPU 可以共用同一份頁表嗎？</summary><p>可以，現在就是。頁表平常只是拿來查。要小心的是改它的時候：每顆 CPU 有自己的 TLB，一顆改了，另一顆可能還記得舊的。這是 Step 43 的題目。</p></details>
