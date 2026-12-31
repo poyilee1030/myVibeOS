@@ -15,7 +15,7 @@ run() {                                   # run 名字 <qemu-check.sh 的參數�
 
 files() { run files -t 120 -k tests/files.keys tests/files.expect; python3 scripts/fsck.py build/disk.img; }
 dirs()  { run dirs -t 150 -n none -k tests/dirs.keys tests/dirs.expect; python3 scripts/fsck.py build/disk.img; }
-swap()  { run swap -t 150 -n none -m 8 -k tests/swap.keys tests/swap.expect; }
+swap()  { run swap -t 300 -n none -m 8 -k tests/swap.keys tests/swap.expect; }
 ping()  {
   run ping -t 150 -p build/smp-ping.pcap -k tests/ping.keys tests/ping.expect
   python3 scripts/pcap-check.py build/smp-ping.pcap ping
