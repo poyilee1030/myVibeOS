@@ -1,7 +1,7 @@
 /* =============================================================================
  * busy.c — 一直進 kernel 的工作，兩份一起做（Step 43）
  * =============================================================================
- *  busy memory | heap | fork | pipe | getpid [幾份]。結束碼 0 = 每一份的結果都對。快慢由 kernel 的開機測試量。
+ *  busy memory | heap | fork | pipe | getpid | talk [幾份]。結束碼 0 = 每一份的結果都對。快慢由 kernel 的開機測試量。
  * ========================================================================== */
 #include "ulib.h"
 
@@ -81,6 +81,28 @@ static int pipes(int n) {
     return bad;
 }
 
+/* 一人一句：每一次都是一個睡著、另一個叫醒他。叫醒的那一刻他正要睡下去，漏掉的話兩個就一直等 */
+static int talk(int n) {
+    int there[2], back[2], code = -1, bad = 0, pid;
+    char c = 0;
+    if (pipe(there) != 0 || pipe(back) != 0) return 1;
+    if ((pid = fork()) == 0) {
+        close(there[1]);
+        while (read(there[0], &c, 1) == 1) write(back[1], &c, 1);
+        exit(0);
+    }
+    close(there[0]);
+    for (int i = 0; i < n; i++) {
+        char say = (char)i;
+        bad |= write(there[1], &say, 1) != 1 || read(back[0], &c, 1) != 1 || c != say;
+    }
+    close(there[1]);
+    wait(pid, &code);
+    close(back[0]);
+    close(back[1]);
+    return bad | code;
+}
+
 static int calls(int n) {
     int me = getpid(), bad = 0;
     while (n--) bad |= getpid() != me;
@@ -93,7 +115,7 @@ static int same(const char *a, const char *b) {
 }
 
 static const struct { const char *name; int (*fn)(int); int n; } work[] = {
-    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 },
+    { "memory", memory, 2000 }, { "heap", heaps, 40 }, { "fork", forks, 500 }, { "pipe", pipes, 20000 }, { "getpid", calls, 200000 }, { "talk", talk, 20000 },
 };
 
 int main(int argc, char **argv) {

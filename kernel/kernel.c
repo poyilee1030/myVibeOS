@@ -1706,7 +1706,7 @@ static int smp_selftest(void) {
     if (me->up) {                              /* 沒有 ACPI 的表就沒有映射 local APIC，送不了 */
         struct cpu nobody = { .apic_id = 254 };
         uint32_t b0, f0, p0, b1, f1, p1;
-        kfree(kmalloc(CPU_STACK));             /* heap 要長大就現在長，前後才比得起來 */
+        kfree(kmalloc(CPU_STACK + PAGE_SIZE));             /* heap 要長大就現在長，前後才比得起來 */
         ok &= heap_report(&b0, &f0, &p0) == 0;
         int gone = smp_start(MAX_CPUS - 1, &nobody, 2) == -1;
         gone &= heap_report(&b1, &f1, &p1) == 0 && b1 == b0 && f1 == f0 && p1 == p0;
@@ -2152,6 +2152,9 @@ static int split_selftest(void) {
         }
         slow |= must && small * 8 > big * 7;
     }
+    int before = bad;
+    busy("talk", &bad);
+    vga_write(bad == before ? "[test] split: 2 pairs talk through pipes, 20000 times each: nobody was left asleep\n" : "[test] split: 2 pairs talk through pipes: WRONG\n");
     process_set_verbose(1);
     if (slow) vga_write("[test] split: NOT faster than with only the big lock\n");
     int same = memory_left() == left && pmm_promised() == promised;
