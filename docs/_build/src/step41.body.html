@@ -1,0 +1,423 @@
+<!--LEDE-->
+<p>上一章叫醒了第二顆 CPU，可是不敢讓它碰任何東西。kernel 從 Step 7 起就靠一句話保護共用的資料：「把中斷關掉，就沒有人插得進來」。兩顆 CPU 的時候，這句話不成立。這一章先親眼看它壞掉，再用一條原子指令做出 <strong class="k">spinlock</strong>，最後用一把<strong class="k">大鎖（big kernel lock）</strong>把整個 kernel 包起來，讓以前的程式碼不用改，全部暫時又對了。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>在 ring 0 就拿著大鎖：從 ring 3 進來時拿，回去之前放，<code>hlt</code> 的時候也放。</dd>
+<dt>誰和誰互動</dt><dd>兩顆 CPU：同時在 ring 3 跑，輪流進 ring 0。<code>lock.c</code>：一格記憶體，誰換到誰進去。<code>isr_stubs.S</code>：每一條進出 kernel 的路都經過它。</dd>
+<dt>這一章不講</dt><dd>讓排程器把 task 分給兩顆（下一章）、把大鎖拆成很多把小的（Step 43）、公平的鎖（ticket lock、MCS）。</dd>
+<!--FILES-->
+kernel/lock.c | 新檔：spinlock 與大鎖 | spin
+kernel/lock.h | 新檔：規則只有一條 | big
+kernel/isr_stubs.S | 進 kernel 時拿、回去之前放；<code>cpu_idle</code> | big
+kernel/gdt.c | 第一次進 ring 3 之前放；TSS 照第幾顆改 | paths
+kernel/task.c | <code>current</code>、時間片每顆一份 | percpu
+kernel/task.h | task 記得自己屬於哪一顆 | percpu
+kernel/smp.c | 醒來之後跑自己的 idle | percpu
+kernel/smp.h | <code>cpu_id</code>：我是第幾顆 | percpu
+kernel/kernel.c | 開機時每顆同時做一樣的事 | race
+user/calls.c | 新檔：在 ring 3 一直進 kernel | big
+scripts/smp-check.py | 一次 <code>write</code> 印的一行不能混進別人的字 | big
+scripts/repeat.sh | 新檔：同一個測試跑很多次 | race
+<!--BODY-->
+<h2 id="race">先看它壞掉</h2>
+<h3>先跑一次：兩顆 CPU 加同一個數字</h3>
+<p>每一顆把同一個變數加一百萬次，加的時候關著中斷。第二次多加一把鎖：</p>
+@@C run=step41/race@@
+@@O run=step41/race lines=1-6 marks=2,3@@
+<ol class="marks">
+<li>兩百萬次，少了一些。少多少每次不一樣，運氣好的時候一個都不少。</li>
+<li>有鎖的時候，每一次都剛好。</li>
+</ol>
+<p><code>sum++</code> 看起來是一件事，編譯出來是三件：</p>
+@@C run=step41/incr@@
+@@O run=step41/incr lines=1-4 marks=1,2,3@@
+<ol class="marks">
+<li>把記憶體裡的值讀進暫存器。</li>
+<li>暫存器加一。</li>
+<li>寫回去。</li>
+</ol>
+<!--gen:f-lost-->
+<figure class="fig" id="f-lost">
+<svg viewBox="0 0 900 250" role="img" aria-label="兩顆同時做 sum++。第 0 顆讀到 5；第 1 顆也讀到 5；第 0 顆寫回 6；第 1 顆也寫回 6。加了兩次，只多一">
+<defs><marker id="f-lost-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="65">第 0 顆</text>
+<text class="s-head" x="20" y="185">第 1 顆</text>
+<rect class="s-box r-c" x="110" y="40" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="175" y="64.5" text-anchor="middle">讀 sum：5</text>
+<rect class="s-box r-c" x="330" y="40" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="395" y="64.5" text-anchor="middle">加一：6</text>
+<rect class="s-box r-c" x="560" y="40" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="625" y="64.5" text-anchor="middle">寫回 6</text>
+<rect class="s-box r-asm" x="200" y="160" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="265" y="184.5" text-anchor="middle">讀 sum：5</text>
+<rect class="s-box r-asm" x="440" y="160" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="505" y="184.5" text-anchor="middle">加一：6</text>
+<rect class="s-box r-asm" x="680" y="160" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="745" y="184.5" text-anchor="middle">寫回 6</text>
+<text class="s-head" x="20" y="124">sum</text>
+<line x1="90" y1="120" x2="880" y2="120" stroke="var(--muted)" stroke-width="1.5"/>
+<rect class="s-box r-dev" x="100" y="104" width="44" height="32" rx="6"/>
+<text class="s-lbl" x="122" y="124.5" text-anchor="middle">5</text>
+<rect class="s-box r-dev" x="640" y="104" width="44" height="32" rx="6"/>
+<text class="s-lbl" x="662" y="124.5" text-anchor="middle">6</text>
+<rect class="s-box r-bios" x="780" y="104" width="44" height="32" rx="6"/>
+<text class="s-lbl" x="802" y="124.5" text-anchor="middle">6</text>
+<line x1="625" y1="80" x2="655" y2="102" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<line x1="745" y1="160" x2="790" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<text class="s-sm" x="20" y="236">時間往右。第 1 顆讀的時候，第 0 顆還沒寫回去。</text>
+</svg>
+<figcaption>@@FIG:f-lost@@ — 兩顆都做對了自己的事，結果還是錯的。</figcaption>
+</figure>
+<!--/gen:f-lost-->
+<p>兩顆同時讀到 5，各自加一，都寫回 6。加了兩次，數字只多一。關中斷擋不住這件事：它只保證<strong class="k">這一顆</strong>不會被打斷，另一顆照樣在跑。</p>
+<!--gen:f-cli-->
+<figure class="fig" id="f-cli">
+<svg viewBox="0 0 900 210" role="img" aria-label="關中斷擋得住誰。同一顆 CPU 上的中斷 handler 與被換進來的 task，擋得住；另一顆 CPU 擋不住">
+<defs><marker id="f-cli-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="330" y="80" width="170" height="60" rx="6"/>
+<text class="s-lbl" x="415" y="107" text-anchor="middle">正在改 sum</text>
+<text class="s-sm" x="415" y="124" text-anchor="middle">第 0 顆，IF = 0</text>
+<rect class="s-box r-dev" x="40" y="30" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="56.5" text-anchor="middle">自己這顆的中斷</text>
+<rect class="s-box r-dev" x="40" y="140" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="166.5" text-anchor="middle">自己這顆的別的 task</text>
+<line x1="230" y1="52" x2="300" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cli-ar)"/>
+<line x1="230" y1="162" x2="300" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cli-ar)"/>
+<line x1="312" y1="70" x2="312" y2="150" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="250" y="114">擋住了</text>
+<rect class="s-box r-bios" x="660" y="80" width="190" height="60" rx="6"/>
+<text class="s-lbl" x="755" y="107" text-anchor="middle">第 1 顆</text>
+<text class="s-sm" x="755" y="124" text-anchor="middle">一直在跑</text>
+<line x1="660" y1="110" x2="502" y2="110" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cli-ar)"/>
+<text class="s-sm" x="580" y="100" text-anchor="middle">照樣進來</text>
+</svg>
+<figcaption>@@FIG:f-cli@@ — cli 改的是這一顆 CPU 的旗標，別顆不知道。</figcaption>
+</figure>
+<!--/gen:f-cli-->
+<p>這種錯有一個麻煩的地方：大部分的時候是對的。上面的實驗要跑一百萬次才看得到，平常的程式可能一個月撞上一次。所以這個 step 的測試在 CI 上會重複開機很多次，一次通過不算數。</p>
+<div class="ask"><p class="q">i++ 是原子的嗎？加上 volatile 呢？在單核心上呢？</p>
+<p><strong>不是。它是讀、改、寫三步。volatile 只叫編譯器每次都真的讀寫記憶體，不會讓三步變成一步。單核心上也可能壞：讀完被中斷，handler 改了同一個變數，回來寫回舊的。</strong></p>
+<p>myVibeOS：單核心時用關中斷解決，多核心要用鎖，或是 <code>lock inc</code> 這種原子指令。</p>
+<p>延伸：x86 的 <code>inc (記憶體)</code> 是一條指令，在單核心上不會被中斷切開，可是在多核心上沒有 <code>lock</code> 前綴，一樣會少。</p></div>
+
+<h2 id="spin">spinlock：一直換，換到為止</h2>
+<h3>先跑一次：先看再寫，不行</h3>
+<p>最直覺的鎖是一格變數：0 表示沒有人，1 表示有人。先看是不是 0，是的話寫 1。把鎖改成這樣：</p>
+@@C run=step41/noxchg@@
+@@O run=step41/noxchg lines=3-4 marks=3,4@@
+<ol class="marks">
+<li>兩顆都以為自己拿到了。第一顆放掉的時候，發現拿著的人不是自己。</li>
+<li>第幾次開機撞上，每次不一定。沒撞上的那幾次，結果完全正確。</li>
+</ol>
+<p>原因和 <code>sum++</code> 一模一樣：看和寫是兩步，兩顆可以同時看到 0。鎖自己也是共用的資料，不能用會壞掉的方法保護。需要一條「讀和寫中間沒有人插得進來」的指令。x86 有好幾條，這裡用 <strong class="k">xchg</strong>：把暫存器和記憶體的值對調。</p>
+<!--gen:f-xchg-->
+<figure class="fig" id="f-xchg">
+<svg viewBox="0 0 900 290" role="img" aria-label="xchg 做鎖。鎖是 0。第 0 顆拿 1 去換，換出 0，拿到了；第 1 顆拿 1 去換，換出 1，沒拿到，繼續試；第 0 顆寫 0 放掉；第 1 顆再換，換出 0">
+<defs><marker id="f-xchg-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="65">第 0 顆</text>
+<text class="s-head" x="20" y="205">第 1 顆</text>
+<text class="s-head" x="20" y="135">鎖</text>
+<line x1="90" y1="130" x2="880" y2="130" stroke="var(--muted)" stroke-width="1.5"/>
+<rect class="s-box r-c" x="120" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="185" y="59" text-anchor="middle">xchg 1</text>
+<text class="s-sm" x="185" y="76" text-anchor="middle">換出 0</text>
+<rect class="s-box r-c" x="262" y="40" width="250" height="44" rx="6"/>
+<text class="s-lbl" x="387" y="66.5" text-anchor="middle">改共用的資料</text>
+<rect class="s-box r-c" x="524" y="40" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="579" y="66.5" text-anchor="middle">寫 0</text>
+<rect class="s-box r-asm" x="230" y="180" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="295" y="199" text-anchor="middle">xchg 1</text>
+<text class="s-sm" x="295" y="216" text-anchor="middle">換出 1</text>
+<rect class="s-box" x="372" y="180" width="220" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="482" y="206.5" text-anchor="middle">只讀，等它變 0</text>
+<rect class="s-box r-asm" x="640" y="180" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="705" y="199" text-anchor="middle">xchg 1</text>
+<text class="s-sm" x="705" y="216" text-anchor="middle">換出 0</text>
+<rect class="s-box r-asm" x="782" y="180" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="832" y="206.5" text-anchor="middle">改資料</text>
+<rect class="s-box r-dev" x="92" y="114" width="40" height="32" rx="6"/>
+<text class="s-lbl" x="112" y="134.5" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="190" y="114" width="40" height="32" rx="6"/>
+<text class="s-lbl" x="210" y="134.5" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="300" y="114" width="40" height="32" rx="6"/>
+<text class="s-lbl" x="320" y="134.5" text-anchor="middle">1</text>
+<rect class="s-box r-dev" x="590" y="114" width="40" height="32" rx="6"/>
+<text class="s-lbl" x="610" y="134.5" text-anchor="middle">0</text>
+<rect class="s-box r-dev" x="706" y="114" width="40" height="32" rx="6"/>
+<text class="s-lbl" x="726" y="134.5" text-anchor="middle">1</text>
+<text class="s-sm" x="20" y="256">第 1 顆第一次把 1 換成 1：什麼都沒有改變，但是它知道了「有人在用」。</text>
+<text class="s-sm" x="20" y="278">兩顆真的同時 xchg 也沒關係：硬體會讓它們一前一後，只有一個換得到 0。</text>
+</svg>
+<figcaption>@@FIG:f-xchg@@ — 看和寫是同一條指令，中間沒有空隙。</figcaption>
+</figure>
+<!--/gen:f-xchg-->
+@@L path=kernel/lock.c lines=40-62 hot=43,46,47,51,56,61 cap="換出來的是 0，就是「剛才沒有人，而且現在是我的」"@@
+<p>有三個地方要解釋：</p>
+<table class="t"><thead><tr><th>寫法</th><th>為什麼</th></tr></thead><tbody>
+<tr><td>換不到時，裡面多一層只讀的迴圈</td><td><code>xchg</code> 每次都要把那一格快取搶過來獨佔。大家一直搶，連拿著鎖的人要放掉都會變慢。只讀的話，每一顆看自己快取裡的那一份就好。</td></tr>
+<tr><td><code>pause</code></td><td>告訴 CPU 這是空轉：省電，也讓同一個核心上的另一條執行緒先跑。</td></tr>
+<tr><td><code>l-&gt;cpu</code>，拿著的是第幾顆</td><td>鎖本身用不到，是用來抓錯的：自己等自己、放了別人的，都當場印出來停機。</td></tr>
+</tbody></table>
+<p>還有一條規則：拿著 spinlock 的時候，中斷要關著。不然 handler 剛好也要同一把鎖，它會在這一顆上空轉，等被它打斷的那個人放手，而那個人要等 handler 結束才能繼續。所以拿與放的時候都會檢查 IF。</p>
+<div class="ask"><p class="q">spinlock 和 mutex 差在哪裡？什麼時候用哪一個？</p>
+<p><strong>拿不到的時候，spinlock 空轉，mutex 睡著。空轉浪費 CPU，睡著要換兩次 task。所以拿著的時間很短、或是不能睡的地方（中斷 handler、排程器裡面）用 spinlock；會很久、或拿著的時候要睡（讀硬碟）用 mutex。</strong></p>
+<p>myVibeOS：<code>fat_lock</code> 是 mutex，因為讀硬碟時會讓出 CPU。mutex 自己的 <code>owner</code> 與 wait queue 也是共用的資料，要靠大鎖保護。單核心時沒有 spinlock 的必要：空轉等的人，要自己不空轉才跑得到。</p></div>
+
+<h2 id="big">大鎖：把整個 kernel 包起來</h2>
+<h3>先跑一次：沒有鎖的 kernel</h3>
+<p><code>CALLS.ELF</code> 在 ring 3 一直做同樣的事：問 pid、要記憶體、寫進去、還掉、印一行。每顆 CPU 跑一份。先把大鎖的拿與放都改成什麼都不做：</p>
+@@C run=step41/nobkl@@
+@@O run=step41/nobkl lines=3-11 marks=4,10@@
+<ol class="marks">
+<li>程式拿到錯的結果，頁框和 heap 的數目也對不起來：帳已經亂了。</li>
+<li>三次都一樣。這不是偶爾才壞。</li>
+</ol>
+<p>kernel 裡的 <code>irq_save</code> 有三十幾處：頁框的 bitmap、heap 的串列、排程的環。每一處都是「關中斷就安全」的想法，兩顆 CPU 的時候全部都不對。一處一處加鎖要想很久，漏掉一處就會壞。所以先用一個簡單的辦法：<strong class="k">同一時間，只讓一顆 CPU 在 kernel 裡面</strong>。</p>
+<!--gen:f-doors-->
+<figure class="fig" id="f-doors">
+<svg viewBox="0 0 900 300" role="img" aria-label="大鎖包住整個 kernel。ring 3 有兩個程式同時在跑。進 ring 0 只有一道門：system call、中斷、例外。第 0 顆拿著鎖在裡面，第 1 顆在門口等">
+<defs><marker id="f-doors-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="20" width="860" height="70" rx="6"/>
+<text class="s-head" x="34" y="42">ring 3：兩顆同時跑，沒有鎖</text>
+<rect class="s-box r-c" x="330" y="32" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="405" y="51" text-anchor="middle">程式 A</text>
+<text class="s-sm" x="405" y="68" text-anchor="middle">第 0 顆</text>
+<rect class="s-box r-asm" x="600" y="32" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="675" y="51" text-anchor="middle">程式 B</text>
+<text class="s-sm" x="675" y="68" text-anchor="middle">第 1 顆</text>
+<rect class="s-box r-dev" x="20" y="160" width="860" height="100" rx="6"/>
+<text class="s-head" x="34" y="184">ring 0：一次一顆</text>
+<rect class="s-box r-c" x="330" y="184" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="405" y="209" text-anchor="middle">kernel</text>
+<text class="s-sm" x="405" y="226" text-anchor="middle">第 0 顆，拿著大鎖</text>
+<rect class="s-box r-asm" x="600" y="108" width="150" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="675" y="132.5" text-anchor="middle">在門口空轉</text>
+<line x1="405" y1="76" x2="405" y2="182" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-doors-ar)"/>
+<line x1="675" y1="76" x2="675" y2="106" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-doors-ar)"/>
+<text class="s-sm" x="415" y="130">int 0x80、中斷、例外</text>
+<text class="s-sm" x="760" y="132">klock_enter</text>
+<text class="s-sm" x="20" y="286">裡面的程式都假設「只有我」。現在這句話又是真的了。</text>
+</svg>
+<figcaption>@@FIG:f-doors@@ — 不是保護某個變數，是保護「在 kernel 裡」這件事。</figcaption>
+</figure>
+<!--/gen:f-doors-->
+<p>規則只有一條：在 ring 0 就拿著大鎖。以前寫的每一行 kernel 程式，都假設「我在 kernel 裡，中斷關著，就只有我」。有了大鎖，這個假設又成立了，所以一行都不用改。Linux 2.0 剛支援多核心時也是這樣做的。</p>
+<p>進出 kernel 的門只有一組：中斷、例外、system call，都經過 <code>isr_stubs.S</code> 的同一個巨集。鎖就放在這裡：</p>
+@@L path=kernel/isr_stubs.S lines=148-161 hot=150,154,160 cap="進來先拿，出去之前放。中間呼叫的 C 完全不知道有鎖"@@
+<p>可是中斷也會打斷 ring 0，那時候已經拿著了，不能再拿一次。所以要看被打斷的是誰：</p>
+@@L path=kernel/lock.c lines=72-87 hot=74,78,84 cap="進來和出去用同一個判斷，所以一定成對"@@
+<!--gen:f-follow-->
+<figure class="fig" id="f-follow">
+<svg viewBox="0 0 900 260" role="img" aria-label="鎖跟著 CPU 走。第 0 顆：A 在 ring 3，進 kernel 時拿鎖，schedule 換成 B，B 回 ring 3 時放鎖。鎖從 A 的時候拿到 B 的時候">
+<defs><marker id="f-follow-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<rect class="s-box" x="100" y="40" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="155" y="66.5" text-anchor="middle">A，ring 3</text>
+<rect class="s-box r-c" x="222" y="40" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="297" y="66.5" text-anchor="middle">A，ring 0</text>
+<rect class="s-box r-c" x="384" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="449" y="66.5" text-anchor="middle">schedule</text>
+<rect class="s-box r-c" x="526" y="40" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="601" y="66.5" text-anchor="middle">B，ring 0</text>
+<rect class="s-box" x="688" y="40" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="743" y="66.5" text-anchor="middle">B，ring 3</text>
+<rect class="s-box r-dev" x="222" y="112" width="454" height="34" rx="6"/>
+<text class="s-lbl" x="449" y="133.5" text-anchor="middle">拿著大鎖</text>
+<line x1="216" y1="170" x2="216" y2="100" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-follow-ar)"/>
+<line x1="682" y1="170" x2="682" y2="100" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-follow-ar)"/>
+<text class="s-lbl" x="216" y="188" text-anchor="middle">拿：A 進來</text>
+<text class="s-lbl" x="682" y="188" text-anchor="middle">放：B 出去</text>
+<text class="s-sm" x="20" y="230">A 的堆疊上還留著「出去時要放」的那一段。等它下次被換進來，那時的 CPU 一定拿著鎖，所以剛好又對了。</text>
+</svg>
+<figcaption>@@FIG:f-follow@@ — 拿的人和放的人不一樣，次數還是對的。</figcaption>
+</figure>
+<!--/gen:f-follow-->
+<p>鎖跟著 CPU 走，不跟著 task 走。<code>schedule</code> 在 kernel 裡把 A 換成 B，鎖沒有動：進來的時候是 A 拿的，出去的時候是 B 放的。之後換回 A，那時的 CPU 一定又拿著鎖，A 出去時再放一次。</p>
+
+<div class="ask"><p class="q">big kernel lock 是什麼？為什麼 Linux 花了十幾年才把它拿掉？</p>
+<p><strong>一把鎖保護整個 kernel，同一時間只有一顆 CPU 在裡面。好處是舊的程式碼不用改就是對的。壞處是 CPU 越多，在門口排隊的越多。難拿掉，是因為沒有人說得清楚哪一段程式其實是靠它才對的，要一段一段看、換成自己的鎖。</strong></p>
+<p>myVibeOS：先求對，量過之後再決定拆哪裡（Step 43）。Linux 從 2.0 用到 2.6.39 才完全拿掉。</p></div>
+
+<h2 id="paths">每一條回 ring 3 的路</h2>
+<h3>先跑一次：忘了放</h3>
+@@C run=step41/twice@@
+@@O run=step41/twice lines=3-4 marks=4@@
+<ol class="marks">
+<li>第一個使用者程式一做 system call 就停住，而且只有一顆 CPU 也會。這是好事：最常見的錯，不用兩顆就抓得到。</li>
+</ol>
+<p>回到 ring 3 的路不只一條，每一條都要放：</p>
+<!--gen:f-exits-->
+<figure class="fig" id="f-exits">
+<svg viewBox="0 0 900 280" role="img" aria-label="回 ring 3 的路。一般的 system call、中斷、例外，與 fork 的子行程，都經過同一個標籤後面的 klock_exit；第一次進 ring 3 的 enter_user 自己放">
+<defs><marker id="f-exits-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="24" width="270" height="46" rx="6"/>
+<text class="s-lbl" x="155" y="44" text-anchor="middle">system call、中斷、例外</text>
+<text class="s-sm" x="155" y="61" text-anchor="middle">C 函式回來</text>
+<line x1="290" y1="47" x2="378" y2="105" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exits-ar)"/>
+<rect class="s-box r-c" x="20" y="82" width="270" height="46" rx="6"/>
+<text class="s-lbl" x="155" y="102" text-anchor="middle">fork 的子行程，第一次</text>
+<text class="s-sm" x="155" y="119" text-anchor="middle">task_switch 直接 ret 到標籤</text>
+<line x1="290" y1="105" x2="378" y2="105" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exits-ar)"/>
+<rect class="s-box r-c" x="20" y="140" width="270" height="46" rx="6"/>
+<text class="s-lbl" x="155" y="160" text-anchor="middle">signal 的處理函式</text>
+<text class="s-sm" x="155" y="177" text-anchor="middle">只改了框架裡的 eip</text>
+<line x1="290" y1="163" x2="378" y2="105" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exits-ar)"/>
+<rect class="s-box r-dev" x="380" y="82" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="480" y="102" text-anchor="middle">..._return 標籤</text>
+<text class="s-sm" x="480" y="119" text-anchor="middle">klock_exit</text>
+<rect class="s-box r-c" x="20" y="208" width="270" height="46" rx="6"/>
+<text class="s-lbl" x="155" y="228" text-anchor="middle">新程式，第一次</text>
+<text class="s-sm" x="155" y="245" text-anchor="middle">enter_user</text>
+<rect class="s-box r-dev" x="380" y="208" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="480" y="235.5" text-anchor="middle">cli、klock_release</text>
+<line x1="290" y1="231" x2="378" y2="231" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exits-ar)"/>
+<rect class="s-box" x="690" y="140" width="160" height="56" rx="6"/>
+<text class="s-lbl" x="770" y="165" text-anchor="middle">iret</text>
+<text class="s-sm" x="770" y="182" text-anchor="middle">ring 3</text>
+<line x1="580" y1="105" x2="688" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exits-ar)"/>
+<line x1="580" y1="231" x2="688" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-exits-ar)"/>
+</svg>
+<figcaption>@@FIG:f-exits@@ — 兩個出口，各放一次。</figcaption>
+</figure>
+<!--/gen:f-exits-->
+<p><code>fork</code> 的子行程第一次被換進來，直接從 <code>syscall_common_return</code> 這個標籤開始，沒有經過前面的 C。所以放鎖要寫在標籤<strong class="k">後面</strong>。第一次進 ring 3 的 <code>enter_user</code> 自己排了一份框架就 <code>iret</code>，也要自己放：</p>
+@@L path=kernel/gdt.c lines=101-106 hot=103,104 cap="放掉到 iret 之間要關中斷：這一小段在 ring 0，卻沒有拿著鎖"@@
+<p>signal 的處理函式不用另外處理。它只是把框架裡的 <code>eip</code> 改掉，走的還是同一條路。</p>
+
+<h2 id="idle">睡著的時候要放手</h2>
+<h3>先跑一次：拿著鎖 <code>hlt</code></h3>
+@@C run=step41/idle@@
+@@O run=step41/idle lines=3-4 marks=4@@
+<ol class="marks">
+<li>停在這裡，再也不動。第 0 顆拿著鎖睡著了，另一顆永遠進不了 kernel，它要等的事情就永遠不會發生。</li>
+</ol>
+<p>沒事做的 CPU 會在 kernel 裡 <code>hlt</code>，那是 ring 0。照規則它拿著鎖，可是它可能一睡就很久。所以要有一個例外：</p>
+@@L path=kernel/isr_stubs.S lines=190-198 hot=192,193,194,195,197 cap="放掉、睡、醒來、再拿回來"@@
+<!--gen:f-idle-->
+<figure class="fig" id="f-idle">
+<svg viewBox="0 0 900 280" role="img" aria-label="閒著的 CPU。cpu_idle 放掉鎖、hlt；中斷來了，回去的位址是 cpu_idle_wake，所以 klock_enter 拿鎖；handler 做完，klock_exit 放鎖；回到 cpu_idle_wake，cli，再拿一次">
+<defs><marker id="f-idle-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<rect class="s-box r-dev" x="90" y="40" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="66.5" text-anchor="middle">放</text>
+<rect class="s-box" x="188" y="40" width="170" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="273" y="66.5" text-anchor="middle">sti; hlt</text>
+<rect class="s-box r-dev" x="366" y="40" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="411" y="66.5" text-anchor="middle">拿</text>
+<rect class="s-box r-c" x="464" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="529" y="66.5" text-anchor="middle">handler</text>
+<rect class="s-box r-dev" x="602" y="40" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="647" y="66.5" text-anchor="middle">放</text>
+<rect class="s-box" x="700" y="40" width="60" height="44" rx="6"/>
+<text class="s-lbl" x="730" y="66.5" text-anchor="middle">cli</text>
+<rect class="s-box r-dev" x="768" y="40" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="813" y="66.5" text-anchor="middle">拿</text>
+<rect class="s-box r-dev" x="20" y="104" width="66" height="16" rx="3"/>
+<rect class="s-box r-dev" x="456" y="104" width="146" height="16" rx="3"/>
+<rect class="s-box r-dev" x="858" y="104" width="26" height="16" rx="3"/>
+<text class="s-sm" x="529" y="138" text-anchor="middle">拿著</text>
+<text class="s-sm" x="273" y="118" text-anchor="middle">沒有拿：別顆進得來</text>
+<line x1="361" y1="176" x2="361" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-idle-ar)"/>
+<text class="s-lbl" x="361" y="194" text-anchor="middle">中斷</text>
+<text class="s-sm" x="20" y="232">被打斷的是 ring 0，可是沒有拿著鎖。整個 kernel 只有這一段是這樣。</text>
+<text class="s-sm" x="20" y="254">怎麼認得：hlt 的下一條指令一定是 cpu_idle_wake，回去的位址等於它，就是這個情況。</text>
+</svg>
+<figcaption>@@FIG:f-idle@@ — handler 自己拿、自己放，回來之後 idle 再拿一次。</figcaption>
+</figure>
+<!--/gen:f-idle-->
+<p>把它叫醒的中斷，打斷的是 ring 0，可是那時沒有拿著鎖。怎麼認出來？看回去的位址。<code>hlt</code> 被叫醒之後，下一條指令一定是 <code>cpu_idle_wake</code>，整個 kernel 只有這一個地方是這樣。<code>inside</code> 比的就是它。</p>
+
+<h2 id="percpu">每顆一份的變數</h2>
+<h3>先跑一次：兩顆一起跑</h3>
+@@O run=step41/race lines=4-6 marks=4,5@@
+<ol class="marks">
+<li>第 1 顆上睡著的 task 被第 0 顆叫醒，再反過來。</li>
+<li>兩份 <code>CALLS.ELF</code> 都對，記憶體一點都沒有少。</li>
+</ol>
+<p>大鎖讓兩顆不會同時改同一個變數，可是有些變數本來就不該是同一個。「現在在跑誰」就是：兩顆 CPU 各在跑一個。</p>
+<!--gen:f-percpu-->
+<figure class="fig" id="f-percpu">
+<svg viewBox="0 0 900 290" role="img" aria-label="哪些變數每顆一份。每顆一份：在跑誰、idle、時間片、需要重排。大家共用、靠大鎖：task 的環、頁框的 bitmap、heap、檔案系統">
+<defs><marker id="f-percpu-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="30">cpu[0]</text>
+<rect class="s-box r-c" x="20" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="69" y="64" text-anchor="middle">running</text>
+<text class="s-sm" x="69" y="81" text-anchor="middle">現在在跑誰</text>
+<rect class="s-box r-c" x="124" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="173" y="64" text-anchor="middle">idle</text>
+<text class="s-sm" x="173" y="81" text-anchor="middle">pid 0</text>
+<rect class="s-box r-c" x="228" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="277" y="64" text-anchor="middle">slice</text>
+<text class="s-sm" x="277" y="81" text-anchor="middle">還剩幾個 tick</text>
+<rect class="s-box r-c" x="332" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="381" y="64" text-anchor="middle">need_resched</text>
+<text class="s-sm" x="381" y="81" text-anchor="middle">該換人了</text>
+<text class="s-head" x="460" y="30">cpu[1]</text>
+<rect class="s-box r-asm" x="460" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="509" y="64" text-anchor="middle">running</text>
+<text class="s-sm" x="509" y="81" text-anchor="middle">現在在跑誰</text>
+<rect class="s-box r-asm" x="564" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="613" y="64" text-anchor="middle">idle</text>
+<text class="s-sm" x="613" y="81" text-anchor="middle">idles[1]</text>
+<rect class="s-box r-asm" x="668" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="717" y="64" text-anchor="middle">slice</text>
+<text class="s-sm" x="717" y="81" text-anchor="middle">還剩幾個 tick</text>
+<rect class="s-box r-asm" x="772" y="42" width="98" height="50" rx="6"/>
+<text class="s-lbl" x="821" y="64" text-anchor="middle">need_resched</text>
+<text class="s-sm" x="821" y="81" text-anchor="middle">該換人了</text>
+<text class="s-head" x="20" y="136">共用，大鎖保護</text>
+<rect class="s-box r-dev" x="20" y="148" width="135" height="50" rx="6"/>
+<text class="s-lbl" x="87.5" y="170" text-anchor="middle">task 的環</text>
+<text class="s-sm" x="87.5" y="187" text-anchor="middle">schedule</text>
+<rect class="s-box r-dev" x="163" y="148" width="135" height="50" rx="6"/>
+<text class="s-lbl" x="230.5" y="170" text-anchor="middle">頁框的 bitmap</text>
+<text class="s-sm" x="230.5" y="187" text-anchor="middle">pmm</text>
+<rect class="s-box r-dev" x="306" y="148" width="135" height="50" rx="6"/>
+<text class="s-lbl" x="373.5" y="170" text-anchor="middle">heap</text>
+<text class="s-sm" x="373.5" y="187" text-anchor="middle">kmalloc</text>
+<rect class="s-box r-dev" x="449" y="148" width="135" height="50" rx="6"/>
+<text class="s-lbl" x="516.5" y="170" text-anchor="middle">行程表</text>
+<text class="s-sm" x="516.5" y="187" text-anchor="middle">process</text>
+<rect class="s-box r-dev" x="592" y="148" width="135" height="50" rx="6"/>
+<text class="s-lbl" x="659.5" y="170" text-anchor="middle">檔案系統</text>
+<text class="s-sm" x="659.5" y="187" text-anchor="middle">fat、journal</text>
+<rect class="s-box r-dev" x="735" y="148" width="135" height="50" rx="6"/>
+<text class="s-lbl" x="802.5" y="170" text-anchor="middle">螢幕</text>
+<text class="s-sm" x="802.5" y="187" text-anchor="middle">vga</text>
+<text class="s-sm" x="20" y="236">問自己：兩顆 CPU 應該看到同一個值嗎？應該，就要鎖。不應該，就要兩份。</text>
+<text class="s-sm" x="20" y="260">把每顆一份的東西放成一份，鎖得再好也沒有用：第 1 顆會以為自己在跑第 0 顆的 task。</text>
+</svg>
+<figcaption>@@FIG:f-percpu@@ — 鎖解決「同時改」，不解決「本來就不是同一個」。</figcaption>
+</figure>
+<!--/gen:f-percpu-->
+@@L path=kernel/task.c lines=43-52 hot=45,46,47,48,52 cap="current 變成巨集，全部的呼叫者都不用改"@@
+<p>「我是第幾顆」要怎麼知道？問 local APIC 可以，但是要去讀裝置的暫存器，慢。上一章剛好讓每一顆的 TR 都不一樣，讀它就好，一條指令：</p>
+@@L path=kernel/smp.h lines=30-34 hot=32,33 cap="第 n 顆的 TR 是 0x28 + 8n"@@
+<p>Linux 用的是另一個暫存器：<code>gs</code> 指到這一顆 CPU 自己的那塊記憶體，道理一樣。找一個每顆都不同、又讀得很快的東西。</p>
+<p>其他的 CPU 沒有自己的 pid 0，所以各給它一個 <strong class="k">idle</strong>：不在環上，誰都看不到，沒有別的可跑時才跑它：</p>
+@@L path=kernel/task.c lines=252-272 hot=253,258,264,272 cap="第一顆沒有人可跑時跑 pid 0，其他的跑自己的 idle"@@
+<p>這一章的 task 都固定在某一顆上，由建立它的人指定。讓排程器自己分，是下一章。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>用一般的讀寫做鎖</h3><dl><dt>症狀</dt><dd>很偶爾，兩邊都進去了</dd><dt>後果</dt><dd>看與寫之間有空隙（@@S:spin@@）</dd><dt>正解</dt><dd>用原子指令：<code>xchg</code>、<code>lock cmpxchg</code></dd></dl></div>
+<div class="pit"><h3>拿著 spinlock 時中斷開著</h3><dl><dt>症狀</dt><dd>整台停住，沒有任何訊息</dd><dt>後果</dt><dd>handler 在等被它打斷的人</dd><dt>正解</dt><dd>先關中斷再拿；放掉之後才開</dd></dl></div>
+<div class="pit"><h3><code>hlt</code> 時沒有放大鎖</h3><dl><dt>症狀</dt><dd>一顆閒著，另一顆就卡住</dd><dt>後果</dt><dd>它在 ring 0 睡著了（@@S:idle@@）</dd><dt>正解</dt><dd>睡之前放，醒來再拿</dd></dl></div>
+<div class="pit"><h3>漏了一條回 ring 3 的路</h3><dl><dt>症狀</dt><dd><code>fork</code> 之後子行程一呼叫 kernel 就停住</dd><dt>後果</dt><dd>它出去時沒有放（@@S:paths@@）</dd><dt>正解</dt><dd>放鎖寫在共同的出口，標籤後面</dd></dl></div>
+<div class="pit"><h3>用一般變數當鎖，沒有告訴編譯器</h3><dl><dt>症狀</dt><dd><code>-O0</code> 對，<code>-O2</code> 就壞</dd><dt>後果</dt><dd>編譯器把鎖裡面的寫入搬到放掉之後</dd><dt>正解</dt><dd><code>volatile</code>，加上擋住編譯器的 <code>asm("":::"memory")</code></dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>關中斷只管得到自己這一顆；讀、改、寫三步中間，別顆插得進來（@@S:race@@）。</li>
+<li>鎖要靠原子指令：<code>xchg</code> 換到 0，才是自己的（@@S:spin@@）。</li>
+<li>大鎖的規則：在 ring 0 就拿著。以前的程式碼一行都不用改（@@S:big@@）。</li>
+<li>每一條回 ring 3 的路都要放，<code>hlt</code> 也要放（@@S:paths@@、@@S:idle@@）。</li>
+<li>有些變數不是要鎖，是要每顆一份（@@S:percpu@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：kernel 裡一次只有一顆，一直進 kernel 的程式不會變快；鎖不公平，運氣不好會等很久；task 固定在一顆上，開機測試之後第二顆就去睡了；別的 CPU 沒有時鐘，也沒有人通知它有事做，只能空轉一直看。</p>
+<p>最後兩個限制是同一件事：第二顆 CPU 收不到任何中斷。下一章給它自己的時鐘，再讓兩顆可以互相通知，兩個程式就真的一起跑了。</p>
+
+<details class="quiz"><summary>自我測驗 1：只有一顆 CPU 時，大鎖有用嗎？會不會變慢？</summary><p>沒有人跟它搶，所以沒有保護到什麼。每次進出多一次 <code>xchg</code> 和幾個判斷，很小。好處是忘了放、放兩次這種錯，一顆 CPU 就看得到。</p></details>
+<details class="quiz"><summary>自我測驗 2：兩個純計算、幾乎不進 kernel 的程式，會被大鎖拖慢嗎？</summary><p>不會。它們在 ring 3，沒有拿著鎖。大鎖只在兩個人同時要進 kernel 時才擋路。</p></details>
+<details class="quiz"><summary>自我測驗 3：kernel thread（例如收封包的 netd）一直在 ring 0。它跑的時候，另一顆進得了 kernel 嗎？</summary><p>進不了，要等它睡著、或時間片用完換成別人。所以 kernel thread 不能算很久，做完就要去睡。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 <code>spin_unlock</code> 只要寫一個 0，不用 <code>xchg</code>？</summary><p>拿著鎖的只有自己，沒有人跟你搶著寫。x86 也保證寫入的順序不會調換，所以別顆看到 0 的時候，一定也看得到鎖裡面寫好的東西。ARM 沒有這個保證，要多一條指令。</p></details>

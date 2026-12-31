@@ -159,11 +159,13 @@ CHAPTERS = [
     dict(key="step40", file="step40.html", num="40", badge="STEP 40", phase=PHASE11,
          label="Step 40", short="第二顆 CPU",
          title="叫醒第二顆 CPU", rev="451c7db", tools=TOOLS_SHIM),
+    dict(key="step41", file="step41.html", num="41", badge="STEP 41", phase=PHASE11,
+         label="Step 41", short="大鎖",
+         title="spinlock 與一把大鎖", rev="f4fcb0c", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 41", "Step 41", "spinlock 與一把大鎖"),
     ("STEP 42", "Step 42", "兩顆 CPU 一起跑行程"),
     ("STEP 43", "Step 43", "拆開大鎖"),
 ]
