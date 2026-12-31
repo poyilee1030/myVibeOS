@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# smp-suite.sh — 原本在一顆 CPU 上的測試，用好幾顆 CPU 再跑一次（Step 42）：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap
+#
+# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns swap；不給就全部）
+#   打的字與期望都和一顆的時候同一份；只有 signal 的期望要放寬幾行（見下面）。
+set -euo pipefail
+N="$1"; shift
+
+run() {                                   # run 名字 <qemu-check.sh 的參數…>
+  local name="$1"; shift
+  echo "== $name，$N 顆 CPU"
+  scripts/qemu-check.sh -c "$N" -l "build/serial-smp$N-$name.log" "$@" > "build/smp-suite.out" || { cat build/smp-suite.out; exit 1; }
+  tail -1 build/smp-suite.out
+}
+
+files() { run files -t 120 -k tests/files.keys tests/files.expect; python3 scripts/fsck.py build/disk.img; }
+dirs()  { run dirs -t 150 -n none -k tests/dirs.keys tests/dirs.expect; python3 scripts/fsck.py build/disk.img; }
+swap()  { run swap -t 300 -n none -m 8 -k tests/swap.keys tests/swap.expect; }
+ping()  {
+  run ping -t 150 -p build/smp-ping.pcap -k tests/ping.keys tests/ping.expect
+  python3 scripts/pcap-check.py build/smp-ping.pcap ping
+  python3 scripts/mem-check.py "build/serial-smp$N-ping.log"
+}
+dns() {
+  python3 scripts/dns-stub.py "$0" "$N" dns-inside
+  python3 scripts/pcap-check.py build/smp-dns.pcap dns
+  python3 scripts/mem-check.py "build/serial-smp$N-dns.log"
+}
+dns-inside() { run dns -t 180 -p build/smp-dns.pcap -k tests/dns.keys tests/dns.expect; }
+
+# 三種行要放寬：ps 裡 shell 在哪一顆每次不同；留下的 loop 有自己的 CPU，是 running 不是 ready；
+# 「ps | wc」的行數不一定：兩顆的時候，ps 可能在 shell 建立 wc 之前就跑完了
+signal() {
+  sed -E 's/running    0  SHELL.ELF/running/; s/ready      -  LOOP.ELF/running/; /^[0-9]+ [0-9]+ $/d' tests/signal.expect > build/smp-signal.expect
+  run signal -t 120 -k tests/signal.keys build/smp-signal.expect
+}
+
+for t in ${@:-signal files dirs ping dns swap}; do "$t"; done

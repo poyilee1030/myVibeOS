@@ -30,6 +30,7 @@
 #include "pit.h"
 #include "io.h"
 #include "signal.h"
+#include "smp.h"
 #include "vm.h"
 #include "disk.h"
 #include "swap.h"
@@ -241,6 +242,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     info.swapped_out = swap_stats.out;
     info.swapped_in = swap_stats.in;
     info.text_dropped = swap_stats.dropped;
+    info.cpus = smp_count();
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
@@ -262,6 +264,7 @@ static int32_t sys_ps(struct regs *r) {
         struct psent e;
         zero(&e, sizeof e);
         e.pid = info[i].pid;
+        e.cpu = info[i].state == TASK_RUNNING ? (int)info[i].cpu : -1;
         copy_name(e.state, task_state_name(info[i].state), sizeof e.state);
         copy_name(e.name, info[i].name, sizeof e.name);
         if (copy_to_user(ubuf + i * sizeof e, &e, sizeof e) != 0) {

@@ -11,6 +11,7 @@
 
 #include "lock.h"
 #include "isr.h"
+#include "paging.h"
 #include "smp.h"
 #include "vga.h"
 
@@ -61,8 +62,29 @@ void spin_unlock(struct spinlock *l) {
     l->taken = 0;
 }
 
+static volatile uint32_t at_door[MAX_CPUS], stale[MAX_CPUS];   /* 第 n 顆在等大鎖；它的 TLB 要清（拿著大鎖的人設）*/
+
 void klock_acquire(void) {
+    uint32_t n = cpu_id();
+    at_door[n] = 1;
     spin_lock(&kernel_lock);
+    at_door[n] = 0;
+    if (stale[n]) {
+        stale[n] = 0;
+        paging_flush();
+    }
+}
+
+/* klock_stop：在 ring 3 的人中斷一定開著，送一個 VEC_KICK，它就會走到 klock_enter，等我們手上的這一把。
+ *  我們放掉之前它進不來，也回不去 ring 3，所以可以放心改它正在用的 page table。不用等它回答：站在門口就是回答 */
+void klock_stop(uint32_t n) {
+    stale[n] = 1;
+    if (!at_door[n]) {
+        smp_kick(n);
+    }
+    while (!at_door[n]) {
+        __asm__ volatile ("pause");
+    }
 }
 
 void klock_release(void) {

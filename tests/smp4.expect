@@ -13,6 +13,29 @@ smp: 4 of 4 CPUs up
 # 每顆在 ring 3 跑一份 CALLS.ELF，同時一直 getpid、sbrk、write、#PF：大鎖讓 kernel 裡一次只有一顆
 [test] locks: CALLS.ELF on every CPU at once: all exited with code 0; frames and heap as before
 [test] PASS: locks
+# Step 42：每顆自己的時鐘；叫醒別顆靠 IPI，不用等它的下一個 tick；兩份計算同時跑至少快四分之一
+[test] smp: every CPU has its own clock, all at 100 ticks a second
+[test] smp: a sleeping CPU is called when there is work
+two: one after another 
+two: one busy program more than there are CPUs: they take turns
+[test] TWO.ELF (pid 
+) exited with code 0; frames and heap as before
+[test] PASS: two at once
+# 從這裡起，每個程式都可能跑在任何一顆上、fork 出來的和自己同時跑
+[test] PASS: fork
+[test] PASS: pipe
+[test] PASS: signal
+[test] PASS: socket
+[test] PASS: vm
+[test] PASS: mmap
+[test] PASS: swap
 init: started SHELL.ELF
+# 一個孤兒 loop 佔住一顆；ps 在另一顆上跑（哪一顆是哪一個每次不同，scripts/smp-check.py 看）
+vibeOS> loop orphan
+vibeOS> ps
+  PID  STATE    CPU  NAME
+# Ctrl+C 停得掉前景的 loop，不管它在哪一顆
+vibeOS> loop
+loop: running, press Ctrl+C
 vibeOS> echo ok
 ok

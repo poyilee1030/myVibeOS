@@ -20,14 +20,17 @@
 #include "idt.h"
 #include "layout.h"
 #include "lock.h"
+#include "isr.h"
 #include "paging.h"
 #include "print.h"
+#include "signal.h"
 #include "task.h"
 #include "vga.h"
 
 extern uint8_t  ap_start[], ap_end[];                /* ap_boot.S */
 extern uint32_t ap_cr3, ap_cr0, ap_stack;
 void ap_main(void) __attribute__((noreturn));
+void lapic_tick_stub(void), lapic_kick_stub(void), lapic_spurious_stub(void);   /* isr_stubs.S */
 
 #define ANSWER_TICKS 20u                             /* 200 ms：QEMU 裡不到 1 ms，留給很忙的主機 */
 
@@ -64,6 +67,8 @@ void ap_main(void) {
     read_own(c);
     __asm__ volatile ("" : : : "memory");            /* 上面都寫完了才報到 */
     c->up = 1;
+    lapic_on();
+    c->tick_counts = lapic_timer();                  /* 中斷還關著：第一個 tick 等到 idle 或 ring 3 才收 */
     klock_acquire();                                 /* 第 0 顆這時拿著；等它 hlt 或回 ring 3 */
     task_cpu_loop((uint32_t)c->stack + CPU_STACK);
 }
@@ -77,6 +82,7 @@ static int answered(const struct cpu *c, uint32_t ticks) {
 
 int smp_start(uint32_t n, struct cpu *c, uint32_t ticks) {
     c->up = 0;
+    c->tick_counts = 0;
     c->stack = kmalloc(CPU_STACK);
     if (!c->stack) {
         return -1;
@@ -92,6 +98,9 @@ int smp_start(uint32_t n, struct cpu *c, uint32_t ticks) {
     for (int tries = 0; tries < 2; tries++) {
         lapic_ipi(c->apic_id, IPI_STARTUP | (AP_BOOT_ADDR >> 12));
         if (answered(c, ticks)) {
+            while (!c->tick_counts) {                /* 它在量自己的計時器，要靠這一顆的 PIT 走（Step 42）*/
+                task_sleep(1);
+            }
             return 0;
         }
     }
@@ -120,6 +129,9 @@ void smp_init(void) {
     struct acpi_cpus found;
     uint8_t ids[MAX_CPUS];
     uint32_t want = 1;
+    idt_set_gate(VEC_TICK, (uint32_t)lapic_tick_stub);
+    idt_set_gate(VEC_KICK, (uint32_t)lapic_kick_stub);
+    idt_set_gate(VEC_SPURIOUS, (uint32_t)lapic_spurious_stub);
     for (uint32_t i = 0; i < (uint32_t)(ap_end - ap_start); i++) {
         ((uint8_t *)AP_BOOT_ADDR)[i] = ap_start[i];
     }
@@ -152,6 +164,9 @@ void smp_init(void) {
             print_cpu(ncpu++);
         }
     }
+    if (ncpu > 1) {
+        lapic_on();                                  /* 第 0 顆也要收得到 VEC_KICK。計時器不用：它有 PIT */
+    }
     vga_write("smp: ");
     print_dec(ncpu);
     vga_write(" of ");
@@ -159,8 +174,26 @@ void smp_init(void) {
     vga_write(" CPUs up\n");
 }
 
-void smp_park(void) {
-    task_cpus_parked = 1;
+void smp_kick(uint32_t n) {
+    lapic_ipi(cpus[n].apic_id, IPI_VECTOR | VEC_KICK);
+}
+
+/* lapic_handler（Step 42）：走 local APIC 進來的中斷，由 isr_stubs.S 的 lapic_common 呼叫。
+ *  和 irq_handler 做的事一樣，差別是 EOI 要送給 local APIC：送給 8259 的話，這一顆再也收不到下一個。
+ *  VEC_KICK 沒有事要做：把它送來的人已經設好 need_resched，或只是要這一顆進 kernel 一趟（klock_stop）*/
+void lapic_handler(struct regs *r);
+
+void lapic_handler(struct regs *r) {
+    if (r->int_no == VEC_TICK) {
+        sched_slice();
+    } else {
+        sched_kicked();
+    }
+    lapic_eoi();
+    if (sched_need_resched()) {
+        schedule();
+    }
+    signal_deliver(r);
 }
 
 uint32_t smp_count(void) {

@@ -160,10 +160,14 @@ jobs:
           python3 scripts/smp-check.py build/serial-smp.log 2
           scripts/qemu-check.sh -t 120 -c 4 -k tests/smp.keys -l build/serial-smp4.log tests/smp4.expect
           python3 scripts/smp-check.py build/serial-smp4.log 4
-          scripts/repeat.sh 10 2 -t 120 -n none -c 2 -k tests/smp.keys tests/smp.expect     # 競爭不是每次都發生（Step 41）
+          scripts/repeat.sh 10 1 -t 120 -n none -c 2 -k tests/smp.keys tests/smp.expect     # 競爭不是每次都發生（Step 41）；一次一個，兩份計算比快慢才準
           scripts/qemu-check.sh -t 120 -n none -c 10 -k tests/until-init.keys -l build/serial-smp-many.log tests/smp-many.expect
           scripts/qemu-check.sh -t 120 -n none -c 1,maxcpus=4 -k tests/until-init.keys -l build/serial-smp-hotplug.log tests/smp-hotplug.expect
           scripts/qemu-check.sh -t 120 -n none -c 2 -M pc,acpi=off -k tests/until-init.keys -l build/serial-no-acpi.log tests/no-acpi.expect
+
+      # Step 42：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap 的測試，兩顆 CPU 再跑一次
+      - name: Run the shell tests again with two CPUs
+        run: scripts/smp-suite.sh 2
 
       # Step 36：記憶體少，程式要的比全部的頁框還多：搬到硬碟上
       - name: Boot with 8 MB of memory and swap

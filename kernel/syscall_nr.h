@@ -131,10 +131,12 @@ struct sysinfo {
     unsigned int swapped_out;       /* 開機以來寫出去幾頁 */
     unsigned int swapped_in;        /* 讀回來幾頁 */
     unsigned int text_dropped;      /* 直接丟掉幾頁 text（要用再從檔案讀）*/
+    unsigned int cpus;              /* 有幾顆 CPU 在用（Step 42）*/
 };
 
 struct psent {
     unsigned int pid;
+    int cpu;                        /* 正在第幾顆 CPU 上跑；沒在跑是 -1（Step 42）*/
     char state[12];                 /* "running"、"ready"、"blocked"、"zombie"…… */
     char name[16];
 };

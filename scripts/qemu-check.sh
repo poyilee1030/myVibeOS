@@ -13,7 +13,10 @@
 #     最常用的是 `sendkey shift-h` 這種模擬按鍵；`sleep 秒數` 這一行由本腳本自己執行
 #     （讓 kernel 有時間開完機、處理完按鍵）。空行與 # 開頭的行略過。
 #     `waitfor 文字` 也由本腳本執行：等到序列埠輸出出現那段文字（從上一個 waitfor 找到的地方往後找）。
+#     `type 文字` 也是：一個字元送一個 sendkey（只有小寫字母與數字）。
 #     比 sleep 準：機器快就不用白等，機器慢也不會太早打字。最後一行寫 `quit` 就提早結束 QEMU。
+#   兩份檔案裡的 {shell} 是 init 啟動的 shell 的 pid，{shell+7} 是再往後第 7 個（Step 42）：從這一次的序列埠輸出讀，
+#     因為開機測試用掉幾個 pid，和有幾顆 CPU、跑得快不快有關。
 #   -t 秒：整個 QEMU 最多跑多久（預設 10）。時間到 QEMU 會被結束，然後照樣比對輸出。
 #   -l 檔：序列埠輸出存到哪裡（預設 build/serial.log）。
 #   -r：不重新複製，接著開上一次的 build/disk.img（Step 23：測重開機之後寫進去的檔案還在）。
@@ -110,6 +113,17 @@ waitfor() {
   done
 }
 
+# {shell+N} → pid。還沒開到 shell 就會是空的，所以要用在 waitfor 之後
+fill() {
+  local shell rest="$1" n
+  shell="$(LC_ALL=C grep -a -o -m1 'init: started SHELL.ELF (pid [0-9]*' "$LOG" | grep -o '[0-9]*$')"
+  while [[ "$rest" =~ \{shell(\+([0-9]+))?\} ]]; do
+    n="${BASH_REMATCH[2]:-0}"
+    rest="${rest/"${BASH_REMATCH[0]}"/$((shell + n))}"
+  done
+  printf '%s' "$rest"
+}
+
 feed() {
   sleep 1
   if [ -n "$KEYS" ]; then
@@ -118,6 +132,7 @@ feed() {
         ''|'#'*) continue ;;
         sleep\ *) sleep "${line#sleep }" ;;
         waitfor\ *) waitfor "${line#waitfor }" ;;
+        type\ *) fill "${line#type }" | sed 's/./sendkey &\n/g' | while IFS= read -r key; do printf '%s\n' "$key"; sleep 0.1; done ;;
         *) printf '%s\n' "$line"; sleep 0.1 ;;   # 每個按鍵之間停 0.1 秒，像人在打字
       esac
     done < "$KEYS"
@@ -176,10 +191,14 @@ fi
 
 # 依序比對：每一行期望文字都要在上一行找到的位置之後出現
 python3 - "$EXPECT" "$LOG" <<'PY'
+import re
 import sys
 expect = [l.rstrip("\r\n") for l in open(sys.argv[1], encoding="utf-8")]
 expect = [l for l in expect if l.strip() and not l.startswith("#")]
 log = open(sys.argv[2], encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+shell = re.search(r"init: started SHELL\.ELF \(pid (\d+)", log)
+if shell:
+    expect = [re.sub(r"\{shell(?:\+(\d+))?\}", lambda m: str(int(shell[1]) + int(m[1] or 0)), l) for l in expect]
 pos = 0
 for i, line in enumerate(expect, 1):
     k = log.find(line, pos)

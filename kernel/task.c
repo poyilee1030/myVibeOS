@@ -45,10 +45,12 @@ static struct {
     struct task *running;
     struct task *idle;                  /* 沒有別的可跑時跑它：第 0 顆是 pid 0，其他的是下面的 idles，不在環上 */
     uint32_t slice;                     /* running 還剩幾個 tick */
-    volatile int need_resched;          /* IRQ0 或叫醒 task 的人設，irq_handler 讀 */
+    int need_resched;                   /* 自己的 tick 或叫醒 task 的人設，中斷處理完會看 */
+    int halted;                         /* 找不到事做，正要 hlt 或已經 hlt（Step 42）：有事做時先叫它 */
+    uint32_t ticks;                     /* 自己的時鐘走了幾步 */
+    uint32_t kicks;                     /* 收到幾次 VEC_KICK */
 } cpu[MAX_CPUS];
 static struct task idles[MAX_CPUS];
-volatile int task_cpus_parked;
 #define current (cpu[cpu_id()].running)   /* 只在關中斷的時候用；其他地方用 task_current() */
 static uint32_t     switches;
 static struct wait_queue sleepers;      /* task_sleep 的人：沒有人會來叫，只等時間到 */
@@ -107,7 +109,7 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
     t->kstack_top = (uint32_t)(stack + TASK_STACK_SIZE);
     t->runs  = 0;
     t->exit_code = 0;
-    t->cpu = me->cpu;
+    t->cpu = 0;
     t->joinable  = joinable;           /* 上環之前就設好：上環之後隨時可能被換進去、跑完 */
     t->vm        = u ? u->vm : 0;
     t->cr3       = u ? u->vm->pd : 0;
@@ -139,6 +141,8 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, c
 }
 
 /* task_link：拿 pid、標成 READY、上環。從這裡起隨時可能被換進去 */
+static int wake_idle(void);
+
 static struct task *task_link(struct task *t) {
     uint32_t flags = irq_save();
     t->pid   = next_pid++;
@@ -152,6 +156,7 @@ static struct task *task_link(struct task *t) {
     }
     t->next    = &task0;
     tail->next = t;
+    wake_idle();                         /* Step 42：有別顆閒著就請它來跑 */
     irq_restore(flags);
     return t;
 }
@@ -163,20 +168,6 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
     }
     file_share(t, task_current(), 3);          /* Step 27：標準輸入、輸出、錯誤跟建立它的人一樣；其他的 fd 不給 */
     return task_link(t);
-}
-
-struct task *task_spawn_on(uint32_t n, const char *name, void (*fn)(void)) {
-    struct task *t = task_new(name, fn, 0, 0);
-    if (!t) {
-        return 0;
-    }
-    t->cpu = n;
-    file_share(t, task_current(), 3);
-    uint32_t flags = irq_save();
-    task_link(t);
-    cpu[n].need_resched = 1;
-    irq_restore(flags);
-    return t;
 }
 
 /* task_fork：子行程的 kernel 堆疊頂端放一份 struct regs（和父行程這次 system call 的一模一樣，只有 eax 是 0），
@@ -237,12 +228,13 @@ static void reap(void) {
     }
 }
 
-/* pick（Step 41）：第 n 顆 CPU 的下一個。從 prev 的下一個找起；prev 不在環上（是 idle）就從頭。沒有回 0 */
+/* pick（Step 41）：第 n 顆 CPU 的下一個。從 prev 的下一個找起；prev 不在環上（是 idle）就從頭。沒有回 0。
+ *  正在別顆上跑的是 RUNNING，不會挑到。pid 0 只在第 0 顆上跑：它就是那一顆的 idle，讓別顆拿走的話，第 0 顆沒事做時就沒有東西可以跑 */
 static struct task *pick(uint32_t n, struct task *prev) {
     struct task *first = prev->next ? prev->next : &task0, *t = first;
     do {
-        if (t->state == TASK_READY && t->cpu == n) {
-            return t;                    /* blocked、zombie 與別顆的都跳過 */
+        if (t->state == TASK_READY && (t != &task0 || n == 0)) {
+            return t;                    /* blocked、zombie 與正在跑的都跳過 */
         }
         t = t->next;
     } while (t != first);
@@ -252,6 +244,7 @@ static struct task *pick(uint32_t n, struct task *prev) {
 void schedule(void) {
     uint32_t flags = irq_save(), n = cpu_id();
     cpu[n].need_resched = 0;
+    cpu[n].halted = 0;
     cpu[n].slice = TASK_SLICE;
     reap();
 
@@ -267,6 +260,7 @@ void schedule(void) {
         prev->state = TASK_READY;        /* blocked、zombie 保持原樣 */
     }
     next->state = TASK_RUNNING;
+    next->cpu = n;
     next->runs++;
     switches++;
     cpu[n].running = next;
@@ -281,20 +275,39 @@ void task_yield(void) {
     schedule();
 }
 
-/* task_idle（Step 25）：pid 0 沒事做的時候。別的 task 有 READY 的就讓給它；全都睡著了才 hlt。
- *  「sti; hlt」連在一起：sti 要到下一條指令之後才生效，看完「沒有人 READY」與 hlt 之間不會漏掉叫醒別人的中斷。 */
-void task_idle(void) {
-    for (struct task *t = task0.next; t != &task0; t = t->next) {
-        if (t->state == TASK_READY && t->cpu == 0) {
-            schedule();
-            return;
+/* wake_idle（Step 42）：有一個 task 可以跑了，找一顆閒著的來跑它；自己閒著就自己（在它的中斷裡呼叫的，處理完就會看到），不然送一個中斷叫醒別顆。
+ *  大家都忙回 0。叫過的先記成不閒：接著又有人可以跑時，才會叫下一顆。
+ *  被叫醒的不一定還看得到那個 task（可能先被別顆挑走了）：找不到就再睡 */
+static int wake_idle(void) {
+    uint32_t me = cpu_id();
+    for (uint32_t i = 0; i < MAX_CPUS; i++) {
+        uint32_t n = (me + i) % MAX_CPUS;
+        if (cpu[n].halted) {
+            cpu[n].halted = 0;
+            cpu[n].need_resched = 1;
+            if (n != me) {
+                smp_kick(n);
+            }
+            return 1;
         }
     }
-    cpu_idle();                         /* Step 41：hlt 的時候要放掉大鎖 */
+    return 0;
 }
 
-/* task_cpu_loop（Step 41）：其他 CPU 的 idle。它們還沒有自己的時鐘，也收不到通知，所以只能空轉，一直看有沒有人給它 task；
- *  看的時候不拿大鎖：拿著看，別人就進不來；拿了又放、放了又拿，忙的那一顆會被拖慢。 */
+/* task_idle（Step 25）：沒事做的時候。別的 task 有 READY 的就讓給它；沒有才 hlt。pid 0 與每一顆的 idle 都用它（Step 42）。
+ *  看完「沒有人 READY」到 hlt 之間不會漏掉叫醒的中斷：看的時候拿著大鎖，halted 設好了才放；放掉之後送來的，cpu_idle 的「sti; hlt」連在一起，一 hlt 就會被它叫醒 */
+void task_idle(void) {
+    uint32_t n = cpu_id();
+    if (pick(n, current)) {
+        schedule();
+        return;
+    }
+    cpu[n].halted = 1;
+    cpu_idle();                         /* Step 41：hlt 的時候要放掉大鎖 */
+    cpu[n].halted = 0;
+}
+
+/* task_cpu_loop（Step 41）：其他 CPU 的 idle */
 void task_cpu_loop(uint32_t kstack_top) {
     uint32_t n = cpu_id();
     copy_name(idles[n].name, "idle");
@@ -303,21 +316,24 @@ void task_cpu_loop(uint32_t kstack_top) {
     idles[n].kstack_top = kstack_top;
     cpu[n].idle = cpu[n].running = &idles[n];
     for (;;) {
-        klock_release();
-        while (!cpu[n].need_resched && !task_cpus_parked) {
-            __asm__ volatile ("pause");
+        task_idle();
+    }
+}
+
+/* task_stop（Step 42）：別人要改 vm 的 page table。它的行程正在別顆上跑的話，讓那一顆停在大鎖外面，直到我們放掉大鎖 */
+void task_stop(const struct vm *vm) {
+    for (uint32_t n = 0; n < MAX_CPUS; n++) {
+        if (n != cpu_id() && cpu[n].running && cpu[n].running->vm == vm) {
+            klock_stop(n);
         }
-        while (task_cpus_parked) {
-            __asm__ volatile ("cli; hlt");
-        }
-        klock_acquire();
-        schedule();
     }
 }
 
 void task_ready(struct task *t) {
     t->state = TASK_READY;
-    cpu[t->cpu].need_resched = 1;                   /* irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick */
+    if (!wake_idle()) {
+        cpu[cpu_id()].need_resched = 1;             /* 大家都忙：這一顆盡快重排（irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick）*/
+    }
 }
 
 /* task_sleep：睡在一條沒有人會來叫的 queue 上，直到期限（Step 31 起和 sleep_on_until 是同一套）。
@@ -464,6 +480,7 @@ uint32_t task_snapshot(struct task_info *out, uint32_t max) {
         if (n < max) {
             out[n].pid   = t->pid;
             out[n].state = t->state;
+            out[n].cpu   = t->cpu;
             copy_name(out[n].name, t->name);
             n++;
         }
@@ -492,9 +509,32 @@ void sched_tick(void) {
             task_ready(t);
         }
     }
-    if (cpu[0].running && cpu[0].slice > 0 && --cpu[0].slice == 0) {   /* IRQ0 只進第 0 顆 */
-        cpu[0].need_resched = 1;
+    sched_slice();
+}
+
+/* sched_slice（Step 42）：這一顆自己的時鐘走了一步。第 0 顆由 IRQ0 走，其他的由自己的 local APIC timer 走 */
+void sched_slice(void) {
+    uint32_t n = cpu_id();
+    cpu[n].ticks++;
+    if (cpu[n].running && cpu[n].slice > 0 && --cpu[n].slice == 0) {
+        cpu[n].need_resched = 1;
     }
+}
+
+void sched_kicked(void) {
+    cpu[cpu_id()].kicks++;
+}
+
+int task_cpu_halted(uint32_t n) {
+    return cpu[n].halted;
+}
+
+uint32_t task_cpu_kicks(uint32_t n) {
+    return cpu[n].kicks;
+}
+
+uint32_t task_cpu_ticks(uint32_t n) {
+    return cpu[n].ticks;
 }
 
 int sched_need_resched(void) {

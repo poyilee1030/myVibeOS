@@ -33,9 +33,15 @@ static int zeros(const char *p, int n) {
     return 1;
 }
 
+/* 兩個行程一起加同一個變數。C 的 += 是「讀、加、寫」三步：兩顆 CPU 同時做會掉（Step 42 之後）。
+ * 有 lock 前綴，這一條指令做完之前別顆碰不到那個位址 */
+static void add(volatile int *to, int n) {
+    __asm__ volatile ("lock addl %1, %0" : "+m"(*to) : "r"(n));
+}
+
 /* 每個人來報到一次（*here 加一），到齊 all 個才走 */
 static void together(volatile int *here, int all) {
-    ++*here;
+    add(here, 1);
     while (*here < all) yield();
 }
 
@@ -172,7 +178,7 @@ int main(int argc, char **argv) {
             for (int i = 0; ; i++) {
                 char *to = d + (i % 2 + 1) * PAGE - 50;     /* 跨兩頁：抄到一半才碰到第二頁 */
                 if ((n = read(p[0], to, 100)) <= 0) break;
-                for (int j = 0; j < n; j++) { sh[0] += to[j] & 255; sh[1]++; }
+                for (int j = 0; j < n; j++) { add(sh, to[j] & 255); add(sh + 1, 1); }
                 good &= same(d, 0, PAGE - 50) && same(d + PAGE + 50, PAGE + 50, PAGE - 100);
             }
             return good ? 0 : 1;
@@ -229,7 +235,7 @@ int main(int argc, char **argv) {
             char *d = (char *)mmap(fd, 3 * PAGE, 0) + PAGE - 1000;
             together(sh, k == 2 ? 3 : 4);       /* 最後建的那一個先開始讀，另外兩個這時才跟上 */
             if (k == 0) return d[0] == byte(PAGE - 1000) ? 0 : 1;
-            if (k == 2) sh[0]++;
+            if (k == 2) add(sh, 1);
             n = read(fd, d, 2000);
             int from = d[0] == byte(0) ? 0 : 2000;
             return n == 2000 && same(d, from, 2000) ? from / 1000 + 1 : 9;

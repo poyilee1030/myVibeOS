@@ -48,7 +48,7 @@ struct task {
     void (*entry)(void);          /* 第一次被換進來時要呼叫的函式 */
     uint8_t *stack;               /* kmalloc 來的堆疊底（pid 0 用開機堆疊，這裡是 0）*/
     uint32_t kstack_top;          /* kernel 堆疊頂：換到這個 task 時寫進 TSS 的 esp0（Step 14）*/
-    uint32_t cpu;                 /* 只在第幾顆 CPU 上跑（Step 41）*/
+    uint32_t cpu;                 /* 在第幾顆 CPU 上跑；沒在跑的，是上一次在哪一顆（Step 42）*/
     uint32_t runs;                /* 被換進來幾次（觀察用）*/
     int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
@@ -77,8 +77,6 @@ struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 REA
 /* task_spawn：同上，joinable = 1 時在 task 上環「之前」就標好（不然它可能在你標之前就跑完、被回收）。
  * joinable 的 task 一定要有人 task_wait：結束碼沒被收走之前，它的 PCB 與堆疊不會被回收。 */
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
-/* task_spawn_on（Step 41）：在第 cpu 顆上跑。它 spawn、fork 出來的也都在同一顆 */
-struct task *task_spawn_on(uint32_t cpu, const char *name, void (*fn)(void));
 /* task_spawn_in：同上，再指定使用者程式的位址空間與起點（Step 17）。u = 0：kernel thread，用 kernel 那一份。
  * 也是上環「之前」就填好：上環之後隨時可能被換進去，那時 user_eip、user_esp 都要已經在了。 */
 struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u);
@@ -94,9 +92,9 @@ int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
 int  task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）；0，或被 signal 打斷 -EINTR */
 void task_cpu_loop(uint32_t kstack_top) __attribute__((noreturn));   /* 其他 CPU 的 idle：拿著大鎖、關著中斷進來（Step 41）*/
-extern volatile int task_cpus_parked;                  /* 1 = 其他 CPU 的 idle 不用再看了，去睡（smp_park）*/
-void task_idle(void);                                  /* 只給 pid 0（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
-void task_ready(struct task *t);                       /* BLOCKED → READY，並要求盡快重排（wait.c 用，中斷要關著）*/
+void task_stop(const struct vm *vm);                   /* 用 vm 的行程正在別顆上跑的話，停住它，直到這一顆放掉大鎖（Step 42）*/
+void task_idle(void);                                  /* 只給 pid 0 與各顆的 idle（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
+void task_ready(struct task *t);                       /* BLOCKED → READY，並找一顆 CPU 來跑它（wait.c 用，中斷要關著）*/
 struct task *task_current(void);
 int  task_in_dir(uint16_t dir);                         /* 有沒有還活著的 task 的目前目錄是它（Step 38）*/
 int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */
@@ -108,12 +106,18 @@ const char *task_state_name(enum task_state s);
 struct task_info {
     uint32_t pid;
     enum task_state state;
+    uint32_t cpu;
     char name[TASK_MAX_NAME];
 };
 uint32_t task_snapshot(struct task_info *out, uint32_t max);
 
 /* 給 PIT 與 irq.c 用 */
 void sched_tick(void);                                 /* IRQ0 每 tick 呼叫：叫醒睡到時間的、扣時間片，用完就設「需要重排」*/
+void sched_slice(void);                                /* 每一顆自己的 tick：只扣自己的時間片（Step 42）*/
+void sched_kicked(void);                               /* 這一顆收到 VEC_KICK：只記次數 */
+int  task_cpu_halted(uint32_t n);                      /* 第 n 顆現在沒事做（拿著大鎖問）*/
+uint32_t task_cpu_kicks(uint32_t n);                   /* 第 n 顆收到幾次 */
+uint32_t task_cpu_ticks(uint32_t n);                   /* 第 n 顆自己的時鐘走了幾步 */
 int  sched_need_resched(void);
 void schedule(void);                                   /* 選下一個 READY 的 task 並換過去（呼叫時中斷要關著）*/
 

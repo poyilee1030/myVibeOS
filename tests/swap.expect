@@ -5,6 +5,8 @@ swap: 512 pages (2048 KB) at LBA 785
 [test] PASS: mmap
 # kernel 自己拿頁框時要留幾個：答應出去的可以靠 swap 還，但是搬頁也要有頁框輪流用。放不下就說 fork 失敗，不能少抄一段
 [test] swap: the kernel takes all it can get, frames left: 8 (40 pages promised), 1 (one page on the disk), fork: refused
+# Step 42：寫入 #PF 之後在大鎖外面等，那一頁被別顆 CPU 搬走了：照現在的樣子讀回來，不是把程式殺掉
+[test] swap: a page moved out between a write fault and its handler: brought back
 swap: wrote 300 pages more than there are frames, read them all: 0 wrong
 swap: pages went out: yes, came back: yes, text dropped: yes, still there: 1
 swap: after munmap: the slots are free again
@@ -20,6 +22,8 @@ swap: one process took all the frames and sleeps, then 5 forks: 5 started, 0
 # 挑誰出去：一直在用的 60 頁要留下來
 swap: 3 times around more than the memory, 60 pages in use all the time: they stayed
 swap: two processes at once, more than the memory together: 0 and 0
+# Step 42：-smp 2 時（scripts/smp-suite.sh）寫的人和搬的人在不同的 CPU 上
+swap: a page written all the time while others push it out: 0 lost, 0 wrong
 swap: one page too many: -12; all of it: 0 wrong, then one more page: -12, fork: -12
 ; frames and heap as before
 [test] swap: every slot is free again
