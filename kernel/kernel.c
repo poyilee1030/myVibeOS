@@ -19,6 +19,7 @@
  *    abi_selftest()               Step 21：給 shell 用的新 system call 不信任使用者的指標與個數
  *    pci_init()                   Step 29：掃描 PCI 匯流排 0，找到網卡
  *    e1000_init()                 Step 30：網卡驅動，DMA 與中斷收送封包
+ *    smp_init()                   Step 40：從 ACPI 找出有幾顆 CPU，其他的叫醒、報到、睡著
  *    net_init()                   Step 31：netd 收封包，ARP 用 IP 位址問出 MAC
  *    init_run()                   Step 21：pid 0 變成 init，啟動 SHELL.ELF（ring 3）、等它、再啟動；收孤兒（不會返回）
  *
@@ -63,6 +64,7 @@
 #include "socket.h"
 #include "udp.h"
 #include "vm.h"
+#include "smp.h"
 
 
 /* print_result：自我測試的結論，PASS 綠色、FAIL 紅色 */
@@ -1687,6 +1689,33 @@ static int fat_race_ok(void) {
 #define COW_STACK 0x403FF000u
 #define PG_BITS   (PG_PRESENT | PG_USER | PG_WRITE | PG_COW)
 
+/* smp_selftest（Step 40）：每一顆自己讀回來的，該一樣的要一樣、該不同的要不同 */
+static int smp_selftest(void) {
+    const struct cpu *me = smp_cpu(0);
+    int ok = 1;
+    for (uint32_t i = 1; i < smp_count(); i++) {
+        const struct cpu *c = smp_cpu(i);
+        ok &= c->own_id == c->apic_id && c->cr0 == me->cr0 && c->cr3 == paging_kernel_pd();
+        ok &= c->gdt == me->gdt && c->idt == me->idt && c->tr == TSS_SEL + 8 * i;
+        ok &= c->esp > (uint32_t)c->stack && c->esp < (uint32_t)c->stack + CPU_STACK;
+        for (uint32_t j = 0; j < i; j++) {
+            ok &= smp_cpu(j)->apic_id != c->apic_id && smp_cpu(j)->stack != c->stack;
+        }
+    }
+    if (me->up) {                              /* 沒有 ACPI 的表就沒有映射 local APIC，送不了 */
+        struct cpu nobody = { .apic_id = 254 };
+        uint32_t b0, f0, p0, b1, f1, p1;
+        kfree(kmalloc(CPU_STACK));             /* heap 要長大就現在長，前後才比得起來 */
+        ok &= heap_report(&b0, &f0, &p0) == 0;
+        int gone = smp_start(MAX_CPUS - 1, &nobody, 2) == -1;
+        gone &= heap_report(&b1, &f1, &p1) == 0 && b1 == b0 && f1 == f0 && p1 == p0;
+        vga_write("[test] smp: nobody answers at APIC ID 254: ");
+        vga_write(gone ? "gave up, the heap is as before\n" : "NOT as expected\n");
+        ok &= gone;
+    }
+    return ok;
+}
+
 static uint32_t cow_word(uint32_t pd) {        /* 在 pd 裡看，data 頁的第一個 word 是多少 */
     paging_switch(pd);
     uint32_t v = 0;
@@ -2496,6 +2525,8 @@ void kernel_main(void) {
     print_result("sync", sync_selftest());         /* Step 25：mutex、semaphore、殺掉睡著的 task */
     int pmm_ok = pmm_race_ok();                    /* Step 25：兩個一直都在、只是沒抓到過的競爭 */
     print_result("races", fat_race_ok() && pmm_ok);
+    smp_init();                         /* Step 40：叫醒其他的 CPU */
+    print_result("smp", smp_selftest());
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */
     print_result("fork", run_checked("FORK.ELF") && cow_ok);   /* Step 26：fork、exec、共用的 fd */
     print_result("pipe", run_checked("PIPE.ELF"));   /* Step 27：檔尾、EPIPE、比緩衝區大的資料、dup2 */

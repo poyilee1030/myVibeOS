@@ -72,6 +72,11 @@ void idt_init(void) {
     idtp.limit = (uint16_t)(sizeof(idt) - 1);   /* 和 GDT 一樣：大小要減 1 */
     idtp.base  = (uint32_t)&idt;
 
+    idt_load();
+}
+
+/* idt_load（Step 40）：表大家共用一份，可是 IDTR 每顆 CPU 自己有一個，所以每一顆都要自己 lidt */
+void idt_load(void) {
     /* lidt 只是把「表在哪」記進 CPU 的 IDTR 暫存器；之後 CPU 每次接到中斷
      * 都會即時來查這塊記憶體，所以先 lidt、後填格子也完全沒問題。 */
     __asm__ volatile ("lidt %0" : : "m"(idtp));

@@ -10,6 +10,7 @@
 
 #include "types.h"
 
+void idt_load(void);                              /* 讓這顆 CPU 用這份表（每顆都要，Step 40）*/
 void idt_init(void);                              /* 清空 256 格 + lidt 載入 */
 void idt_set_gate(uint8_t n, uint32_t handler);   /* 第 n 格指向 handler（ring0 中斷門）*/
 void idt_set_gate_user(uint8_t n, uint32_t handler); /* 同上，但 DPL 3：ring 3 的 int n 可以用（Step 15）*/

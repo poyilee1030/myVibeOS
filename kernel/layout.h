@@ -14,6 +14,7 @@
  *    SCRATCH_LBA（最後一個磁區）         Step 22 的寫入測試用，make 做出來是全 0
  *
  *  記憶體（第一個 1 MB，PMM 一律不配出去）：
+ *    0x01000 起一頁                     被叫醒的 CPU 從這裡開始跑（Step 40；kernel/ap_boot.S 複製到這裡）
  *    0x07E00 起                         kernel（最多 KERNEL_SECTORS × 512 bytes，再加 .bss）
  *    kernel 之後                        PMM 的 bitmap（必須在 LOWMEM_LIMIT 之前）
  *    0x60000 .. 0x80000                 Step 16–21 的 RAM disk；Step 22 起不用了
@@ -31,6 +32,7 @@
 #define SWAP_LBA         (FS_LBA + FS_SECTORS)         /* 785 */
 #define SCRATCH_LBA      (SWAP_LBA + SWAP_SECTORS)     /* 4881：os.img 的最後一個磁區 */
 
+#define AP_BOOT_ADDR     0x1000       /* 對齊 4 KB、1 MB 以下：STARTUP 只帶得了頁號。E820 的地圖在 0x500–0x808，不會碰到 */
 #define LOWMEM_LIMIT     0x80000      /* PMM 的 bitmap 不准超過這裡：之後是 kernel_main 的堆疊 */
 
 #endif /* LAYOUT_H */

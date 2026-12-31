@@ -21,6 +21,7 @@ PHASE7 = "階段七 · 行程之間怎麼合作（選修）"
 PHASE8 = "階段八 · 網路，從網卡到 ping（選修）"
 PHASE9 = "階段九 · 虛擬記憶體進階（選修）"
 PHASE10 = "階段十 · 檔案系統進階（選修）"
+PHASE11 = "階段十一 · 多核心（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -155,11 +156,13 @@ CHAPTERS = [
     dict(key="step39", file="step39.html", num="39", badge="STEP 39", phase=PHASE10,
          label="Step 39", short="日誌",
          title="日誌：寫到一半斷電也不壞", rev="b374377", tools=TOOLS_SHIM),
+    dict(key="step40", file="step40.html", num="40", badge="STEP 40", phase=PHASE11,
+         label="Step 40", short="第二顆 CPU",
+         title="叫醒第二顆 CPU", rev="451c7db", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 40", "Step 40", "叫醒第二顆 CPU"),
     ("STEP 41", "Step 41", "spinlock 與一把大鎖"),
     ("STEP 42", "Step 42", "兩顆 CPU 一起跑行程"),
     ("STEP 43", "Step 43", "拆開大鎖"),

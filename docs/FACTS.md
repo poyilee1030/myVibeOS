@@ -467,3 +467,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - QEMU 的 ATA 是 PIO：一個命令寫好幾個磁區，`blklogwrites` 記成好幾次，一次一個磁區。限速 `iops-write` 也是一個磁區算一次。
 - 慢硬碟的測試（一秒寫 2 次）現在要 52 秒左右，用 `tests/slow-disk.keys` 看到結果就關掉。
 - `blklogwrites` 的檔案：第一個磁區是標頭；每一筆一個磁區的描述（磁區號、幾個、旗標、長度，都是 u64；旗標 bit 0 = flush），後面接資料。
+
+## Step 40（2026-12-31，替身工具鏈、QEMU 8.2.2）
+
+- payload 120336 bytes，上限 131072（真的工具鏈在 Step 39 是 118092，比替身多約 1.4 KB）。
+- QEMU `-smp 2`：MP table 只列 APIC ID 0；`-smp 2,sockets=2` 列 0、1。ACPI 的 MADT 都列兩顆。RSDP 在 0xF5290，RSDT 在 0x07FE1CAD（128 MB）、0x007E1CAD（8 MB）。`-M pc,acpi=off` 時找不到 RSDP。`-smp 1,maxcpus=4` 時 MADT 有 4 項，enabled 位元只有第一項是 1。
+- AP 剛醒來的 CR0：CD、NW 是 1（只設 PE、PG 的話讀回來是 0xE0000011）；BSP 是 0x80010011，SeaBIOS 清掉了 CD、NW。
+- 一顆 AP 在有 IDT 之前出例外：triple fault，整台機器重開（QEMU 上兩種都看過：`call` 跳錯、載入同一格 TSS）。
+- 沒有送 INIT 直接 STARTUP：沒有反應（SeaBIOS 叫過它，它停在 hlt，不是在等 STARTUP）。

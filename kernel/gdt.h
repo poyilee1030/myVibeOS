@@ -6,6 +6,7 @@
  *
  *  selector = 索引 × 8 + RPL（低 2 位）。user 的 selector 把 RPL 設成 3：
  *      0x08 kernel code   0x10 kernel data   0x1B user code（0x18|3）   0x23 user data（0x20|3）   0x28 TSS
+ *  Step 40：每顆 CPU 一個 TSS，第 n 顆是 0x28 + 8n。
  * ========================================================================== */
 #ifndef GDT_H
 #define GDT_H
@@ -19,6 +20,7 @@
 #define TSS_SEL    0x28
 
 void gdt_init(void);                 /* 建新的 GDT、lgdt、重載段暫存器、ltr */
+void gdt_load(uint32_t cpu, uint32_t esp0);   /* 第 cpu 顆：填好自己那一格 TSS，換上這份 GDT，ltr（Step 40）*/
 void tss_set_kernel_stack(uint32_t esp0);   /* 下一次從 ring 3 進 kernel 時，CPU 換到這個堆疊 */
 
 /* enter_user（gdt.c 的組語）：切到 ring 3，從 eip 開始執行，堆疊是 esp。不會返回。 */
