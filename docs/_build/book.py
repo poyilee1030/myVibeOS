@@ -164,7 +164,7 @@ CHAPTERS = [
          title="spinlock 與一把大鎖", rev="dc79111", tools=TOOLS_SHIM),
     dict(key="step42", file="step42.html", num="42", badge="STEP 42", phase=PHASE11,
          label="Step 42", short="一起跑",
-         title="兩顆 CPU 一起跑行程", rev="fc5747e", tools=TOOLS_SHIM),
+         title="兩顆 CPU 一起跑行程", rev="2ec2c13", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
