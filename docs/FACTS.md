@@ -483,4 +483,5 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 用一般的讀寫做鎖（先讀、是 0 才寫 1）：不是每次都壞，跑過 4 次開機壞 3 次。
 - 拿掉大鎖，`CALLS.ELF` 兩顆一起跑：看過的 6 次全部錯。
 - `-smp 2 -n none` 開到 shell 約 6 秒（4 核的機器）；重複 20 次、一次 2 個，約 64 秒。
-- `sbrk` 不收負的（回 -EINVAL），要還記憶體用 `munmap`。
+- `sbrk` 不能縮小（負的當成很大的正數，回 -ENOMEM），要還記憶體用 `munmap`。
+- `irq_save()` 在 kernel（不算 kernel.c 的測試）有 71 處。
