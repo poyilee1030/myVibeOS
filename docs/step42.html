@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 42：一起跑</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step41.html">← 前章 Step 41：大鎖</a>
+  <span class="off">後章 → Step 43：拆開大鎖（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 42</span><span class="phase">階段十一 · 多核心（選修）</span></div>
+  <h1>兩顆 CPU 一起跑行程</h1>
+  <div class="lede"><p>前兩章叫醒了第二顆 CPU，也讓它安全地進了 kernel，可是它做完開機測試就去睡了。它缺兩樣東西：自己的時鐘，和一個可以叫醒它的人。這一章補上之後，排程器才能把行程分給兩顆，兩個程式真的<strong class="k">同時</strong>在跑。最後會看到一個只有多核心才有的麻煩：你正在用的那一頁，可能被另一顆 CPU 搬走。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>ps</code> 帶出在哪一顆；<code>sysinfo</code> 帶出有幾顆</td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>兩個新欄位</td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>開機測試：時鐘、叫醒、兩份計算、等鎖時被搬走的頁</td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code class="new">user/two.c</code></td><td>新檔：一份接一份，再兩份同時</td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code>user/shell.c</code>（修改）</td><td><code>ps</code> 多一欄 CPU</td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code>scripts/qemu-check.sh</code>（修改）</td><td>期望檔與按鍵檔可以寫 <code>{shell+7}</code></td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code>scripts/smp-check.py</code>（修改）</td><td>閒著時每顆都要在 <code>hlt</code>；<code>ps</code> 要有兩個 running</td></tr>
+<tr><td class="num"><a href="#together">42.1</a></td><td><code class="new">scripts/smp-suite.sh</code></td><td>新檔：從 shell 的測試用兩顆再跑一次</td></tr>
+<tr><td class="num"><a href="#pick">42.2</a></td><td><code>kernel/task.c</code>（修改）</td><td><code>pick</code> 不再看屬於哪一顆；<code>wake_idle</code>、<code>task_stop</code></td></tr>
+<tr><td class="num"><a href="#clock">42.3</a></td><td><code>kernel/task.h</code>（修改）</td><td>每顆自己的 tick 與計數</td></tr>
+<tr><td class="num"><a href="#clock">42.3</a></td><td><code>kernel/apic.c</code>（修改）</td><td>local APIC 收中斷、量計時器、EOI</td></tr>
+<tr><td class="num"><a href="#clock">42.3</a></td><td><code>kernel/apic.h</code>（修改）</td><td>三個新的向量</td></tr>
+<tr><td class="num"><a href="#clock">42.3</a></td><td><code>kernel/smp.h</code>（修改）</td><td>醒來之後先量好計時器才算數</td></tr>
+<tr><td class="num"><a href="#clock">42.3</a></td><td><code>kernel/isr_stubs.S</code>（修改）</td><td>local APIC 的三個入口</td></tr>
+<tr><td class="num"><a href="#kick">42.4</a></td><td><code>kernel/smp.c</code>（修改）</td><td><code>lapic_handler</code>、<code>smp_kick</code></td></tr>
+<tr><td class="num"><a href="#tlb">42.5</a></td><td><code>kernel/lock.c</code>（修改）</td><td><code>klock_stop</code>：叫別顆停在門口</td></tr>
+<tr><td class="num"><a href="#tlb">42.5</a></td><td><code>kernel/lock.h</code>（修改）</td><td>宣告</td></tr>
+<tr><td class="num"><a href="#tlb">42.5</a></td><td><code>kernel/paging.c</code>（修改）</td><td><code>page_fault</code> 看現在的 PTE；<code>paging_flush</code></td></tr>
+<tr><td class="num"><a href="#tlb">42.5</a></td><td><code>kernel/paging.h</code>（修改）</td><td>宣告</td></tr>
+<tr><td class="num"><a href="#tlb">42.5</a></td><td><code>kernel/swap.c</code>（修改）</td><td>搬之前先讓用它的那一顆停住</td></tr>
+<tr><td class="num"><a href="#tlb">42.5</a></td><td><code>user/swap.c</code>（修改）</td><td>一直寫同一頁，別人一直把它擠出去</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>每顆 CPU 各挑一個 READY 的來跑，用自己的時鐘算時間片，閒著的時候等別顆叫。</dd>
+<dt>誰和誰互動</dt><dd><code>schedule</code>：每顆都會呼叫，看的是同一個環。local APIC：每顆一個，送計時器中斷，也替別顆送中斷過來。大鎖：讓別顆停在 kernel 門口。</dd>
+<dt>這一章不講</dt><dd>每顆一條自己的執行佇列、讓 task 盡量留在同一顆（CPU affinity）、把大鎖拆小（下一章）。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>fc5747e</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step42 fc5747e
+cd ../myvibeos-step42</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step42</code> 收掉。</p>
+</header>
+
+<h2 id="together"><span class="no">42.1</span>真的一起跑</h2>
+<h3>先跑一次：兩份計算</h3>
+<p><code>two</code> 這個程式把同樣的計算做兩份：先一份接一份，再兩份同時。它幾乎不進 kernel，只算。</p>
+<div class="cmdblock" data-run="step42/two"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">scripts/qemu-check.sh -c 2 -n none -t 60 -k tests/smp.keys -l build/x.log tests/smp.expect | tail -1
+tr -d "\r" &lt; build/x.log | grep -a "^two:\|own clock\|is called"
+tr -d "\r" &lt; build/x.log | sed -n '/vibeOS&gt; ps/,/^vibeOS&gt; loop/p' | sed '$d'</pre></div>
+<div class="outblock" data-run="step42/two" data-lines="4-10"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">two: one after another 54 ticks, at the same time 27 ticks  <span class="mk">①</span>
+two: one busy program more than there are CPUs: they take turns
+vibeOS&gt; ps
+  PID  STATE    CPU  NAME
+    0  ready      -  kernel
+  117  running    1  SHELL.ELF  <span class="mk">②</span>
+  119  running    0  LOOP.ELF  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 4–10 行，完整輸出共 10 行（存檔 docs/_build/runs/step42/two.txt）。</p>
+<ol class="marks">
+<li><b>①</b>同樣的工作，時間剩一半。一個 tick 是 10 ms。</li>
+<li><b>②</b>shell 自己在一顆上跑 <code>ps</code>。</li>
+<li><b>③</b>同一個時刻，留在背景的 <code>loop</code> 在另一顆上。以前這裡一定是一個 running、一個 ready。</li>
+</ol>
+<!--gen:f-two-->
+<figure class="fig" id="f-two">
+<svg viewBox="0 0 900 250" role="img" aria-label="一份接一份：第 0 顆先算 A，再算 B，第 1 顆閒著。兩份同時：第 0 顆算 A，第 1 顆算 B，一半的時間就做完">
+<defs><marker id="f-two-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="56">第 0 顆</text>
+<text class="s-head" x="20" y="110">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="30" width="180" height="42" rx="6"/>
+<text class="s-lbl" x="190" y="55.5" text-anchor="middle">算 A</text>
+<rect class="s-box r-c" x="290" y="30" width="180" height="42" rx="6"/>
+<text class="s-lbl" x="380" y="55.5" text-anchor="middle">算 B</text>
+<rect class="s-box" x="100" y="84" width="370" height="42" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="285" y="109.5" text-anchor="middle">閒著</text>
+<text class="s-lbl" x="285" y="154" text-anchor="middle">一份接一份</text>
+<rect class="s-box r-c" x="600" y="30" width="180" height="42" rx="6"/>
+<text class="s-lbl" x="690" y="55.5" text-anchor="middle">算 A</text>
+<rect class="s-box r-asm" x="600" y="84" width="180" height="42" rx="6"/>
+<text class="s-lbl" x="690" y="109.5" text-anchor="middle">算 B</text>
+<text class="s-lbl" x="690" y="154" text-anchor="middle">兩份同時</text>
+<line x1="100" y1="184" x2="470" y2="184" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<text class="s-sm" x="285" y="206" text-anchor="middle">大約 54 個 tick</text>
+<line x1="600" y1="184" x2="780" y2="184" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<text class="s-sm" x="690" y="206" text-anchor="middle">大約 27 個 tick</text>
+<text class="s-sm" x="20" y="238">要做的事一樣多，只是不再排隊。只有一份的話，兩顆也不會讓它變快。</text>
+</svg>
+<figcaption>圖 42.1 — 程式碼沒有變快，是同一段時間裡有兩顆在做事。</figcaption>
+</figure>
+<!--/gen:f-two-->
+<p>只給一顆 CPU 的話，兩種做法一樣久。有時候同時跑還慢一點，因為多了換來換去的時間：</p>
+<div class="cmdblock" data-run="step42/one"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf 'waitfor vibeOS&gt; \nsendkey t\nsendkey w\nsendkey o\nsendkey ret\nwaitfor vibeOS&gt; \nquit\n' &gt; build/two.keys
+scripts/qemu-check.sh -c 1 -n none -t 60 -k build/two.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
+tr -d "\r" &lt; build/x.log | sed -n '/vibeOS&gt; two/,$p' | grep -a "two"</pre></div>
+<div class="outblock" data-run="step42/one" data-lines="2-7"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">two: one after another 54 ticks, at the same time 54 ticks
+two: one after another 54 ticks, at the same time 54 ticks
+two: one after another 53 ticks, at the same time 55 ticks
+two: one after another 54 ticks, at the same time 54 ticks
+two: one after another 54 ticks, at the same time 54 ticks
+two: not faster (is there only one CPU?)  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 2–7 行，完整輸出共 7 行（存檔 docs/_build/runs/step42/one.txt）。</p>
+<ol class="marks">
+<li><b>①</b>試了五次都沒有比較快。</li>
+</ol>
+<p>要注意的是，一個程式不會因為多了一顆 CPU 就變快。它要自己分成兩份（這裡是 <code>fork</code>），才有東西可以分給另一顆。</p>
+<div class="ask"><p class="q">concurrency 和 parallelism 差在哪裡？</p>
+<p><strong>concurrency 是好幾件事都在進行中，可以輪流做；parallelism 是同一個時刻真的有好幾件在做。一顆 CPU 只有前者，兩顆以上才有後者。</strong></p>
+<p>myVibeOS：Step 13 起就有 concurrency，靠時間片輪流。這一章才有 parallelism。有 concurrency 的地方就要小心共用的資料，有了 parallelism，出錯的機會大很多。</p></div>
+
+<h2 id="pick"><span class="no">42.2</span>排程：每顆各挑一個</h2>
+<h3>先跑一次：兩顆挑到同一個</h3>
+<p>先看最怕發生的事。把挑人的條件放寬，正在跑的也可以挑：</p>
+<div class="cmdblock" data-run="step42/same"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/if (t-&gt;state == TASK_READY &amp;&amp; (t != &amp;task0/if ((t-&gt;state == TASK_READY || t-&gt;state == TASK_RUNNING) \&amp;\&amp; t != prev \&amp;\&amp; (t != \&amp;task0/' kernel/task.c   # 正在別顆上跑的也挑
+git diff --stat kernel/task.c
+make &gt; /dev/null 2&gt;&amp;1
+scripts/qemu-check.sh -c 2 -n none -t 20 -k tests/until-init.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^smp: 2/,$p' | cut -c1-100 | head -12
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step42/same" data-lines="6-10"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">[test] locks: only interrupts off: 1997766 of 2000000
+[test] locks: with a spinlock:    2000000 of 2000000
+[test] locks: woken by another CPU, both ways
+EXC 0x00000000: Divide Error (#DE)  err=0x00000000  eip=0x0000002D  <span class="mk">①</span>
+  eax=0x00029FBC  ebx=0x00000282  ecx=0x403FFFE0  edx=0x00100000</pre></div><p class="outnote">節錄：只列出第 6–10 行，完整輸出共 14 行（存檔 docs/_build/runs/step42/same.txt）。</p>
+<ol class="marks">
+<li><b>①</b>除以零。這個 task 在另一顆上正跑到一半，兩顆用同一個 kernel 堆疊，把對方剛放進去的東西蓋掉了。它跳到哪裡都有可能。</li>
+</ol>
+<p>要避免它不用新的機制。Step 13 的時候，task 就分成 RUNNING 和 READY，只挑 READY 的。那時 RUNNING 只有一個，就是自己；現在有好幾個，意思變成「有人在跑它，別碰」：</p>
+<figure class="listing" data-src="kernel/task.c" data-rev="fc5747e" data-lines="233-242"><figcaption>kernel/task.c@fc5747e:233–242 — 整個改動就是拿掉「屬於哪一顆」的條件，多了一句 pid 0</figcaption><pre><span class="ln" data-n="233"><span class="t-kw">static</span> <span class="t-kw">struct</span> task *pick(<span class="t-kw">uint32_t</span> n, <span class="t-kw">struct</span> task *prev) {</span><span class="ln hot" data-n="234">    <span class="t-kw">struct</span> task *first = prev-&gt;next ? prev-&gt;next : &amp;task0, *t = first;</span><span class="ln" data-n="235">    <span class="t-kw">do</span> {</span><span class="ln hot" data-n="236">        <span class="t-kw">if</span> (t-&gt;state == TASK_READY &amp;&amp; (t != &amp;task0 || n == <span class="t-num">0</span>)) {</span><span class="ln" data-n="237">            <span class="t-kw">return</span> t;                    <span class="t-cmt">/* blocked、zombie 與正在跑的都跳過 */</span></span><span class="ln" data-n="238">        }</span><span class="ln" data-n="239">        t = t-&gt;next;</span><span class="ln" data-n="240">    } <span class="t-kw">while</span> (t != first);</span><span class="ln" data-n="241">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="242">}</span></pre></figure>
+<!--gen:f-ring-->
+<figure class="fig" id="f-ring">
+<svg viewBox="0 0 900 310" role="img" aria-label="只有一個環。pid 0 是 READY，A 在第 0 顆上 RUNNING，netd 是 BLOCKED，B 在第 1 顆上 RUNNING，C 是 READY。第 1 顆的 idle 不在環上">
+<defs><marker id="f-ring-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="40" y="100" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="105" y="123" text-anchor="middle">pid 0</text>
+<text class="s-sm" x="105" y="140" text-anchor="middle">READY</text>
+<rect class="s-box" x="210" y="100" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="275" y="123" text-anchor="middle">netd</text>
+<text class="s-sm" x="275" y="140" text-anchor="middle">BLOCKED</text>
+<line x1="170" y1="126" x2="208" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<rect class="s-box r-c" x="380" y="100" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="445" y="123" text-anchor="middle">A</text>
+<text class="s-sm" x="445" y="140" text-anchor="middle">RUNNING</text>
+<line x1="340" y1="126" x2="378" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<rect class="s-box r-asm" x="550" y="100" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="615" y="123" text-anchor="middle">B</text>
+<text class="s-sm" x="615" y="140" text-anchor="middle">RUNNING</text>
+<line x1="510" y1="126" x2="548" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<rect class="s-box r-dev" x="720" y="100" width="130" height="52" rx="6"/>
+<text class="s-lbl" x="785" y="123" text-anchor="middle">C</text>
+<text class="s-sm" x="785" y="140" text-anchor="middle">READY</text>
+<line x1="680" y1="126" x2="718" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<path d="M 785 152 L 785 186 L 105 186 L 105 154" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<rect class="s-box r-c" x="370" y="20" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="445" y="44.5" text-anchor="middle">第 0 顆 running</text>
+<rect class="s-box r-asm" x="540" y="20" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="615" y="44.5" text-anchor="middle">第 1 顆 running</text>
+<line x1="445" y1="60" x2="445" y2="98" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<line x1="615" y1="60" x2="615" y2="98" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ring-ar)"/>
+<rect class="s-box" x="720" y="210" width="130" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="785" y="230" text-anchor="middle">idle</text>
+<text class="s-sm" x="785" y="247" text-anchor="middle">第 1 顆的，不在環上</text>
+<text class="s-sm" x="20" y="236">第 1 顆的時間片用完：從 B 的下一個找起，C 是 READY，就換它。</text>
+<text class="s-sm" x="20" y="258">如果沒有 C：pid 0 是 READY，但它只在第 0 顆上跑，跳過；A 正在跑，也跳過；所以繼續跑 B。</text>
+<text class="s-sm" x="20" y="292">整個環由大鎖保護，所以兩顆不會同時在挑。</text>
+</svg>
+<figcaption>圖 42.2 — RUNNING 這個狀態本來就在，現在它的意思變成「有人在跑它，別碰」。</figcaption>
+</figure>
+<!--/gen:f-ring-->
+<p><code>schedule</code> 的其他部分沒有改。每顆 CPU 從自己正在跑的那一個往後找，找到就換過去。環只有一個，大鎖保護它，所以兩顆不會同時在挑。挑好、標成 RUNNING、換過去，全部做完才放掉大鎖，中間沒有空隙讓別顆看到做一半的樣子。</p>
+<p>找不到的時候跑誰？第 0 顆一直有 pid 0 可以跑，其他的有自己的 idle，不在環上。pid 0 不能讓別顆拿走：拿走了，第 0 顆自己沒事做的時候，就沒有東西可以跑。</p>
+<div class="ask"><p class="q">一條共用的 run queue，和每顆 CPU 一條，各有什麼好壞？</p>
+<p><strong>共用一條最簡單，也自動平均，但是每顆都要搶同一把鎖，而且一個 task 會在不同的 CPU 之間換來換去，快取要重新熱起來。每顆一條沒有人搶、快取也留得住，但是要另外做 load balancing：有的很忙、有的閒著時，要搬幾個過去。</strong></p>
+<p>myVibeOS：共用一條，反正整個 kernel 只有一把鎖。Linux 2.4 也是共用一條，CPU 多了之後太慢，2.6 改成每顆一條。</p></div>
+
+<h2 id="clock"><span class="no">42.3</span>每顆自己的時鐘</h2>
+<h3>先跑一次：EOI 送錯地方</h3>
+<p>時間片用完就換人，靠的是計時器中斷。可是 PIT 只有一個，它的中斷經過 8259，只進第 0 顆。別顆要用自己的：每個 local APIC 裡面都有一個計時器。中斷處理完要回報 EOI，習慣上是送給 8259，這裡試試看：</p>
+<div class="cmdblock" data-run="step42/eoi"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^    lapic_eoi();$|    __asm__ volatile ("outb %%al, $0x20" : : "a"((uint8_t)0x20));|' kernel/smp.c      # EOI 送給 8259
+git diff --stat kernel/
+make 2&gt;&amp;1 | grep -i "error"
+scripts/qemu-check.sh -c 2 -n none -t 20 -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | tail -3
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step42/eoi" data-lines="3-5"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">smp: 2 of 2 CPUs up
+[test] smp: nobody answers at APIC ID 254: gave up, the heap is as before
+[test] PASS: smp  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 3–5 行，完整輸出共 6 行（存檔 docs/_build/runs/step42/eoi.txt）。</p>
+<ol class="marks">
+<li><b>①</b>停在這裡。第 1 顆收到第一個 tick 之後，就再也收不到任何中斷，叫也叫不醒。</li>
+</ol>
+<!--gen:f-eoi-->
+<figure class="fig" id="f-eoi">
+<svg viewBox="0 0 900 230" role="img" aria-label="兩種中斷控制器，各收各的 EOI。鍵盤、PIT、網卡經過 8259，EOI 送給 8259。計時器與 IPI 是 local APIC 送的，EOI 送給 local APIC">
+<defs><marker id="f-eoi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="30" y="30" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="125" y="58.5" text-anchor="middle">鍵盤、PIT、網卡</text>
+<rect class="s-box r-c" x="290" y="30" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="365" y="58.5" text-anchor="middle">8259</text>
+<rect class="s-box r-c" x="520" y="30" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="610" y="58.5" text-anchor="middle">irq_handler</text>
+<line x1="220" y1="54" x2="288" y2="54" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eoi-ar)"/>
+<line x1="440" y1="46" x2="518" y2="46" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eoi-ar)"/>
+<line x1="520" y1="64" x2="442" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eoi-ar)"/>
+<text class="s-sm" x="720" y="58">EOI：outb 0x20</text>
+<rect class="s-box" x="30" y="126" width="190" height="48" rx="6"/>
+<text class="s-lbl" x="125" y="154.5" text-anchor="middle">計時器、別顆送來的</text>
+<rect class="s-box r-asm" x="290" y="126" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="365" y="154.5" text-anchor="middle">local APIC</text>
+<rect class="s-box r-asm" x="520" y="126" width="180" height="48" rx="6"/>
+<text class="s-lbl" x="610" y="154.5" text-anchor="middle">lapic_handler</text>
+<line x1="220" y1="150" x2="288" y2="150" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eoi-ar)"/>
+<line x1="440" y1="142" x2="518" y2="142" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eoi-ar)"/>
+<line x1="520" y1="160" x2="442" y2="160" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-eoi-ar)"/>
+<text class="s-sm" x="720" y="154">EOI：寫 0xFEE000B0</text>
+<text class="s-sm" x="20" y="214">送錯了，那個控制器會以為上一個還沒做完，同級與更低級的都不再送。</text>
+</svg>
+<figcaption>圖 42.3 — 誰送來的，就回給誰。</figcaption>
+</figure>
+<!--/gen:f-eoi-->
+<p>中斷控制器送出一個中斷之後，會等對方說「處理完了」，才送下一個同級的。計時器是 local APIC 送的，只跟 8259 說，local APIC 永遠在等。所以走 local APIC 進來的中斷有自己的一組入口，做的事和 <code>irq_handler</code> 一樣，差在最後回報給誰：</p>
+<figure class="listing" data-src="kernel/smp.c" data-rev="fc5747e" data-lines="186-197"><figcaption>kernel/smp.c@fc5747e:186–197 — 扣時間片、回報、該換人就換</figcaption><pre><span class="ln" data-n="186"><span class="t-kw">void</span> lapic_handler(<span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="187">    <span class="t-kw">if</span> (r-&gt;int_no == VEC_TICK) {</span><span class="ln hot" data-n="188">        sched_slice();</span><span class="ln" data-n="189">    } <span class="t-kw">else</span> {</span><span class="ln" data-n="190">        sched_kicked();</span><span class="ln" data-n="191">    }</span><span class="ln hot" data-n="192">    lapic_eoi();</span><span class="ln" data-n="193">    <span class="t-kw">if</span> (sched_need_resched()) {</span><span class="ln hot" data-n="194">        schedule();</span><span class="ln" data-n="195">    }</span><span class="ln" data-n="196">    signal_deliver(r);</span><span class="ln" data-n="197">}</span></pre></figure>
+<p>順序還是先回報、再換人，理由和 Step 13 一樣：換過去的那個人可能很久才會回到這裡。</p>
+<h3>它跑多快？</h3>
+<p>PIT 的頻率是固定的，local APIC 的計時器不是：每台機器不一樣，新的 CPU 可以用 <code>cpuid</code> 問，舊的問不到。所以要量。讓它從很大的數往下數，等 PIT 走十步，看它數了多少：</p>
+<figure class="listing" data-src="kernel/apic.c" data-rev="fc5747e" data-lines="64-77"><figcaption>kernel/apic.c@fc5747e:64–77 — 用已知的時鐘量未知的</figcaption><pre><span class="ln" data-n="64"><span class="t-kw">uint32_t</span> lapic_timer(<span class="t-kw">void</span>) {</span><span class="ln" data-n="65">    <span class="t-kw">uint32_t</span> t0, t1;</span><span class="ln" data-n="66">    *reg(REG_TIMER_DIV) = DIV_16;</span><span class="ln" data-n="67">    *reg(REG_LVT_TIMER) = LVT_MASKED | VEC_TICK;</span><span class="ln hot" data-n="68">    *reg(REG_TIMER_INIT) = <span class="t-num">0xFFFFFFFFu</span>;</span><span class="ln hot" data-n="69">    <span class="t-kw">uint32_t</span> from = at_tick(&amp;t0), to;</span><span class="ln" data-n="70">    <span class="t-kw">do</span> {</span><span class="ln hot" data-n="71">        to = at_tick(&amp;t1);</span><span class="ln" data-n="72">    } <span class="t-kw">while</span> (t1 - t0 &lt; <span class="t-num">10</span>);</span><span class="ln hot" data-n="73">    <span class="t-kw">uint32_t</span> each = (from - to) / (t1 - t0);</span><span class="ln" data-n="74">    *reg(REG_LVT_TIMER) = LVT_PERIODIC | VEC_TICK;</span><span class="ln hot" data-n="75">    *reg(REG_TIMER_INIT) = each;</span><span class="ln" data-n="76">    <span class="t-kw">return</span> each;</span><span class="ln" data-n="77">}</span></pre></figure>
+<p><code>at_tick</code> 等到 PIT 剛走一步的那一刻才讀，讀完再確認一次 PIT 沒有又走。在 QEMU 裡，一顆 CPU 是主機上的一條執行緒，可能在任何兩條指令之間停上幾十毫秒。不確認的話，量出來的速度偶爾會差很多。</p>
+<!--gen:f-clocks-->
+<figure class="fig" id="f-clocks">
+<svg viewBox="0 0 900 300" role="img" aria-label="PIT 經過 8259 只進第 0 顆，第 0 顆加 pit_ticks、叫醒睡到時間的、扣自己的時間片。第 1 顆用自己 local APIC 裡的計時器，只扣自己的時間片">
+<defs><marker id="f-clocks-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="30" y="40" width="110" height="46" rx="6"/>
+<text class="s-lbl" x="85" y="60" text-anchor="middle">PIT</text>
+<text class="s-sm" x="85" y="77" text-anchor="middle">100 Hz</text>
+<rect class="s-box" x="190" y="40" width="110" height="46" rx="6"/>
+<text class="s-lbl" x="245" y="67.5" text-anchor="middle">8259</text>
+<line x1="140" y1="63" x2="188" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-clocks-ar)"/>
+<line x1="300" y1="63" x2="368" y2="63" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-clocks-ar)"/>
+<rect class="s-box r-c" x="370" y="24" width="500" height="96" rx="6"/>
+<text class="s-head" x="386" y="48">第 0 顆</text>
+<rect class="s-box r-c" x="470" y="40" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="535" y="67" text-anchor="middle">pit_ticks++</text>
+<text class="s-sm" x="535" y="84" text-anchor="middle">開機以來的時間</text>
+<rect class="s-box r-c" x="608" y="40" width="124" height="60" rx="6"/>
+<text class="s-lbl" x="670" y="67" text-anchor="middle">叫醒</text>
+<text class="s-sm" x="670" y="84" text-anchor="middle">睡到時間的人</text>
+<rect class="s-box r-c" x="740" y="40" width="120" height="60" rx="6"/>
+<text class="s-lbl" x="800" y="67" text-anchor="middle">扣時間片</text>
+<text class="s-sm" x="800" y="84" text-anchor="middle">自己的</text>
+<rect class="s-box r-asm" x="370" y="150" width="500" height="96" rx="6"/>
+<text class="s-head" x="386" y="174">第 1 顆</text>
+<rect class="s-box r-asm" x="470" y="166" width="190" height="60" rx="6"/>
+<text class="s-lbl" x="565" y="193" text-anchor="middle">local APIC timer</text>
+<text class="s-sm" x="565" y="210" text-anchor="middle">在這一顆裡面</text>
+<line x1="660" y1="196" x2="738" y2="196" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-clocks-ar)"/>
+<rect class="s-box r-asm" x="740" y="166" width="120" height="60" rx="6"/>
+<text class="s-lbl" x="800" y="193" text-anchor="middle">扣時間片</text>
+<text class="s-sm" x="800" y="210" text-anchor="middle">自己的</text>
+<text class="s-sm" x="30" y="188">PIT 的中斷不會進來</text>
+<line x1="190" y1="184" x2="360" y2="184" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="20" y="282">開機以來的時間只能有一個人加。兩顆都加的話，sleep 1 秒會變成半秒。</text>
+</svg>
+<figcaption>圖 42.4 — 每顆各有一個鬧鐘，但是只有一顆看時鐘。</figcaption>
+</figure>
+<!--/gen:f-clocks-->
+<p>兩個時鐘的工作不一樣。第 0 顆的那一個要加 <code>pit_ticks</code>、叫醒睡到時間的人、扣自己的時間片。別顆的只做最後一件。</p>
+
+<h2 id="kick"><span class="no">42.4</span>叫醒別顆</h2>
+<h3>先跑一次：不叫它，會晚多久</h3>
+<p>閒著的 CPU 在 <code>hlt</code>。第 0 顆這時叫醒了一個 task，誰去跑它？下面做二十次，量總共花了多少個 CPU 週期。第一次會送一個中斷過去，第二次把送的那一行拿掉：</p>
+<div class="cmdblock" data-run="step42/nokick"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; build/lat.py &lt;&lt;'PY'
+p = 'kernel/kernel.c'
+s = open(p).read()
+old = '        uint32_t before = all_kicks();\n'
+assert s.count(old) == 1
+s = s.replace(old, old + '        uint32_t t0 = lat_now();\n')
+old = '        kicks[i &amp; 1] += all_kicks() - before;\n'
+s = s.replace(old, old + '        lat += (lat_now() - t0) / 1000;\n')
+old = '    irq_restore(irq);\n    for (int i = 0; !made'
+assert s.count(old) == 1
+s = s.replace(old, '    vga_write("20 times: "); print_dec(lat); vga_write(" thousand cycles\\n");\n' + old)
+s = s.replace('static int gets_kicked(void) {', 'static uint32_t lat_now(void) { uint32_t lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return lo; }\nstatic uint32_t lat;\nstatic int gets_kicked(void) {')
+open(p, 'w').write(s)
+PY
+for how in kick nokick; do
+  python3 build/lat.py
+  [ "$how" = nokick ] &amp;&amp; sed -i 's/^                smp_kick(n);$/                ;/' kernel/task.c      # 只記下來，不送中斷
+  make 2&gt;&amp;1 | grep -i "error"
+  scripts/qemu-check.sh -c 2 -n none -t 20 -k tests/until-init.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
+  echo "$how: $(tr -d '\r' &lt; build/x.log | grep -a '^20 times')"
+  tr -d '\r' &lt; build/x.log | grep -a "sleeping CPU"
+  git checkout -q kernel/
+done</pre></div>
+<div class="outblock" data-run="step42/nokick" data-lines="1-4"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">kick: 20 times: 1825 thousand cycles  <span class="mk">①</span>
+[test] smp: a sleeping CPU is called when there is work
+nokick: 20 times: 536040 thousand cycles  <span class="mk">②</span>
+[test] smp: a sleeping CPU is NOT called when there is work</pre></div>
+<ol class="marks">
+<li><b>①</b>有通知。</li>
+<li><b>②</b>沒有通知，要等它自己的下一個 tick，慢了很多倍。</li>
+</ol>
+<p>CPU 之間的中斷叫 <strong class="k">IPI（inter-processor interrupt）</strong>。上兩章已經用過特別的兩種，INIT 和 STARTUP，用來叫醒還沒開機的 CPU。這次送的是一般的中斷，帶一個向量，對方收到就跟鍵盤中斷一樣，走進自己的 handler。</p>
+<!--gen:f-kick-->
+<figure class="fig" id="f-kick">
+<svg viewBox="0 0 900 320" role="img" aria-label="第 0 顆叫醒 T，看到第 1 顆 halted，送 VEC_KICK，第 1 顆馬上醒來拿鎖、挑到 T。沒有這個中斷的話，第 1 顆要等自己的下一個 tick，最多晚 10 ms">
+<defs><marker id="f-kick-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="156">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="40" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="180" y="66.5" text-anchor="middle">T 變成 READY</text>
+<rect class="s-box r-c" x="270" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="335" y="66.5" text-anchor="middle">送 VEC_KICK</text>
+<rect class="s-box r-c" x="410" y="40" width="460" height="44" rx="6"/>
+<text class="s-lbl" x="640" y="66.5" text-anchor="middle">繼續做自己的事</text>
+<rect class="s-box" x="100" y="130" width="270" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="235" y="149" text-anchor="middle">hlt</text>
+<text class="s-sm" x="235" y="166" text-anchor="middle">halted = 1</text>
+<rect class="s-box r-asm" x="380" y="130" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="445" y="156.5" text-anchor="middle">拿大鎖、挑</text>
+<rect class="s-box r-asm" x="520" y="130" width="350" height="44" rx="6"/>
+<text class="s-lbl" x="695" y="156.5" text-anchor="middle">跑 T</text>
+<line x1="360" y1="84" x2="384" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-kick-ar)"/>
+<text class="s-head" x="20" y="236">沒有送</text>
+<rect class="s-box" x="100" y="210" width="560" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="380" y="229" text-anchor="middle">hlt</text>
+<text class="s-sm" x="380" y="246" text-anchor="middle">T 在環上等著，沒有人告訴它</text>
+<rect class="s-box r-bios" x="670" y="210" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="715" y="236.5" text-anchor="middle">tick</text>
+<rect class="s-box r-asm" x="770" y="210" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="820" y="236.5" text-anchor="middle">跑 T</text>
+<text class="s-sm" x="20" y="296">有自己的時鐘，所以沒送也不會永遠睡著，只是每一次都可能晚到 10 ms。</text>
+</svg>
+<figcaption>圖 42.5 — CPU 之間也用中斷說話。</figcaption>
+</figure>
+<!--/gen:f-kick-->
+<figure class="listing" data-src="kernel/task.c" data-rev="fc5747e" data-lines="281-295"><figcaption>kernel/task.c@fc5747e:281–295 — 找一顆閒著的，記下要重排，送過去</figcaption><pre><span class="ln" data-n="281"><span class="t-kw">static</span> <span class="t-kw">int</span> wake_idle(<span class="t-kw">void</span>) {</span><span class="ln" data-n="282">    <span class="t-kw">uint32_t</span> me = cpu_id();</span><span class="ln" data-n="283">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; MAX_CPUS; i++) {</span><span class="ln" data-n="284">        <span class="t-kw">uint32_t</span> n = (me + i) % MAX_CPUS;</span><span class="ln hot" data-n="285">        <span class="t-kw">if</span> (cpu[n].halted) {</span><span class="ln hot" data-n="286">            cpu[n].halted = <span class="t-num">0</span>;</span><span class="ln hot" data-n="287">            cpu[n].need_resched = <span class="t-num">1</span>;</span><span class="ln" data-n="288">            <span class="t-kw">if</span> (n != me) {</span><span class="ln hot" data-n="289">                smp_kick(n);</span><span class="ln" data-n="290">            }</span><span class="ln" data-n="291">            <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="292">        }</span><span class="ln" data-n="293">    }</span><span class="ln" data-n="294">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="295">}</span></pre></figure>
+<p>有三個小地方：</p>
+<table class="t"><thead><tr><th>寫法</th><th>為什麼</th></tr></thead><tbody>
+<tr><td>從自己開始找</td><td>PIT 的中斷叫醒人的時候，第 0 顆自己可能就閒著。自己去跑就好，不用吵別人。</td></tr>
+<tr><td>叫過就把 <code>halted</code> 清掉</td><td>馬上又有第二個人可以跑的時候，要去叫下一顆，不是同一顆叫兩次。</td></tr>
+<tr><td>沒有人閒著就不送</td><td>大家都忙，送過去也只是打斷別人。它會排在環上等輪到。</td></tr>
+</tbody></table>
+<p>這裡有一個老問題。Step 25 說過 lost wakeup：看完「沒有事」、還沒睡下去的時候，事情剛好來了，就會睡過頭。現在來的人在另一顆 CPU 上，關中斷擋不住它。為什麼不會漏？</p>
+<!--gen:f-window-->
+<figure class="fig" id="f-window">
+<svg viewBox="0 0 900 270" role="img" aria-label="從看完環到 hlt 之間不會漏掉。拿著大鎖看環、設 halted，別顆這時進不來。放掉大鎖到 hlt 之間中斷關著，這時送來的先記著，sti 之後 hlt 一開始就被它叫醒">
+<defs><marker id="f-window-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 1 顆</text>
+<rect class="s-box r-asm" x="100" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="165" y="66.5" text-anchor="middle">看環：沒有</text>
+<rect class="s-box r-asm" x="240" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="305" y="66.5" text-anchor="middle">halted = 1</text>
+<rect class="s-box r-dev" x="380" y="40" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="435" y="66.5" text-anchor="middle">放大鎖</text>
+<rect class="s-box r-asm" x="500" y="40" width="90" height="44" rx="6"/>
+<text class="s-lbl" x="545" y="66.5" text-anchor="middle">sti</text>
+<rect class="s-box" x="600" y="40" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="650" y="66.5" text-anchor="middle">hlt</text>
+<rect class="s-box r-dev" x="100" y="100" width="280" height="16" rx="3"/>
+<text class="s-sm" x="240" y="134" text-anchor="middle">拿著大鎖：沒有人改得了環</text>
+<rect class="s-box r-bios" x="384" y="100" width="210" height="16" rx="3"/>
+<text class="s-sm" x="492" y="134" text-anchor="middle">中斷關著：來的先記著</text>
+<text class="s-head" x="20" y="186">第 0 顆</text>
+<rect class="s-box r-c" x="400" y="160" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="500" y="186.5" text-anchor="middle">T 變成 READY，送中斷</text>
+<line x1="600" y1="182" x2="648" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-window-ar)"/>
+<text class="s-sm" x="712" y="186">一 hlt 就醒</text>
+<text class="s-sm" x="20" y="246">別顆要先拿到大鎖才能把 T 放上環。拿到的時候，halted 一定已經是 1，所以一定會送。</text>
+</svg>
+<figcaption>圖 42.6 — Step 25 的「看完、還沒睡」又回來一次，這次是兩顆 CPU 之間的。</figcaption>
+</figure>
+<!--/gen:f-window-->
+<figure class="listing" data-src="kernel/task.c" data-rev="fc5747e" data-lines="299-308"><figcaption>kernel/task.c@fc5747e:299–308 — 看環、設 halted，都在大鎖裡面</figcaption><pre><span class="ln" data-n="299"><span class="t-kw">void</span> task_idle(<span class="t-kw">void</span>) {</span><span class="ln" data-n="300">    <span class="t-kw">uint32_t</span> n = cpu_id();</span><span class="ln hot" data-n="301">    <span class="t-kw">if</span> (pick(n, current)) {</span><span class="ln" data-n="302">        schedule();</span><span class="ln" data-n="303">        <span class="t-kw">return</span>;</span><span class="ln" data-n="304">    }</span><span class="ln hot" data-n="305">    cpu[n].halted = <span class="t-num">1</span>;</span><span class="ln hot" data-n="306">    cpu_idle();                         <span class="t-cmt">/* Step 41：hlt 的時候要放掉大鎖 */</span></span><span class="ln" data-n="307">    cpu[n].halted = <span class="t-num">0</span>;</span><span class="ln" data-n="308">}</span></pre></figure>
+<p>看環的時候拿著大鎖，別顆放不了新的人上去。等到它拿得到大鎖，<code>halted</code> 已經是 1，它一定會送中斷。送到的時候我們可能還沒 <code>hlt</code>，可是中斷關著，中斷會先記著；<code>sti</code> 之後的下一條就是 <code>hlt</code>，一睡就被叫醒。</p>
+<p>閒著的時候真的有在 <code>hlt</code> 嗎？測試會問 QEMU 十次，每一顆的 <code>HLT</code> 都要是 1。上一章的第二顆等工作的時候只能空轉，主機的一個核心會一直是滿的。</p>
+<div class="ask"><p class="q">IPI 還可以用在哪裡？</p>
+<p><strong>叫別顆重新排程、叫別顆清 TLB（TLB shootdown）、停下所有的 CPU（panic、關機、偵錯器），還有請別顆執行一個函式。</strong></p>
+<p>myVibeOS：<code>VEC_KICK</code> 一個向量做兩件事，叫醒閒著的，和下一節的「過來門口停著」。handler 不需要知道是哪一件，因為只要它進了 kernel，兩件事都會發生。</p></div>
+
+<h2 id="tlb"><span class="no">42.5</span>別顆正在用的那一頁</h2>
+<h3>先跑一次：一邊寫，一邊被搬走</h3>
+<p>8 MB 的機器，一個程式一直把同一格加一，自己另外記著加了幾次；另一個程式繞著全部的記憶體走，把別人的頁擠到硬碟上。第一行是現在的樣子，第二行是搬之前不管別顆在做什麼：</p>
+<div class="cmdblock" data-run="step42/stale"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">swap() { scripts/qemu-check.sh -c 2 -n none -m 8 -t 90 -k tests/until-init.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
+         tr -d '\r' &lt; build/x.log | grep -a "all the time while"; }
+swap
+sed -i 's/^        task_stop(hand.vm); .*//' kernel/swap.c                 # 不管別顆是不是正在用
+git diff --stat kernel/swap.c
+make &gt; /dev/null 2&gt;&amp;1
+swap
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step42/stale" data-lines="1-4"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">swap: a page written all the time while others push it out: 0 lost, 0 wrong  <span class="mk">①</span>
+ kernel/swap.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+swap: a page written all the time while others push it out: -1 lost, 0 wrong  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step42/stale.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一筆都沒有少。</li>
+<li><b>②</b>結束碼 −1，被 kernel 殺掉了。它的堆疊那一頁已經還給別人，還在照舊的翻譯讀：放在那裡的指標變成 0，程式就去讀了位址 0。</li>
+</ol>
+<!--gen:f-stale-->
+<figure class="fig" id="f-stale">
+<svg viewBox="0 0 900 300" role="img" aria-label="第 1 顆的程式一直寫位址 V，TLB 記得 V 對到頁框 F。第 0 顆把 F 搬到硬碟、還掉、給別人。第 1 顆的 TLB 沒有清，還在寫 F，寫到別人的資料">
+<defs><marker id="f-stale-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="30" y="40" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="125" y="65" text-anchor="middle">程式一直寫 V</text>
+<text class="s-sm" x="125" y="82" text-anchor="middle">第 1 顆，ring 3</text>
+<rect class="s-box r-bios" x="300" y="40" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="395" y="65" text-anchor="middle">第 1 顆的 TLB</text>
+<text class="s-sm" x="395" y="82" text-anchor="middle">V → 頁框 F</text>
+<rect class="s-box r-bios" x="640" y="40" width="220" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="65" text-anchor="middle">頁框 F</text>
+<text class="s-sm" x="750" y="82" text-anchor="middle">已經是別人的了</text>
+<line x1="220" y1="68" x2="298" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<line x1="490" y1="68" x2="638" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<text class="s-sm" x="564" y="58" text-anchor="middle">照樣寫</text>
+<rect class="s-box r-c" x="30" y="170" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="125" y="195" text-anchor="middle">第 0 顆</text>
+<text class="s-sm" x="125" y="212" text-anchor="middle">記憶體不夠，要搬</text>
+<rect class="s-box r-c" x="300" y="170" width="190" height="56" rx="6"/>
+<text class="s-lbl" x="395" y="195" text-anchor="middle">page table</text>
+<text class="s-sm" x="395" y="212" text-anchor="middle">V → 在硬碟上</text>
+<rect class="s-box r-dev" x="640" y="170" width="220" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="195" text-anchor="middle">硬碟</text>
+<text class="s-sm" x="750" y="212" text-anchor="middle">搬走那一刻的內容</text>
+<line x1="220" y1="198" x2="298" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<line x1="490" y1="198" x2="638" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<line x1="395" y1="168" x2="395" y2="98" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-stale-ar)"/>
+<text class="s-sm" x="410" y="138">invlpg 只清得到第 0 顆自己的</text>
+<text class="s-sm" x="20" y="278">之後寫的那幾筆不在硬碟上，讀回來就少了；而且寫壞了另一個行程的頁。</text>
+</svg>
+<figcaption>圖 42.7 — 改了 page table，別顆不知道。</figcaption>
+</figure>
+<!--/gen:f-stale-->
+<p>Step 36 搬走一頁的時候，會把 PTE 改掉，再用 <code>invlpg</code> 清掉 TLB 裡的舊翻譯。只有一顆 CPU 時，這就夠了：正在搬的人不是頁的主人，主人沒有在跑。兩顆的時候，主人可能正在另一顆上跑，它的 TLB 還記得舊的翻譯，照樣寫到那個頁框。那時頁框已經給了別人。</p>
+<p>TLB 只有自己清得到，所以一定要叫對方來做。常見的做法是送一個 IPI，對方在 handler 裡清掉、回答「清好了」，這邊再繼續，叫 <strong class="k">TLB shootdown</strong>。我們有大鎖，可以更簡單：</p>
+<!--gen:f-door-->
+<figure class="fig" id="f-door">
+<svg viewBox="0 0 900 320" role="img" aria-label="第 0 顆拿著大鎖，設 stale，送 VEC_KICK。第 1 顆從 ring 3 進來，在大鎖外面等，at_door 是 1。第 0 顆看到了才搬頁。放掉大鎖之後，第 1 顆拿到鎖，先清 TLB，再回 ring 3，寫 V 就會 #PF">
+<defs><marker id="f-door-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="176">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="40" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="175" y="61" text-anchor="middle">stale[1] = 1</text>
+<text class="s-sm" x="175" y="78" text-anchor="middle">送 VEC_KICK</text>
+<rect class="s-box r-c" x="258" y="40" width="120" height="48" rx="6"/>
+<text class="s-lbl" x="318" y="68.5" text-anchor="middle">等 at_door</text>
+<rect class="s-box r-c" x="386" y="40" width="200" height="48" rx="6"/>
+<text class="s-lbl" x="486" y="68.5" text-anchor="middle">看 PTE、搬走、還頁框</text>
+<rect class="s-box r-dev" x="594" y="40" width="90" height="48" rx="6"/>
+<text class="s-lbl" x="639" y="68.5" text-anchor="middle">放大鎖</text>
+<rect class="s-box r-asm" x="100" y="150" width="130" height="48" rx="6"/>
+<text class="s-lbl" x="165" y="178.5" text-anchor="middle">ring 3：寫 V</text>
+<rect class="s-box" x="238" y="150" width="446" height="48" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="461" y="171" text-anchor="middle">在大鎖外面空轉</text>
+<text class="s-sm" x="461" y="188" text-anchor="middle">at_door[1] = 1，不在 ring 3 了</text>
+<rect class="s-box r-dev" x="692" y="150" width="90" height="48" rx="6"/>
+<text class="s-lbl" x="737" y="178.5" text-anchor="middle">清 TLB</text>
+<rect class="s-box r-asm" x="790" y="150" width="90" height="48" rx="6"/>
+<text class="s-lbl" x="835" y="171" text-anchor="middle">#PF</text>
+<text class="s-sm" x="835" y="188" text-anchor="middle">讀回來</text>
+<line x1="200" y1="88" x2="234" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<line x1="330" y1="148" x2="330" y2="90" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-door-ar)"/>
+<line x1="660" y1="88" x2="700" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<text class="s-sm" x="20" y="246">第 0 顆不需要第 1 顆回答「清好了」。只要知道它不在 ring 3，就可以放心改。</text>
+<text class="s-sm" x="20" y="270">第 1 顆要再碰到使用者的記憶體，一定先經過這道門，門後面第一件事就是清 TLB。</text>
+<text class="s-sm" x="20" y="304">大鎖本來是「進來的人排隊」，這裡反過來用：把人叫進來排隊，他就不在外面了。</text>
+</svg>
+<figcaption>圖 42.8 — 先讓它停住，再動它的東西。</figcaption>
+</figure>
+<!--/gen:f-door-->
+<figure class="listing" data-src="kernel/lock.c" data-rev="fc5747e" data-lines="67-88"><figcaption>kernel/lock.c@fc5747e:67–88 — 叫它來，看到它站在門口，就可以動手</figcaption><pre><span class="ln" data-n="67"><span class="t-kw">void</span> klock_acquire(<span class="t-kw">void</span>) {</span><span class="ln" data-n="68">    <span class="t-kw">uint32_t</span> n = cpu_id();</span><span class="ln hot" data-n="69">    at_door[n] = <span class="t-num">1</span>;</span><span class="ln" data-n="70">    spin_lock(&amp;kernel_lock);</span><span class="ln" data-n="71">    at_door[n] = <span class="t-num">0</span>;</span><span class="ln hot" data-n="72">    <span class="t-kw">if</span> (stale[n]) {</span><span class="ln" data-n="73">        stale[n] = <span class="t-num">0</span>;</span><span class="ln hot" data-n="74">        paging_flush();</span><span class="ln" data-n="75">    }</span><span class="ln" data-n="76">}</span><span class="ln" data-n="77"></span><span class="ln" data-n="78"><span class="t-cmt">/* klock_stop：在 ring 3 的人中斷一定開著，送一個 VEC_KICK，它就會走到 klock_enter，等我們手上的這一把。</span></span><span class="ln" data-n="79"><span class="t-cmt"> *  我們放掉之前它進不來，也回不去 ring 3，所以可以放心改它正在用的 page table。不用等它回答：站在門口就是回答 */</span></span><span class="ln" data-n="80"><span class="t-kw">void</span> klock_stop(<span class="t-kw">uint32_t</span> n) {</span><span class="ln hot" data-n="81">    stale[n] = <span class="t-num">1</span>;</span><span class="ln" data-n="82">    <span class="t-kw">if</span> (!at_door[n]) {</span><span class="ln hot" data-n="83">        smp_kick(n);</span><span class="ln" data-n="84">    }</span><span class="ln hot" data-n="85">    <span class="t-kw">while</span> (!at_door[n]) {</span><span class="ln" data-n="86">        <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"pause"</span>);</span><span class="ln" data-n="87">    }</span><span class="ln" data-n="88">}</span></pre></figure>
+<p>一顆 CPU 只有在 ring 3 的時候會碰到使用者的記憶體，或是拿著大鎖的時候。現在大鎖在我們手上，那只要它不在 ring 3，就碰不到。送一個中斷過去，它就會走進 kernel，停在大鎖外面。它進來之後的第一件事是清 TLB，清完才有機會再碰到那一頁。</p>
+<p>不會互相等嗎？不會。在 ring 3 的時候中斷一定開著，所以一定收得到；停在門口的時候我們不等它做任何事。</p>
+<p>搬的時候，順序也要小心：先停住它，再讀 PTE。反過來的話，讀的時候它還在寫，寫進去的東西有可能沒被抄到硬碟上。</p>
+<figure class="listing" data-src="kernel/swap.c" data-rev="fc5747e" data-lines="153-166"><figcaption>kernel/swap.c@fc5747e:153–166 — 停住了才看</figcaption><pre><span class="ln" data-n="153">    <span class="t-kw">for</span> (<span class="t-kw">int</span> laps = <span class="t-num">0</span>; total &amp;&amp; all &amp;&amp; r != <span class="t-num">0</span> &amp;&amp; laps &lt; <span class="t-num">3</span>; ) {   <span class="t-cmt">/* 剩下的這一圈、清 A 的一圈、一定找得到的一圈 */</span></span><span class="ln" data-n="154">        laps += advance();</span><span class="ln" data-n="155">        <span class="t-kw">const</span> <span class="t-kw">struct</span> vm_area *a = &amp;hand.vm-&gt;area[hand.area];</span><span class="ln hot" data-n="156">        task_stop(hand.vm);                     <span class="t-cmt">/* Step 42：它可能正在別顆上跑：停住了才看，不然看完它又寫了 */</span></span><span class="ln hot" data-n="157">        <span class="t-kw">uint32_t</span> pte = hand.va &gt;= a-&gt;start &amp;&amp; hand.va &lt; a-&gt;end ? pd_lookup(hand.vm-&gt;pd, hand.va) : <span class="t-num">0</span>;</span><span class="ln" data-n="158">        <span class="t-kw">if</span> (!(pte &amp; PG_PRESENT) || (a-&gt;flags &amp; VM_SHARED) || pmm_frame_shared(pte &amp; ~(PAGE_SIZE - <span class="t-num">1</span>))) {</span><span class="ln" data-n="159">            <span class="t-kw">continue</span>;</span><span class="ln" data-n="160">        }</span><span class="ln" data-n="161">        <span class="t-kw">if</span> (pte &amp; PG_ACCESSED) {</span><span class="ln" data-n="162">            pd_set(hand.vm-&gt;pd, hand.va, pte &amp; ~PG_ACCESSED);</span><span class="ln" data-n="163">        } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="164">            r = evict(a, pte);</span><span class="ln" data-n="165">        }</span><span class="ln" data-n="166">    }</span></pre></figure>
+<h3>等完鎖，再看一次</h3>
+<p>還有另一個方向。這次是主人自己要進 kernel：它寫一頁 <code>fork</code> 之後共用過的頁，發生 #PF，錯誤碼說「頁在，但是不准寫」。它在大鎖外面等。拿著鎖的人剛好要搬頁，看它停在門口，就把那一頁搬走了：</p>
+<div class="cmdblock" data-run="step42/late"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i '/err &amp;= ~PF_PRESENT;/d' kernel/paging.c                             # 只看 err_code，不看現在的 PTE
+git diff --stat kernel/paging.c
+make &gt; /dev/null 2&gt;&amp;1
+scripts/qemu-check.sh -c 2 -n none -m 8 -t 60 -k tests/until-init.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | grep -a -B1 "between a write fault"
+git checkout kernel/</pre></div>
+<div class="outblock" data-run="step42/late" data-lines="3-4"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">#PF at 0x50000000 (protection, write, user): not handled
+[test] swap: a page moved out between a write fault and its handler: the program would be KILLED  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 3–4 行，完整輸出共 5 行（存檔 docs/_build/runs/step42/late.txt）。</p>
+<ol class="marks">
+<li><b>①</b>這個程式什麼都沒做錯。</li>
+</ol>
+<!--gen:f-late-->
+<figure class="fig" id="f-late">
+<svg viewBox="0 0 900 290" role="img" aria-label="第 1 顆寫一頁共用過的頁，#PF，錯誤碼說頁在、不准寫。它在大鎖外面等。第 0 顆把那一頁搬走。第 1 顆進來，照舊的錯誤碼以為是亂寫；看現在的 PTE 才知道要讀回來">
+<defs><marker id="f-late-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="156">第 1 顆</text>
+<rect class="s-box r-c" x="330" y="40" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="445" y="59" text-anchor="middle">搬走那一頁</text>
+<text class="s-sm" x="445" y="76" text-anchor="middle">它停在門口，可以動</text>
+<rect class="s-box r-asm" x="100" y="130" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="200" y="149" text-anchor="middle">寫 V：#PF</text>
+<text class="s-sm" x="200" y="166" text-anchor="middle">錯誤碼 7：頁在，不准寫</text>
+<rect class="s-box" x="308" y="130" width="270" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="443" y="156.5" text-anchor="middle">在大鎖外面空轉</text>
+<rect class="s-box r-asm" x="586" y="130" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="646" y="156.5" text-anchor="middle">page_fault</text>
+<line x1="646" y1="174" x2="580" y2="214" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-late-ar)"/>
+<line x1="646" y1="174" x2="760" y2="214" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-late-ar)"/>
+<rect class="s-box r-bios" x="470" y="216" width="190" height="46" rx="6"/>
+<text class="s-lbl" x="565" y="236" text-anchor="middle">照錯誤碼</text>
+<text class="s-sm" x="565" y="253" text-anchor="middle">殺掉沒有錯的程式</text>
+<rect class="s-box r-dev" x="680" y="216" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="780" y="236" text-anchor="middle">看現在的 PTE</text>
+<text class="s-sm" x="780" y="253" text-anchor="middle">從硬碟讀回來</text>
+<text class="s-sm" x="20" y="244">錯誤碼是「那一刻」的樣子，</text>
+<text class="s-sm" x="20" y="266">等完鎖，那一刻已經過了。</text>
+</svg>
+<figcaption>圖 42.9 — 等鎖的時候，世界會變。</figcaption>
+</figure>
+<!--/gen:f-late-->
+<p>錯誤碼是 CPU 在出事的那一刻寫下的。等到拿到鎖，那一刻已經過了。所以要看現在的 PTE：</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="fc5747e" data-lines="420-425"><figcaption>kernel/paging.c@fc5747e:420–425 — 現在不在了，就照「不在」處理</figcaption><pre><span class="ln" data-n="420">    <span class="t-cmt">/* Step 42：err_code 說的是那條指令執行時的樣子。之後我們在大鎖外面等，別顆可能剛好把那一頁搬到硬碟上：要看現在的 */</span></span><span class="ln" data-n="421">    <span class="t-kw">struct</span> vm *vm = task_current()-&gt;vm;</span><span class="ln" data-n="422">    <span class="t-kw">uint32_t</span> err = r-&gt;err_code;</span><span class="ln hot" data-n="423">    <span class="t-kw">if</span> ((err &amp; PF_USER) &amp;&amp; vm &amp;&amp; !(pd_lookup(vm-&gt;pd, addr) &amp; PG_PRESENT)) {</span><span class="ln hot" data-n="424">        err &amp;= ~PF_PRESENT;</span><span class="ln" data-n="425">    }</span></pre></figure>
+<p>這個道理到處都用得到：等鎖之前看到的東西，拿到鎖之後都要重新看一次。上一章的程式沒有這個問題，因為等鎖的時候，沒有人會去動別人的 page table。這種錯很難撞到，所以開機測試不靠運氣，自己排出那個順序：先把頁搬走，再拿舊的錯誤碼去叫 handler。</p>
+<div class="ask"><p class="q">為什麼 TLB shootdown 很貴？怎麼少做一點？</p>
+<p><strong>要打斷每一顆可能用到的 CPU，還要等它們都回應，最慢的那一顆決定要多久。少做的方法：只叫真的在用這份 page table 的那幾顆；一次改很多頁，最後才叫一次；用 ASID 或 PCID 讓不同行程的翻譯可以一起留在 TLB 裡；或是等到對方自己會清的時候才把頁框還出去。</strong></p>
+<p>myVibeOS：一個行程只有一條執行緒，所以最多只有一顆在用它的 page table。平常改自己的頁，誰都不用通知；只有 swap 會去動別人的。</p></div>
+
+<h2 id="pitfalls"><span class="no">42.6</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>兩顆的 tick 都去加 <code>pit_ticks</code></h3><dl><dt>症狀</dt><dd><code>sleep</code> 1 秒，半秒就醒了</dd><dt>後果</dt><dd>CPU 越多，時間過得越快</dd><dt>正解</dt><dd>開機以來的時間只由一顆負責，別顆只扣自己的時間片（<a href="#clock">42.3</a>）</dd></dl></div>
+<div class="pit"><h3>local APIC 的中斷，EOI 送給 8259</h3><dl><dt>症狀</dt><dd>第二顆收到一個中斷之後就沒有反應</dd><dt>後果</dt><dd>local APIC 一直在等上一個做完</dd><dt>正解</dt><dd>誰送來的就回給誰（<a href="#clock">42.3</a>）</dd></dl></div>
+<div class="pit"><h3>task 還沒完全換走就標成 READY</h3><dl><dt>症狀</dt><dd>隨機的例外，位址沒有意義</dd><dt>後果</dt><dd>被另一顆挑去，兩顆用同一個堆疊（<a href="#pick">42.2</a>）</dd><dt>正解</dt><dd>從標成 READY 到換到別的堆疊，中間不能放掉保護環的鎖</dd></dl></div>
+<div class="pit"><h3>假中斷也送 EOI</h3><dl><dt>症狀</dt><dd>偶爾少一個中斷</dd><dt>後果</dt><dd>回報的是另一個還在處理的</dd><dt>正解</dt><dd>假中斷的向量只有一條 <code>iret</code>，什麼都不做</dd></dl></div>
+<div class="pit"><h3>測試用時間判斷快慢</h3><dl><dt>症狀</dt><dd>自己的機器都過，CI 偶爾紅</dd><dt>後果</dt><dd>主機忙的時候，QEMU 的每一顆都會變慢</dd><dt>正解</dt><dd>能數次數就數次數；一定要比時間的，留餘地、多試幾次</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">42.7</span>小結與下一步</h2>
+<ul>
+<li>每顆各挑一個 READY 的；RUNNING 的意思是「有人在跑它」（<a href="#pick">42.2</a>）。</li>
+<li>每顆有自己的計時器，速度要用 PIT 量；中斷由誰送來，EOI 就回給誰（<a href="#clock">42.3</a>）。</li>
+<li>有事做了，用 IPI 叫醒閒著的那一顆；先設好 <code>halted</code> 才放鎖，就不會漏（<a href="#kick">42.4</a>）。</li>
+<li>要動別顆正在用的 page table，先讓它停在門口，進來時再清 TLB（<a href="#tlb">42.5</a>）。</li>
+<li>等鎖之前看到的東西，拿到鎖之後要再看一次（<a href="#tlb">42.5</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：只有 ring 3 的部分會同時跑，kernel 裡一次還是一顆；所有的裝置中斷都進第 0 顆；一個 task 每次輪到都可能換到不同的 CPU，快取留不住；pid 0 在等的事情由別顆做完時，它要到第 0 顆的下一個中斷才會發現，最多晚 10 ms。Ctrl+C 對在別顆上跑的程式一樣有效，也是最多晚 10 ms。</p>
+<p>兩份純計算快了一倍，因為它們幾乎不進 kernel。如果兩個程式都一直呼叫 kernel 呢？它們會在門口排隊。下一章先量排了多久、是誰擋住的，再決定大鎖要從哪裡拆起。</p>
+
+<details class="quiz"><summary>自我測驗 1：三份一樣的計算在兩顆 CPU 上同時跑，大約是一份的幾倍時間？</summary><p>1.5 倍。總共三份的工作，兩顆分。前提是有時間片，三個會輪流；沒有的話，前兩個先做完，第三個自己再跑一次，要 2 倍。</p></details>
+<details class="quiz"><summary>自我測驗 2：第 1 顆閒著，它自己的計時器還是每秒來 100 次。這些中斷有用嗎？</summary><p>有 <code>VEC_KICK</code> 之後，幾乎沒有用，只是保險：就算哪裡漏送了，最多晚 10 ms。Linux 會在閒著的時候把它關掉（tickless idle），省電。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>klock_stop</code> 等 <code>at_door</code> 的時候，那一顆如果正在 kernel 裡面呢？</summary><p>不可能。大鎖在我們手上，它不可能在裡面。它只可能在 ring 3、在門口，或是在 <code>hlt</code>；在 <code>hlt</code> 的那一顆跑的是 idle，沒有使用者的位址空間，不需要停它。</p></details>
+<details class="quiz"><summary>自我測驗 4：搬走一頁時，如果主人是 READY，沒有在跑，要不要清別顆的 TLB？</summary><p>不用。輪到它的時候會寫 CR3，整個 TLB 就清掉了。如果它上次在第 1 顆跑，而那一顆之後一直跑 kernel thread 呢？換過去的時候也寫了 CR3，舊的翻譯早就不在了。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step41.html">← 前章 Step 41：大鎖</a>
+  <span class="off">後章 → Step 43：拆開大鎖（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>fc5747e</code>（<code>git show fc5747e:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step42/</code>，實跑日期 2026-12-31，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step42.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

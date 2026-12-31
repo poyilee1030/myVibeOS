@@ -485,3 +485,13 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - `-smp 2 -n none` 開到 shell 約 6 秒（4 核的機器）；重複 20 次、一次 2 個，約 64 秒。
 - `sbrk` 不能縮小（負的當成很大的正數，回 -ENOMEM），要還記憶體用 `munmap`。
 - `irq_save()` 在 kernel（不算 kernel.c 的測試）有 71 處。
+
+## Step 42（2026-12-31，替身工具鏈、QEMU 8.2.2）
+
+- payload 127664 bytes，上限 131072（真的工具鏈約再多 1.4 KB）。根目錄 32 個檔案（多了 TWO.ELF）。
+- `two`：一份接一份 54 個 tick、兩份同時 27 個；一顆 CPU 時 54 對 54。主機上同時開 18 台 QEMU 時會到 60–70 對 60–70：這時測試會紅，不是 kernel 的錯。
+- 叫醒閒著的 CPU 20 次：送 IPI 約 1.8 百萬個週期，不送約 536 百萬個（差大約 300 倍）。
+- 不停住別顆就搬它的頁：看過的每一次都壞（SWAP.ELF 裡一直寫同一頁的那個行程被 #PF 殺掉）。
+- 等鎖時頁被搬走（err_code 過時）：開機兩次 SWAP.ELF 才偶爾撞到一次，所以用排好順序的測試。
+- EOI 送給 8259：AP 收到第一個 tick 之後就收不到 VEC_KICK（同一個優先級），`-smp 2` 停在 locks 的第一個測試。
+- `-smp 2 -n none` 跑完 tests/smp.keys 約 12 秒；`scripts/smp-suite.sh 2` 一輪約 7 分鐘（ping 與 dns 大多在等時間到）；`-m 8` 的 swap 約 87 秒。
