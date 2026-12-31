@@ -158,7 +158,7 @@ CHAPTERS = [
          title="日誌：寫到一半斷電也不壞", rev="b374377", tools=TOOLS_SHIM),
     dict(key="step40", file="step40.html", num="40", badge="STEP 40", phase=PHASE11,
          label="Step 40", short="第二顆 CPU",
-         title="叫醒第二顆 CPU", rev="451c7db", tools=TOOLS_SHIM),
+         title="叫醒第二顆 CPU", rev="ccfe23d", tools=TOOLS_SHIM),
     dict(key="step41", file="step41.html", num="41", badge="STEP 41", phase=PHASE11,
          label="Step 41", short="大鎖",
          title="spinlock 與一把大鎖", rev="f4fcb0c", tools=TOOLS_SHIM),
