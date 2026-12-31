@@ -604,7 +604,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
   - **驗收結果（PR #102）**：`-smp 1、2、4` 都對；另外測了 10 顆（只用前 8 顆）、有空插槽（`-smp 1,maxcpus=4`，沒插的不叫）、沒有 ACPI（`-M pc,acpi=off`，只用一顆）、叫一顆不存在的（放棄，堆疊有還）。`scripts/smp-check.py` 拿 QEMU 的 `info registers -a` 和 kernel 印的比 CR0、CR3、TR。故意弄壞 16 個地方，14 個有測試變紅；另外兩個（放棄之前不送 INIT、讀完表不拿掉窗口）測不到。**自審抓到的**（修掉）：BSP 不在表的前 8 顆時會多叫一顆、寫到陣列外面；放棄之後太早還堆疊；送不出去的 IPI 會關著中斷等到永遠。payload 120336 bytes（替身），上限 131072。
   - **留給後面**：AP 只報到、睡著；沒有在真的機器上試過；`tss_set_kernel_stack` 只改第 0 顆的（#42 才有別顆換 task）。
 
-- [ ] **PR #41 — spinlock 與一把大鎖**　`M–L`
+- [x] **PR #41 — spinlock 與一把大鎖**　`M–L`
   - **三大觀念**：①關中斷只管得到自己這一顆，擋不住另一顆　②原子指令：`xchg` 讀與寫之間沒有人插得進來，spinlock 就是一直試到換到為止；拿著的時候要關中斷，不然自己的 handler 會等自己　③大鎖（big kernel lock）：同一時間只有一顆在 kernel 裡，原本「關中斷就安全」的程式碼全部暫時又對了
   - **設計**：
     - **先看到壞掉**：兩顆各把一個變數加一百萬次，只用 `irq_save` 保護，結果會少；換成 spinlock 才對。
@@ -613,6 +613,9 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - AP 這時可以進 kernel 了，跑一個自己的 idle。mutex 與 wait queue 都不用改，它們在大鎖裡面。
   - **常見錯誤**：拿著 spinlock 時中斷開著；同一顆 CPU 拿兩次（要認得、印出來停機，和 mutex 一樣）；`hlt` 時沒放，另一顆永遠進不來；某一條回 ring 3 的路忘了放（`fork` 的子行程、第一次進 ring 3、signal 的處理函式各走各的路）；等鎖的迴圈沒加 `pause`；用一般的變數當鎖，編譯器把它搬走。
   - **驗收**：加總的測試先紅後綠；兩顆同時一直呼叫 `getpid`、`write`、`sbrk`，結果都對；開機測試在 `-smp 1` 與 `-smp 2` 都全過，`-smp 2` 重複跑 20 次；故意拿掉大鎖，測試會紅。
+  - **決策（PR #104）**：「我是第幾顆」讀 TR，不讀 local APIC 的 ID：每顆的 TR 本來就不同（#40），一條指令，沒有 ACPI 的機器也能用。大鎖放在 `isr_stubs.S` 的共同入口與出口，用「被打斷的地方在不在 ring 0」判斷要不要拿；`hlt` 著的那一種用回去的位址認（`cpu_idle_wake`）。拿與放都檢查 IF 與拿著的人，用錯了印出來停機，一顆 CPU 就看得到。AP 這一步沒有時鐘、也沒有 IPI，所以它的 idle 只能空轉看有沒有 task，開機測試完就讓它 `hlt`（`smp_park`）；task 固定在建立時指定的那一顆（`task_spawn_on`）。兩顆同時呼叫的是 `getpid`、`sbrk`、`mmap`、`munmap`、`write` 與 #PF（`user/calls.c`；`sbrk` 不能縮小，還記憶體用 `munmap`）。
+  - **驗收結果（PR #104）**：兩顆各加一百萬次，只關中斷會少（少多少每次不同，偶爾一個都不少），用 spinlock 每次都對。拿掉大鎖，`CALLS.ELF` 每次都錯。`-smp 2` 重複開機 20 次都過（CI 每次 10 次，`scripts/repeat.sh`）；`-smp 4`、8 顆也過；`-smp 1` 原本的測試全過。故意弄壞 16 個地方，都有測試變紅（3 個是補了測試或檢查才抓到）。payload 124400 bytes（替身），上限 131072。
+  - **自審抓到、排到 #42 的**：`pd_set` 只清自己這一顆的 TLB。swap 搬走一個行程的頁時，它可能正在別顆 CPU 上跑，會繼續用已經還掉的頁框。這一步還不會發生（swap 打開之前 AP 就睡了）。
 
 - [ ] **PR #42 — 兩顆一起跑行程**　`L`（階段十一的目標 🎯）
   - **三大觀念**：①排程從「換誰上來」變成「每顆各挑一個」：同一個 task 不能被兩顆同時挑走　②每顆 CPU 要自己的時鐘：PIT 的 IRQ0 只進 BSP，AP 用自己的 local APIC timer　③CPU 之間靠中斷（IPI）互相通知：有事做了，把睡著的那一顆叫起來
@@ -621,7 +624,7 @@ CI 和讀者一樣照 Step 0 從原始碼編 cross-compiler（binutils 2.45 + `s
     - **每顆一個 idle**：現在「pid 0 永遠可以跑」保證排程一定找得到人，但一個 pid 0 不能同時在兩顆上。AP 各有一個自己的 idle task，不進環、不能被 `kill`。pid 0 繼續當 init，只在 BSP。
     - local APIC timer 用 PIT 量一次速度，設成同樣的 100 Hz；AP 的 tick 只扣自己的時間片，開機以來的 tick 仍由 BSP 一個人加。
     - `task_ready` 之後，如果有別顆閒著，送一個 IPI。signal 與 Ctrl+C 不用改：目標在另一顆上跑時，下一個 tick 進 kernel 就會看到，最多晚 10 ms。
-    - **要重看的地方**：`reap` 只避開「目前的 task」，現在要避開每一顆目前的；`task_exit` 之後到換走之前，還站在自己的堆疊上。每顆各自 `paging_switch`。
+    - **要重看的地方**：`reap` 只避開「目前的 task」，現在要避開每一顆目前的；`task_exit` 之後到換走之前，還站在自己的堆疊上。每顆各自 `paging_switch`。swap 不能搬正在別顆上跑的行程的頁（那一顆的 TLB 還記得；#41 自審）。
   - **常見錯誤**：兩顆的 tick 都去加 `pit_ticks`，時間快一倍；IPI 的 EOI 送給了 8259，不是 local APIC；task 還沒完全換走就標成 READY，被另一顆挑去，兩顆用同一個堆疊；AP 沒更新自己的 TSS esp0；閒著的 CPU 一直搶大鎖，忙的那顆反而變慢。
   - **驗收**：兩份純計算的程式同時跑，總時間明顯比一份接一份短（門檻實作時量，CI 的機器忙閒不定，要留餘地）；`ps` 看得到兩個 running 在不同的 CPU；管線、`fork`、signal、sleep、檔案與網路原本的測試在 `-smp 2` 都過，重複跑 20 次；Ctrl+C 停得掉在另一顆上跑的 `loop`；全部閒著時兩顆都在 `hlt`；結束後頁框與 heap 不變。
 

@@ -42,6 +42,11 @@ def main():
                 bad.append(f"CPU {n} 的 {k}：kernel 說 {ours[n][k]:#x}，QEMU 說 {real[n][k]:#x}")
         if n and not real[n]["HLT"]:
             bad.append(f"CPU {n} 沒有停在 hlt")
+    text = open(log, encoding="utf-8", errors="replace").read().replace("\r", "")
+    rows = re.findall(r"^[A-Z]{20,}$", text, re.M)                # Step 41：CALLS.ELF 一次 write 印的整行：60 個一樣的字母
+    if len(rows) != 5 * want:
+        bad.append(f"CALLS.ELF 應該印 {5 * want} 行，看到 {len(rows)} 行")
+    bad += [f"有一行混進了別人的字：{r}" for r in rows if len(r) != 60 or len(set(r)) != 1]
     if len({r["TR"] for r in real.values()}) != len(real):
         bad.append("有兩顆 CPU 用同一個 TSS")
     for b in bad:
