@@ -396,9 +396,9 @@ int task_kill(uint32_t pid) {
     uint32_t flags = irq_save();
     int found = -1;
     for (struct task *t = task0.next; t != &task0; t = t->next) {
-        if (t->pid == pid && t->state != TASK_ZOMBIE) {
+        if (t->pid == pid && t->state != TASK_ZOMBIE && t->state != TASK_RUNNING) {   /* RUNNING：正在別顆 CPU 上跑，現在殺掉的話 reap 會還掉它腳下的堆疊（Step 41）*/
             wait_remove(t);              /* Step 25：睡著的先從 wait queue 拿掉，不然 queue 會指到還掉的 PCB */
-            t->state = TASK_ZOMBIE;      /* 它沒在跑（只有一顆 CPU，在跑的是我）：直接標成 zombie */
+            t->state = TASK_ZOMBIE;      /* 它沒在跑：直接標成 zombie */
             t->exit_code = -1;           /* 被殺的結束碼（Step 15）*/
             process_exited(pid);         /* Step 20：它的子行程交給 pid 0 */
             wake_all(&t->exited);

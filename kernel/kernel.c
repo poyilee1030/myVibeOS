@@ -1824,14 +1824,14 @@ static int run_checked(const char *name) {
 #define ADDS 1000000u
 static struct spinlock add_lock;
 static int add_locked, calls_bad;
-static volatile uint32_t sum, ready, finished;
+static volatile uint32_t sum, ready, finished, team;     /* team = 這一次有幾顆一起做 */
 
 /* 每顆把 sum 加 ADDS 次。先放掉大鎖：拿著的話一次只有一顆在這裡 */
 static void add_many(void) {
     uint32_t irq = irq_save();
     ready++;
     klock_release();
-    while (ready < smp_count()) {              /* 等大家都到了才一起開始 */
+    while (ready < team) {              /* 等大家都到了才一起開始 */
         __asm__ volatile ("pause");
     }
     for (uint32_t i = 0; i < ADDS; i++) {
@@ -1860,8 +1860,8 @@ static struct semaphore wake_them, wake_me;
 static void wait_across(void) {
     if (task_current()->pid == 0) {
         task_sleep(3);                         /* 讓別顆都睡著：沒有人給事做時，idle 要看得到之後的叫醒 */
-        for (uint32_t i = 1; i < smp_count(); i++) sem_up(&wake_them);
-        for (uint32_t i = 1; i < smp_count(); i++) sem_down(&wake_me);
+        for (uint32_t i = 1; i < team; i++) sem_up(&wake_them);
+        for (uint32_t i = 1; i < team; i++) sem_down(&wake_me);
     } else {
         sem_down(&wake_them);
         sem_up(&wake_me);
@@ -1871,18 +1871,19 @@ static void wait_across(void) {
 
 /* on_every_cpu：別顆各建一個 task 跑 fn，自己也跑一次，等大家都做完、task 也收乾淨 */
 static int on_every_cpu(void (*fn)(void)) {
-    uint32_t tasks = task_count(), want = 1;
+    uint32_t tasks = task_count(), made = 1;
     ready = finished = 0;
+    team = smp_count();
     for (uint32_t i = 1; i < smp_count(); i++) {
-        want += task_spawn_on(i, "worker", fn) != 0;
+        made += task_spawn_on(i, "worker", fn) != 0;
     }
-    if (want != smp_count()) return 0;
+    team = made;                               /* 有人建不起來就不等他：這一次算錯，但是不能停在這裡 */
     fn();
-    while (finished < want || task_count() > tasks) {
+    while (finished < made || task_count() > tasks) {
         task_yield();                          /* schedule 裡的 reap 收掉做完的 */
         task_sleep(1);
     }
-    return 1;
+    return made == smp_count();
 }
 
 static int locks_selftest(void) {
@@ -1905,12 +1906,12 @@ static int locks_selftest(void) {
     ok &= quick;
     calls_bad = 0;
     process_set_verbose(0);
-    ok &= on_every_cpu(call_many) && !calls_bad;
+    int called = on_every_cpu(call_many) && !calls_bad;
     process_set_verbose(1);
     int same = memory_left() == left && pmm_promised() == promised;
-    vga_write(calls_bad ? "[test] locks: CALLS.ELF on every CPU at once: WRONG" : "[test] locks: CALLS.ELF on every CPU at once: all exited with code 0");
+    vga_write(called ? "[test] locks: CALLS.ELF on every CPU at once: all exited with code 0" : "[test] locks: CALLS.ELF on every CPU at once: WRONG");
     vga_write(same ? "; frames and heap as before\n" : "; frames or heap are NOT as before\n");
-    return ok && same;
+    return ok && called && same;
 }
 
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */

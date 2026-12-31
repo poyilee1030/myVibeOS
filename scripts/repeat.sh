@@ -6,7 +6,13 @@
 set -uo pipefail
 N="$1" J="$2"; shift 2
 ROOT="$PWD"; WORK="$(mktemp -d)"
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf -- "${WORK:?}"' EXIT
+stop() {                                  # 每一次都收乾淨：qemu-check.sh 收到 TERM 會自己結束它的 QEMU
+  for p in $(jobs -p); do pkill -TERM -P "$p" 2>/dev/null; done
+  wait
+  rm -rf -- "${WORK:?}"
+}
+trap stop EXIT
+trap 'exit 130' INT TERM
 
 one() {
   mkdir -p "$WORK/$1/build"; cp build/os.img "$WORK/$1/build/"; ln -s "$ROOT/scripts" "$ROOT/tests" "$WORK/$1/"
