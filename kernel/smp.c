@@ -1,0 +1,165 @@
+/* =============================================================================
+ * smp.c — 叫醒其他的 CPU（Step 40）
+ * =============================================================================
+ *
+ * 【順序】INIT（回到剛通電的樣子）→ 等 10 ms → STARTUP（從哪一頁開始跑）→ 等它報到。
+ *  沒有回答就再送一次 STARTUP：已經在跑的那一顆會忽略第二個。
+ *
+ * 【一次一顆】ap_boot.S 只有一格放堆疊、這裡只有一個 waking，所以前一顆報到之後才叫下一顆。
+ *  等不到的那一顆，先送 INIT 讓它停回原位，才把堆疊還掉：不然它晚一點醒來，用的就是別人的堆疊。
+ *
+ * 【這一步 AP 不能做什麼】螢幕、heap、排程都還只靠「關中斷」保護，那只管得到自己這一顆。
+ *  所以 AP 只寫自己的 struct cpu，印字由第 0 顆來，然後關著中斷 hlt。
+ * ========================================================================== */
+
+#include "smp.h"
+#include "acpi.h"
+#include "apic.h"
+#include "gdt.h"
+#include "heap.h"
+#include "idt.h"
+#include "layout.h"
+#include "paging.h"
+#include "print.h"
+#include "task.h"
+#include "vga.h"
+
+extern uint8_t  ap_start[], ap_end[];                /* ap_boot.S */
+extern uint32_t ap_cr3, ap_cr0, ap_stack;
+void ap_main(void) __attribute__((noreturn));
+
+#define ANSWER_TICKS 20u                             /* 200 ms：QEMU 裡不到 1 ms，留給很忙的主機 */
+
+static struct cpu cpus[MAX_CPUS];
+static uint32_t ncpu = 1;
+static struct cpu *waking;                           /* 正在叫的那一顆，與它是第幾顆 */
+static uint32_t waking_n;
+
+/* boot_page：ap_boot.S 裡的那一格，搬過去之後在哪裡 */
+static uint32_t *boot_page(uint32_t *label) {
+    return (uint32_t *)(AP_BOOT_ADDR + ((uint8_t *)label - ap_start));
+}
+
+/* read_own：自己這一顆現在是什麼樣子（每一顆都自己跑一次）*/
+static void read_own(struct cpu *c) {
+    struct { uint16_t limit; uint32_t base; } __attribute__((packed)) gdt, idt;
+    uint16_t tr;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(c->cr0));
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(c->cr3));
+    __asm__ volatile ("mov %%esp, %0" : "=r"(c->esp));
+    __asm__ volatile ("str %0" : "=r"(tr));
+    __asm__ volatile ("sgdt %0" : "=m"(gdt));
+    __asm__ volatile ("sidt %0" : "=m"(idt));
+    c->tr = tr;
+    c->gdt = gdt.base;
+    c->idt = idt.base;
+    c->own_id = lapic_id();
+}
+
+void ap_main(void) {
+    struct cpu *c = waking;
+    gdt_load(waking_n, (uint32_t)c->stack + CPU_STACK);
+    idt_load();
+    read_own(c);
+    __asm__ volatile ("" : : : "memory");            /* 上面都寫完了才報到 */
+    c->up = 1;
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
+static int answered(const struct cpu *c, uint32_t ticks) {
+    while (!c->up && ticks--) {
+        task_sleep(1);
+    }
+    return c->up;
+}
+
+int smp_start(uint32_t n, struct cpu *c, uint32_t ticks) {
+    c->up = 0;
+    c->stack = kmalloc(CPU_STACK);
+    if (!c->stack) {
+        return -1;
+    }
+    waking = c;
+    waking_n = n;
+    *boot_page(&ap_cr3) = paging_kernel_pd();
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(*boot_page(&ap_cr0)));
+    *boot_page(&ap_stack) = (uint32_t)c->stack + CPU_STACK;
+
+    lapic_ipi(c->apic_id, IPI_INIT);
+    task_sleep(2);                                   /* 至少 10 ms：第一個 tick 可能馬上就到 */
+    for (int tries = 0; tries < 2; tries++) {
+        lapic_ipi(c->apic_id, IPI_STARTUP | (AP_BOOT_ADDR >> 12));
+        if (answered(c, ticks)) {
+            return 0;
+        }
+    }
+    lapic_ipi(c->apic_id, IPI_INIT);
+    kfree(c->stack);
+    c->stack = 0;
+    return -1;
+}
+
+static void print_cpu(uint32_t n) {
+    vga_write("cpu ");
+    print_dec(n);
+    vga_write(": APIC ID ");
+    print_dec(cpus[n].apic_id);
+    vga_write(n ? ", woken up, CR0 " : ", the one that booted, CR0 ");
+    print_hex32(cpus[n].cr0);
+    vga_write(", CR3 ");
+    print_hex32(cpus[n].cr3);
+    vga_write(", TR 0x");
+    print_hex8((uint8_t)cpus[n].tr);
+    vga_putchar('\n');
+}
+
+void smp_init(void) {
+    struct acpi_cpus found;
+    uint8_t ids[MAX_CPUS];
+    uint32_t want = 1;
+    for (uint32_t i = 0; i < (uint32_t)(ap_end - ap_start); i++) {
+        ((uint8_t *)AP_BOOT_ADDR)[i] = ap_start[i];
+    }
+    if (acpi_find_cpus(&found, ids, MAX_CPUS) != 0 || lapic_map(found.lapic) != 0) {
+        vga_write("acpi: no tables found, using only this CPU\n");
+    } else {
+        want = found.count < MAX_CPUS ? found.count : MAX_CPUS;
+        if (found.count > MAX_CPUS) {
+            vga_write("smp: this kernel has room for ");
+            print_dec(MAX_CPUS);
+            vga_write(" CPUs, the rest stay asleep\n");
+        }
+        cpus[0].apic_id = lapic_id();
+        read_own(&cpus[0]);
+        cpus[0].up = 1;
+        print_cpu(0);
+        for (uint32_t i = 0; i < want; i++) {
+            if (ids[i] == cpus[0].apic_id) {
+                continue;                            /* 自己：表上不一定排第一個 */
+            }
+            cpus[ncpu].apic_id = ids[i];
+            if (smp_start(ncpu, &cpus[ncpu], ANSWER_TICKS) != 0) {
+                vga_write("smp: no answer from APIC ID ");
+                print_dec(ids[i]);
+                vga_putchar('\n');
+                continue;
+            }
+            print_cpu(ncpu++);
+        }
+    }
+    vga_write("smp: ");
+    print_dec(ncpu);
+    vga_write(" of ");
+    print_dec(want);
+    vga_write(" CPUs up\n");
+}
+
+uint32_t smp_count(void) {
+    return ncpu;
+}
+
+const struct cpu *smp_cpu(uint32_t n) {
+    return n < ncpu ? &cpus[n] : 0;
+}

@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "gdt.h"
+#include "smp.h"
 
 struct gdt_entry {
     uint16_t limit_low;
@@ -37,9 +38,12 @@ struct tss {
     uint16_t trap, iomap_base;
 } __attribute__((packed));
 
-static struct gdt_entry gdt[6];
+/* Step 40：GDT 大家共用一份，TSS 每顆 CPU 一個：ltr 會把那一格標成「使用中」，第二顆再 ltr 同一格就是 #GP；
+ * 而且 esp0 本來就不能一樣，兩顆同時從 ring 3 進來，會寫在同一塊堆疊上。 */
+#define FIRST_TSS 5
+static struct gdt_entry gdt[FIRST_TSS + MAX_CPUS];
 static struct gdt_ptr   gdtp;
-static struct tss       tss;
+static struct tss       tss[MAX_CPUS];
 
 static void set_entry(int i, uint32_t base, uint32_t limit, uint8_t access, uint8_t flags) {
     gdt[i].limit_low   = (uint16_t)(limit & 0xFFFF);
@@ -57,13 +61,18 @@ void gdt_init(void) {
     set_entry(3, 0, 0xFFFFF, 0xFA, 0xC);              /* 0x18 user code（DPL 3）*/
     set_entry(4, 0, 0xFFFFF, 0xF2, 0xC);              /* 0x20 user data（DPL 3）*/
 
-    tss.ss0        = KERNEL_DS;
-    tss.esp0       = 0x90000;                         /* pid 0 的開機堆疊頂；換 task 時更新 */
-    tss.iomap_base = sizeof(tss);                     /* 沒有 I/O 權限表：ring 3 的 in/out 一律 #GP */
-    set_entry(5, (uint32_t)&tss, sizeof(tss) - 1, 0x89, 0x0);   /* 0x28 TSS */
-
     gdtp.limit = sizeof(gdt) - 1;
     gdtp.base  = (uint32_t)&gdt;
+    gdt_load(0, 0x90000);                             /* pid 0 的開機堆疊頂；換 task 時更新 */
+}
+
+void gdt_load(uint32_t cpu, uint32_t esp0) {
+    struct tss *t = &tss[cpu];
+    t->ss0        = KERNEL_DS;
+    t->esp0       = esp0;
+    t->iomap_base = sizeof(*t);                       /* 沒有 I/O 權限表：ring 3 的 in/out 一律 #GP */
+    set_entry(FIRST_TSS + (int)cpu, (uint32_t)t, sizeof(*t) - 1, 0x89, 0x0);   /* 0x28 起，每顆 CPU 一格 */
+
     __asm__ volatile (
         "lgdt %0\n\t"
         "mov $0x10, %%ax\n\t"                         /* 段暫存器裡快取著舊表的描述符：重新載入 */
@@ -74,13 +83,12 @@ void gdt_init(void) {
         "mov %%ax, %%ss\n\t"
         "ljmp $0x08, $1f\n"                           /* CS 只能用 far jump 重新載入 */
         "1:\n\t"
-        "mov $0x28, %%ax\n\t"
-        "ltr %%ax"                                    /* 告訴 CPU：TSS 在 GDT 的第 5 格 */
-        : : "m"(gdtp) : "eax", "memory");
+        "ltr %w1"                                     /* 告訴這顆 CPU：它的 TSS 在哪一格 */
+        : : "m"(gdtp), "c"(TSS_SEL + 8 * cpu) : "eax", "memory");
 }
 
 void tss_set_kernel_stack(uint32_t esp0) {
-    tss.esp0 = esp0;
+    tss[0].esp0 = esp0;                               /* 會換 task 的只有第 0 顆（Step 40 的其他 CPU 只報到）*/
 }
 
 /* enter_user：用 iret「返回」到一個從來沒去過的 ring 3。

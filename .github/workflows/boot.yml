@@ -152,6 +152,18 @@ jobs:
       - name: Cut the power after every write
         run: python3 scripts/crash-test.py
 
+      # Step 40：不只一顆 CPU。kernel 說每一顆的暫存器是什麼，和 QEMU 的 info registers 比；
+      # 另外三種開機：比 kernel 的表多、有空的插槽、沒有 ACPI 的表
+      - name: Boot with more than one CPU
+        run: |
+          scripts/qemu-check.sh -t 120 -c 2 -k tests/smp.keys -l build/serial-smp.log tests/smp.expect
+          python3 scripts/smp-check.py build/serial-smp.log 2
+          scripts/qemu-check.sh -t 120 -c 4 -k tests/smp.keys -l build/serial-smp4.log tests/smp4.expect
+          python3 scripts/smp-check.py build/serial-smp4.log 4
+          scripts/qemu-check.sh -t 120 -n none -c 10 -k tests/until-init.keys -l build/serial-smp-many.log tests/smp-many.expect
+          scripts/qemu-check.sh -t 120 -n none -c 1,maxcpus=4 -k tests/until-init.keys -l build/serial-smp-hotplug.log tests/smp-hotplug.expect
+          scripts/qemu-check.sh -t 120 -n none -c 2 -M pc,acpi=off -k tests/until-init.keys -l build/serial-no-acpi.log tests/no-acpi.expect
+
       # Step 36：記憶體少，程式要的比全部的頁框還多：搬到硬碟上
       - name: Boot with 8 MB of memory and swap
         run: scripts/qemu-check.sh -t 120 -n none -m 8 -k tests/swap.keys -l build/serial-swap.log tests/swap.expect
