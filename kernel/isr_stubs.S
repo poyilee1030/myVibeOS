@@ -197,6 +197,12 @@ syscall_stub:
     pushl   $0x80
     jmp     syscall_common
 
+/* fork 的子行程第一次被換進來（Step 43）：先做完 schedule 的後半段，esp 還是指著 struct regs */
+.global fork_return
+fork_return:
+    call    task_fork_started
+    jmp     syscall_common_return
+
 /* -----------------------------------------------------------------------------
  * cpu_idle（Step 41）：沒事做的 CPU。放掉大鎖才 hlt，不然別顆永遠進不了 kernel。
  *  把它叫醒的中斷，回來的位址一定是 cpu_idle_wake；klock_enter 靠這個位址認出「它沒有拿著」。

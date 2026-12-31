@@ -243,6 +243,44 @@ int main(void) {
     puts("swap: a page written all the time while others push it out: "); putd(c); puts(" lost, "); putd(bad); puts(" wrong\n");
     check(c == 0 && bad == 0);
     munmap((int)p);
+
+    /* 兩個用 pipe 傳東西，緩衝區輪流用 60 頁；第三個把大家的頁一直擠出去（Step 43）：
+     * pipe 的讀寫不拿大鎖，抄到一半的那一頁不能被搬走，睡醒之後那一頁也可能已經不在了 */
+    *stop = 0;
+    int way[2];
+    pipe(way);
+    if ((kid[0] = fork()) == 0) {
+        char *m = (char *)mmap(-1, 60 * PAGE, 0);
+        close(way[0]);
+        for (int i = 0; !*(volatile int *)stop || i % 60; i++) {
+            int *w = page(m, i % 60);
+            for (int k = 0; k < 128; k++) w[k] = i * 128 + k;
+            if (write(way[1], (char *)w, 512) != 512) return 1;
+        }
+        return 0;
+    }
+    if ((kid[1] = fork()) == 0) {
+        char *m = (char *)mmap(-1, 60 * PAGE, 0);
+        close(way[1]);
+        for (int i = 0, got = 0, r; ; i++, got = 0) {
+            int *w = page(m, i % 60);
+            while (got < 512 && (r = read(way[0], (char *)w + got, 512 - got)) > 0) got += r;
+            if (got == 0) return i % 60 != 0;
+            for (int k = 0; k < 128; k++) if (w[k] != i * 128 + k) return 2;
+        }
+    }
+    close(way[0]);
+    close(way[1]);
+    n = room() + 60;
+    p = (char *)mmap(-1, n * PAGE, 0);
+    for (int i = 0; i < 3; i++) fill(p, n, i);
+    *stop = 1;
+    c = code_of(kid[0]);
+    c2 = code_of(kid[1]);
+    bad = wrong(p, n, 2);
+    puts("swap: a pipe between two programs while others push them out: "); putd(c); puts(" and "); putd(c2); puts(", "); putd(bad); puts(" wrong\n");
+    check(c == 0 && c2 == 0 && bad == 0);
+    munmap((int)p);
     munmap((int)stop);
 
     /* 用到滿：多一頁都不行，但是答應了的都要給得出來 */

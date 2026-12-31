@@ -792,6 +792,7 @@ static int elf_selftest(void) {
 #define UA_RO     0x40000000u
 #define UA_RW     0x40001000u
 #define NO_FAULT  0xFFFFFFFFu
+#define COW_RACE  0x40000000u
 
 void syscall_handler(struct regs *r);       /* syscall.c：int 0x80 的 C 入口（測試直接呼叫它）*/
 
@@ -1706,7 +1707,7 @@ static int smp_selftest(void) {
     if (me->up) {                              /* 沒有 ACPI 的表就沒有映射 local APIC，送不了 */
         struct cpu nobody = { .apic_id = 254 };
         uint32_t b0, f0, p0, b1, f1, p1;
-        kfree(kmalloc(CPU_STACK));             /* heap 要長大就現在長，前後才比得起來 */
+        kfree(kmalloc(CPU_STACK + PAGE_SIZE));             /* heap 要長大就現在長，前後才比得起來 */
         ok &= heap_report(&b0, &f0, &p0) == 0;
         int gone = smp_start(MAX_CPUS - 1, &nobody, 2) == -1;
         gone &= heap_report(&b1, &f1, &p1) == 0 && b1 == b0 && f1 == f0 && p1 == p0;
@@ -1820,6 +1821,85 @@ static int run_checked(const char *name) {
     return code == 0 && same;
 }
 
+/* order_selftest（Step 43）：先拿排在後面的，再拿前面的。這一次還沒有人在等，所以不會真的卡住，可是要抓得到 */
+static int order_selftest(void) {
+    static struct spinlock first = { .rank = RANK_PIPE }, second = { .rank = RANK_SCHED };
+    uint32_t irq = irq_save();
+    int caught[2];
+    for (int wrong = 0; wrong < 2; wrong++) {
+        struct spinlock *a = wrong ? &second : &first, *b = wrong ? &first : &second;
+        lock_trap = 1;
+        spin_lock(a);
+        spin_lock(b);
+        caught[wrong] = lock_trap == 2;
+        spin_unlock(b);
+        spin_unlock(a);
+    }
+    lock_trap = 0;
+    irq_restore(irq);
+    int ok = !caught[0] && caught[1];
+    vga_write(ok ? "[test] locks: the wrong order is caught, the right one is not\n" : "[test] locks: the wrong order is NOT caught, or the right one is\n");
+    return ok;
+}
+
+/* unmap_test（Step 43）：第 1 顆讀過一頁，TLB 記住了；第 0 顆把那一頁解除映射；第 1 顆再讀，要 #PF，不能讀到舊的 */
+#define GONE 0xC0002000u
+static volatile int peek_go, peek_faults;
+static uint32_t peek_frame;
+static volatile uint32_t peek[2];
+
+static int peek_fault(struct regs *r) {
+    uint32_t addr;
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(addr));
+    if (addr != GONE) {
+        return wp_old(r);
+    }
+    peek_faults++;
+    map_page(GONE, peek_frame, PG_WRITE);      /* 映射回去，讓那條指令做得完 */
+    return 1;
+}
+
+static void peeker(void) {
+    uint32_t irq = irq_save();
+    peek[0] = *(volatile uint32_t *)GONE;
+    peek_go = 1;
+    klock_release();
+    while (peek_go == 1) __asm__ volatile ("pause");
+    klock_acquire();                           /* 第 0 顆這時在等我們走到這裡 */
+    peek[1] = *(volatile uint32_t *)GONE;
+    peek_go = 3;
+    irq_restore(irq);
+}
+
+static int unmap_test(void) {
+    uint32_t left = memory_left(), tasks = task_count();
+    peek_frame = pmm_alloc_frame();
+    if (!peek_frame || map_page(GONE, peek_frame, PG_WRITE) != 0) {
+        return 0;
+    }
+    *(volatile uint32_t *)GONE = 43;
+    uint32_t irq = irq_save();                 /* 第 0 顆自己不讓出，所以 peeker 一定在別顆上 */
+    wp_old = isr_set_handler(14, peek_fault);
+    int made = task_create("peeker", peeker) != 0;
+    klock_release();
+    while (made && peek_go == 0) __asm__ volatile ("pause");
+    klock_acquire();
+    peek_go = 2;
+    unmap_page(GONE);
+    irq_restore(irq);
+    while (task_count() > tasks) {
+        task_yield();
+        task_sleep(1);
+    }
+    isr_set_handler(14, wp_old);
+    unmap_page(GONE);
+    pmm_free_frame(peek_frame);
+    int ok = made && peek[0] == 43 && peek_faults == 1 && memory_left() == left;
+    vga_write(ok ? "[test] locks: a kernel page unmapped by one CPU: the other one gets #PF\n"
+                 : "[test] locks: a kernel page unmapped by one CPU: the other one still READS it\n");
+    return ok;
+}
+
 /* locks_selftest（Step 41）：每一顆 CPU 同時做同一件事 */
 #define ADDS 1000000u
 static struct spinlock add_lock;
@@ -1904,6 +1984,7 @@ static int locks_selftest(void) {
     uint32_t t0 = pit_ticks();
     ok &= on_every_cpu(wait_across);
     int quick = pit_ticks() - t0 < 50;
+    ok &= unmap_test();
     vga_write(quick ? "[test] locks: woken by another CPU, both ways\n" : "[test] locks: woken by another CPU, but far too LATE\n");
     ok &= quick;
     calls_bad = 0;
@@ -1986,6 +2067,250 @@ static int together_selftest(void) {
     return run_checked("TWO.ELF") && clocks && kicked;
 }
 
+/* split_selftest（Step 43）：同樣的工作兩份一起做，全部靠大鎖一次、拆開之後一次 */
+static struct exec_args *busy_args(const char *what, const char *copies) {
+    struct exec_args *a = kmalloc(sizeof *a);
+    if (a) {
+        a->argc = a->len = 0;
+        args_add(a, "busy");
+        args_add(a, what);
+        args_add(a, copies);
+    }
+    return a;
+}
+
+static uint32_t busy(const char *what, const char *copies, int *bad) {
+    struct exec_args *a = busy_args(what, copies);
+    uint32_t pid, t0 = pit_ticks();
+    int32_t code = -1;
+    *bad |= !a || process_run("BUSY.ELF", a, &pid, &code) != 0 || code != 0;
+    kfree(a);
+    return pit_ticks() - t0;
+}
+
+static const char *why_name(uint32_t why) {
+    switch (why) {
+    case SYS_EXIT:   return "exit";
+    case SYS_READ:   return "read";
+    case SYS_WRITE:  return "write";
+    case SYS_WAIT:   return "wait";
+    case SYS_FORK:   return "fork";
+    case SYS_GETPID: return "getpid";
+    case SYS_MMAP:   return "mmap";
+    case SYS_MUNMAP: return "munmap";
+    case SYS_SBRK:   return "sbrk";
+    case 64 + 14:    return "#PF";
+    case 64 + 32:    return "IRQ0";
+    }
+    return "other";
+}
+
+/* 這個行程碰過幾頁：PTE 的 A 位元。clear = 1：順便清掉 */
+static uint32_t touched(struct vm *vm, int clear) {
+    uint32_t n = 0;
+    for (int i = 0; i < VM_AREAS; i++) {
+        for (uint32_t v = vm->area[i].start; v < vm->area[i].end; v += PAGE_SIZE) {
+            uint32_t pte = pd_lookup(vm->pd, v);
+            if ((pte & (PG_PRESENT | PG_ACCESSED)) == (PG_PRESENT | PG_ACCESSED)) {
+                n++;
+                if (clear) pd_set(vm->pd, v, pte & ~PG_ACCESSED);
+            }
+        }
+    }
+    return n;
+}
+
+/* cow_race_test：一頁兩個人用，只多答應了一個頁框，兩顆 CPU 同時寫它。
+ *  一個拿新的、另一個用舊的，兩邊都要成功，答應的剛好用完。單數的那幾次，別顆不是寫，是不要那一頁了：
+ *  看它走的時候還有沒有別人，用掉答應的那個，或還掉。做很多次，因為要剛好撞在一起 */
+#define RACES 300
+static volatile int race_go, race_r;
+static int race_drop;
+static uint32_t race_pd;
+
+static void racer(void) {
+    uint32_t irq = irq_save();
+    klock_release();
+    while (race_go >= 0) {
+        if (race_go != 1) {
+            __asm__ volatile ("pause");
+            continue;
+        }
+        paging_switch(race_pd);
+        race_go = 2;
+        while (race_go == 2) __asm__ volatile ("pause");
+        if (race_drop) {
+            race_r = pd_unmap(race_pd, COW_RACE);
+            pmm_unpromise((uint32_t)race_r);
+        } else {
+            race_r = cow_break(COW_RACE);
+        }
+        paging_switch(0);
+        race_go = 0;
+    }
+    klock_acquire();
+    race_go = 0;
+    irq_restore(irq);
+}
+
+static int cow_race_test(void) {
+    struct vm_area a = { .start = COW_RACE, .end = COW_RACE + PAGE_SIZE, .flags = VM_WRITE };
+    uint32_t promised = pmm_promised(), tasks = task_count();
+    int killed = 0, lost = 0, done = 0;
+    race_go = 0;
+    uint32_t irq = irq_save();                         /* 不讓出這一顆：racer 一定在別顆上 */
+    int ok = task_create("racer", racer) != 0;
+    for (int i = 0; ok && i < RACES; i++) {
+        struct vm *vm = vm_create(), *child = 0;
+        if (vm) {
+            paging_switch(vm->pd);
+            if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, COW_RACE, 1) == 0) child = vm_fork(vm);
+        }
+        if (child) {
+            race_pd = child->pd;
+            race_drop = i & 1;
+            race_r = -99;
+            klock_release();
+            race_go = 1;
+            while (race_go == 1) __asm__ volatile ("pause");
+            race_go = 3;
+            int r = cow_break(COW_RACE);
+            while (race_go == 3) __asm__ volatile ("pause");
+            klock_acquire();
+            killed += r != 0 || (!race_drop && race_r != 0);
+            lost += pmm_promised() != promised;
+            if (race_drop) pmm_promise(1);             /* 那一頁又變成「還沒配」：child 結束時會還掉它 */
+            done++;
+        }
+        paging_switch(0);
+        if (child) vm_destroy(child);
+        if (vm) vm_destroy(vm);
+    }
+    race_go = -1;
+    irq_restore(irq);
+    while (task_count() > tasks) {
+        task_yield();
+        task_sleep(1);
+    }
+    ok = done == RACES && !killed && !lost && pmm_promised() == promised;
+    vga_write("[test] split: two CPUs write or drop one shared page, ");
+    print_dec(RACES);
+    vga_write(ok ? " times: one copy each time\n" : " times: ");
+    if (!ok) {
+        print_dec(killed);
+        vga_write(" would be KILLED, ");
+        print_dec(lost);
+        vga_write(" promises LOST\n");
+    }
+    return ok;
+}
+
+/* still_test：兩個行程隔著 pipe 一來一往，都不拿大鎖。挑正在睡的那一個，照 swap 的做法說「要動它的頁了」（task_stop）。
+ *  另一個這時會叫醒它、換它上來：在我們放掉大鎖之前，它一頁都不能碰 */
+static int still_test(void) {
+    struct exec_args *a = busy_args("talk", "1");
+    uint32_t pid, moved = 0, tries = 0;
+    int32_t code = -1;
+    int ok = a && process_spawn("BUSY.ELF", a, &pid) == 0;
+    kfree(a);
+    for (uint32_t t0 = pit_ticks(), k = 0; ok && tries < 100 && pit_ticks() - t0 < 500; k++) {
+        uint32_t irq = irq_save(), last = 0;
+        struct task *me = task_current(), *it = 0;
+        for (struct task *t = me->next; t != me; t = t->next) {
+            if (t->vm && t->pid > pid + 1 - (k & 1) && t->state == TASK_BLOCKED && t->pid > last) {   /* pid 自己在 wait，後面兩個在說話 */
+                it = t;
+                last = t->pid;
+            }
+        }
+        if (it) {
+            task_stop(it->vm);
+            touched(it->vm, 1);
+            for (int i = 0; i < 5000; i++) __asm__ volatile ("pause");
+            moved += touched(it->vm, 0) != 0;
+            tries++;
+            task_stop(0);
+        }
+        klock_release();                       /* 沒有別人在等這一顆的話，task_yield 不會放掉它 */
+        for (int i = 0; i < 5000; i++) __asm__ volatile ("pause");
+        klock_acquire();
+        irq_restore(irq);
+        task_yield();
+    }
+    int ran = ok && process_wait(pid, &code) == 0 && code == 0 && tries > 20;
+    vga_write(moved ? "[test] split: while its pages are being moved, a program that is woken up USES them\n"
+              : ran ? "[test] split: while its pages are being moved, a program that is woken up waits\n"
+                    : "[test] split: the two programs did not run long enough to try\n");
+    return ran && moved == 0;
+}
+
+/* 讓別人等最久的那三個 */
+static void print_blockers(void) {
+    uint32_t used[3] = { LOCK_WHY, LOCK_WHY, LOCK_WHY };
+    vga_write("kept the other CPU waiting (M cycles):");
+    for (int k = 0; k < 3; k++) {
+        uint32_t top = LOCK_WHY, most = 0;
+        for (uint32_t i = 0; i < LOCK_WHY; i++) {
+            if (i != used[0] && i != used[1] && lock_measured(i).waited > most) {
+                most = lock_measured(i).waited;
+                top = i;
+            }
+        }
+        if (top == LOCK_WHY) break;
+        used[k] = top;
+        vga_putchar(' ');
+        vga_write(why_name(top));
+        vga_putchar(' ');
+        print_dec(most >> 10);
+    }
+    vga_putchar('\n');
+}
+
+/* 量的時候每次拿鎖都要多讀兩次時間，所以「為了什麼在等」與「花了多久」分開跑 */
+static int split_selftest(void) {
+    static const char *const work[] = { "memory", "heap", "fork", "pipe", "getpid" };
+    uint32_t left = memory_left(), promised = pmm_promised();
+    int bad = !cow_race_test(), slow = 0;
+    process_set_verbose(0);
+    for (int k = 0; k < 5; k++) {
+        klock_only = 1;
+        lock_measure(1);
+        busy(work[k], "2", &bad);
+        lock_measure(0);
+        vga_write("busy ");
+        vga_write(work[k]);
+        vga_write(": ");
+        print_blockers();
+        uint32_t big = 0, small = 1;
+        int must = k < 4;                      /* getpid 只看不管：它拿著鎖的時間太短，差別比主機的忙閒還小 */
+        for (int tries = 0; tries < (must ? 5 : 1) && small * 8 > big * 7; tries++) {   /* 要快八分之一；主機忙的時候會量不準，多試幾次 */
+            klock_only = 1;
+            big = busy(work[k], "2", &bad);
+            klock_only = 0;
+            small = busy(work[k], "2", &bad);
+            vga_write("busy ");
+            vga_write(work[k]);
+            vga_write(", two at once: ");
+            print_dec(big);
+            vga_write(" ticks with only the big lock, ");
+            print_dec(small);
+            vga_write(" with smaller ones\n");
+        }
+        slow |= must && small * 8 > big * 7;
+    }
+    int before = bad;
+    busy("talk", "2", &bad);
+    vga_write(bad == before ? "[test] split: 2 pairs talk through pipes, 20000 times each: nobody was left asleep\n" : "[test] split: 2 pairs talk through pipes: WRONG\n");
+    before = bad;
+    busy("crowd", "1", &bad);
+    vga_write(bad == before ? "[test] split: 2 writers and 2 readers on one pipe: every byte once\n" : "[test] split: 2 writers and 2 readers on one pipe: WRONG\n");
+    bad |= !still_test();
+    process_set_verbose(1);
+    if (slow) vga_write("[test] split: NOT faster than with only the big lock\n");
+    int same = memory_left() == left && pmm_promised() == promised;
+    vga_write(same ? "[test] split: frames and heap as before\n" : "[test] split: frames or heap are NOT as before\n");
+    return !bad && !slow && same;
+}
+
 /* kernel 自己一直拿頁框，拿到拿不到為止；留下幾個。拿到的放在 took，回傳拿了幾個 */
 static uint32_t take_all(uint32_t *took) {
     uint32_t n = 0;
@@ -2062,13 +2387,104 @@ static int swap_late_fault_test(void) {
     return ok;
 }
 
+/* 只有自己在用的一頁 COW，頁框又快用完了：寫它的時候要先騰位子，而搬得走的只有這一頁。讀回來再寫，不是停機（Step 43）*/
+static int swap_cow_test(void) {
+    struct vm *vm = vm_create(), *child = 0;
+    struct vm_area a = { .start = SWAP_TEST, .end = SWAP_TEST + PAGE_SIZE, .flags = VM_WRITE };
+    uint32_t *took = kmalloc(pmm_total_frames() * 4), n = 0;
+    int ok = 0;
+    if (vm && took) {
+        uint32_t irq = irq_save(), out = swap_stats.out;
+        paging_switch(vm->pd);
+        task_current()->vm = vm;
+        if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, SWAP_TEST, 1) == 0) {
+            *(volatile uint32_t *)SWAP_TEST = 42;
+            child = vm_fork(vm);
+        }
+        if (child) {
+            vm_destroy(child);
+            while (!pmm_low() && (took[n] = pmm_alloc_frame()) != 0) n++;
+            struct regs r = { .int_no = 14, .err_code = 3 };   /* 頁在、寫、ring 0 */
+            exc_handler_t h = isr_set_handler(14, 0);
+            isr_set_handler(14, h);
+            __asm__ volatile ("mov %0, %%cr2" : : "r"(SWAP_TEST));
+            ok = h(&r) == 1 && swap_stats.out > out && *(volatile uint32_t *)SWAP_TEST == 42;
+            while (n) pmm_free_frame(took[--n]);
+        }
+        task_current()->vm = 0;
+        paging_switch(0);
+        irq_restore(irq);
+    }
+    kfree(took);
+    if (vm) vm_destroy(vm);
+    vga_write(ok ? "[test] swap: a write to a page that is moved out to make room for it: brought back\n"
+                 : "[test] swap: a write to a page that is moved out to make room for it: NOT handled\n");
+    return ok;
+}
+
+/* promise_race_test（Step 43）：一顆把一頁搬出去、讀回來，另一顆不拿大鎖一直問「可以再答應這麼多嗎」。
+ *  總數沒有變，所以每一次都要說可以；搬到一半的時候少算一個，就會有程式莫名其妙要不到記憶體 */
+static volatile int ask_stop;
+static volatile uint32_t ask_n, asked, refused;
+
+static void asker(void) {
+    uint32_t irq = irq_save();
+    klock_release();
+    while (!ask_stop) {
+        if (pmm_promise(ask_n) == 0) pmm_unpromise(ask_n);
+        else refused++;
+        asked++;
+        if (klock_mine()) klock_release();
+    }
+    klock_acquire();
+    irq_restore(irq);
+}
+
+static int promise_race_test(void) {
+    struct vm *vm = vm_create();
+    struct vm_area a = { .start = SWAP_TEST, .end = SWAP_TEST + PAGE_SIZE, .flags = VM_WRITE };
+    uint32_t tasks = task_count();
+    int moved = 0, made = 0;
+    if (smp_count() < 2 || !vm) {
+        if (vm) vm_destroy(vm);
+        return 1;
+    }
+    uint32_t irq = irq_save();
+    paging_switch(vm->pd);
+    if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, SWAP_TEST, 1) == 0) {
+        ask_stop = 0;
+        asked = refused = 0;
+        made = task_create("asker", asker) != 0;
+        ask_n = pmm_free_count() + swap_free_slots() - pmm_promised() - PMM_LOW_KEEP;   /* 剛好到上限 */
+        for (int i = 0; made && i < 40; i++) {
+            uint32_t before = asked;
+            klock_release();
+            while (asked == before) __asm__ volatile ("pause");
+            klock_acquire();
+            moved += swap_make_room() == 0 && !(pd_lookup(vm->pd, SWAP_TEST) & PG_PRESENT) && vm_fault(vm, SWAP_TEST, 1) == 0;
+        }
+        ask_stop = 1;
+    }
+    paging_switch(0);
+    irq_restore(irq);
+    while (task_count() > tasks) {
+        task_yield();
+        task_sleep(1);
+    }
+    vm_destroy(vm);
+    int ok = moved == 40 && refused == 0;
+    vga_write(ok ? "[test] swap: another CPU asks for all that is left while a page goes out and back: never refused\n"
+                 : "[test] swap: another CPU asks for all that is left while a page goes out and back: REFUSED\n");
+    return ok;
+}
+
 static int swap_selftest(void) {
     int quiet = swap_stats.out + swap_stats.dropped == 0;
     if (pmm_total_frames() > 16 * 256) {
         vga_write(quiet ? "[test] swap: enough memory, nothing was moved\n" : "[test] swap: enough memory, but pages WERE moved\n");
         return quiet;
     }
-    int floor = swap_floor_test(), late = swap_late_fault_test();
+    int floor = swap_floor_test(), late = swap_late_fault_test() & swap_cow_test() & promise_race_test();
     uint32_t free0 = swap_free_slots();
     int ok = run_checked("SWAP.ELF") && floor && late;
     vga_write(swap_free_slots() == free0 ? "[test] swap: every slot is free again\n" : "[test] swap: some slots are still TAKEN\n");
@@ -2725,10 +3141,12 @@ void kernel_main(void) {
     print_result("sync", sync_selftest());         /* Step 25：mutex、semaphore、殺掉睡著的 task */
     int pmm_ok = pmm_race_ok();                    /* Step 25：兩個一直都在、只是沒抓到過的競爭 */
     print_result("races", fat_race_ok() && pmm_ok);
+    print_result("lock order", order_selftest());
     smp_init();                         /* Step 40：叫醒其他的 CPU */
     print_result("smp", smp_selftest());
     if (smp_count() > 1) {              /* Step 41：spinlock 與大鎖，要兩顆才測得出來 */
         print_result("locks", locks_selftest());
+        print_result("smaller locks", split_selftest());
         print_result("two at once", together_selftest());   /* Step 42：從這裡起，後面的測試都可能跑在任何一顆上 */
     }
     int cow_ok = cow_selftest();                   /* Step 26：共用頁框、寫的時候才複製 */

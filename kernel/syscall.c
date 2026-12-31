@@ -409,6 +409,19 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_MUNMAP] = sys_munmap,
 };
 
+/* syscall_free（Step 43）：這個 system call 可以不拿大鎖就開始嗎。問的都是自己的東西（自己的 fd 表），所以問的時候也不用鎖 */
+int syscall_free(const struct regs *r) {
+    switch (r->eax) {
+    case SYS_GETPID:
+    case SYS_SBRK:
+        return 1;
+    case SYS_READ:
+    case SYS_WRITE:
+        return file_is_pipe(task_current(), (int)r->ebx);
+    }
+    return 0;
+}
+
 void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一個交代 */
 
 void syscall_handler(struct regs *r) {

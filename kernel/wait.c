@@ -20,19 +20,33 @@
 #include "wait.h"
 #include "task.h"
 #include "io.h"
+#include "lock.h"
 #include "vga.h"
 #include "signal.h"
 #include "syscall_nr.h"
 #include "pit.h"
 
-void sleep_on(struct wait_queue *q) {
+/* sleep_queued：排進 q、睡下去。intr = 1：先看有沒有 signal，有就不睡。
+ *  l（Step 43）：保護「我在等的那件事」的鎖，呼叫的人拿著。排好隊了才放掉它；回來時沒有拿著，要再看那件事就再拿一次。
+ *  叫醒的人要先拿到 l 才改得了那件事，所以他改的時候，我們一定已經在 queue 上：Step 25 的 lost wakeup 換成鎖，道理一樣。
+ *  l = 0：那件事是大鎖保護的，sched_switch 換走之後才會放掉它 */
+static void sleep_queued(struct wait_queue *q, struct spinlock *l, int intr) {
     struct task *t = task_current();
+    if (!l) task_reap();               /* 還拿著大鎖：順便收掉結束了的 */
     if (t->pid == 0) {
+        if (l) spin_unlock(l);
         task_idle();
+        return;
+    }
+    sched_lock();
+    if (intr && signal_pending(t)) {
+        sched_unlock();
+        if (l) spin_unlock(l);
         return;
     }
     t->wait_next  = 0;
     t->waiting_on = q;
+    t->interruptible = intr;
     if (q->tail) {
         q->tail->wait_next = t;
     } else {
@@ -40,18 +54,23 @@ void sleep_on(struct wait_queue *q) {
     }
     q->tail  = t;
     t->state = TASK_BLOCKED;
-    schedule();                        /* 被叫醒、又輪到它的時候，從這裡接著跑 */
+    if (l) spin_unlock(l);
+    sched_switch();                    /* 被叫醒、又輪到它的時候，從這裡接著跑 */
 }
 
-/* Step 28：睡下去之前先看一次：signal 可能剛好在這之前到，那時還沒睡著，沒有人會來叫醒它。
- *  看完到睡著之間中斷是關著的（呼叫者的責任，和 sleep_on 一樣），沒有空隙 */
+void sleep_on(struct wait_queue *q) {
+    sleep_queued(q, 0, 0);
+}
+
+/* Step 28：睡下去之前先看一次：signal 可能剛好在這之前到，那時還沒睡著，沒有人會來叫醒它 */
 int sleep_on_intr(struct wait_queue *q) {
+    return sleep_on_lock(q, 0);
+}
+
+int sleep_on_lock(struct wait_queue *q, struct spinlock *l) {
     struct task *t = task_current();
-    if (!signal_pending(t)) {
-        t->interruptible = 1;
-        sleep_on(q);
-        t->interruptible = 0;
-    }
+    sleep_queued(q, l, 1);
+    t->interruptible = 0;
     return signal_pending(t) ? -EINTR : 0;
 }
 
@@ -91,18 +110,30 @@ void wait_remove(struct task *t) {
     t->waiting_on = 0;
 }
 
-void wake_one(struct wait_queue *q) {
-    struct task *t = q->head;
-    if (t) {
+/* 沒有人在等就不用拿 ring_lock。會不會剛好有人正要排進來？呼叫的人是先拿著那把鎖改了那件事，才來叫醒的：
+ *  在那之前看過那件事的人，放掉鎖的時候已經排好了；在那之後才看的人，看到的是新的，不會睡 */
+static void wake(struct wait_queue *q, int all) {
+    if (!q->head) {
+        return;
+    }
+    uint32_t flags = irq_save();
+    sched_lock();
+    while (q->head) {
+        struct task *t = q->head;
         wait_remove(t);
         task_ready(t);
+        if (!all) break;
     }
+    sched_unlock();
+    irq_restore(flags);
+}
+
+void wake_one(struct wait_queue *q) {
+    wake(q, 0);
 }
 
 void wake_all(struct wait_queue *q) {
-    while (q->head) {
-        wake_one(q);
-    }
+    wake(q, 1);
 }
 
 /* 用錯了鎖：印出來再停。默默放過的話，要很久以後才在別的地方看到壞掉的資料或卡住的機器 */
@@ -114,6 +145,7 @@ static void mutex_panic(const char *why) {
 
 void mutex_lock(struct mutex *m) {
     uint32_t flags = irq_save();
+    klock_assert("mutex");             /* owner 是大鎖保護的 */
     if (m->owner == task_current()) {  /* 自己等自己放：永遠等不到 */
         mutex_panic("locked twice by the same task\n");
     }

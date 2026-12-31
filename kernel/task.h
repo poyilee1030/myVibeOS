@@ -92,9 +92,9 @@ int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
 int  task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）；0，或被 signal 打斷 -EINTR */
 void task_cpu_loop(uint32_t kstack_top) __attribute__((noreturn));   /* 其他 CPU 的 idle：拿著大鎖、關著中斷進來（Step 41）*/
-void task_stop(const struct vm *vm);                   /* 用 vm 的行程正在別顆上跑的話，停住它，直到這一顆放掉大鎖（Step 42）*/
+void task_stop(const struct vm *vm);                   /* 用 vm 的行程正在別顆上跑的話，停住它，直到這一顆放掉大鎖（Step 42）；0 = 搬完了 */
 void task_idle(void);                                  /* 只給 pid 0 與各顆的 idle（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
-void task_ready(struct task *t);                       /* BLOCKED → READY，並找一顆 CPU 來跑它（wait.c 用，中斷要關著）*/
+void task_ready(struct task *t);                       /* BLOCKED → READY，並找一顆 CPU 來跑它（wait.c、signal.c 用，要拿著 sched_lock）*/
 struct task *task_current(void);
 int  task_in_dir(uint16_t dir);                         /* 有沒有還活著的 task 的目前目錄是它（Step 38）*/
 int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */
@@ -119,6 +119,11 @@ int  task_cpu_halted(uint32_t n);                      /* 第 n 顆現在沒事�
 uint32_t task_cpu_kicks(uint32_t n);                   /* 第 n 顆收到幾次 */
 uint32_t task_cpu_ticks(uint32_t n);                   /* 第 n 顆自己的時鐘走了幾步 */
 int  sched_need_resched(void);
+/* Step 43：環、狀態與 wait queue 的鎖。中斷要關著 */
+void sched_lock(void);
+void sched_unlock(void);
+void task_reap(void);                                  /* 收掉結束了、沒有人要等的；沒拿著大鎖就不做事 */
+void sched_switch(void);                               /* 拿著 sched_lock 進來：換下一個人跑；回來時已經放掉 */
 void schedule(void);                                   /* 選下一個 READY 的 task 並換過去（呼叫時中斷要關著）*/
 
 #endif /* TASK_H */

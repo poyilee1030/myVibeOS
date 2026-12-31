@@ -22,6 +22,7 @@
 #include "ata.h"
 #include "io.h"
 #include "layout.h"
+#include "lock.h"
 #include "paging.h"
 #include "pmm.h"
 #include "print.h"
@@ -148,6 +149,7 @@ static int evict(const struct vm_area *a, uint32_t pte) {
 }
 
 int swap_make_room(void) {
+    klock_assert("swap");
     uint32_t irq = irq_save();
     int r = -1;
     for (int laps = 0; total && all && r != 0 && laps < 3; ) {   /* 剩下的這一圈、清 A 的一圈、一定找得到的一圈 */
@@ -164,6 +166,7 @@ int swap_make_room(void) {
             r = evict(a, pte);
         }
     }
+    task_stop(0);
     irq_restore(irq);
     return r;
 }

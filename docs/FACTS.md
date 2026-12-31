@@ -495,3 +495,14 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - 等鎖時頁被搬走（err_code 過時）：開機兩次 SWAP.ELF 才偶爾撞到一次，所以用排好順序的測試。
 - EOI 送給 8259：AP 收到第一個 tick 之後就收不到 VEC_KICK（同一個優先級），`-smp 2` 停在 locks 的第一個測試。
 - `-smp 2 -n none` 跑完 tests/smp.keys 約 12 秒；`scripts/smp-suite.sh 2` 一輪約 7 分鐘（ping 與 dns 大多在等時間到）；`-m 8` 的 swap 約 87 秒。
+
+## Step 43（2026-12-31，替身工具鏈、QEMU 8.2.2）
+
+- payload 139900 bytes，上限 163840（`KERNEL_SECTORS` 320）。os.img 4946 個磁區（2532352 bytes）：檔案系統在 LBA 321、swap 區 LBA 849、測試用的磁區 LBA 4945。根目錄 33 個檔案（多了 BUSY.ELF）。
+- 兩份一起做、`-smp 2`、主機沒有別的事：memory 41 → 24、heap 30 → 20、fork 26 → 20、pipe 21 → 13、getpid 20 → 18 個 tick。
+- 讓別人等最久的（百萬個週期）：memory #PF 726、munmap 113；heap #PF 440、exit 57；fork #PF 261、exit 192、fork 124；pipe read 245、write 219。
+- `-smp 1`，Step 42 → 43（tick）：memory 33 → 34、heap 31 → 32、fork 49 → 26、pipe 21 → 21、getpid 33 → 30、talk（2 萬次來回，兩對）69 → 80。用 `-icount shift=2`（時間 = 指令數）：talk 63 → 72、fork（500 次）154 → 60，其他差 2% 以內。
+- 取樣找多花在哪裡：monitor 的 `log exec,nochain` 開 0.6 秒，照函式數 TB。
+- `-smp 2 -n none` 開到 shell 約 14 秒（多了拆鎖前後的比較），`-smp 4` 約 25 秒。
+- swap 那一組（`-m 8 -smp 2`）單獨跑約 105 秒；主機上虛擬 CPU 比核心多一倍時會超過 300 秒。
+- 兩顆 CPU 同時對同一個變數做 `++`，各一百萬次，剩 1136043；`lock addl` 是 2000000（tests 的 mmap.c 踩到過）。

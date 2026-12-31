@@ -35,6 +35,11 @@ static struct file *lookup(struct task *t, int fd) {
     return t->files[fd];
 }
 
+int file_is_pipe(const struct task *t, int fd) {
+    const struct file *f = (uint32_t)fd < TASK_MAX_FILES ? t->files[fd] : 0;
+    return f && (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE);
+}
+
 /* 開著的檔案（所有行程加起來）串成一串。兩件事要問它：
  *   有沒有人開著（Step 23）：開著的檔案不准刪、不准清空。每個開檔物件有自己那一份 struct fat_file，
  *                            刪掉之後它還指著已經還回去的 cluster

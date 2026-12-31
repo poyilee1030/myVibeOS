@@ -17,6 +17,8 @@
  * 【關中斷】環、current、時間片會被 IRQ0（schedule）與一般程式碼同時碰到，
  *  改它們的地方一律先關中斷（irq_save），改完再還原：單一 CPU 上，這就是鎖。
  *  Step 41 起別顆 CPU 也會來：靠的是大鎖（lock.h），在 ring 0 就拿著，所以這裡的寫法不用改。
+ *  Step 43 起不拿大鎖的人也會睡、會叫醒人：環的 next、每個 task 的 state、每一條 wait queue、cpu[] 改成自己的一把鎖（ring_lock）。
+ *  加進環、從環上拿掉還要拿著大鎖，所以拿著大鎖的人可以不拿 ring_lock 就沿著環讀（signal.c、ps）。
  * ========================================================================== */
 
 #include "task.h"
@@ -51,6 +53,12 @@ static struct {
     uint32_t kicks;                     /* 收到幾次 VEC_KICK */
 } cpu[MAX_CPUS];
 static struct task idles[MAX_CPUS];
+static struct spinlock ring_lock = { .rank = RANK_SCHED };
+static const struct vm *moving;         /* 有人（拿著大鎖）正在搬這個位址空間的頁（task_stop）*/
+
+void sched_lock(void)   { spin_lock(&ring_lock); }
+void sched_unlock(void) { spin_unlock(&ring_lock); }
+
 #define current (cpu[cpu_id()].running)   /* 只在關中斷的時候用；其他地方用 task_current() */
 static uint32_t     switches;
 static struct wait_queue sleepers;      /* task_sleep 的人：沒有人會來叫，只等時間到 */
@@ -79,7 +87,10 @@ void task_init(void) {
 /* task_trampoline：每個新 task 第一次被換進來時 ret 到這裡。
  *  它是從 schedule() 裡換進來的，那時中斷是關著的（schedule 在 IRQ0 裡、或 task_yield 關了中斷），
  *  而新 task 沒有「呼叫 schedule 的那一層」可以返回、把 IF 還原——所以這裡自己 sti。 */
+static void task_resumed(int want);
+
 static void task_trampoline(void) {
+    task_resumed(1);                     /* Step 43：kernel 的函式都假設自己拿著大鎖 */
     void (*entry)(void) = current->entry;
     __asm__ volatile ("sti");
     entry();
@@ -149,6 +160,7 @@ static struct task *task_link(struct task *t) {
     if (t->pgid == 0) {
         t->pgid = t->pid;               /* Step 28：pid 0 建立的自己當一組的第一個，例如 init 啟動的 shell */
     }
+    sched_lock();
     t->state = TASK_READY;
     struct task *tail = &task0;          /* 插在環的尾巴（pid 0 的前一個）*/
     while (tail->next != &task0) {
@@ -157,6 +169,7 @@ static struct task *task_link(struct task *t) {
     t->next    = &task0;
     tail->next = t;
     wake_idle();                         /* Step 42：有別顆閒著就請它來跑 */
+    sched_unlock();
     irq_restore(flags);
     return t;
 }
@@ -171,9 +184,13 @@ struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, con
 }
 
 /* task_fork：子行程的 kernel 堆疊頂端放一份 struct regs（和父行程這次 system call 的一模一樣，只有 eax 是 0），
- *  下面是 task_switch 要 pop 的 4 個暫存器與返回位址。第一次被換進來時 ret 到 syscall_common_return：
+ *  下面是 task_switch 要 pop 的 4 個暫存器與返回位址。第一次被換進來時 ret 到 fork_return，再到 syscall_common_return：
  *  還原暫存器、iret，回到 ring 3 的同一條指令——父行程那邊回來的也是這一條。 */
-void syscall_common_return(void);       /* isr_stubs.S */
+void fork_return(void);                 /* isr_stubs.S */
+
+void task_fork_started(void) {          /* fork_return 呼叫：schedule 後半段該做的事，它沒有經過 */
+    task_resumed(0);
+}
 
 struct task *task_fork(const struct regs *r, const struct user_image *u) {
     struct task *me = task_current(), *t = task_new(me->name, 0, 1, u);
@@ -184,7 +201,7 @@ struct task *task_fork(const struct regs *r, const struct user_image *u) {
     *cr = *r;
     cr->eax = 0;
     uint32_t *sp = (uint32_t *)cr;
-    *--sp = (uint32_t)syscall_common_return;
+    *--sp = (uint32_t)fork_return;
     for (int i = 0; i < 4; i++) {
         *--sp = 0;                      /* ebp、ebx、esi、edi：等一下 popa 會蓋掉 */
     }
@@ -208,23 +225,27 @@ void task_exec(const char *name, const struct user_image *u) {
     irq_restore(flags);
 }
 
-/* reap：把 zombie 從環上拿掉、釋放（不包括目前的 task——它可能正是剛 exit 的那個，還站在自己的堆疊上）。
+/* task_reap：把 zombie 從環上拿掉、釋放（不包括目前的 task——它可能正是剛 exit 的那個，還站在自己的堆疊上）。
  *  別顆 CPU 上剛 exit 的不用擔心：它換到別的堆疊之前都拿著大鎖，那段時間這裡進不來（Step 41）。
- *  在 schedule 裡呼叫，中斷關著；kmalloc / kfree 自己也會關中斷，不會在改 heap 改到一半時被打斷。 */
-static void reap(void) {
-    struct task *prev = &task0;
-    struct task *t = task0.next;
-    while (t != &task0) {
-        if (t->state == TASK_ZOMBIE && t != current && !t->joinable) {   /* joinable：結束碼還沒被收走 */
-            prev->next = t->next;
-            file_close_all(t);         /* Step 19：被 task_kill 殺掉的不會走 task_exit，這裡補關 */
-            kfree(t->stack);
-            kfree(t);
-            t = prev->next;
-        } else {
+ *  在 schedule 裡呼叫，中斷關著，要拿著大鎖（heap、開檔物件都是它保護的）。 */
+void task_reap(void) {
+    while (klock_mine()) {
+        sched_lock();
+        struct task *prev = &task0, *t = task0.next;
+        while (t != &task0 && !(t->state == TASK_ZOMBIE && t != current && !t->joinable)) {   /* joinable：結束碼還沒被收走 */
             prev = t;
             t = t->next;
         }
+        if (t != &task0) {
+            prev->next = t->next;
+        }
+        sched_unlock();
+        if (t == &task0) {
+            return;
+        }
+        file_close_all(t);         /* Step 19：被 task_kill 殺掉的不會走 task_exit，這裡補關。會叫醒 pipe 另一端的人，所以手上不能有 ring_lock */
+        kfree(t->stack);
+        kfree(t);
     }
 }
 
@@ -241,17 +262,19 @@ static struct task *pick(uint32_t n, struct task *prev) {
     return 0;
 }
 
-void schedule(void) {
-    uint32_t flags = irq_save(), n = cpu_id();
+/* sched_switch（Step 43）：拿著 ring_lock 進來，回來時已經放掉。睡下去的人先在同一把鎖裡把自己排進 wait queue、標成 BLOCKED，
+ *  所以叫醒他的人要嘛還看不到他，要嘛看到時他已經換走了，不會在他的堆疊還有人站著的時候就把他交給別顆 */
+void sched_switch(void) {
+    uint32_t n = cpu_id();
+    int want = klock_mine();             /* 走的時候有沒有拿著大鎖：放在自己的堆疊上，回來時照這個還原 */
     cpu[n].need_resched = 0;
     cpu[n].halted = 0;
     cpu[n].slice = TASK_SLICE;
-    reap();
 
     struct task *prev = current, *next = pick(n, prev);
     if (!next) {
         if (prev->state == TASK_RUNNING || prev == cpu[n].idle || n == 0) {
-            irq_restore(flags);          /* 沒有別人可以跑：繼續跑自己。第 0 顆的 idle 是 pid 0，在環上：找不到它是出了事，task_exit 會說 */
+            sched_unlock();              /* 沒有別人可以跑：繼續跑自己。第 0 顆的 idle 是 pid 0，在環上：找不到它是出了事，task_exit 會說 */
             return;
         }
         next = cpu[n].idle;              /* 自己睡著或結束了，又沒有別人：換回這一顆的 idle */
@@ -267,8 +290,32 @@ void schedule(void) {
     tss_set_kernel_stack(next->kstack_top);   /* Step 14：next 若在 ring 3 被中斷，CPU 要換到 next 自己的 kernel 堆疊 */
     paging_switch(next->cr3);                 /* Step 17：next 的位址空間。kernel 的區域每一份都一樣，所以換完照樣跑得下去 */
     task_switch(&prev->esp, next->esp);
-    /* prev 下一次被換回來時，從這裡接著跑：還原它自己的 IF */
-    irq_restore(flags);
+    task_resumed(want);                       /* prev 下一次被換回來時，從這裡接著跑 */
+}
+
+/* task_resumed（Step 43）：剛被換進來的 task 做的第一件事。放掉上一個 task 替我們拿著的 ring_lock；
+ *  這一顆 CPU 手上的大鎖是上一個 task 留下來的，和自己走的時候一不一樣，補拿或放掉。
+ *  如果有人正在搬我們的頁：他看的時候我們還沒在跑，所以沒有叫我們停。等他放掉大鎖再往下走 */
+static void task_resumed(int want) {
+    int wait = moving && current->vm == moving;
+    sched_unlock();
+    if (want || wait) {
+        klock_need();
+    }
+    if (wait) {
+        paging_flush();
+    }
+    if (!want && klock_mine()) {
+        klock_release();
+    }
+}
+
+void schedule(void) {
+    uint32_t flags = irq_save();
+    task_reap();
+    sched_lock();
+    sched_switch();
+    irq_restore(flags);                  /* 還原它自己的 IF */
 }
 
 void task_yield(void) {
@@ -279,9 +326,9 @@ void task_yield(void) {
  *  大家都忙回 0。叫過的先記成不閒：接著又有人可以跑時，才會叫下一顆。
  *  被叫醒的不一定還看得到那個 task（可能先被別顆挑走了）：找不到就再睡 */
 static int wake_idle(void) {
-    uint32_t me = cpu_id();
-    for (uint32_t i = 0; i < MAX_CPUS; i++) {
-        uint32_t n = (me + i) % MAX_CPUS;
+    uint32_t me = cpu_id(), all = smp_count();
+    for (uint32_t i = 0; i < all; i++) {
+        uint32_t n = me + i < all ? me + i : me + i - all;
         if (cpu[n].halted) {
             cpu[n].halted = 0;
             cpu[n].need_resched = 1;
@@ -295,14 +342,17 @@ static int wake_idle(void) {
 }
 
 /* task_idle（Step 25）：沒事做的時候。別的 task 有 READY 的就讓給它；沒有才 hlt。pid 0 與每一顆的 idle 都用它（Step 42）。
- *  看完「沒有人 READY」到 hlt 之間不會漏掉叫醒的中斷：看的時候拿著大鎖，halted 設好了才放；放掉之後送來的，cpu_idle 的「sti; hlt」連在一起，一 hlt 就會被它叫醒 */
+ *  看完「沒有人 READY」到 hlt 之間不會漏掉叫醒的中斷：看的時候拿著 ring_lock，halted 設好了才放；放掉之後送來的，cpu_idle 的「sti; hlt」連在一起，一 hlt 就會被它叫醒 */
 void task_idle(void) {
     uint32_t n = cpu_id();
+    sched_lock();
     if (pick(n, current)) {
+        sched_unlock();
         schedule();
         return;
     }
     cpu[n].halted = 1;
+    sched_unlock();
     cpu_idle();                         /* Step 41：hlt 的時候要放掉大鎖 */
     cpu[n].halted = 0;
 }
@@ -320,16 +370,31 @@ void task_cpu_loop(uint32_t kstack_top) {
     }
 }
 
-/* task_stop（Step 42）：別人要改 vm 的 page table。它的行程正在別顆上跑的話，讓那一顆停在大鎖外面，直到我們放掉大鎖 */
+/* task_stop（Step 42）：要改 vm 的 page table。它的行程正在別顆上跑的話，讓那一顆停在大鎖外面，直到我們放掉大鎖。
+ *  Step 43：不拿大鎖也能換 task，所以看的時候沒在跑，不代表等一下也沒有。記下 moving，之後才被換進來的會在 task_resumed 等。
+ *  vm = 0：搬完了 */
 void task_stop(const struct vm *vm) {
-    for (uint32_t n = 0; n < MAX_CPUS; n++) {
+    uint32_t on = 0;
+    sched_lock();
+    moving = vm;
+    for (uint32_t n = 0; vm && n < MAX_CPUS; n++) {
         if (n != cpu_id() && cpu[n].running && cpu[n].running->vm == vm) {
+            on |= 1u << n;
+        }
+    }
+    sched_unlock();
+    for (uint32_t n = 0; on >> n; n++) {
+        if (on >> n & 1) {
             klock_stop(n);
         }
     }
 }
 
+/* 拿著 ring_lock：沒拿的話，t 可能還沒換走（堆疊上還有人），也可能兩顆同時在叫醒它。這種錯很難撞到，所以每次都查 */
 void task_ready(struct task *t) {
+    if (ring_lock.cpu != cpu_id() + 1) {
+        spin_unlock(&ring_lock);         /* 它會說是哪一種錯，然後停機 */
+    }
     t->state = TASK_READY;
     if (!wake_idle()) {
         cpu[cpu_id()].need_resched = 1;             /* 大家都忙：這一顆盡快重排（irq_handler 送完 EOI 之後會看；不在中斷裡叫醒的，最晚下一個 tick）*/
@@ -350,6 +415,7 @@ int task_sleep(uint32_t ticks) {
 
 void task_exit_with(int32_t code) {
     irq_save();
+    klock_assert("task_exit");           /* Step 43：從環上收掉、交出子行程，都是大鎖保護的 */
     current->exit_code = code;
     task_exit();
 }
@@ -412,13 +478,17 @@ int task_kill(uint32_t pid) {
     uint32_t flags = irq_save();
     int found = -1;
     for (struct task *t = task0.next; t != &task0; t = t->next) {
+        sched_lock();
         if (t->pid == pid && t->state != TASK_ZOMBIE && t->state != TASK_RUNNING) {   /* RUNNING：正在別顆 CPU 上跑，現在殺掉的話 reap 會還掉它腳下的堆疊（Step 41）*/
             wait_remove(t);              /* Step 25：睡著的先從 wait queue 拿掉，不然 queue 會指到還掉的 PCB */
             t->state = TASK_ZOMBIE;      /* 它沒在跑：直接標成 zombie */
             t->exit_code = -1;           /* 被殺的結束碼（Step 15）*/
+            sched_unlock();
             process_exited(pid);         /* Step 20：它的子行程交給 pid 0 */
             wake_all(&t->exited);
             found = 0;
+        } else {
+            sched_unlock();
         }
     }
     irq_restore(flags);
@@ -502,6 +572,7 @@ const char *task_state_name(enum task_state s) {
 
 /* sched_tick：IRQ0 裡、送 EOI 之前呼叫。只叫醒時間到的、扣時間片、做記號；真正換 task 由 irq_handler 在 EOI 之後做 */
 void sched_tick(void) {
+    sched_lock();
     for (struct task *t = task0.next; t && t != &task0; t = t->next) {   /* Step 31：睡在哪一條都可能有期限，所以看每一個 task */
         if (t->state == TASK_BLOCKED && t->has_deadline && tick_due(t->wake_at)) {
             t->timed_out = 1;
@@ -509,6 +580,7 @@ void sched_tick(void) {
             task_ready(t);
         }
     }
+    sched_unlock();
     sched_slice();
 }
 

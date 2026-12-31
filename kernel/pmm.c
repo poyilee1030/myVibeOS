@@ -24,6 +24,7 @@
 #include "pmm.h"
 #include "e820.h"
 #include "io.h"
+#include "lock.h"
 #include "layout.h"
 #include "print.h"
 #include "vga.h"
@@ -239,17 +240,47 @@ static uint32_t alloc_from(uint32_t *next) {
     return 0;                             /* 0 不會是合法的答案：第 0 格在保留的 1 MB 裡 */
 }
 
+/* Step 43：這個檔案自己的一把鎖，保護 bitmap、free_frames、promised、extra 與兩個起點。
+ *  每個函式自己拿、自己放，呼叫的人不用管，所以沒有拿大鎖的 #PF 也可以來要頁框。它排在順序的最後：拿著它的時候不會再去拿別的 */
+static struct spinlock lock = { .rank = RANK_PMM };
+
+static uint32_t take(void) {
+    uint32_t flags = irq_save();
+    spin_lock(&lock);
+    return flags;
+}
+
+static void give(uint32_t flags) {
+    spin_unlock(&lock);
+    irq_restore(flags);
+}
+
 /* Step 25：「看到空格」與「標成用掉」之間不能被換走，不然另一個 task 會拿到同一頁；bitmap、計數、起點是一起改的。
  * system call 裡中斷本來就關著，但 pid 0 是開著中斷跑 process_spawn 的（Step 21 起重啟 shell）。 */
-uint32_t pmm_alloc_frame(void) {
-    uint32_t flags = irq_save();
+static uint32_t alloc_frame(void) {
+    uint32_t flags = take();
     /* 答應過的不能拿。Step 36 起答應的可以靠 swap 還，但是搬頁也要有頁框可以輪流用：至少留 PMM_FLOOR 個。
      * 在硬碟上的頁也算：它們不在 promised 裡，可是一樣要有頁框才回得來 */
     uint32_t owed = promised + swap_total() - swap_free_slots();
     uint32_t floor = owed < PMM_FLOOR ? owed : PMM_FLOOR;
     uint32_t frame = free_frames + swap_free_slots() > promised && free_frames > floor ? alloc_from(&next_word) : 0;
-    irq_restore(flags);
+    give(flags);
     return frame;
+}
+
+/* steady（Step 43）：「不夠」不一定是真的。別顆可能正在搬一頁：頁框先拿走，讀完硬碟才空出 swap 的那一格，中間少算一個。
+ *  搬的人拿著大鎖，所以拿到大鎖再問一次，看到的就是搬完的樣子。1 = 剛剛才拿到，值得再問 */
+static int steady(void) {
+    uint32_t flags = irq_save();
+    int again = !klock_mine();
+    klock_need();
+    irq_restore(flags);
+    return again;
+}
+
+uint32_t pmm_alloc_frame(void) {
+    uint32_t frame = alloc_frame();
+    return frame || !steady() ? frame : alloc_frame();
 }
 
 /* Step 24：page directory 與 page table 一定要在一對一映射的 4 MB 裡（kernel 用實體位址改它們），
@@ -264,47 +295,74 @@ static uint32_t alloc_user(void) {
 /* 而且最後留 PMM_LOW_KEEP 個（高處先用完，所以留下來的在低處）：記憶體少的機器上，
  * 失敗的該是要不到記憶體的那個程式，不是之後的每一次 spawn。 */
 uint32_t pmm_alloc_user_frame(void) {
-    uint32_t flags = irq_save();
+    uint32_t flags = take();
     uint32_t frame = free_frames > promised + PMM_LOW_KEEP ? alloc_user() : 0;
-    irq_restore(flags);
+    give(flags);
     return frame;
 }
 
-int pmm_promise(uint32_t n) {
-    uint32_t flags = irq_save();
+static int promise(uint32_t n) {
+    uint32_t flags = take();
     uint32_t have = free_frames + swap_free_slots();   /* Step 36：放不下的可以搬到硬碟 */
     int ok = n == 0 ||                    /* sbrk(0)、break 還在同一頁裡：什麼都沒多要 */
              (n <= have && have - n >= promised + PMM_LOW_KEEP);
     if (ok) {
         promised += n;
     }
-    irq_restore(flags);
-    return ok ? 0 : -1;
+    give(flags);
+    return ok;
+}
+
+int pmm_promise(uint32_t n) {
+    return promise(n) || (steady() && promise(n)) ? 0 : -1;
 }
 
 void pmm_unpromise(uint32_t n) {
-    uint32_t flags = irq_save();
+    uint32_t flags = take();
     promised -= n;
-    irq_restore(flags);
+    give(flags);
 }
 
 /* Step 36：給使用者的頁一個頁框。先搬到空的比 PMM_LOW_KEEP 多為止，不是只搬一頁：
  * kernel 自己也會拿（fork 一次要好幾個），它拿掉的也在這裡補回來。真的沒有可以搬的，才動留著的那幾個 */
-uint32_t pmm_take_user_frame(void) {
+int pmm_low(void) {
+    return free_frames <= PMM_LOW_KEEP && swap_total();
+}
+
+void pmm_make_room(void) {
     uint32_t flags = irq_save();
-    while (free_frames <= PMM_LOW_KEEP && swap_make_room() == 0) { }
-    uint32_t frame = alloc_user();
+    klock_need();                         /* 騰位子要動別的行程的頁、用硬碟：這些還是大鎖保護的 */
+    while (pmm_low() && swap_make_room() == 0) { }
     irq_restore(flags);
+}
+
+static uint32_t take_user(int from_promised) {
+    if (pmm_low()) {
+        pmm_make_room();                  /* 在拿自己的鎖之前：大鎖排在前面 */
+    }
+    uint32_t flags = take(), frame = 0;
+    if (!from_promised || promised) {
+        frame = alloc_user();
+    }
+    if (frame && from_promised) {
+        promised--;
+    }
+    give(flags);
     return frame;
 }
 
+uint32_t pmm_take_user_frame(void) {
+    return take_user(0);
+}
+
 uint32_t pmm_alloc_promised(void) {
-    uint32_t flags = irq_save();
-    uint32_t frame = promised ? pmm_take_user_frame() : 0;
-    if (frame) {
-        promised--;
-    }
-    irq_restore(flags);
+    return take_user(1);
+}
+
+uint32_t pmm_alloc_promised_now(void) {
+    uint32_t flags = take(), frame = promised ? alloc_user() : 0;
+    promised -= frame != 0;
+    give(flags);
     return frame;
 }
 
@@ -332,17 +390,17 @@ static int free_frame(uint32_t addr) {
 }
 
 int pmm_free_frame(uint32_t addr) {
-    uint32_t flags = irq_save();
+    uint32_t flags = take();
     int r = free_frame(addr);
-    irq_restore(flags);
+    give(flags);
     return r;
 }
 
 void pmm_put_back(uint32_t frame) {
-    uint32_t flags = irq_save();
+    uint32_t flags = take();
     free_frame(frame);
     promised++;
-    irq_restore(flags);
+    give(flags);
 }
 
 void pmm_share_init(void) {
@@ -354,12 +412,13 @@ void pmm_share_init(void) {
 }
 
 int pmm_share_frame(uint32_t addr) {
-    uint32_t f = addr / PAGE_SIZE;
-    if (!extra || f >= total_frames || extra[f] == 0xFF) {
-        return -1;
+    uint32_t f = addr / PAGE_SIZE, flags = take();
+    int ok = extra && f < total_frames && extra[f] != 0xFF;
+    if (ok) {
+        extra[f]++;
     }
-    extra[f]++;                           /* 一條指令改一個 byte：不會做到一半被換走 */
-    return 0;
+    give(flags);
+    return ok ? 0 : -1;
 }
 
 int pmm_frame_shared(uint32_t addr) {

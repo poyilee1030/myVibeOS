@@ -19,6 +19,7 @@
 #include "heap.h"
 #include "idt.h"
 #include "layout.h"
+#include "pmm.h"
 #include "lock.h"
 #include "isr.h"
 #include "paging.h"
@@ -64,6 +65,7 @@ void ap_main(void) {
     struct cpu *c = waking;
     gdt_load(waking_n, (uint32_t)c->stack + CPU_STACK);     /* 從這裡起 cpu_id() 是對的 */
     idt_load();
+    paging_cpu(waking_n, (uint32_t *)(c->stack + CPU_STACK));           /* Step 43：自己登記。第 0 顆先幫忙登記的話，沒有回答的那一次會留下已經還掉的記憶體 */
     read_own(c);
     __asm__ volatile ("" : : : "memory");            /* 上面都寫完了才報到 */
     c->up = 1;
@@ -83,7 +85,7 @@ static int answered(const struct cpu *c, uint32_t ticks) {
 int smp_start(uint32_t n, struct cpu *c, uint32_t ticks) {
     c->up = 0;
     c->tick_counts = 0;
-    c->stack = kmalloc(CPU_STACK);
+    c->stack = kmalloc(CPU_STACK + PAGE_SIZE);
     if (!c->stack) {
         return -1;
     }

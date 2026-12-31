@@ -1,0 +1,508 @@
+<!--LEDE-->
+<p>兩顆 CPU 可以同時算東西了，但是一進 kernel 就要排隊，因為整個 kernel 只有一把鎖。這一章先量是誰讓別人等最久，再照數字把那幾塊拆出來，各給一把小鎖。鎖一多，就有新的麻煩：拿的順序錯了，兩顆會永遠互等；睡著的時候手上有鎖，別人就叫不醒你。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>最常擋路的那幾件事改拿自己的小鎖，其他的繼續用大鎖。</dd>
+<dt>誰和誰互動</dt><dd><code>klock_enter</code>：決定這一趟要不要拿大鎖。頁框、共用的頁、pipe、排程：各有一把鎖，有固定的順序。<code>swap</code>：還是大鎖，所以要用到它的人走到一半再去拿。</dd>
+<dt>這一章不講</dt><dd>讀寫鎖、RCU、每顆 CPU 自己的一份資料、不用鎖的資料結構。檔案系統、網路、kernel heap 也沒有拆，理由在<a href="#left">最後一節</a>。</dd>
+<!--FILES-->
+kernel/lock.c | 順序檢查、<code>klock_free</code>、<code>klock_need</code>、量誰在擋路 | order
+kernel/lock.h | <code>enum lock_rank</code>：鎖的順序 | order
+kernel/pmm.c | 自己的一把鎖；要搬頁才去拿大鎖 | fault
+kernel/paging.c | <code>cow_locks</code>、<code>fix_page</code>；<code>unmap_page</code> 通知別顆 | fault
+kernel/paging.h | 每顆 CPU 複製頁用的緩衝區 | fault
+kernel/vm.c | 給一頁全 0 的不拿大鎖；邊還頁邊數 | fault
+kernel/heap.c | 沒拿大鎖就來要記憶體的，當場停機 | left
+kernel/swap.c | 同上；搬完了要說一聲 | sleep
+kernel/smp.c | 每顆 CPU 自己登記緩衝區 | fault
+kernel/smp.h | 註解 | fault
+kernel/pipe.c | 每條 pipe 一把鎖 | sleep
+kernel/wait.c | <code>sleep_on_lock</code>：排好隊才放鎖 | sleep
+kernel/wait.h | 宣告 | sleep
+kernel/task.c | <code>ring_lock</code>、<code>sched_switch</code>、<code>task_resumed</code> | sleep
+kernel/task.h | 宣告 | sleep
+kernel/signal.c | 送 signal 也要拿 <code>ring_lock</code> | sleep
+kernel/isr_stubs.S | <code>fork</code> 的子行程第一次跑，先放掉別人留下的鎖 | sleep
+kernel/syscall.c | <code>syscall_free</code>：哪些可以不拿大鎖就開始 | fault
+kernel/syscall.h | 宣告 | fault
+kernel/file.c | <code>file_is_pipe</code> | fault
+kernel/file.h | 宣告 | fault
+kernel/kernel.c | 開機測試：順序、解除映射、拆之前和之後 | measure
+kernel/layout.h | 留給 kernel 的磁區從 256 個變成 320 個 | measure
+user/busy.c | 新檔：一直進 kernel 的七種工作 | measure
+user/swap.c | 一邊用 pipe 傳東西，一邊被別人擠到硬碟上 | sleep
+<!--BODY-->
+<h2 id="measure">先量，再拆</h2>
+<h3>先跑一次：兩份工作，誰在等誰</h3>
+<p><code>busy</code> 把同一種工作做兩份，一顆 CPU 一份。每一種先全部靠大鎖跑一次，記下「我在等的時候，拿著鎖的人是為了什麼進 kernel」；再把這一章做好的小鎖打開，比一次時間：</p>
+@@C run=step43/split@@
+@@O run=step43/split lines=1-10 marks=1,2,7,8,10@@
+<ol class="marks">
+<li>一直要記憶體、還記憶體。讓別人等最久的是 #PF，也就是第一次碰到一頁的時候。單位是百萬個 CPU 週期。</li>
+<li>拆開之後，時間少了四成。</li>
+<li>pipe 的讀和寫各擋一半。</li>
+<li>這裡差最多：兩條不同的 pipe，本來就沒有理由互相等。</li>
+<li><code>getpid</code> 什麼都沒做就回來了，拿著鎖的時間太短，拆不拆幾乎一樣。</li>
+</ol>
+<!--gen:f-queue-->
+<figure class="fig" id="f-queue">
+<svg viewBox="0 0 900 300" role="img" aria-label="只有大鎖：第 0 顆在 kernel 裡，第 1 顆在門口等，輪流進去。拆開之後：兩顆同時各做各的 #PF，只有拿頁框的一小段會互相等">
+<defs><marker id="f-queue-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="28">只有大鎖</text>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="118">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="40" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="130" y="64.5" text-anchor="middle">算</text>
+<rect class="s-box r-c" x="164" y="40" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="249" y="64.5" text-anchor="middle">#PF</text>
+<rect class="s-box r-c" x="338" y="40" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="64.5" text-anchor="middle">算</text>
+<rect class="s-box" x="402" y="40" width="110" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="457" y="64.5" text-anchor="middle">等</text>
+<rect class="s-box r-c" x="516" y="40" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="601" y="64.5" text-anchor="middle">#PF</text>
+<rect class="s-box r-asm" x="100" y="92" width="90" height="40" rx="6"/>
+<text class="s-lbl" x="145" y="116.5" text-anchor="middle">算</text>
+<rect class="s-box" x="194" y="92" width="140" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="264" y="116.5" text-anchor="middle">等</text>
+<rect class="s-box r-asm" x="338" y="92" width="174" height="40" rx="6"/>
+<text class="s-lbl" x="425" y="116.5" text-anchor="middle">#PF</text>
+<rect class="s-box r-asm" x="516" y="92" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="546" y="116.5" text-anchor="middle">算</text>
+<rect class="s-box" x="580" y="92" width="106" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="633" y="116.5" text-anchor="middle">等</text>
+<text class="s-lbl" x="20" y="172">拆開之後</text>
+<text class="s-head" x="20" y="210">第 0 顆</text>
+<text class="s-head" x="20" y="262">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="184" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="130" y="208.5" text-anchor="middle">算</text>
+<rect class="s-box r-dev" x="164" y="184" width="20" height="40" rx="6"/>
+<text class="s-lbl" x="174" y="208.5" text-anchor="middle"></text>
+<rect class="s-box r-c" x="188" y="184" width="146" height="40" rx="6"/>
+<text class="s-lbl" x="261" y="208.5" text-anchor="middle">填 0</text>
+<rect class="s-box r-c" x="338" y="184" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="368" y="208.5" text-anchor="middle">算</text>
+<rect class="s-box r-dev" x="402" y="184" width="20" height="40" rx="6"/>
+<text class="s-lbl" x="412" y="208.5" text-anchor="middle"></text>
+<rect class="s-box r-c" x="426" y="184" width="146" height="40" rx="6"/>
+<text class="s-lbl" x="499" y="208.5" text-anchor="middle">填 0</text>
+<rect class="s-box r-asm" x="100" y="236" width="26" height="40" rx="6"/>
+<text class="s-lbl" x="113" y="260.5" text-anchor="middle"></text>
+<rect class="s-box r-asm" x="130" y="236" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="260.5" text-anchor="middle">算</text>
+<rect class="s-box r-dev" x="194" y="236" width="20" height="40" rx="6"/>
+<text class="s-lbl" x="204" y="260.5" text-anchor="middle"></text>
+<rect class="s-box r-asm" x="218" y="236" width="146" height="40" rx="6"/>
+<text class="s-lbl" x="291" y="260.5" text-anchor="middle">填 0</text>
+<rect class="s-box r-asm" x="368" y="236" width="60" height="40" rx="6"/>
+<text class="s-lbl" x="398" y="260.5" text-anchor="middle">算</text>
+<rect class="s-box r-dev" x="432" y="236" width="20" height="40" rx="6"/>
+<text class="s-lbl" x="442" y="260.5" text-anchor="middle"></text>
+<rect class="s-box r-asm" x="456" y="236" width="146" height="40" rx="6"/>
+<text class="s-lbl" x="529" y="260.5" text-anchor="middle">填 0</text>
+<text class="s-sm" x="626" y="208">綠色：拿一個頁框，</text>
+<text class="s-sm" x="626" y="226">這一段才要鎖</text>
+<text class="s-sm" x="626" y="262">同樣兩輪，早一點做完</text>
+</svg>
+<figcaption>@@FIG:f-queue@@ — 真正花時間的是填 4096 個 0，那時寫的是自己的頁，不用擋別人。</figcaption>
+</figure>
+<!--/gen:f-queue-->
+<p>量的方法很簡單。每顆 CPU 進 kernel 時，記下自己是為了什麼（哪一個 system call、哪一種中斷）。拿不到鎖的人，等到之後看看花了幾個週期，記在<strong>拿著鎖的那個人</strong>的帳上，不是記在自己的帳上。我們想知道的是誰擋路，不是誰倒楣。</p>
+<!--gen:f-who-->
+<figure class="fig" id="f-who">
+<svg viewBox="0 0 900 300" role="img" aria-label="讓別人等最久的，單位是百萬個週期。memory：#PF 726、munmap 113。heap：#PF 440、exit 57。fork：#PF 261、exit 192、fork 124。pipe：read 245、write 219">
+<defs><marker id="f-who-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="51">memory</text>
+<rect class="s-box r-bios" x="110" y="24" width="577.8" height="42" rx="6"/>
+<text class="s-lbl" x="398.9" y="42" text-anchor="middle">#PF</text>
+<text class="s-sm" x="398.9" y="59" text-anchor="middle">726</text>
+<rect class="s-box" x="690.8" y="24" width="87.4" height="42" rx="6"/>
+<text class="s-lbl" x="734.5" y="42" text-anchor="middle">munmap</text>
+<text class="s-sm" x="734.5" y="59" text-anchor="middle">113</text>
+<text class="s-head" x="20" y="107">heap</text>
+<rect class="s-box r-bios" x="110" y="80" width="349" height="42" rx="6"/>
+<text class="s-lbl" x="284.5" y="98" text-anchor="middle">#PF</text>
+<text class="s-sm" x="284.5" y="115" text-anchor="middle">440</text>
+<rect class="s-box" x="462" y="80" width="42.6" height="42" rx="6"/>
+<text class="s-lbl" x="483.3" y="98" text-anchor="middle">exit</text>
+<text class="s-sm" x="483.3" y="115" text-anchor="middle">57</text>
+<text class="s-head" x="20" y="163">fork</text>
+<rect class="s-box r-bios" x="110" y="136" width="205.8" height="42" rx="6"/>
+<text class="s-lbl" x="212.9" y="154" text-anchor="middle">#PF</text>
+<text class="s-sm" x="212.9" y="171" text-anchor="middle">261</text>
+<rect class="s-box" x="318.8" y="136" width="150.6" height="42" rx="6"/>
+<text class="s-lbl" x="394.1" y="154" text-anchor="middle">exit</text>
+<text class="s-sm" x="394.1" y="171" text-anchor="middle">192</text>
+<rect class="s-box" x="472.4" y="136" width="96.2" height="42" rx="6"/>
+<text class="s-lbl" x="520.5" y="154" text-anchor="middle">fork</text>
+<text class="s-sm" x="520.5" y="171" text-anchor="middle">124</text>
+<text class="s-head" x="20" y="219">pipe</text>
+<rect class="s-box r-asm" x="110" y="192" width="193" height="42" rx="6"/>
+<text class="s-lbl" x="206.5" y="210" text-anchor="middle">read</text>
+<text class="s-sm" x="206.5" y="227" text-anchor="middle">245</text>
+<rect class="s-box r-asm" x="306" y="192" width="172.2" height="42" rx="6"/>
+<text class="s-lbl" x="392.1" y="210" text-anchor="middle">write</text>
+<text class="s-sm" x="392.1" y="227" text-anchor="middle">219</text>
+<text class="s-sm" x="20" y="276">橘色和藍綠色的，這一章都拿出大鎖了。灰色的還在裡面。getpid 沒有畫：它拆了也沒有比較快。</text>
+</svg>
+<figcaption>@@FIG:f-who@@ — 先看數字再決定，不然會去拆 kernel heap。</figcaption>
+</figure>
+<!--/gen:f-who-->
+<p>沒有量之前，會先猜是 kernel heap 或檔案系統。結果第一名是 #PF：<code>mmap</code>、<code>sbrk</code>、<code>fork</code> 都只是先答應（Step 34、26），真正的工作（找一個頁框、填滿 4096 個 0，或抄一份）都在 #PF 裡面做，而且全程拿著大鎖。</p>
+<div class="ask"><p class="q">鎖拆得越細，就會越快嗎？</p>
+<p><strong>不會。整個程式能快多少，看的是還有多少部分一定要排隊（Amdahl's law）。拆了沒有人在搶的鎖，只是多了拿鎖、放鎖的成本，也多了出錯的機會。所以先量，只拆真的有人在等的。</strong></p>
+<p>myVibeOS：只有一顆 CPU 的時候，小鎖全部是多出來的工作。一般的工作量不出差別，但是兩個行程用 pipe 一人一句、每一句都要換人的那一種，慢了大約 16%。</p></div>
+
+<h2 id="order">鎖的順序</h2>
+<h3>先跑一次：順序反了</h3>
+<p>從 pipe 讀東西要做兩件事：把使用者放結果的那幾頁準備好，再拿 pipe 的鎖抄過去。把兩行對調，看起來沒什麼差別：</p>
+@@C run=step43/order@@
+@@O run=step43/order lines=1-4 marks=4@@
+<ol class="marks">
+<li>第一次用到 pipe 就停機了。這時只有一個行程在用它，根本沒有人在搶。</li>
+</ol>
+<p>準備頁的時候，可能要分開一個共用的頁（另一把鎖），也可能要去拿大鎖搬東西到硬碟。手上有 pipe 的鎖又去拿它們，單獨看沒有問題。問題是別的地方會用相反的順序拿：</p>
+<!--gen:f-cross-->
+<figure class="fig" id="f-cross">
+<svg viewBox="0 0 900 260" role="img" aria-label="第 0 顆拿著 pipe 的鎖，等大鎖。第 1 顆拿著大鎖，要關掉同一條 pipe，等 pipe 的鎖。兩顆都不會放">
+<defs><marker id="f-cross-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="176">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="40" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="185" y="60" text-anchor="middle">拿到 pipe 的鎖</text>
+<text class="s-sm" x="185" y="77" text-anchor="middle">要讀東西</text>
+<rect class="s-box r-c" x="280" y="40" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="380" y="60" text-anchor="middle">緩衝區在硬碟上</text>
+<text class="s-sm" x="380" y="77" text-anchor="middle">要大鎖才能讀回來</text>
+<rect class="s-box" x="490" y="40" width="200" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="590" y="67.5" text-anchor="middle">等大鎖……</text>
+<rect class="s-box r-asm" x="100" y="150" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="185" y="170" text-anchor="middle">拿到大鎖</text>
+<text class="s-sm" x="185" y="187" text-anchor="middle">close()</text>
+<rect class="s-box r-asm" x="280" y="150" width="200" height="46" rx="6"/>
+<text class="s-lbl" x="380" y="170" text-anchor="middle">要關掉同一條 pipe</text>
+<text class="s-sm" x="380" y="187" text-anchor="middle">要改 open[]</text>
+<rect class="s-box" x="490" y="150" width="200" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="590" y="177.5" text-anchor="middle">等 pipe 的鎖……</text>
+<path d="M 690 63 C 800 63, 800 116, 280 116 C 185 116, 185 130, 185 148" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cross-ar)"/>
+<path d="M 690 173 C 860 173, 860 104, 280 104 C 185 104, 185 100, 185 88" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cross-ar)"/>
+<text class="s-sm" x="20" y="236">箭頭：在等誰手上的東西。繞成一圈，就沒有人走得下去。兩顆的中斷都關著，連時鐘都不會來。</text>
+</svg>
+<figcaption>@@FIG:f-cross@@ — 兩邊各自看都沒有錯，錯的是順序不一樣。</figcaption>
+</figure>
+<!--/gen:f-cross-->
+<p>這叫 <strong class="k">deadlock</strong>。它很少發生，要兩顆剛好都走到一半；可是一發生，兩顆就都關著中斷空轉，什麼都印不出來。避免的方法是全部的人都照同一個順序拿。每把鎖排一個號碼，手上有大的，就不能再拿小的：</p>
+@@L path=kernel/lock.h lines=19-26 hot=21,22,23,24,25 cap="由上往下拿"@@
+<!--gen:f-order-->
+<figure class="fig" id="f-order">
+<svg viewBox="0 0 900 330" role="img" aria-label="鎖的順序，由上往下拿：大鎖、共用的頁框、pipe、排程、頁框的帳。往下拿可以，跳過也可以，往上拿會停機">
+<defs><marker id="f-order-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="300" y="20" width="300" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="39" text-anchor="middle">1  大鎖</text>
+<text class="s-sm" x="450" y="56" text-anchor="middle">檔案、網路、行程表、heap、swap</text>
+<rect class="s-box r-dev" x="300" y="74" width="300" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="93" text-anchor="middle">2  共用的頁框（16 把）</text>
+<text class="s-sm" x="450" y="110" text-anchor="middle">一頁正在被分開</text>
+<rect class="s-box r-dev" x="300" y="128" width="300" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="147" text-anchor="middle">3  pipe（每條一把）</text>
+<text class="s-sm" x="450" y="164" text-anchor="middle">環、兩端還開著嗎</text>
+<rect class="s-box r-dev" x="300" y="182" width="300" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="201" text-anchor="middle">4  排程</text>
+<text class="s-sm" x="450" y="218" text-anchor="middle">task 的環、每一條 wait queue</text>
+<rect class="s-box r-dev" x="300" y="236" width="300" height="44" rx="6"/>
+<text class="s-lbl" x="450" y="255" text-anchor="middle">5  頁框的帳</text>
+<text class="s-sm" x="450" y="272" text-anchor="middle">bitmap、還欠幾個</text>
+<path d="M 296 42 C 220 42, 220 204, 296 204" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="60" y="128">拿著大鎖叫醒人：1 → 4</text>
+<path d="M 604 150 C 690 150, 690 204, 604 204" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="690" y="182">sleep_on_lock：3 → 4</text>
+<path d="M 604 138 C 690 138, 690 42, 604 42" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-order-ar)"/>
+<text class="s-sm" x="690" y="88">3 → 1：停機</text>
+<text class="s-sm" x="40" y="312">不用每一把都拿，可以跳過。只有一條規則：不能往回走。</text>
+</svg>
+<figcaption>@@FIG:f-order@@ — 有固定的順序，等的關係就繞不成一圈。</figcaption>
+</figure>
+<!--/gen:f-order-->
+<p>光寫在註解裡沒有用，過幾個月就會有人忘記。所以每次拿鎖都查。每顆 CPU 有一個整數，第幾個位元是 1，就表示手上有那一級的鎖：</p>
+@@L path=kernel/lock.c lines=45-64 hot=51,53,63 cap="往右移：手上有同一級或更後面的，就不是 0"@@
+<p>這樣查的好處是，不用真的撞上。只要那一條路走過一次，就算當時只有自己一個人，也會抓到。上面的實驗就是這樣。</p>
+<div class="ask"><p class="q">deadlock 要有哪些條件才會發生？怎麼避免？</p>
+<p><strong>四個條件要同時成立：一次只能一個人用、拿著一個又等另一個、不能硬搶過來、等的關係繞成一圈。拿掉任何一個就不會發生。最常用的是拿掉最後一個：規定順序。</strong></p>
+<p>myVibeOS：用順序，而且每次都檢查。Linux 也有一樣的工具，叫 lockdep，它不用人先編號，會把看過的順序記下來，出現相反的就警告。</p></div>
+
+<h2 id="fault">第一次碰到一頁，不拿大鎖</h2>
+<h3>先跑一次：不拿大鎖，也沒有小鎖</h3>
+<p>#PF 不拿大鎖之後，<code>fork</code> 出來的父子可能在兩顆 CPU 上同時寫同一頁。這一章替它加了一把小鎖，先把那把鎖拿掉看看：</p>
+@@C run=step43/cow@@
+@@O run=step43/cow lines=3-4 marks=3@@
+<ol class="marks">
+<li>300 次裡有幾次撞在一起。KILLED：頁框不夠分，沒做錯事的程式會被殺掉。LOST：答應的數目錯了，之後會有別人倒楣。沒撞在一起的時候，看起來都很正常。</li>
+</ol>
+<p>這就是拆鎖最麻煩的地方：大鎖順便保護了很多東西，拆掉之前要先想清楚它在保護什麼。</p>
+<h3>在門口決定</h3>
+<p>進 kernel 的時候，先看這一趟是什麼。只有幾種可以不拿大鎖就開始：</p>
+@@L path=kernel/lock.c lines=164-182 hot=165,173,179 cap="在門口決定"@@
+<table class="t"><thead><tr><th>不拿大鎖就開始的</th><th>用到什麼</th><th>什麼時候還是要去拿</th></tr></thead><tbody>
+<tr><td>#PF</td><td>自己的 page table、頁框、共用的頁</td><td>那一頁在硬碟上或在檔案裡；頁框不夠；程式真的錯了</td></tr>
+<tr><td>讀寫 pipe</td><td>那一條 pipe、睡和叫醒</td><td>使用者的緩衝區在硬碟上</td></tr>
+<tr><td><code>getpid</code>、<code>sbrk</code></td><td>自己的東西</td><td>不用</td></tr>
+</tbody></table>
+<p>走到一半才發現不夠用的，呼叫 <code>klock_need</code> 再去拿。這裡要記得上一章學到的：等鎖的時候世界會變。所以拿到之後，前面看過的東西都要從頭再看一次。</p>
+<!--gen:f-free-->
+<figure class="fig" id="f-free">
+<svg viewBox="0 0 900 300" role="img" aria-label="從 ring 3 進來，klock_enter 看是哪一種。#PF、pipe、getpid 走右邊的快路，不拿大鎖；其他先拿大鎖。快路上遇到硬碟、頁框不夠、程式錯了，就用 klock_need 去拿大鎖，再從頭看一次">
+<defs><marker id="f-free-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="30" y="110" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="132" text-anchor="middle">ring 3</text>
+<text class="s-sm" x="95" y="149" text-anchor="middle">int 0x80、#PF、IRQ</text>
+<rect class="s-box r-c" x="210" y="110" width="140" height="50" rx="6"/>
+<text class="s-lbl" x="280" y="132" text-anchor="middle">klock_enter</text>
+<text class="s-sm" x="280" y="149" text-anchor="middle">這一趟是什麼？</text>
+<line x1="160" y1="135" x2="208" y2="135" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-free-ar)"/>
+<rect class="s-box r-dev" x="430" y="30" width="230" height="56" rx="6"/>
+<text class="s-lbl" x="545" y="55" text-anchor="middle">小鎖就夠</text>
+<text class="s-sm" x="545" y="72" text-anchor="middle">#PF、pipe、getpid、sbrk</text>
+<rect class="s-box r-asm" x="430" y="190" width="230" height="56" rx="6"/>
+<text class="s-lbl" x="545" y="215" text-anchor="middle">拿大鎖</text>
+<text class="s-sm" x="545" y="232" text-anchor="middle">其他全部</text>
+<line x1="350" y1="125" x2="428" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-free-ar)"/>
+<line x1="350" y1="145" x2="428" y2="210" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-free-ar)"/>
+<rect class="s-box r-c" x="740" y="110" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="805" y="132" text-anchor="middle">klock_exit</text>
+<text class="s-sm" x="805" y="149" text-anchor="middle">手上有就放</text>
+<line x1="660" y1="66" x2="744" y2="108" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-free-ar)"/>
+<line x1="660" y1="210" x2="744" y2="162" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-free-ar)"/>
+<line x1="545" y1="86" x2="545" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-free-ar)"/>
+<text class="s-sm" x="555" y="124">不夠用：klock_need</text>
+<text class="s-sm" x="555" y="142">硬碟、頁框不夠、</text>
+<text class="s-sm" x="555" y="160">程式錯了</text>
+<text class="s-sm" x="20" y="284">走快路的時候中斷一直關著，所以不會被打斷，也不會在這一顆上換人（除非自己去睡）。</text>
+</svg>
+<figcaption>@@FIG:f-free@@ — 多半的時候走上面那一條，走不下去才去下面排隊。</figcaption>
+</figure>
+<!--/gen:f-free-->
+<p>頁框的 bitmap 是大家共用的，所以它有自己的一把鎖。每個函式自己拿、自己放，呼叫的人不用管。只有一個地方比較特別：頁框快用完了，要先把別人的頁搬到硬碟上。那還是大鎖的事，而大鎖排在前面，所以要在拿自己的鎖之前先做完：</p>
+@@L path=kernel/pmm.c lines=328-352 hot=329,334,340,341,343 cap="先騰好位子，再拿自己的鎖"@@
+<p>騰好之後、拿鎖之前，別顆可能又拿走幾個。所以搬的時候多留了幾個當緩衝，不是剛好搬一個。</p>
+<h3>兩個人同時分開一頁</h3>
+<p>回到開頭那個實驗。<code>fork</code> 之後，父子共用同一個頁框，誰先寫誰就抄一份（Step 26）。頁框要先答應好才有，兩個人共用一頁時，只多答應了一個，因為先寫的人抄走之後，剩下的那個人直接用舊的就好：</p>
+<!--gen:f-cow-->
+<figure class="fig" id="f-cow">
+<svg viewBox="0 0 900 320" role="img" aria-label="一個頁框兩個人用，只答應過一個新的。沒有鎖：兩顆都看到還有別人，都拿一個新的，答應的數目變成負一。有鎖：第一顆抄完、離開，第二顆再看時只剩自己，不用抄">
+<defs><marker id="f-cow-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="26">一開始：頁框 F 有兩個人用，另外答應過 1 個新的</text>
+<text class="s-lbl" x="20" y="58">沒有鎖</text>
+<text class="s-head" x="20" y="92">第 0 顆</text>
+<text class="s-head" x="20" y="142">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="66" width="190" height="40" rx="6"/>
+<text class="s-lbl" x="195" y="90.5" text-anchor="middle">還有別人嗎？有</text>
+<rect class="s-box r-c" x="300" y="66" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="405" y="90.5" text-anchor="middle">拿一個新的，抄</text>
+<rect class="s-box r-asm" x="130" y="116" width="190" height="40" rx="6"/>
+<text class="s-lbl" x="225" y="140.5" text-anchor="middle">還有別人嗎？有</text>
+<rect class="s-box r-asm" x="330" y="116" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="435" y="140.5" text-anchor="middle">也拿一個新的，抄</text>
+<rect class="s-box r-bios" x="570" y="80" width="300" height="60" rx="6"/>
+<text class="s-lbl" x="720" y="107" text-anchor="middle">答應 1 個，用掉 2 個</text>
+<text class="s-sm" x="720" y="124" text-anchor="middle">多用的那個，是答應給別人的</text>
+<text class="s-lbl" x="20" y="196">拿著同一把鎖</text>
+<text class="s-head" x="20" y="230">第 0 顆</text>
+<text class="s-head" x="20" y="280">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="204" width="300" height="40" rx="6"/>
+<text class="s-lbl" x="250" y="228.5" text-anchor="middle">還有別人嗎？有。抄，離開 F</text>
+<rect class="s-box" x="130" y="254" width="270" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="265" y="278.5" text-anchor="middle">等</text>
+<rect class="s-box r-asm" x="406" y="254" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="481" y="278.5" text-anchor="middle">再問：沒有了</text>
+<rect class="s-box r-dev" x="570" y="218" width="300" height="60" rx="6"/>
+<text class="s-lbl" x="720" y="245" text-anchor="middle">答應 1 個，用掉 1 個</text>
+<text class="s-sm" x="720" y="262" text-anchor="middle">後來的那個直接用 F，不用抄</text>
+</svg>
+<figcaption>@@FIG:f-cow@@ — 問和做要在同一把鎖裡面。</figcaption>
+</figure>
+<!--/gen:f-cow-->
+<p>「還有沒有別人在用」這個問題，問的時候和做的時候之間，答案可能會變。所以從問到做完，要拿著同一把鎖。每個頁框一把太多，全部一把又會互相擋，折衷是 16 把，照頁框的號碼分。不同的頁框多半用到不同的鎖：</p>
+@@L path=kernel/paging.c lines=413-433 hot=413,415,420,421,423,432 cap="騰位子、重看、拿鎖、問、做"@@
+<p>注意順序。頁框快用完的話要先騰位子，那可能要去等大鎖，所以一定在拿這把鎖之前做。等完之後 PTE 要重看，因為騰位子的時候，被搬走的可能剛好就是這一頁。拿了鎖才問還有沒有別人，還有才去拿新的頁框。</p>
+<p>很容易寫成先看一眼「有別人」、先把頁框拿好，再去拿鎖。這樣還是不對：兩顆同時看到有別人，都去拿，而答應過的只有一個。</p>
+<p>swap 也有類似的空隙。讀回一頁的時候，頁框先拿走，硬碟讀完才空出 swap 的那一格，中間總數會少一個。這時不拿大鎖的 <code>sbrk</code> 來問「還夠不夠」，會得到「不夠」。所以 <code>pmm_promise</code> 覺得不夠的時候，會先拿到大鎖再問一次，那時一定已經搬完了。</p>
+<p>抄的時候要一個中繼站（新舊兩個頁框同一時間只有一個看得到）。以前整個 kernel 共用一塊，現在兩顆可能同時在抄，所以每顆一塊。</p>
+
+<h2 id="sleep">拿著小鎖，要怎麼睡著</h2>
+<h3>先跑一次：先放鎖，再去排隊</h3>
+<p>pipe 是空的，讀的人要睡。睡之前得把 pipe 的鎖放掉，不然寫的人進不來。直覺的寫法是先放鎖，再去睡：</p>
+@@C run=step43/gap@@
+@@O run=step43/gap lines=2 marks=2@@
+<ol class="marks">
+<li>停在這裡。下一個測試是兩個行程用 pipe 一人一句，做兩萬次，中間有一次兩個都睡著了。</li>
+</ol>
+<!--gen:f-sleep-->
+<figure class="fig" id="f-sleep">
+<svg viewBox="0 0 900 330" role="img" aria-label="先放鎖再排隊：讀的人放掉 pipe 的鎖之後、排隊之前，寫的人放進一個 byte、叫醒，queue 是空的，沒有人醒；讀的人接著睡下去，永遠不醒。先排隊再放鎖：寫的人拿到鎖時，讀的人已經在 queue 上">
+<defs><marker id="f-sleep-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-lbl" x="20" y="26">先放鎖，再排隊</text>
+<text class="s-head" x="20" y="60">讀的人</text>
+<text class="s-head" x="20" y="112">寫的人</text>
+<rect class="s-box r-asm" x="100" y="36" width="120" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="60.5" text-anchor="middle">環是空的</text>
+<rect class="s-box r-dev" x="226" y="36" width="90" height="40" rx="6"/>
+<text class="s-lbl" x="271" y="60.5" text-anchor="middle">放鎖</text>
+<rect class="s-box r-asm" x="590" y="36" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="645" y="60.5" text-anchor="middle">排隊、睡</text>
+<rect class="s-box r-bios" x="706" y="36" width="164" height="40" rx="6"/>
+<text class="s-lbl" x="788" y="60.5" text-anchor="middle">永遠不醒</text>
+<rect class="s-box r-c" x="322" y="88" width="120" height="40" rx="6"/>
+<text class="s-lbl" x="382" y="112.5" text-anchor="middle">拿鎖、放東西</text>
+<rect class="s-box r-c" x="448" y="88" width="136" height="40" rx="6"/>
+<text class="s-lbl" x="516" y="112.5" text-anchor="middle">叫醒：沒有人</text>
+<text class="s-lbl" x="20" y="178">先排隊，再放鎖</text>
+<text class="s-head" x="20" y="212">讀的人</text>
+<text class="s-head" x="20" y="264">寫的人</text>
+<rect class="s-box r-asm" x="100" y="188" width="120" height="40" rx="6"/>
+<text class="s-lbl" x="160" y="212.5" text-anchor="middle">環是空的</text>
+<rect class="s-box r-asm" x="226" y="188" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="281" y="212.5" text-anchor="middle">排隊</text>
+<rect class="s-box r-dev" x="342" y="188" width="90" height="40" rx="6"/>
+<text class="s-lbl" x="387" y="212.5" text-anchor="middle">放鎖</text>
+<rect class="s-box" x="438" y="188" width="136" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="506" y="212.5" text-anchor="middle">睡</text>
+<rect class="s-box r-asm" x="706" y="188" width="164" height="40" rx="6"/>
+<text class="s-lbl" x="788" y="212.5" text-anchor="middle">醒來，再看一次</text>
+<rect class="s-box" x="226" y="240" width="206" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="329" y="264.5" text-anchor="middle">等 pipe 的鎖</text>
+<rect class="s-box r-c" x="438" y="240" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="503" y="264.5" text-anchor="middle">拿鎖、放東西</text>
+<rect class="s-box r-c" x="574" y="240" width="126" height="40" rx="6"/>
+<text class="s-lbl" x="637" y="264.5" text-anchor="middle">叫醒：找到他</text>
+<text class="s-sm" x="20" y="314">寫的人一定要先拿到鎖才能改環。拿得到，就表示讀的人已經排好了。</text>
+</svg>
+<figcaption>@@FIG:f-sleep@@ — Step 25 的 lost wakeup，換成鎖來擋。</figcaption>
+</figure>
+<!--/gen:f-sleep-->
+<p>這是 Step 25 的 lost wakeup，第三次遇到了。第一次靠關中斷，第二次靠大鎖，現在寫的人不拿大鎖，也擋不住。解法是讓「放掉那把鎖」和「睡下去」變成一件事：先排進 queue，才放鎖。</p>
+@@L path=kernel/wait.c lines=41-58 hot=41,53,56,57,58 cap="排好隊、標成 BLOCKED，才放掉呼叫的人給的那一把"@@
+<p>寫的人要改環，一定要先拿到 pipe 的鎖。他拿得到的時候，讀的人一定已經排在 queue 上了，叫得到。</p>
+<div class="ask"><p class="q">為什麼 <code>pthread_cond_wait</code> 要傳一個 mutex 進去？</p>
+<p><strong>因為「放掉 mutex」和「開始等」一定要一次做完。分開做的話，別人可以在中間改了條件、叫醒大家，那時我們還沒開始等，這一次就漏掉了。而且醒來之後，條件可能又被別人改掉，所以要放在 while 裡面，不是 if。</strong></p>
+<p>myVibeOS：<code>sleep_on_lock(q, l)</code> 就是它。差別是醒來時沒有幫忙把鎖拿回來，因為呼叫的人反正要從頭再看一次。</p></div>
+<h3>換人的時候，鎖交給下一個人放</h3>
+<p>還有另一個空隙。讀的人標成 BLOCKED 之後，腳還踩在自己的 kernel 堆疊上，要等切換做完才算離開。如果這時別顆把它叫醒、馬上拿去跑，兩顆就用同一個堆疊（上一章的 <code>same</code> 實驗）。所以環也要有一把鎖，從標成 BLOCKED 一直拿到切換完：</p>
+<!--gen:f-hand-->
+<figure class="fig" id="f-hand">
+<svg viewBox="0 0 900 270" role="img" aria-label="A 拿 ring_lock、標成 BLOCKED、切換到 B；B 一上來先放掉 ring_lock。這段時間第 1 顆想叫醒 A，要等 ring_lock，等到的時候 A 已經離開自己的堆疊">
+<defs><marker id="f-hand-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="176">第 1 顆</text>
+<rect class="s-box r-dev" x="100" y="40" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="155" y="66.5" text-anchor="middle">A：拿鎖</text>
+<rect class="s-box r-c" x="216" y="40" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="291" y="66.5" text-anchor="middle">A：BLOCKED</text>
+<rect class="s-box r-c" x="372" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="437" y="66.5" text-anchor="middle">task_switch</text>
+<rect class="s-box r-dev" x="508" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="573" y="66.5" text-anchor="middle">B：放鎖</text>
+<rect class="s-box r-c" x="644" y="40" width="226" height="44" rx="6"/>
+<text class="s-lbl" x="757" y="66.5" text-anchor="middle">B 接著跑</text>
+<rect class="s-box r-dev" x="100" y="94" width="538" height="14" rx="3"/>
+<text class="s-sm" x="369" y="126" text-anchor="middle">ring_lock 一直有人拿著。拿的是 A，放的是 B</text>
+<rect class="s-box" x="250" y="150" width="388" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="444" y="176.5" text-anchor="middle">要叫醒 A：等 ring_lock</text>
+<rect class="s-box r-asm" x="644" y="150" width="226" height="44" rx="6"/>
+<text class="s-lbl" x="757" y="176.5" text-anchor="middle">A 變成 READY，可以跑</text>
+<text class="s-sm" x="20" y="236">第 1 顆看得到 A 的時候，A 的堆疊上已經沒有人了，拿去跑很安全。</text>
+<text class="s-sm" x="20" y="256">鎖跟著 CPU 走，所以前一個 task 拿、後一個 task 放，沒有問題。</text>
+</svg>
+<figcaption>@@FIG:f-hand@@ — 切換做到一半的樣子，不能讓別顆看到。</figcaption>
+</figure>
+<!--/gen:f-hand-->
+<p>切換之後，跑的已經是另一個 task。所以拿鎖的是前一個，放鎖的是下一個。鎖是跟著 CPU 走的，不是跟著 task 走的，這樣做沒有問題：</p>
+@@L path=kernel/task.c lines=299-311 hot=300,301,303,309 cap="每個剛被換進來的 task，做的第一件事"@@
+<p>第一次上場的 task 沒有「上次換走的地方」可以回去，所以新的 kernel thread 和 <code>fork</code> 出來的子行程，各有一個入口先做這件事。漏了的話，這把鎖永遠沒有人放。</p>
+<p>大鎖也一樣，要看自己走的時候有沒有拿著：有，回來就補拿；沒有，就把前一個人留下的放掉。<code>want</code> 放在自己的堆疊上，所以每個 task 記得自己的。</p>
+<h3>有人正在搬我的頁</h3>
+<p>上一章的 swap 要搬一個行程的頁，會先看它有沒有正在別顆上跑，有就叫那一顆停在門口。那時沒有大鎖就換不了 task，所以看的時候沒在跑，就一直不會跑。現在換 task 不用大鎖了，看完之後它可能馬上被換進來。補救的方法是留一張字條：<code>moving</code> 記著正在搬誰的頁，剛被換進來的人看到是自己，就去等大鎖，等到了先清 TLB。</p>
+
+<h2 id="tlb">大家共用的那一頁</h2>
+<h3>先跑一次：解除映射，另一顆還讀得到</h3>
+<p>第 1 顆讀過 kernel 區的一頁，第 0 顆把那一頁解除映射，第 1 顆再讀一次。應該要 #PF：</p>
+@@C run=step43/stale@@
+@@O run=step43/stale lines=1-4 marks=1,4@@
+<ol class="marks">
+<li>現在的樣子。</li>
+<li>只清自己的 TLB。第 1 顆照樣讀到舊的內容。如果那個頁框已經給了別人，它讀到的、寫到的就是別人的資料。</li>
+</ol>
+<!--gen:f-unmap-->
+<figure class="fig" id="f-unmap">
+<svg viewBox="0 0 900 290" role="img" aria-label="第 0 顆拿著大鎖，清掉 PTE、清自己的 TLB，送中斷給每一顆，等它們都到門口，才把頁框還掉。第 1 顆走到門口等，進來時先清 TLB，再碰那一頁就是 #PF">
+<defs><marker id="f-unmap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="66">第 0 顆</text>
+<text class="s-head" x="20" y="176">第 1 顆</text>
+<rect class="s-box r-c" x="100" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="165" y="59" text-anchor="middle">PTE = 0</text>
+<text class="s-sm" x="165" y="76" text-anchor="middle">invlpg 自己的</text>
+<rect class="s-box r-c" x="236" y="40" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="296" y="66.5" text-anchor="middle">送 VEC_KICK</text>
+<rect class="s-box" x="362" y="40" width="130" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="427" y="66.5" text-anchor="middle">等大家到齊</text>
+<rect class="s-box r-c" x="498" y="40" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="563" y="66.5" text-anchor="middle">還頁框</text>
+<rect class="s-box r-dev" x="634" y="40" width="100" height="44" rx="6"/>
+<text class="s-lbl" x="684" y="66.5" text-anchor="middle">放大鎖</text>
+<rect class="s-box r-asm" x="100" y="150" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="235" y="169" text-anchor="middle">TLB 還記得舊的</text>
+<text class="s-sm" x="235" y="186" text-anchor="middle">這時頁框還沒有給別人，讀到也沒關係</text>
+<rect class="s-box" x="376" y="150" width="352" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="552" y="176.5" text-anchor="middle">在門口等</text>
+<rect class="s-box r-asm" x="734" y="150" width="136" height="44" rx="6"/>
+<text class="s-lbl" x="802" y="169" text-anchor="middle">清 TLB</text>
+<text class="s-sm" x="802" y="186" text-anchor="middle">再碰就是 #PF</text>
+<line x1="320" y1="84" x2="384" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unmap-ar)"/>
+<line x1="430" y1="148" x2="430" y2="86" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-unmap-ar)"/>
+<text class="s-sm" x="440" y="122">到了</text>
+<line x1="684" y1="84" x2="738" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unmap-ar)"/>
+<text class="s-sm" x="20" y="236">重點是順序：要等每一顆都不會再用舊的翻譯，頁框才能給別人。</text>
+<text class="s-sm" x="20" y="258">在 hlt 的那幾顆也會被叫起來，因為它們的 TLB 一樣記得 kernel 的頁。</text>
+</svg>
+<figcaption>@@FIG:f-unmap@@ — 使用者的頁問一顆，kernel 的頁問全部。</figcaption>
+</figure>
+<!--/gen:f-unmap-->
+<p>使用者的頁只有一個行程在用，誰在用很清楚。kernel 區是每一份 page table 都一樣的，每顆 CPU 都可能碰過，所以要通知全部的人。做法和上一章一樣，讓它們都到大鎖門口停一下，進來的時候清 TLB：</p>
+@@L path=kernel/paging.c lines=183-196 hot=188,190,193 cap="回來的時候，沒有一顆還記得這一頁"@@
+<p>有一個新的條件：等別顆的時候，自己手上不能有任何小鎖。別顆可能正在 kernel 裡、關著中斷，等的就是我們手上那一把；那它永遠走不到門口。<code>klock_stop</code> 一開始就會查，手上除了大鎖還有別的，就停機。</p>
+
+<h2 id="left">沒有拆的</h2>
+<p>ROADMAP 原本預計 kernel heap 也要拆。量完之後沒有做。留在大鎖裡的，和理由：</p>
+<table class="t"><thead><tr><th>還是大鎖</th><th>為什麼</th></tr></thead><tbody>
+<tr><td>kernel heap</td><td>在五種工作裡都不是擋路的人。每次 <code>kmalloc</code> 很短，而且呼叫它的人多半本來就拿著大鎖。</td></tr>
+<tr><td>檔案系統、硬碟、swap</td><td>硬碟一次本來就只能做一件事（Step 25 的 <code>fat_lock</code>）。鎖拆了，還是要排隊等硬碟。</td></tr>
+<tr><td><code>fork</code>、<code>exit</code>、<code>mmap</code>、<code>munmap</code></td><td>拆完 #PF 之後，它們變成第二名。可是它們同時動到行程表、heap、開著的檔案和 page table，要先把那些都拆了才輪得到。</td></tr>
+<tr><td>網路</td><td>只有一張網卡，中斷也都進第 0 顆。</td></tr>
+</tbody></table>
+<p>沒有拆的地方，也要防止有人以為拆了。<code>kmalloc</code>、<code>kfree</code>、<code>mutex_lock</code>、<code>swap_make_room</code> 開頭都有一行 <code>klock_assert</code>，沒拿大鎖就來的，當場停機。把一個 system call 移出大鎖的時候，漏掉的那條路第一次走到就會知道。</p>
+<div class="ask"><p class="q">coarse-grained 和 fine-grained locking 怎麼選？</p>
+<p><strong>一把大鎖容易寫對，但是 CPU 多了會排隊；很多把小鎖可以同時做事，但是要管順序、要管資料橫跨兩把鎖的時候怎麼辦，而且每次拿放都要時間。通常從大的開始，量到有人在等，再拆那一塊。</strong></p>
+<p>myVibeOS 照這個順序走了三章。Linux 也是：2.0 加了一把大鎖，之後花了十幾年一塊一塊拆，2.6.39 才全部拿掉。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>拿著 spinlock 睡著</h3><dl><dt>症狀</dt><dd>整台機器停住，每一顆都在空轉</dd><dt>後果</dt><dd>別人在等這把鎖，而拿著它的人不知道什麼時候才醒</dd><dt>正解</dt><dd>睡之前一定要放掉，而且要和排隊一起做（@@S:sleep@@）</dd></dl></div>
+<div class="pit"><h3>只拆了成功的那一條路</h3><dl><dt>症狀</dt><dd>平常都好好的，程式出錯被殺掉時整台停機</dd><dt>後果</dt><dd>錯誤處理要印字、收掉行程，都要大鎖</dd><dt>正解</dt><dd>離開快的那條路之前先 <code>klock_need</code>；共用的函式開頭放檢查（@@S:left@@）</dd></dl></div>
+<div class="pit"><h3>先數，再做</h3><dl><dt>症狀</dt><dd>記憶體慢慢變少，或答應了卻給不出來</dd><dt>後果</dt><dd>數完之後，共用的另一邊剛好走了，數字就過時了</dd><dt>正解</dt><dd>在同一把鎖裡面邊做邊數（@@S:fault@@）</dd></dl></div>
+<div class="pit"><h3>等別顆回應的時候，手上有鎖</h3><dl><dt>症狀</dt><dd>偶爾兩顆都不動了</dd><dt>後果</dt><dd>對方正在等我手上的那一把，永遠不會回應</dd><dt>正解</dt><dd>送 IPI 等回應之前，把小鎖都放掉（@@S:tlb@@）</dd></dl></div>
+<div class="pit"><h3>拆完沒有再量</h3><dl><dt>症狀</dt><dd>說不出快了多少，也不知道有沒有變慢</dd><dt>後果</dt><dd>多了一堆鎖，可能什麼都沒得到</dd><dt>正解</dt><dd>同一份工作，拆之前和之後各跑一次；也要量只有一顆 CPU 的時候（@@S:measure@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>先量是誰讓別人等，再決定拆哪裡。第一名是 #PF，不是猜的那幾個（@@S:measure@@）。</li>
+<li>每把鎖有一個號碼，只能由小到大拿，每次都查（@@S:order@@）。</li>
+<li>不夠用的時候再去拿大鎖；拿到之後，之前看過的要重看（@@S:fault@@）。</li>
+<li>先排隊，再放鎖；換人的時候，鎖由下一個人放（@@S:sleep@@）。</li>
+<li>改了大家共用的 page table，要等每一顆都忘掉舊的（@@S:tlb@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：檔案、網路、<code>fork</code>、<code>exit</code>、<code>mmap</code> 還是一次一顆。解除映射一頁 kernel 的記憶體，要叫停每一顆 CPU，很貴，不過現在只有測試會用到。最多 8 顆 CPU。只在 QEMU 上試過，沒有在真的多核心機器上跑。</p>
+<p>ROADMAP 上的最後一步做完了。從 512 bytes 的開機磁區開始，現在有虛擬記憶體、行程、檔案系統、網路，兩顆 CPU 可以同時跑。接下來想做什麼都可以，比較自然的幾個方向是：一個行程有好幾條執行緒（那時使用者的 page table 也要 shootdown 了）、把檔案快取在記憶體裡，或是換成 64-bit。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>RANK_SCHED</code> 排在 <code>RANK_PIPE</code> 後面。如果反過來，哪一行會出錯？</summary><p><code>sleep_on_lock</code>。它手上拿著 pipe 的鎖，再去拿 <code>ring_lock</code>。這個順序不能換，因為一定要先排好隊，才能放掉 pipe 的鎖。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>wake</code> 開頭沒有拿鎖就看 <code>q-&gt;head</code>，是空的就走了。為什麼不會漏掉剛好要排進來的人？</summary><p>叫醒的人是先拿著 pipe 的鎖把環改好，才來叫的。在他之前看環的人，放掉 pipe 的鎖時已經排好了，看得到；在他之後才看環的人，看到裡面有東西，不會睡。</p></details>
+<details class="quiz"><summary>自我測驗 3：三顆 CPU，A 拿著 1 號鎖等 2 號，B 拿著 2 號等 3 號，C 拿著 3 號。會 deadlock 嗎？</summary><p>不會。C 沒有在等，做完就會放，B 拿到，再來是 A。照順序拿的話，拿著最大號碼的那個人一定不用等別人，所以總是有人可以往前走。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 #PF 可以不拿大鎖，鍵盤中斷卻要？</summary><p>#PF 是這個行程自己的事，動的是自己的 page table，加上有小鎖的頁框。鍵盤中斷要動緩衝區、終端機、可能還要送 signal 給別的行程，這些還是大鎖保護的。而且它不常來，拆了也看不出差別。</p></details>

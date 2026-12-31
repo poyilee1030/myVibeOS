@@ -16,7 +16,7 @@ struct cpu {
     uint8_t  apic_id;
     volatile int up;                  /* 報到了 */
     volatile uint32_t tick_counts;    /* 它的 local APIC timer 一個 tick 數多少；0 = 還沒量好（Step 42）*/
-    uint8_t *stack;                   /* 第 0 顆是 0：它用開機堆疊 */
+    uint8_t *stack;                   /* 第 0 顆是 0：它用開機堆疊。後面接著 4 KB，複製頁用的（paging_cpu）*/
     /* 每一顆自己讀回來的，不是別人替它寫的 */
     uint8_t  own_id;
     uint32_t cr0, cr3, tr, esp, gdt, idt;
