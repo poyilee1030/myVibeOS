@@ -236,8 +236,8 @@ footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
 <dt>誰和誰互動</dt><dd><code>klock_enter</code>：決定這一趟要不要拿大鎖。頁框、共用的頁、pipe、排程：各有一把鎖，有固定的順序。<code>swap</code>：還是大鎖，所以要用到它的人走到一半再去拿。</dd>
 <dt>這一章不講</dt><dd>讀寫鎖、RCU、每顆 CPU 自己的一份資料、不用鎖的資料結構。檔案系統、網路、kernel heap 也沒有拆，理由在<a href="#left">最後一節</a>。</dd>
   </dl>
-<p class="snapshot">本章的節錄與輸出都對應 commit <code>91b5e69</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
-<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step43 91b5e69
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>e036bb4</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step43 e036bb4
 cd ../myvibeos-step43</pre></div>
 <p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step43</code> 收掉。</p>
 </header>
@@ -247,16 +247,16 @@ cd ../myvibeos-step43</pre></div>
 <p><code>busy</code> 把同一種工作做兩份，一顆 CPU 一份。每一種先全部靠大鎖跑一次，記下「我在等的時候，拿著鎖的人是為了什麼進 kernel」；再把這一章做好的小鎖打開，比一次時間：</p>
 <div class="cmdblock" data-run="step43/split"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">scripts/qemu-check.sh -c 2 -n none -t 60 -k tests/until-init.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
 tr -d "\r" &lt; build/x.log | grep -a "^busy\|split:"</pre></div>
-<div class="outblock" data-run="step43/split" data-lines="1-10"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">busy memory: kept the other CPU waiting (M cycles): #PF 763 munmap 119 mmap 14  <span class="mk">①</span>
-busy memory, two at once: 40 ticks with only the big lock, 23 with smaller ones  <span class="mk">②</span>
-busy heap: kept the other CPU waiting (M cycles): #PF 429 exit 73 getpid 50
+<div class="outblock" data-run="step43/split" data-lines="1-10"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">busy memory: kept the other CPU waiting (M cycles): #PF 726 munmap 113 mmap 13  <span class="mk">①</span>
+busy memory, two at once: 41 ticks with only the big lock, 24 with smaller ones  <span class="mk">②</span>
+busy heap: kept the other CPU waiting (M cycles): #PF 440 exit 57 getpid 57
 busy heap, two at once: 30 ticks with only the big lock, 20 with smaller ones
-busy fork: kept the other CPU waiting (M cycles): #PF 268 exit 204 fork 123
-busy fork, two at once: 27 ticks with only the big lock, 21 with smaller ones
-busy pipe: kept the other CPU waiting (M cycles): read 256 write 236 #PF 2  <span class="mk">③</span>
+busy fork: kept the other CPU waiting (M cycles): #PF 261 exit 192 fork 124
+busy fork, two at once: 26 ticks with only the big lock, 20 with smaller ones
+busy pipe: kept the other CPU waiting (M cycles): read 245 write 219 #PF 2  <span class="mk">③</span>
 busy pipe, two at once: 21 ticks with only the big lock, 13 with smaller ones  <span class="mk">④</span>
-busy getpid: kept the other CPU waiting (M cycles): getpid 252 IRQ0 0 other 0
-busy getpid, two at once: 20 ticks with only the big lock, 18 with smaller ones  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 1–10 行，完整輸出共 14 行（存檔 docs/_build/runs/step43/split.txt）。</p>
+busy getpid: kept the other CPU waiting (M cycles): getpid 246 #PF 2 IRQ0 0
+busy getpid, two at once: 20 ticks with only the big lock, 18 with smaller ones  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 1–10 行，完整輸出共 15 行（存檔 docs/_build/runs/step43/split.txt）。</p>
 <ol class="marks">
 <li><b>①</b>一直要記憶體、還記憶體。讓別人等最久的是 #PF，也就是第一次碰到一頁的時候。單位是百萬個 CPU 週期。</li>
 <li><b>②</b>拆開之後，時間少了四成。</li>
@@ -330,39 +330,39 @@ busy getpid, two at once: 20 ticks with only the big lock, 18 with smaller ones 
 <p>量的方法很簡單。每顆 CPU 進 kernel 時，記下自己是為了什麼（哪一個 system call、哪一種中斷）。拿不到鎖的人，等到之後看看花了幾個週期，記在<strong>拿著鎖的那個人</strong>的帳上，不是記在自己的帳上。我們想知道的是誰擋路，不是誰倒楣。</p>
 <!--gen:f-who-->
 <figure class="fig" id="f-who">
-<svg viewBox="0 0 900 300" role="img" aria-label="讓別人等最久的，單位是百萬個週期。memory：#PF 763、munmap 119。heap：#PF 429、exit 73。fork：#PF 268、exit 204、fork 123。pipe：read 256、write 236">
+<svg viewBox="0 0 900 300" role="img" aria-label="讓別人等最久的，單位是百萬個週期。memory：#PF 726、munmap 113。heap：#PF 440、exit 57。fork：#PF 261、exit 192、fork 124。pipe：read 245、write 219">
 <defs><marker id="f-who-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
 <text class="s-head" x="20" y="51">memory</text>
-<rect class="s-box r-bios" x="110" y="24" width="607.4" height="42" rx="6"/>
-<text class="s-lbl" x="413.7" y="42" text-anchor="middle">#PF</text>
-<text class="s-sm" x="413.7" y="59" text-anchor="middle">763</text>
-<rect class="s-box" x="720.4" y="24" width="92.2" height="42" rx="6"/>
-<text class="s-lbl" x="766.5" y="42" text-anchor="middle">munmap</text>
-<text class="s-sm" x="766.5" y="59" text-anchor="middle">119</text>
+<rect class="s-box r-bios" x="110" y="24" width="577.8" height="42" rx="6"/>
+<text class="s-lbl" x="398.9" y="42" text-anchor="middle">#PF</text>
+<text class="s-sm" x="398.9" y="59" text-anchor="middle">726</text>
+<rect class="s-box" x="690.8" y="24" width="87.4" height="42" rx="6"/>
+<text class="s-lbl" x="734.5" y="42" text-anchor="middle">munmap</text>
+<text class="s-sm" x="734.5" y="59" text-anchor="middle">113</text>
 <text class="s-head" x="20" y="107">heap</text>
-<rect class="s-box r-bios" x="110" y="80" width="340.2" height="42" rx="6"/>
-<text class="s-lbl" x="280.1" y="98" text-anchor="middle">#PF</text>
-<text class="s-sm" x="280.1" y="115" text-anchor="middle">429</text>
-<rect class="s-box" x="453.2" y="80" width="55.4" height="42" rx="6"/>
-<text class="s-lbl" x="480.9" y="98" text-anchor="middle">exit</text>
-<text class="s-sm" x="480.9" y="115" text-anchor="middle">73</text>
+<rect class="s-box r-bios" x="110" y="80" width="349" height="42" rx="6"/>
+<text class="s-lbl" x="284.5" y="98" text-anchor="middle">#PF</text>
+<text class="s-sm" x="284.5" y="115" text-anchor="middle">440</text>
+<rect class="s-box" x="462" y="80" width="42.6" height="42" rx="6"/>
+<text class="s-lbl" x="483.3" y="98" text-anchor="middle">exit</text>
+<text class="s-sm" x="483.3" y="115" text-anchor="middle">57</text>
 <text class="s-head" x="20" y="163">fork</text>
-<rect class="s-box r-bios" x="110" y="136" width="211.4" height="42" rx="6"/>
-<text class="s-lbl" x="215.7" y="154" text-anchor="middle">#PF</text>
-<text class="s-sm" x="215.7" y="171" text-anchor="middle">268</text>
-<rect class="s-box" x="324.4" y="136" width="160.2" height="42" rx="6"/>
-<text class="s-lbl" x="404.5" y="154" text-anchor="middle">exit</text>
-<text class="s-sm" x="404.5" y="171" text-anchor="middle">204</text>
-<rect class="s-box" x="487.6" y="136" width="95.4" height="42" rx="6"/>
-<text class="s-lbl" x="535.3" y="154" text-anchor="middle">fork</text>
-<text class="s-sm" x="535.3" y="171" text-anchor="middle">123</text>
+<rect class="s-box r-bios" x="110" y="136" width="205.8" height="42" rx="6"/>
+<text class="s-lbl" x="212.9" y="154" text-anchor="middle">#PF</text>
+<text class="s-sm" x="212.9" y="171" text-anchor="middle">261</text>
+<rect class="s-box" x="318.8" y="136" width="150.6" height="42" rx="6"/>
+<text class="s-lbl" x="394.1" y="154" text-anchor="middle">exit</text>
+<text class="s-sm" x="394.1" y="171" text-anchor="middle">192</text>
+<rect class="s-box" x="472.4" y="136" width="96.2" height="42" rx="6"/>
+<text class="s-lbl" x="520.5" y="154" text-anchor="middle">fork</text>
+<text class="s-sm" x="520.5" y="171" text-anchor="middle">124</text>
 <text class="s-head" x="20" y="219">pipe</text>
-<rect class="s-box r-asm" x="110" y="192" width="201.8" height="42" rx="6"/>
-<text class="s-lbl" x="210.9" y="210" text-anchor="middle">read</text>
-<text class="s-sm" x="210.9" y="227" text-anchor="middle">256</text>
-<rect class="s-box r-asm" x="314.8" y="192" width="185.8" height="42" rx="6"/>
-<text class="s-lbl" x="407.7" y="210" text-anchor="middle">write</text>
-<text class="s-sm" x="407.7" y="227" text-anchor="middle">236</text>
+<rect class="s-box r-asm" x="110" y="192" width="193" height="42" rx="6"/>
+<text class="s-lbl" x="206.5" y="210" text-anchor="middle">read</text>
+<text class="s-sm" x="206.5" y="227" text-anchor="middle">245</text>
+<rect class="s-box r-asm" x="306" y="192" width="172.2" height="42" rx="6"/>
+<text class="s-lbl" x="392.1" y="210" text-anchor="middle">write</text>
+<text class="s-sm" x="392.1" y="227" text-anchor="middle">219</text>
 <text class="s-sm" x="20" y="276">橘色和藍綠色的，這一章都拿出大鎖了。灰色的還在裡面。getpid 沒有畫：它拆了也沒有比較快。</text>
 </svg>
 <figcaption>圖 43.2 — 先看數字再決定，不然會去拆 kernel heap。</figcaption>
@@ -371,7 +371,7 @@ busy getpid, two at once: 20 ticks with only the big lock, 18 with smaller ones 
 <p>沒有量之前，會先猜是 kernel heap 或檔案系統。結果第一名是 #PF：<code>mmap</code>、<code>sbrk</code>、<code>fork</code> 都只是先答應（Step 34、26），真正的工作（找一個頁框、填滿 4096 個 0，或抄一份）都在 #PF 裡面做，而且全程拿著大鎖。</p>
 <div class="ask"><p class="q">鎖拆得越細，就會越快嗎？</p>
 <p><strong>不會。整個程式能快多少，看的是還有多少部分一定要排隊（Amdahl's law）。拆了沒有人在搶的鎖，只是多了拿鎖、放鎖的成本，也多了出錯的機會。所以先量，只拆真的有人在等的。</strong></p>
-<p>myVibeOS：只有一顆 CPU 的時候，小鎖全部是多出來的工作。一般的工作量不出差別，但是兩個行程用 pipe 一人一句、每一句都要換人的那一種，慢了大約 18%。</p></div>
+<p>myVibeOS：只有一顆 CPU 的時候，小鎖全部是多出來的工作。一般的工作量不出差別，但是兩個行程用 pipe 一人一句、每一句都要換人的那一種，慢了大約 16%。</p></div>
 
 <h2 id="order"><span class="no">43.2</span>鎖的順序</h2>
 <h3>先跑一次：順序反了</h3>
@@ -429,7 +429,7 @@ spinlock: PANIC: taken in the wrong order  <span class="mk">①</span></pre></di
 </figure>
 <!--/gen:f-cross-->
 <p>這叫 <strong class="k">deadlock</strong>。它很少發生，要兩顆剛好都走到一半；可是一發生，兩顆就都關著中斷空轉，什麼都印不出來。避免的方法是全部的人都照同一個順序拿。每把鎖排一個號碼，手上有大的，就不能再拿小的：</p>
-<figure class="listing" data-src="kernel/lock.h" data-rev="91b5e69" data-lines="19-26"><figcaption>kernel/lock.h@91b5e69:19–26 — 由上往下拿</figcaption><pre><span class="ln" data-n="19"><span class="t-kw">enum</span> lock_rank {</span><span class="ln" data-n="20">    RANK_NONE,</span><span class="ln hot" data-n="21">    RANK_KERNEL,                      <span class="t-cmt">/* 大鎖：檔案系統、網路、行程表、heap、別的行程的 page table */</span></span><span class="ln hot" data-n="22">    RANK_COW,                         <span class="t-cmt">/* 一個共用的頁框正在被分開（paging.c）*/</span></span><span class="ln hot" data-n="23">    RANK_PIPE,                        <span class="t-cmt">/* 一條 pipe 的環（pipe.c）*/</span></span><span class="ln hot" data-n="24">    RANK_SCHED,                       <span class="t-cmt">/* task 的環、狀態、每一條 wait queue（task.c）*/</span></span><span class="ln hot" data-n="25">    RANK_PMM,                         <span class="t-cmt">/* 頁框的 bitmap 與帳（pmm.c）*/</span></span><span class="ln" data-n="26">};</span></pre></figure>
+<figure class="listing" data-src="kernel/lock.h" data-rev="e036bb4" data-lines="19-26"><figcaption>kernel/lock.h@e036bb4:19–26 — 由上往下拿</figcaption><pre><span class="ln" data-n="19"><span class="t-kw">enum</span> lock_rank {</span><span class="ln" data-n="20">    RANK_NONE,</span><span class="ln hot" data-n="21">    RANK_KERNEL,                      <span class="t-cmt">/* 大鎖：檔案系統、網路、行程表、heap、別的行程的 page table */</span></span><span class="ln hot" data-n="22">    RANK_COW,                         <span class="t-cmt">/* 一個共用的頁框正在被分開（paging.c）*/</span></span><span class="ln hot" data-n="23">    RANK_PIPE,                        <span class="t-cmt">/* 一條 pipe 的環（pipe.c）*/</span></span><span class="ln hot" data-n="24">    RANK_SCHED,                       <span class="t-cmt">/* task 的環、狀態、每一條 wait queue（task.c）*/</span></span><span class="ln hot" data-n="25">    RANK_PMM,                         <span class="t-cmt">/* 頁框的 bitmap 與帳（pmm.c）*/</span></span><span class="ln" data-n="26">};</span></pre></figure>
 <!--gen:f-order-->
 <figure class="fig" id="f-order">
 <svg viewBox="0 0 900 330" role="img" aria-label="鎖的順序，由上往下拿：大鎖、共用的頁框、pipe、排程、頁框的帳。往下拿可以，跳過也可以，往上拿會停機">
@@ -461,7 +461,7 @@ spinlock: PANIC: taken in the wrong order  <span class="mk">①</span></pre></di
 </figure>
 <!--/gen:f-order-->
 <p>光寫在註解裡沒有用，過幾個月就會有人忘記。所以每次拿鎖都查。每顆 CPU 有一個整數，第幾個位元是 1，就表示手上有那一級的鎖：</p>
-<figure class="listing" data-src="kernel/lock.c" data-rev="91b5e69" data-lines="45-64"><figcaption>kernel/lock.c@91b5e69:45–64 — 往右移：手上有同一級或更後面的，就不是 0</figcaption><pre><span class="ln" data-n="45"><span class="t-kw">void</span> spin_lock(<span class="t-kw">struct</span> spinlock *l) {</span><span class="ln" data-n="46">    <span class="t-kw">uint32_t</span> me = cpu_id() + <span class="t-num">1</span>;</span><span class="ln" data-n="47">    need_irq_off();</span><span class="ln" data-n="48">    <span class="t-kw">if</span> (l-&gt;cpu == me) {</span><span class="ln" data-n="49">        lock_panic(<span class="t-str">"taken twice by the same CPU\n"</span>);</span><span class="ln" data-n="50">    }</span><span class="ln hot" data-n="51">    <span class="t-kw">if</span> (l-&gt;rank &amp;&amp; ranks[me - <span class="t-num">1</span>] &gt;&gt; l-&gt;rank) {       <span class="t-cmt">/* 手上有同一級或更後面的 */</span></span><span class="ln" data-n="52">        <span class="t-kw">if</span> (!lock_trap) {</span><span class="ln hot" data-n="53">            lock_panic(<span class="t-str">"taken in the wrong order\n"</span>);</span><span class="ln" data-n="54">        }</span><span class="ln" data-n="55">        lock_trap = <span class="t-num">2</span>;</span><span class="ln" data-n="56">    }</span><span class="ln" data-n="57">    <span class="t-kw">while</span> (xchg(&amp;l-&gt;taken, <span class="t-num">1</span>)) {</span><span class="ln" data-n="58">        <span class="t-kw">while</span> (l-&gt;taken) {</span><span class="ln" data-n="59">            <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"pause"</span>);</span><span class="ln" data-n="60">        }</span><span class="ln" data-n="61">    }</span><span class="ln" data-n="62">    l-&gt;cpu = me;</span><span class="ln hot" data-n="63">    ranks[me - <span class="t-num">1</span>] |= l-&gt;rank ? <span class="t-num">1u</span> &lt;&lt; l-&gt;rank : <span class="t-num">0</span>;</span><span class="ln" data-n="64">}</span></pre></figure>
+<figure class="listing" data-src="kernel/lock.c" data-rev="e036bb4" data-lines="45-64"><figcaption>kernel/lock.c@e036bb4:45–64 — 往右移：手上有同一級或更後面的，就不是 0</figcaption><pre><span class="ln" data-n="45"><span class="t-kw">void</span> spin_lock(<span class="t-kw">struct</span> spinlock *l) {</span><span class="ln" data-n="46">    <span class="t-kw">uint32_t</span> me = cpu_id() + <span class="t-num">1</span>;</span><span class="ln" data-n="47">    need_irq_off();</span><span class="ln" data-n="48">    <span class="t-kw">if</span> (l-&gt;cpu == me) {</span><span class="ln" data-n="49">        lock_panic(<span class="t-str">"taken twice by the same CPU\n"</span>);</span><span class="ln" data-n="50">    }</span><span class="ln hot" data-n="51">    <span class="t-kw">if</span> (l-&gt;rank &amp;&amp; ranks[me - <span class="t-num">1</span>] &gt;&gt; l-&gt;rank) {       <span class="t-cmt">/* 手上有同一級或更後面的 */</span></span><span class="ln" data-n="52">        <span class="t-kw">if</span> (!lock_trap) {</span><span class="ln hot" data-n="53">            lock_panic(<span class="t-str">"taken in the wrong order\n"</span>);</span><span class="ln" data-n="54">        }</span><span class="ln" data-n="55">        lock_trap = <span class="t-num">2</span>;</span><span class="ln" data-n="56">    }</span><span class="ln" data-n="57">    <span class="t-kw">while</span> (xchg(&amp;l-&gt;taken, <span class="t-num">1</span>)) {</span><span class="ln" data-n="58">        <span class="t-kw">while</span> (l-&gt;taken) {</span><span class="ln" data-n="59">            <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"pause"</span>);</span><span class="ln" data-n="60">        }</span><span class="ln" data-n="61">    }</span><span class="ln" data-n="62">    l-&gt;cpu = me;</span><span class="ln hot" data-n="63">    ranks[me - <span class="t-num">1</span>] |= l-&gt;rank ? <span class="t-num">1u</span> &lt;&lt; l-&gt;rank : <span class="t-num">0</span>;</span><span class="ln" data-n="64">}</span></pre></figure>
 <p>這樣查的好處是，不用真的撞上。只要那一條路走過一次，就算當時只有自己一個人，也會抓到。上面的實驗就是這樣。</p>
 <div class="ask"><p class="q">deadlock 要有哪些條件才會發生？怎麼避免？</p>
 <p><strong>四個條件要同時成立：一次只能一個人用、拿著一個又等另一個、不能硬搶過來、等的關係繞成一圈。拿掉任何一個就不會發生。最常用的是拿掉最後一個：規定順序。</strong></p>
@@ -470,24 +470,21 @@ spinlock: PANIC: taken in the wrong order  <span class="mk">①</span></pre></di
 <h2 id="fault"><span class="no">43.3</span>第一次碰到一頁，不拿大鎖</h2>
 <h3>先跑一次：不拿大鎖，也沒有小鎖</h3>
 <p>#PF 不拿大鎖之後，<code>fork</code> 出來的父子可能在兩顆 CPU 上同時寫同一頁。這一章替它加了一把小鎖，先把那把鎖拿掉看看：</p>
-<div class="cmdblock" data-run="step43/cow"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/^            spin_lock(cow_lock(old));$/            ;/; s/^            spin_unlock(cow_lock(old));$/            ;/; s/^    spin_lock(cow_lock(frame));$/    ;/; s/^    spin_unlock(cow_lock(frame));$/    ;/' kernel/paging.c
+<div class="cmdblock" data-run="step43/cow"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/^ *spin_lock(cow_lock([a-z]*));/    ;/; s/^ *spin_unlock(cow_lock([a-z]*));/    ;/' kernel/paging.c      # 四行都拿掉
 git diff --stat kernel/paging.c
 make &gt; /dev/null 2&gt;&amp;1
 scripts/qemu-check.sh -c 2 -n none -t 40 -k tests/until-init.keys -l build/x.log tests/smp-hotplug.expect &gt; /dev/null
-tr -d "\r" &lt; build/x.log | grep -a "split:\|smaller locks"
+tr -d "\r" &lt; build/x.log | grep -a "shared page\|smaller locks"
 git checkout -q kernel/</pre></div>
-<div class="outblock" data-run="step43/cow" data-lines="3-7"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">[test] split: 2 pairs talk through pipes, 20000 times each: nobody was left asleep
-[test] split: 2 writers and 2 readers on one pipe: every byte once
-[test] split: while its pages are being moved, a program that is woken up USES them
-[test] split: frames or heap are NOT as before  <span class="mk">①</span>
-[test] FAIL: smaller locks</pre></div><p class="outnote">節錄：只列出第 3–7 行，完整輸出共 7 行（存檔 docs/_build/runs/step43/cow.txt）。</p>
+<div class="outblock" data-run="step43/cow" data-lines="3-4"><div class="tag">實際輸出（2026-12-31）</div><pre class="out">[test] split: two CPUs write or drop one shared page, 300 times: 3 would be KILLED, 1 promises LOST  <span class="mk">①</span>
+[test] FAIL: smaller locks</pre></div><p class="outnote">節錄：只列出第 3–4 行，完整輸出共 4 行（存檔 docs/_build/runs/step43/cow.txt）。</p>
 <ol class="marks">
-<li><b>①</b>頁框的帳對不起來了。每一個行程算出來的結果都是對的，所以不特別去數的話，不會發現。</li>
+<li><b>①</b>300 次裡有幾次撞在一起。KILLED：頁框不夠分，沒做錯事的程式會被殺掉。LOST：答應的數目錯了，之後會有別人倒楣。沒撞在一起的時候，看起來都很正常。</li>
 </ol>
 <p>這就是拆鎖最麻煩的地方：大鎖順便保護了很多東西，拆掉之前要先想清楚它在保護什麼。</p>
 <h3>在門口決定</h3>
 <p>進 kernel 的時候，先看這一趟是什麼。只有幾種可以不拿大鎖就開始：</p>
-<figure class="listing" data-src="kernel/lock.c" data-rev="91b5e69" data-lines="164-182"><figcaption>kernel/lock.c@91b5e69:164–182 — 在門口決定</figcaption><pre><span class="ln" data-n="164"><span class="t-kw">static</span> <span class="t-kw">int</span> klock_free(<span class="t-kw">const</span> <span class="t-kw">struct</span> regs *r) {</span><span class="ln hot" data-n="165">    <span class="t-kw">return</span> !klock_only &amp;&amp; (r-&gt;cs &amp; <span class="t-num">3</span>) == <span class="t-num">3</span> &amp;&amp; (r-&gt;int_no == <span class="t-num">14</span> || (r-&gt;int_no == <span class="t-num">0x80</span> &amp;&amp; syscall_free(r)));</span><span class="ln" data-n="166">}</span><span class="ln" data-n="167"></span><span class="ln" data-n="168"><span class="t-kw">void</span> klock_enter(<span class="t-kw">const</span> <span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="169">    <span class="t-kw">if</span> (inside(r)) {</span><span class="ln" data-n="170">        <span class="t-kw">return</span>;</span><span class="ln" data-n="171">    }</span><span class="ln" data-n="172">    <span class="t-kw">if</span> (measuring) why[cpu_id()] = r-&gt;int_no == <span class="t-num">0x80</span> ? r-&gt;eax &amp; <span class="t-num">63</span> : <span class="t-num">64</span> + (r-&gt;int_no &amp; <span class="t-num">63</span>);</span><span class="ln hot" data-n="173">    <span class="t-kw">if</span> (!klock_free(r)) {</span><span class="ln" data-n="174">        klock_acquire();</span><span class="ln" data-n="175">    }</span><span class="ln" data-n="176">}</span><span class="ln" data-n="177"></span><span class="ln" data-n="178"><span class="t-kw">void</span> klock_exit(<span class="t-kw">const</span> <span class="t-kw">struct</span> regs *r) {</span><span class="ln hot" data-n="179">    <span class="t-kw">if</span> (!inside(r) &amp;&amp; klock_mine()) {</span><span class="ln" data-n="180">        klock_release();</span><span class="ln" data-n="181">    }</span><span class="ln" data-n="182">}</span></pre></figure>
+<figure class="listing" data-src="kernel/lock.c" data-rev="e036bb4" data-lines="164-182"><figcaption>kernel/lock.c@e036bb4:164–182 — 在門口決定</figcaption><pre><span class="ln" data-n="164"><span class="t-kw">static</span> <span class="t-kw">int</span> klock_free(<span class="t-kw">const</span> <span class="t-kw">struct</span> regs *r) {</span><span class="ln hot" data-n="165">    <span class="t-kw">return</span> !klock_only &amp;&amp; (r-&gt;cs &amp; <span class="t-num">3</span>) == <span class="t-num">3</span> &amp;&amp; (r-&gt;int_no == <span class="t-num">14</span> || (r-&gt;int_no == <span class="t-num">0x80</span> &amp;&amp; syscall_free(r)));</span><span class="ln" data-n="166">}</span><span class="ln" data-n="167"></span><span class="ln" data-n="168"><span class="t-kw">void</span> klock_enter(<span class="t-kw">const</span> <span class="t-kw">struct</span> regs *r) {</span><span class="ln" data-n="169">    <span class="t-kw">if</span> (inside(r)) {</span><span class="ln" data-n="170">        <span class="t-kw">return</span>;</span><span class="ln" data-n="171">    }</span><span class="ln" data-n="172">    <span class="t-kw">if</span> (measuring) why[cpu_id()] = r-&gt;int_no == <span class="t-num">0x80</span> ? r-&gt;eax &amp; <span class="t-num">63</span> : <span class="t-num">64</span> + (r-&gt;int_no &amp; <span class="t-num">63</span>);</span><span class="ln hot" data-n="173">    <span class="t-kw">if</span> (!klock_free(r)) {</span><span class="ln" data-n="174">        klock_acquire();</span><span class="ln" data-n="175">    }</span><span class="ln" data-n="176">}</span><span class="ln" data-n="177"></span><span class="ln" data-n="178"><span class="t-kw">void</span> klock_exit(<span class="t-kw">const</span> <span class="t-kw">struct</span> regs *r) {</span><span class="ln hot" data-n="179">    <span class="t-kw">if</span> (!inside(r) &amp;&amp; klock_mine()) {</span><span class="ln" data-n="180">        klock_release();</span><span class="ln" data-n="181">    }</span><span class="ln" data-n="182">}</span></pre></figure>
 <table class="t"><thead><tr><th>不拿大鎖就開始的</th><th>用到什麼</th><th>什麼時候還是要去拿</th></tr></thead><tbody>
 <tr><td>#PF</td><td>自己的 page table、頁框、共用的頁</td><td>那一頁在硬碟上或在檔案裡；頁框不夠；程式真的錯了</td></tr>
 <tr><td>讀寫 pipe</td><td>那一條 pipe、睡和叫醒</td><td>使用者的緩衝區在硬碟上</td></tr>
@@ -527,9 +524,9 @@ git checkout -q kernel/</pre></div>
 <figcaption>圖 43.5 — 多半的時候走上面那一條，走不下去才去下面排隊。</figcaption>
 </figure>
 <!--/gen:f-free-->
-<p>頁框的 bitmap 是大家共用的，所以它有自己的一把鎖。每個函式自己拿、自己放，呼叫的人不用管。只有一個地方比較特別：頁框不夠，要先把別人的頁搬到硬碟上。那還是大鎖的事，而大鎖排在前面，所以要先放掉手上這一把：</p>
-<figure class="listing" data-src="kernel/pmm.c" data-rev="91b5e69" data-lines="309-325"><figcaption>kernel/pmm.c@91b5e69:309–325 — 先放掉小的，才能去拿大的</figcaption><pre><span class="ln" data-n="309"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> take_user(<span class="t-kw">int</span> from_promised) {</span><span class="ln" data-n="310">    <span class="t-kw">uint32_t</span> flags = take(), frame = <span class="t-num">0</span>;</span><span class="ln" data-n="311">    <span class="t-kw">if</span> (!from_promised || promised) {</span><span class="ln" data-n="312">        <span class="t-kw">if</span> (free_frames &lt;= PMM_LOW_KEEP &amp;&amp; swap_total()) {</span><span class="ln hot" data-n="313">            spin_unlock(&amp;lock);</span><span class="ln hot" data-n="314">            klock_need();                 <span class="t-cmt">/* 騰位子要動別的行程的頁、用硬碟：這些還是大鎖保護的 */</span></span><span class="ln" data-n="315">            <span class="t-kw">while</span> (free_frames &lt;= PMM_LOW_KEEP &amp;&amp; swap_make_room() == <span class="t-num">0</span>) { }</span><span class="ln hot" data-n="316">            spin_lock(&amp;lock);</span><span class="ln" data-n="317">        }</span><span class="ln hot" data-n="318">        frame = alloc_user();</span><span class="ln" data-n="319">    }</span><span class="ln" data-n="320">    <span class="t-kw">if</span> (frame &amp;&amp; from_promised) {</span><span class="ln" data-n="321">        promised--;</span><span class="ln" data-n="322">    }</span><span class="ln" data-n="323">    give(flags);</span><span class="ln" data-n="324">    <span class="t-kw">return</span> frame;</span><span class="ln" data-n="325">}</span></pre></figure>
-<p>放掉又拿回來，中間可能有人把剛騰出來的頁框拿走了。沒關係，下一行 <code>alloc_user</code> 本來就會重新找，找不到就照失敗處理。</p>
+<p>頁框的 bitmap 是大家共用的，所以它有自己的一把鎖。每個函式自己拿、自己放，呼叫的人不用管。只有一個地方比較特別：頁框快用完了，要先把別人的頁搬到硬碟上。那還是大鎖的事，而大鎖排在前面，所以要在拿自己的鎖之前先做完：</p>
+<figure class="listing" data-src="kernel/pmm.c" data-rev="e036bb4" data-lines="328-352"><figcaption>kernel/pmm.c@e036bb4:328–352 — 先騰好位子，再拿自己的鎖</figcaption><pre><span class="ln" data-n="328"><span class="t-kw">int</span> pmm_low(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="329">    <span class="t-kw">return</span> free_frames &lt;= PMM_LOW_KEEP &amp;&amp; swap_total();</span><span class="ln" data-n="330">}</span><span class="ln" data-n="331"></span><span class="ln" data-n="332"><span class="t-kw">void</span> pmm_make_room(<span class="t-kw">void</span>) {</span><span class="ln" data-n="333">    <span class="t-kw">uint32_t</span> flags = irq_save();</span><span class="ln hot" data-n="334">    klock_need();                         <span class="t-cmt">/* 騰位子要動別的行程的頁、用硬碟：這些還是大鎖保護的 */</span></span><span class="ln" data-n="335">    <span class="t-kw">while</span> (pmm_low() &amp;&amp; swap_make_room() == <span class="t-num">0</span>) { }</span><span class="ln" data-n="336">    irq_restore(flags);</span><span class="ln" data-n="337">}</span><span class="ln" data-n="338"></span><span class="ln" data-n="339"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> take_user(<span class="t-kw">int</span> from_promised) {</span><span class="ln hot" data-n="340">    <span class="t-kw">if</span> (pmm_low()) {</span><span class="ln hot" data-n="341">        pmm_make_room();                  <span class="t-cmt">/* 在拿自己的鎖之前：大鎖排在前面 */</span></span><span class="ln" data-n="342">    }</span><span class="ln hot" data-n="343">    <span class="t-kw">uint32_t</span> flags = take(), frame = <span class="t-num">0</span>;</span><span class="ln" data-n="344">    <span class="t-kw">if</span> (!from_promised || promised) {</span><span class="ln" data-n="345">        frame = alloc_user();</span><span class="ln" data-n="346">    }</span><span class="ln" data-n="347">    <span class="t-kw">if</span> (frame &amp;&amp; from_promised) {</span><span class="ln" data-n="348">        promised--;</span><span class="ln" data-n="349">    }</span><span class="ln" data-n="350">    give(flags);</span><span class="ln" data-n="351">    <span class="t-kw">return</span> frame;</span><span class="ln" data-n="352">}</span></pre></figure>
+<p>騰好之後、拿鎖之前，別顆可能又拿走幾個。所以搬的時候多留了幾個當緩衝，不是剛好搬一個。</p>
 <h3>兩個人同時分開一頁</h3>
 <p>回到開頭那個實驗。<code>fork</code> 之後，父子共用同一個頁框，誰先寫誰就抄一份（Step 26）。頁框要先答應好才有，兩個人共用一頁時，只多答應了一個，因為先寫的人抄走之後，剩下的那個人直接用舊的就好：</p>
 <!--gen:f-cow-->
@@ -568,8 +565,10 @@ git checkout -q kernel/</pre></div>
 </figure>
 <!--/gen:f-cow-->
 <p>「還有沒有別人在用」這個問題，問的時候和做的時候之間，答案可能會變。所以從問到做完，要拿著同一把鎖。每個頁框一把太多，全部一把又會互相擋，折衷是 16 把，照頁框的號碼分。不同的頁框多半用到不同的鎖：</p>
-<figure class="listing" data-src="kernel/paging.c" data-rev="91b5e69" data-lines="416-434"><figcaption>kernel/paging.c@91b5e69:416–434 — 頁框先拿好，再拿鎖，再問一次</figcaption><pre><span class="ln hot" data-n="416">        <span class="t-kw">if</span> (pmm_frame_shared(old) &amp;&amp; (frame = pmm_alloc_promised()) == <span class="t-num">0</span>) {   <span class="t-cmt">/* 先拿好：要頁框可能要等大鎖，等的時候手上不能有 cow_lock */</span></span><span class="ln" data-n="417">            r = -<span class="t-num">2</span>;</span><span class="ln" data-n="418">        } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="419">            spin_lock(cow_lock(old));</span><span class="ln hot" data-n="420">            <span class="t-kw">if</span> (pd_lookup(pd, virt) != pte) {</span><span class="ln" data-n="421">                r = COW_AGAIN;                     <span class="t-cmt">/* 等大鎖的時候，這一頁被搬走了 */</span></span><span class="ln hot" data-n="422">            } <span class="t-kw">else</span> <span class="t-kw">if</span> (!pmm_frame_shared(old)) {</span><span class="ln" data-n="423">                pd_map(pd, virt, old, keep);       <span class="t-cmt">/* 別人都分走或結束了：這一頁只剩自己，不用抄 */</span></span><span class="ln" data-n="424">            } <span class="t-kw">else</span> <span class="t-kw">if</span> (!frame) {</span><span class="ln" data-n="425">                r = COW_AGAIN;                     <span class="t-cmt">/* 剛才沒有別人，現在有？只有自己 fork 才會多一個人，不會走到這裡 */</span></span><span class="ln" data-n="426">            } <span class="t-kw">else</span> {</span><span class="ln" data-n="427">                <span class="t-kw">uint32_t</span> *p = (<span class="t-kw">uint32_t</span> *)virt, *buf = page_buf[cpu_id()];   <span class="t-cmt">/* 一次 4 bytes：拿著鎖的時候越快越好 */</span></span><span class="ln" data-n="428">                <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_SIZE / <span class="t-num">4</span>; i++) buf[i] = p[i];</span><span class="ln" data-n="429">                pd_map(pd, virt, frame, keep);     <span class="t-cmt">/* 順便 invlpg：下一行寫的就是新的頁框 */</span></span><span class="ln" data-n="430">                <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_SIZE / <span class="t-num">4</span>; i++) p[i] = buf[i];</span><span class="ln" data-n="431">                pmm_free_frame(old);               <span class="t-cmt">/* 舊的少一個人用 */</span></span><span class="ln" data-n="432">                frame = <span class="t-num">0</span>;</span><span class="ln" data-n="433">            }</span><span class="ln hot" data-n="434">            spin_unlock(cow_lock(old));</span></pre></figure>
-<p>注意順序。先看一眼需不需要新的頁框，需要就先拿好，因為拿的時候可能要去等大鎖，手上不能有別的。拿了鎖之後再問一次，如果另一邊剛好走了，就不用抄，把頁框還回去。</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="e036bb4" data-lines="413-433"><figcaption>kernel/paging.c@e036bb4:413–433 — 騰位子、重看、拿鎖、問、做</figcaption><pre><span class="ln hot" data-n="413">    <span class="t-kw">if</span> ((pte &amp; (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW) &amp;&amp; pmm_low()) {</span><span class="ln" data-n="414">        pmm_make_room();                               <span class="t-cmt">/* 可能要等大鎖，等的時候手上不能有 cow_lock。等完這一頁可能也被搬走了 */</span></span><span class="ln hot" data-n="415">        pte = pd_lookup(pd, virt);</span><span class="ln" data-n="416">        r = COW_AGAIN;</span><span class="ln" data-n="417">    }</span><span class="ln" data-n="418">    <span class="t-kw">if</span> ((pte &amp; (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW)) {</span><span class="ln" data-n="419">        <span class="t-kw">uint32_t</span> old = FRAME(pte), keep = ((pte &amp; <span class="t-num">0xFFF</span>) &amp; ~PG_COW) | PG_WRITE, frame;</span><span class="ln hot" data-n="420">        spin_lock(cow_lock(old));                      <span class="t-cmt">/* 從「還有沒有別人」到做完，都拿著：答應的頁框只多一個，不能兩個人都去拿 */</span></span><span class="ln hot" data-n="421">        <span class="t-kw">if</span> (!pmm_frame_shared(old)) {</span><span class="ln" data-n="422">            r = pd_map(pd, virt, old, keep);           <span class="t-cmt">/* 別人都分走或結束了：這一頁只剩自己，不用抄 */</span></span><span class="ln hot" data-n="423">        } <span class="t-kw">else</span> <span class="t-kw">if</span> ((frame = pmm_alloc_promised_now()) == <span class="t-num">0</span>) {</span><span class="ln" data-n="424">            r = -<span class="t-num">2</span>;</span><span class="ln" data-n="425">        } <span class="t-kw">else</span> {</span><span class="ln" data-n="426">            <span class="t-kw">uint32_t</span> *p = (<span class="t-kw">uint32_t</span> *)virt, *buf = page_buf[cpu_id()];   <span class="t-cmt">/* 一次 4 bytes：拿著鎖的時候越快越好 */</span></span><span class="ln" data-n="427">            <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_SIZE / <span class="t-num">4</span>; i++) buf[i] = p[i];</span><span class="ln" data-n="428">            r = pd_map(pd, virt, frame, keep);         <span class="t-cmt">/* 順便 invlpg：下一行寫的就是新的頁框 */</span></span><span class="ln" data-n="429">            <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_SIZE / <span class="t-num">4</span>; i++) p[i] = buf[i];</span><span class="ln" data-n="430">            pmm_free_frame(old);                       <span class="t-cmt">/* 舊的少一個人用 */</span></span><span class="ln" data-n="431">        }</span><span class="ln hot" data-n="432">        spin_unlock(cow_lock(old));</span><span class="ln" data-n="433">    }</span></pre></figure>
+<p>注意順序。頁框快用完的話要先騰位子，那可能要去等大鎖，所以一定在拿這把鎖之前做。等完之後 PTE 要重看，因為騰位子的時候，被搬走的可能剛好就是這一頁。拿了鎖才問還有沒有別人，還有才去拿新的頁框。</p>
+<p>很容易寫成先看一眼「有別人」、先把頁框拿好，再去拿鎖。這樣還是不對：兩顆同時看到有別人，都去拿，而答應過的只有一個。</p>
+<p>swap 也有類似的空隙。讀回一頁的時候，頁框先拿走，硬碟讀完才空出 swap 的那一格，中間總數會少一個。這時不拿大鎖的 <code>sbrk</code> 來問「還夠不夠」，會得到「不夠」。所以 <code>pmm_promise</code> 覺得不夠的時候，會先拿到大鎖再問一次，那時一定已經搬完了。</p>
 <p>抄的時候要一個中繼站（新舊兩個頁框同一時間只有一個看得到）。以前整個 kernel 共用一塊，現在兩顆可能同時在抄，所以每顆一塊。</p>
 
 <h2 id="sleep"><span class="no">43.4</span>拿著小鎖，要怎麼睡著</h2>
@@ -638,7 +637,7 @@ git checkout -q kernel/</pre></div>
 </figure>
 <!--/gen:f-sleep-->
 <p>這是 Step 25 的 lost wakeup，第三次遇到了。第一次靠關中斷，第二次靠大鎖，現在寫的人不拿大鎖，也擋不住。解法是讓「放掉那把鎖」和「睡下去」變成一件事：先排進 queue，才放鎖。</p>
-<figure class="listing" data-src="kernel/wait.c" data-rev="91b5e69" data-lines="41-58"><figcaption>kernel/wait.c@91b5e69:41–58 — 排好隊、標成 BLOCKED，才放掉呼叫的人給的那一把</figcaption><pre><span class="ln hot" data-n="41">    sched_lock();</span><span class="ln" data-n="42">    <span class="t-kw">if</span> (intr &amp;&amp; signal_pending(t)) {</span><span class="ln" data-n="43">        sched_unlock();</span><span class="ln" data-n="44">        <span class="t-kw">if</span> (l) spin_unlock(l);</span><span class="ln" data-n="45">        <span class="t-kw">return</span>;</span><span class="ln" data-n="46">    }</span><span class="ln" data-n="47">    t-&gt;wait_next  = <span class="t-num">0</span>;</span><span class="ln" data-n="48">    t-&gt;waiting_on = q;</span><span class="ln" data-n="49">    t-&gt;interruptible = intr;</span><span class="ln" data-n="50">    <span class="t-kw">if</span> (q-&gt;tail) {</span><span class="ln" data-n="51">        q-&gt;tail-&gt;wait_next = t;</span><span class="ln" data-n="52">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="53">        q-&gt;head = t;</span><span class="ln" data-n="54">    }</span><span class="ln" data-n="55">    q-&gt;tail  = t;</span><span class="ln hot" data-n="56">    t-&gt;state = TASK_BLOCKED;</span><span class="ln hot" data-n="57">    <span class="t-kw">if</span> (l) spin_unlock(l);</span><span class="ln hot" data-n="58">    sched_switch();                    <span class="t-cmt">/* 被叫醒、又輪到它的時候，從這裡接著跑 */</span></span></pre></figure>
+<figure class="listing" data-src="kernel/wait.c" data-rev="e036bb4" data-lines="41-58"><figcaption>kernel/wait.c@e036bb4:41–58 — 排好隊、標成 BLOCKED，才放掉呼叫的人給的那一把</figcaption><pre><span class="ln hot" data-n="41">    sched_lock();</span><span class="ln" data-n="42">    <span class="t-kw">if</span> (intr &amp;&amp; signal_pending(t)) {</span><span class="ln" data-n="43">        sched_unlock();</span><span class="ln" data-n="44">        <span class="t-kw">if</span> (l) spin_unlock(l);</span><span class="ln" data-n="45">        <span class="t-kw">return</span>;</span><span class="ln" data-n="46">    }</span><span class="ln" data-n="47">    t-&gt;wait_next  = <span class="t-num">0</span>;</span><span class="ln" data-n="48">    t-&gt;waiting_on = q;</span><span class="ln" data-n="49">    t-&gt;interruptible = intr;</span><span class="ln" data-n="50">    <span class="t-kw">if</span> (q-&gt;tail) {</span><span class="ln" data-n="51">        q-&gt;tail-&gt;wait_next = t;</span><span class="ln" data-n="52">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="53">        q-&gt;head = t;</span><span class="ln" data-n="54">    }</span><span class="ln" data-n="55">    q-&gt;tail  = t;</span><span class="ln hot" data-n="56">    t-&gt;state = TASK_BLOCKED;</span><span class="ln hot" data-n="57">    <span class="t-kw">if</span> (l) spin_unlock(l);</span><span class="ln hot" data-n="58">    sched_switch();                    <span class="t-cmt">/* 被叫醒、又輪到它的時候，從這裡接著跑 */</span></span></pre></figure>
 <p>寫的人要改環，一定要先拿到 pipe 的鎖。他拿得到的時候，讀的人一定已經排在 queue 上了，叫得到。</p>
 <div class="ask"><p class="q">為什麼 <code>pthread_cond_wait</code> 要傳一個 mutex 進去？</p>
 <p><strong>因為「放掉 mutex」和「開始等」一定要一次做完。分開做的話，別人可以在中間改了條件、叫醒大家，那時我們還沒開始等，這一次就漏掉了。而且醒來之後，條件可能又被別人改掉，所以要放在 while 裡面，不是 if。</strong></p>
@@ -674,7 +673,7 @@ git checkout -q kernel/</pre></div>
 </figure>
 <!--/gen:f-hand-->
 <p>切換之後，跑的已經是另一個 task。所以拿鎖的是前一個，放鎖的是下一個。鎖是跟著 CPU 走的，不是跟著 task 走的，這樣做沒有問題：</p>
-<figure class="listing" data-src="kernel/task.c" data-rev="91b5e69" data-lines="299-311"><figcaption>kernel/task.c@91b5e69:299–311 — 每個剛被換進來的 task，做的第一件事</figcaption><pre><span class="ln" data-n="299"><span class="t-kw">static</span> <span class="t-kw">void</span> task_resumed(<span class="t-kw">int</span> want) {</span><span class="ln hot" data-n="300">    <span class="t-kw">int</span> wait = moving &amp;&amp; current-&gt;vm == moving;</span><span class="ln hot" data-n="301">    sched_unlock();</span><span class="ln" data-n="302">    <span class="t-kw">if</span> (want || wait) {</span><span class="ln hot" data-n="303">        klock_need();</span><span class="ln" data-n="304">    }</span><span class="ln" data-n="305">    <span class="t-kw">if</span> (wait) {</span><span class="ln" data-n="306">        paging_flush();</span><span class="ln" data-n="307">    }</span><span class="ln" data-n="308">    <span class="t-kw">if</span> (!want &amp;&amp; klock_mine()) {</span><span class="ln hot" data-n="309">        klock_release();</span><span class="ln" data-n="310">    }</span><span class="ln" data-n="311">}</span></pre></figure>
+<figure class="listing" data-src="kernel/task.c" data-rev="e036bb4" data-lines="299-311"><figcaption>kernel/task.c@e036bb4:299–311 — 每個剛被換進來的 task，做的第一件事</figcaption><pre><span class="ln" data-n="299"><span class="t-kw">static</span> <span class="t-kw">void</span> task_resumed(<span class="t-kw">int</span> want) {</span><span class="ln hot" data-n="300">    <span class="t-kw">int</span> wait = moving &amp;&amp; current-&gt;vm == moving;</span><span class="ln hot" data-n="301">    sched_unlock();</span><span class="ln" data-n="302">    <span class="t-kw">if</span> (want || wait) {</span><span class="ln hot" data-n="303">        klock_need();</span><span class="ln" data-n="304">    }</span><span class="ln" data-n="305">    <span class="t-kw">if</span> (wait) {</span><span class="ln" data-n="306">        paging_flush();</span><span class="ln" data-n="307">    }</span><span class="ln" data-n="308">    <span class="t-kw">if</span> (!want &amp;&amp; klock_mine()) {</span><span class="ln hot" data-n="309">        klock_release();</span><span class="ln" data-n="310">    }</span><span class="ln" data-n="311">}</span></pre></figure>
 <p>第一次上場的 task 沒有「上次換走的地方」可以回去，所以新的 kernel thread 和 <code>fork</code> 出來的子行程，各有一個入口先做這件事。漏了的話，這把鎖永遠沒有人放。</p>
 <p>大鎖也一樣，要看自己走的時候有沒有拿著：有，回來就補拿；沒有，就把前一個人留下的放掉。<code>want</code> 放在自己的堆疊上，所以每個 task 記得自己的。</p>
 <h3>有人正在搬我的頁</h3>
@@ -735,7 +734,7 @@ git checkout -q kernel/</pre></div>
 </figure>
 <!--/gen:f-unmap-->
 <p>使用者的頁只有一個行程在用，誰在用很清楚。kernel 區是每一份 page table 都一樣的，每顆 CPU 都可能碰過，所以要通知全部的人。做法和上一章一樣，讓它們都到大鎖門口停一下，進來的時候清 TLB：</p>
-<figure class="listing" data-src="kernel/paging.c" data-rev="91b5e69" data-lines="183-196"><figcaption>kernel/paging.c@91b5e69:183–196 — 回來的時候，沒有一顆還記得這一頁</figcaption><pre><span class="ln" data-n="183"><span class="t-kw">void</span> unmap_page(<span class="t-kw">uint32_t</span> virt) {</span><span class="ln" data-n="184">    <span class="t-kw">uint32_t</span> *table = get_table(virt, <span class="t-num">0</span>);</span><span class="ln" data-n="185">    <span class="t-kw">if</span> (!table) {</span><span class="ln" data-n="186">        <span class="t-kw">return</span>;</span><span class="ln" data-n="187">    }</span><span class="ln hot" data-n="188">    table[PT_INDEX(virt)] = <span class="t-num">0</span>;</span><span class="ln" data-n="189">    <span class="t-cmt">/* 不清 TLB 的話，CPU 可能繼續用快取裡的舊翻譯，「已經解除」的頁照樣讀得到 */</span></span><span class="ln hot" data-n="190">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"invlpg (%0)"</span> : : <span class="t-str">"r"</span>(virt) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="191">    <span class="t-kw">if</span> (smp_count() &gt; <span class="t-num">1</span>) {</span><span class="ln" data-n="192">        <span class="t-kw">uint32_t</span> irq = irq_save();</span><span class="ln hot" data-n="193">        klock_stop_others();</span><span class="ln" data-n="194">        irq_restore(irq);</span><span class="ln" data-n="195">    }</span><span class="ln" data-n="196">}</span></pre></figure>
+<figure class="listing" data-src="kernel/paging.c" data-rev="e036bb4" data-lines="183-196"><figcaption>kernel/paging.c@e036bb4:183–196 — 回來的時候，沒有一顆還記得這一頁</figcaption><pre><span class="ln" data-n="183"><span class="t-kw">void</span> unmap_page(<span class="t-kw">uint32_t</span> virt) {</span><span class="ln" data-n="184">    <span class="t-kw">uint32_t</span> *table = get_table(virt, <span class="t-num">0</span>);</span><span class="ln" data-n="185">    <span class="t-kw">if</span> (!table) {</span><span class="ln" data-n="186">        <span class="t-kw">return</span>;</span><span class="ln" data-n="187">    }</span><span class="ln hot" data-n="188">    table[PT_INDEX(virt)] = <span class="t-num">0</span>;</span><span class="ln" data-n="189">    <span class="t-cmt">/* 不清 TLB 的話，CPU 可能繼續用快取裡的舊翻譯，「已經解除」的頁照樣讀得到 */</span></span><span class="ln hot" data-n="190">    <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"invlpg (%0)"</span> : : <span class="t-str">"r"</span>(virt) : <span class="t-str">"memory"</span>);</span><span class="ln" data-n="191">    <span class="t-kw">if</span> (smp_count() &gt; <span class="t-num">1</span>) {</span><span class="ln" data-n="192">        <span class="t-kw">uint32_t</span> irq = irq_save();</span><span class="ln hot" data-n="193">        klock_stop_others();</span><span class="ln" data-n="194">        irq_restore(irq);</span><span class="ln" data-n="195">    }</span><span class="ln" data-n="196">}</span></pre></figure>
 <p>有一個新的條件：等別顆的時候，自己手上不能有任何小鎖。別顆可能正在 kernel 裡、關著中斷，等的就是我們手上那一把；那它永遠走不到門口。<code>klock_stop</code> 一開始就會查，手上除了大鎖還有別的，就停機。</p>
 
 <h2 id="left"><span class="no">43.6</span>沒有拆的</h2>
@@ -781,7 +780,7 @@ git checkout -q kernel/</pre></div>
   <a href="step42.html">← 前章 Step 42：一起跑</a>
   <span class="off">後章 → 沒有後章</span>
 </nav>
-<footer class="colophon">本章節錄取自 commit <code>91b5e69</code>（<code>git show 91b5e69:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step43/</code>，實跑日期 2026-12-31，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step43.body.html</code> 產生。</footer>
+<footer class="colophon">本章節錄取自 commit <code>e036bb4</code>（<code>git show e036bb4:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step43/</code>，實跑日期 2026-12-31，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step43.body.html</code> 產生。</footer>
 </div>
 </body>
 </html>

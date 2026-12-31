@@ -498,10 +498,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 43（2026-12-31，替身工具鏈、QEMU 8.2.2）
 
-- payload 136732 bytes，上限 163840（`KERNEL_SECTORS` 320）。os.img 4946 個磁區（2532352 bytes）：檔案系統在 LBA 321、swap 區 LBA 849、測試用的磁區 LBA 4945。根目錄 33 個檔案（多了 BUSY.ELF）。
-- 兩份一起做、`-smp 2`、主機沒有別的事：memory 40 → 23、heap 30 → 20、fork 27 → 21、pipe 21 → 13、getpid 20 → 18 個 tick。
-- 讓別人等最久的（百萬個週期）：memory #PF 763、munmap 119；heap #PF 429、exit 73；fork #PF 268、exit 204、fork 123；pipe read 256、write 236。
-- `-smp 1`，Step 42 → 43（tick）：memory 35 → 36、heap 33 → 34、fork 25 → 14、pipe 22 → 23、getpid 34 → 32、talk（2 萬次來回，各兩份）72 → 85。用 `-icount shift=2`（時間 = 指令數）：talk 63 → 72、fork 154 → 60，其他差 2% 以內。
+- payload 139900 bytes，上限 163840（`KERNEL_SECTORS` 320）。os.img 4946 個磁區（2532352 bytes）：檔案系統在 LBA 321、swap 區 LBA 849、測試用的磁區 LBA 4945。根目錄 33 個檔案（多了 BUSY.ELF）。
+- 兩份一起做、`-smp 2`、主機沒有別的事：memory 41 → 24、heap 30 → 20、fork 26 → 20、pipe 21 → 13、getpid 20 → 18 個 tick。
+- 讓別人等最久的（百萬個週期）：memory #PF 726、munmap 113；heap #PF 440、exit 57；fork #PF 261、exit 192、fork 124；pipe read 245、write 219。
+- `-smp 1`，Step 42 → 43（tick）：memory 33 → 34、heap 31 → 32、fork 49 → 26、pipe 21 → 21、getpid 33 → 30、talk（2 萬次來回，兩對）69 → 80。用 `-icount shift=2`（時間 = 指令數）：talk 63 → 72、fork（500 次）154 → 60，其他差 2% 以內。
 - 取樣找多花在哪裡：monitor 的 `log exec,nochain` 開 0.6 秒，照函式數 TB。
 - `-smp 2 -n none` 開到 shell 約 14 秒（多了拆鎖前後的比較），`-smp 4` 約 25 秒。
 - swap 那一組（`-m 8 -smp 2`）單獨跑約 105 秒；主機上虛擬 CPU 比核心多一倍時會超過 300 秒。

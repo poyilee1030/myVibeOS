@@ -50,11 +50,11 @@ def f_queue():
 
 
 def f_who():
-    f = Fig("f-who", 300, "讓別人等最久的，單位是百萬個週期。memory：#PF 763、munmap 119。heap：#PF 429、exit 73。fork：#PF 268、exit 204、fork 123。pipe：read 256、write 236")
-    rows = (("memory", (("#PF", 763, "bios"), ("munmap", 119, None))),
-            ("heap", (("#PF", 429, "bios"), ("exit", 73, None))),
-            ("fork", (("#PF", 268, "bios"), ("exit", 204, None), ("fork", 123, None))),
-            ("pipe", (("read", 256, "asm"), ("write", 236, "asm"))))
+    f = Fig("f-who", 300, "讓別人等最久的，單位是百萬個週期。memory：#PF 726、munmap 113。heap：#PF 440、exit 57。fork：#PF 261、exit 192、fork 124。pipe：read 245、write 219")
+    rows = (("memory", (("#PF", 726, "bios"), ("munmap", 113, None))),
+            ("heap", (("#PF", 440, "bios"), ("exit", 57, None))),
+            ("fork", (("#PF", 261, "bios"), ("exit", 192, None), ("fork", 124, None))),
+            ("pipe", (("read", 245, "asm"), ("write", 219, "asm"))))
     k = 0.8
     for i, (name, parts) in enumerate(rows):
         y, x = 24 + i * 56, 110.0
