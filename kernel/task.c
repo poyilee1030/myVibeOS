@@ -326,9 +326,9 @@ void task_yield(void) {
  *  大家都忙回 0。叫過的先記成不閒：接著又有人可以跑時，才會叫下一顆。
  *  被叫醒的不一定還看得到那個 task（可能先被別顆挑走了）：找不到就再睡 */
 static int wake_idle(void) {
-    uint32_t me = cpu_id();
-    for (uint32_t i = 0; i < MAX_CPUS; i++) {
-        uint32_t n = (me + i) % MAX_CPUS;
+    uint32_t me = cpu_id(), all = smp_count();
+    for (uint32_t i = 0; i < all; i++) {
+        uint32_t n = me + i < all ? me + i : me + i - all;
         if (cpu[n].halted) {
             cpu[n].halted = 0;
             cpu[n].need_resched = 1;

@@ -169,7 +169,7 @@ void klock_enter(const struct regs *r) {
     if (inside(r)) {
         return;
     }
-    why[cpu_id()] = r->int_no == 0x80 ? r->eax & 63 : 64 + (r->int_no & 63);
+    if (measuring) why[cpu_id()] = r->int_no == 0x80 ? r->eax & 63 : 64 + (r->int_no & 63);
     if (!klock_free(r)) {
         klock_acquire();
     }

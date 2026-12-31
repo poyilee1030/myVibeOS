@@ -27,7 +27,7 @@
 #include "pit.h"
 
 /* sleep_queued：排進 q、睡下去。intr = 1：先看有沒有 signal，有就不睡。
- *  l（Step 43）：保護「我在等的那件事」的鎖，呼叫的人拿著。排好隊了才放掉它，醒來再拿回來。
+ *  l（Step 43）：保護「我在等的那件事」的鎖，呼叫的人拿著。排好隊了才放掉它；回來時沒有拿著，要再看那件事就再拿一次。
  *  叫醒的人要先拿到 l 才改得了那件事，所以他改的時候，我們一定已經在 queue 上：Step 25 的 lost wakeup 換成鎖，道理一樣。
  *  l = 0：那件事是大鎖保護的，sched_switch 換走之後才會放掉它 */
 static void sleep_queued(struct wait_queue *q, struct spinlock *l, int intr) {
@@ -36,12 +36,12 @@ static void sleep_queued(struct wait_queue *q, struct spinlock *l, int intr) {
     if (t->pid == 0) {
         if (l) spin_unlock(l);
         task_idle();
-        if (l) spin_lock(l);
         return;
     }
     sched_lock();
     if (intr && signal_pending(t)) {
         sched_unlock();
+        if (l) spin_unlock(l);
         return;
     }
     t->wait_next  = 0;
@@ -56,7 +56,6 @@ static void sleep_queued(struct wait_queue *q, struct spinlock *l, int intr) {
     t->state = TASK_BLOCKED;
     if (l) spin_unlock(l);
     sched_switch();                    /* 被叫醒、又輪到它的時候，從這裡接著跑 */
-    if (l) spin_lock(l);
 }
 
 void sleep_on(struct wait_queue *q) {
@@ -111,7 +110,12 @@ void wait_remove(struct task *t) {
     t->waiting_on = 0;
 }
 
+/* 沒有人在等就不用拿 ring_lock。會不會剛好有人正要排進來？呼叫的人是先拿著那把鎖改了那件事，才來叫醒的：
+ *  在那之前看過那件事的人，放掉鎖的時候已經排好了；在那之後才看的人，看到的是新的，不會睡 */
 static void wake(struct wait_queue *q, int all) {
+    if (!q->head) {
+        return;
+    }
     uint32_t flags = irq_save();
     sched_lock();
     while (q->head) {

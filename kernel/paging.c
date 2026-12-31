@@ -150,11 +150,23 @@ int user_page_in(uint32_t addr, int write) {
     return fix_page(addr & 0xFFFFF000u, write) == 0 ? 0 : -1;   /* kernel 等一下在 ring 0 碰它，那時的 #PF 沒有人修 */
 }
 
+/* 每一頁現在就可以碰嗎：在記憶體裡、ring 3 可以用；要寫的話已經可寫（不是 COW）*/
+static int pages_ready(uint32_t pd, uint32_t first, uint32_t last, int write) {
+    uint32_t want = PG_PRESENT | PG_USER | (write ? PG_WRITE : 0);
+    for (uint32_t v = first; v <= last; v += PAGE_SIZE) {
+        if ((pd_lookup(pd, v) & want) != want) return 0;
+    }
+    return first >= USER_SPACE_START && last < USER_SPACE_END;   /* 這一區的 PDE 一律是最寬的，只看 PTE 就夠 */
+}
+
 int user_pages_in(uint32_t addr, uint32_t len, int write) {
+    uint32_t pd = read_cr3(), first = addr & 0xFFFFF000u, last = (len ? addr + len - 1 : addr) & 0xFFFFF000u;
+    if (addr + len >= addr && pages_ready(pd, first, last, write)) {
+        return 0;                                   /* 多半是這樣：看一遍就好（Step 43）*/
+    }
     if (!user_range_ok(addr, len, write)) {
         return -1;
     }
-    uint32_t pd = read_cr3(), first = addr & 0xFFFFF000u, last = (len ? addr + len - 1 : addr) & 0xFFFFF000u;
     for (int tries = 0; tries < 8; tries++) {
         int all = 1;
         for (uint32_t v = first; v <= last; v += PAGE_SIZE) {
@@ -302,6 +314,10 @@ static struct spinlock *cow_lock(uint32_t frame) {
 
 /* 使用者的頁不要了。1 = 還有別人在用（所以沒有真的空出來）*/
 static int user_frame_free(uint32_t frame) {
+    if (!pmm_frame_shared(frame)) {
+        pmm_free_frame(frame);                 /* 只有自己：不會突然多一個人，那只有自己 fork 才會 */
+        return 0;
+    }
     uint32_t irq = irq_save();
     spin_lock(cow_lock(frame));
     int shared = pmm_frame_shared(frame);
@@ -378,10 +394,10 @@ uint32_t pd_fork(uint32_t from) {
 }
 
 /* 複製用的中繼站：新舊兩個頁框同一時間只有一個看得到。每顆 CPU 一份（Step 43）；第 0 顆的在這裡，其他的醒來之前從 heap 拿 */
-static uint8_t first_buf[PAGE_SIZE];
-static uint8_t *page_buf[MAX_CPUS] = { first_buf };
+static uint32_t first_buf[PAGE_SIZE / 4];
+static uint32_t *page_buf[MAX_CPUS] = { first_buf };
 
-void paging_cpu(uint32_t n, uint8_t *buf) {
+void paging_cpu(uint32_t n, uint32_t *buf) {
     page_buf[n] = buf;
 }
 
@@ -408,10 +424,10 @@ int cow_break(uint32_t virt) {
             } else if (!frame) {
                 r = COW_AGAIN;                     /* 剛才沒有別人，現在有？只有自己 fork 才會多一個人，不會走到這裡 */
             } else {
-                uint8_t *p = (uint8_t *)virt, *buf = page_buf[cpu_id()];
-                for (uint32_t i = 0; i < PAGE_SIZE; i++) buf[i] = p[i];
+                uint32_t *p = (uint32_t *)virt, *buf = page_buf[cpu_id()];   /* 一次 4 bytes：拿著鎖的時候越快越好 */
+                for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) buf[i] = p[i];
                 pd_map(pd, virt, frame, keep);     /* 順便 invlpg：下一行寫的就是新的頁框 */
-                for (uint32_t i = 0; i < PAGE_SIZE; i++) p[i] = buf[i];
+                for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) p[i] = buf[i];
                 pmm_free_frame(old);               /* 舊的少一個人用 */
                 frame = 0;
             }

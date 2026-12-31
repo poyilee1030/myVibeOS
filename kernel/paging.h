@@ -54,7 +54,7 @@ int      pd_table(uint32_t pd, uint32_t virt);              /* 先把 virt 那 4
 uint32_t pd_lookup(uint32_t pd, uint32_t virt);             /* 那一頁的 PTE；沒有回 0 */
 int      pd_unmap(uint32_t pd, uint32_t virt);               /* Step 24：清掉使用者區的一頁、還掉它的頁框；0，沒映射 -1，那個頁框還有別的行程在用 1 */
 uint32_t pd_fork(uint32_t pd);                              /* Step 26：複製使用者區的「映射」，頁框共用；沒頁框回 0 */
-void     paging_cpu(uint32_t n, uint8_t *buf);              /* 第 n 顆 CPU 複製頁用的 4 KB（Step 43）*/
+void     paging_cpu(uint32_t n, uint32_t *buf);            /* 第 n 顆 CPU 複製頁用的 4 KB（Step 43）*/
 int      cow_break(uint32_t virt);                          /* Step 26：目前 CR3 裡這一頁是 COW 就讓它可寫；0；不是 COW -1；沒頁框 -2。複本是 fork 時答應過的（Step 34）*/
 uint32_t pd_destroy(uint32_t pd);                           /* 還掉使用者區的頁、page table 與 page directory；回傳還了幾頁 */
 

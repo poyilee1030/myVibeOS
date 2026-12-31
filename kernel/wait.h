@@ -22,7 +22,7 @@ struct wait_queue {                    /* 先睡的先醒；串在 PCB 的 wait_
 /* 下面幾個都要在關中斷的時候呼叫 */
 void sleep_on(struct wait_queue *q);   /* 睡在 q 上、換別人跑；被叫醒才返回。條件要自己再檢查一次 */
 int  sleep_on_intr(struct wait_queue *q);   /* 同上，但收到 signal 也會醒：回 -EINTR，呼叫者要放棄、一路返回（Step 28）*/
-/* 同 sleep_on_intr，但「條件」是 l 保護的，不是大鎖（Step 43）：拿著 l 進來，排好隊才放掉，醒來拿回來才返回 */
+/* 同 sleep_on_intr，但「條件」是 l 保護的，不是大鎖（Step 43）：拿著 l 進來，排好隊才放掉；返回時沒有拿著 */
 struct spinlock;
 int  sleep_on_lock(struct wait_queue *q, struct spinlock *l);
 /* 同上，最多睡到 tick 這個時刻：時間到回 -ETIMEDOUT（Step 31）。一個 task 一次只能睡在一條 queue 上，所以「等人叫」和「等時間」要合在一起 */

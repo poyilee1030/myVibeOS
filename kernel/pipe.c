@@ -55,23 +55,24 @@ static uint32_t run_of(uint32_t pos, uint32_t n) {
  *  Step 43：準備頁可能要等大鎖，所以也一定要在拿 p->lock 之前（順序是大鎖在前）。拿到之後到抄完，中斷關著，
  *  別顆要搬我們的頁得先等我們停在大鎖外面（klock_stop），所以準備好的不會不見。 */
 int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
-    if (copy_to_user(ubuf, "", 0) != 0) {
-        return -EFAULT;                /* 指標先看過：不要睡了很久才發現它是壞的 */
+    if (len == 0) {
+        return user_range_ok(ubuf, 0, 1) ? 0 : -EFAULT;
     }
     uint32_t done = 0;                 /* 有多少拿多少，不等湊滿 */
     while (done < len) {
         uint32_t want = len - done < PIPE_SIZE ? len - done : PIPE_SIZE;
-        if (user_pages_in(ubuf + done, want, 1) != 0) {
+        if (user_pages_in(ubuf + done, want, 1) != 0) {   /* 指標是壞的也在這裡發現，不會睡了很久才知道 */
             if (done) break;           /* 沒交出去的還留在環裡 */
             return -EFAULT;
         }
         spin_lock(&p->lock);
         if (p->head == p->tail) {
             int end = done || !p->open[1];     /* 拿到了一些；或是空的，而且不會再有了：檔尾 */
-            int e = end ? 0 : sleep_on_lock(&p->readers, &p->lock);
-            spin_unlock(&p->lock);
-            if (end) break;
-            if (e) return -EINTR;      /* Step 28 */
+            if (end) {
+                spin_unlock(&p->lock);
+                break;
+            }
+            if (sleep_on_lock(&p->readers, &p->lock) != 0) return -EINTR;   /* Step 28 */
             continue;                  /* 醒來從頭看：環可能又空了 */
         }
         while (want && p->head != p->tail) {   /* 繞過緩衝區的結尾時要分兩段 */
@@ -89,9 +90,8 @@ int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
 }
 
 int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
-    uint8_t chunk;
-    if (copy_from_user(&chunk, ubuf, 0) != 0) {
-        return -EFAULT;
+    if (len == 0) {
+        return user_range_ok(ubuf, 0, 0) ? 0 : -EFAULT;
     }
     uint32_t done = 0;
     while (done < len) {
@@ -106,9 +106,7 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
             return done ? (int)done : -EPIPE;   /* 沒有人會讀了 */
         }
         if (p->head - p->tail == PIPE_SIZE) {
-            int e = sleep_on_lock(&p->writers, &p->lock);
-            spin_unlock(&p->lock);
-            if (e) return done ? (int)done : -EINTR;   /* 已經放進去的算數 */
+            if (sleep_on_lock(&p->writers, &p->lock) != 0) return done ? (int)done : -EINTR;   /* 已經放進去的算數 */
             continue;                  /* 醒來從頭看：可能是有空位，也可能是讀端關了 */
         }
         while (want && p->head - p->tail < PIPE_SIZE) {
