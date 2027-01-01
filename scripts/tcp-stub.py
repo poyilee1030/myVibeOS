@@ -20,7 +20,7 @@ QEMU 的 user 網路把客機連到 10.0.2.2:PORT 的 TCP 接到這裡。
 資料的第 i 個 byte 是 pattern(i)：錯開一個封包、少一個 byte 都看得出來（user/tcp.c 有一份一樣的）。
 
 用法：python3 scripts/tcp-stub.py 指令 參數…
-      開好、跑那個指令、把它的結束碼原樣傳回去。不給指令就一直開著（Ctrl+C 結束），可以配 make run 手動玩。
+      開好、跑那個指令、把它的結束碼原樣傳回去。不給指令就一直開著（Ctrl+C 結束），可以配 make run-curses 手動玩。
 每條連線在 build/tcp-stub.log 記一行：port、最後怎麼了。
 """
 import argparse

@@ -249,7 +249,7 @@ def tcp_flows(segments, lossy=False):
             bad.append(f"{name}：沒有 SYN 就有封包（旗標 {flags:#x}）")
             continue
         if f["end"] in ("refused", "reset"):
-            if not flags & RST:
+            if not flags & RST and not (mine and t - f["cut"] < 0.05):   # 他切掉的那一刻，我們正好在送
                 bad.append(f"{name}：RST 之後還有封包（旗標 {flags:#x}）")
             continue
         if flags & RST and lossy and not mine and len(f["fins"]) == 2:
@@ -259,6 +259,7 @@ def tcp_flows(segments, lossy=False):
             if at is None and (seq != 0 or ack != peer) or at is not None and seq != at:
                 bad.append(f"{name}：{'我們' if mine else '對方'}的 RST 序號不對，收的人不會理它")
             f["end"] = "refused" if at is None else "reset"
+            f["cut"] = t
             continue
         size = len(data) + bool(flags & SYN) + bool(flags & FIN)
         if data:
@@ -404,6 +405,18 @@ def check_open_close(flows):
     return bad, f"；{len(flows)} 條 TCP 連線照序號走完，我們先關 {want[10080, 'closed', 0]} 條、對方先關 {want[10081, 'closed', 1] + 1} 條"
 
 
+def check_httpd(flows):
+    """tests/httpd.keys（Step 48）：全部是外面連進來的。好好關掉的，和中途走掉的那一個客人；我們一段都不用重送，也不切掉別人"""
+    bad, ends = [], [f["end"] for f in flows]
+    if any(f["ours"] != 80 or f["opened"] != 1 for f in flows):
+        bad.append("應該都是別人連我們的 port 80")
+    if len(flows) < 250 or ends.count("reset") > 1 or set(ends) - {"closed", "reset"}:
+        bad.append(f"應該有 250 條以上，除了中途走掉的那一個，都好好關掉；實際 { {e: ends.count(e) for e in set(ends)} }")
+    if any(f["again"][0] for f in flows):
+        bad.append(f"沒有掉封包，我們卻重送了 {sum(f['again'][0] for f in flows)} 段")
+    return bad, f"；{len(flows)} 個客人連進來，{sum(f['fins'][:1] == [0] for f in flows)} 條是我們先關的，送出去 {sum(f['data'][0] for f in flows)} bytes"
+
+
 def check_names(sent):
     """tests/dns.keys：每個名字問了幾次、重送時 port 與內容（連識別碼）一不一樣、隔多久"""
     asks, bad = {}, []
@@ -487,6 +500,10 @@ def main():
         ping += tcp
     elif "get" in sys.argv[2:]:
         more, tcp = check_get(flows)
+        bad += more
+        ping += tcp
+    elif "httpd" in sys.argv[2:]:
+        more, tcp = check_httpd(flows)
         bad += more
         ping += tcp
     elif "tcp" in sys.argv[2:]:

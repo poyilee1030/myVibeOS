@@ -43,6 +43,8 @@ struct socket {
     uint32_t queued;
     struct wait_queue readers;
     struct tcp *tcp;                   /* SOCK_TCP（Step 44）：連上的那一條；0 = 還沒 connect，或沒連成 */
+    int      bound;                    /* 1 = local 是程式自己選的（bind，Step 48）：只能拿來聽 */
+    struct listener *listener;         /* 聽的那一種：永遠沒有 tcp */
 };
 
 static struct socket *all;
@@ -93,6 +95,9 @@ int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
     if (!ip_one_machine(ip) || port > 0xFFFF || (s->kind != SOCK_PING && port == 0)) {
         return -EINVAL;
     }
+    if (s->bound) {
+        return -EINVAL;                /* 選了 port 就是要聽的 */
+    }
     if (s->kind == SOCK_TCP) {         /* 一條連線只有一個對方，不能換 */
         if (!s->tcp && tcp_port_used(s->local)) {
             s->local = new_local(SOCK_TCP);   /* 上一次沒連成，可是還沒完全結束：換一個 port */
@@ -105,9 +110,48 @@ int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
     return 0;
 }
 
+/* ------------------------------------------------------------------ 等人來連（Step 48）
+ *  兩種 socket：聽的那一個只有 port，沒有對方；accept 每次給一個新的，那個才能讀寫。
+ *  port 有沒有人要，只問別的「選了這個 port 的 socket」，不管連線：上一個伺服器留下的 TIME_WAIT 不擋路，不然重開要等一分鐘 */
+int sock_bind(struct socket *s, uint32_t port) {
+    if (s->kind != SOCK_TCP || s->bound || s->tcp || port == 0 || port > 0xFFFF) {
+        return -EINVAL;
+    }
+    for (struct socket *o = all; o; o = o->next) {
+        if (o->kind == SOCK_TCP && o != s && o->local == port && (o->bound || !o->tcp)) return -EADDRINUSE;
+    }
+    s->local = (uint16_t)port;
+    s->bound = 1;
+    return 0;
+}
+
+int sock_listen(struct socket *s, uint32_t most) {
+    return !s->bound || s->listener ? -EINVAL : tcp_listen(s->local, most, &s->listener);
+}
+
+int sock_accept(struct socket *s, struct socket **out) {
+    if (!s->listener) {
+        return -EINVAL;
+    }
+    struct socket *n = kmalloc(sizeof *n);   /* 先拿記憶體：領了才發現放不下，那個客人就白等了 */
+    if (!n) {
+        return -ENOMEM;
+    }
+    *n = (struct socket){ .kind = SOCK_TCP, .local = s->local, .timeout = s->timeout };
+    int e = tcp_accept(s->listener, &n->tcp);
+    if (e) {
+        kfree(n);
+        return e;
+    }
+    n->next = all;
+    all = n;
+    *out = n;
+    return 0;
+}
+
 int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (s->kind == SOCK_TCP) {
-        return s->tcp ? tcp_write(s->tcp, ubuf, len) : -ENOTCONN;   /* 一串 byte，不是一個封包：多長都可以 */
+        return s->tcp ? tcp_write(s->tcp, ubuf, len, s->timeout) : -ENOTCONN;   /* 一串 byte，不是一個封包：多長都可以 */
     }
     if (!s->peer) {
         return -ENOTCONN;
@@ -168,6 +212,7 @@ void sock_close(struct socket *s) {
         link = &(*link)->next;
     }
     *link = s->next;
+    if (s->listener) tcp_unlisten(s->listener);
     if (s->tcp) tcp_close(s->tcp);     /* 只是說「我不要了」：連線還要好好結束，那是 netd 的事 */
     flush(s);
     kfree(s);                          /* 沒有 fd 指著它了，也就不可能有人睡在上面 */

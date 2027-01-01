@@ -1,0 +1,338 @@
+<!--LEDE-->
+<p>前面四章都是我們去找別人。這一章反過來，坐在原地等人來。做完之後，在主機的瀏覽器打開一個網址，看到的每一個字都是 myVibeOS 送出去的：它自己的硬碟、自己的檔案系統、自己的 TCP、自己的網頁伺服器。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>bind</code> 選 port、<code>listen</code> 開門、<code>accept</code> 領走一位客人。領到的是一個新的 fd，客人用它，門還是原來那一個。</dd>
+<dt>誰和誰互動</dt><dd>客人的 SYN 由 <code>tcp.c</code> 的 <code>welcome</code> 接，握手做完排在佇列裡；HTTPD 從 <code>accept</code> 醒來，fork 一個行程給他，那個行程讀要求、讀檔案、寫回去。</dd>
+<dt>這一章不講</dt><dd>https、一條連線問好幾次（keep-alive）、讓區域網路上的別人連進來。</dd>
+<!--FILES-->
+kernel/tcp.c | 在聽的那幾個 port、佇列、有人送 SYN 來怎麼辦；<code>write</code> 也有期限；收過的封包，上面的確認還是要看 | door
+kernel/tcp.h | 同上 | door
+kernel/socket.c | 聽的 socket，<code>accept</code> 生出新的 | door
+kernel/socket.h | 同上 | door
+kernel/file.c | <code>accept</code> 要給一個新的 fd | door
+kernel/file.h | 同上 | door
+kernel/syscall.c | 三個新的 system call | door
+kernel/syscall_nr.h | 35、36、37 號，<code>EADDRINUSE</code> | door
+user/ulib.h | <code>bind</code>、<code>listen</code>、<code>accept</code> | door
+user/httpd.c | 新檔：<code>HTTPD.ELF</code> | many
+user/tcp.c | <code>tcp serve</code>：在自己裡面當客人也當主人 | door
+fs/WWW/INDEX.HTM | 新檔：首頁 | page
+fs/WWW/HOW.TXT | 新檔 | page
+fs/WWW/PATH.SVG | 新檔 | page
+fs/WWW/STYLE.CSS | 新檔 | page
+Makefile | <code>make run-web</code> | page
+scripts/web-check.py | 新檔：從主機這一邊當客人，好的壞的都有 | rude
+scripts/bad-wire.py | 連進來的連線也會掉封包 | rude
+scripts/pcap-check.py | 每一位客人都好好送走 | rude
+scripts/smp-suite.sh | 兩顆 CPU 也跑一次 | rude
+tests/httpd.keys | 新檔 | many
+tests/httpd.expect | 新檔 | many
+tests/httpd-loss.keys | 新檔：線會掉封包的時候 | many
+tests/httpd-loss.expect | 新檔 | many
+tests/net/test_tcp.c | 佇列滿了、還沒領就走了、同一個 port 又來了 | door
+<!--BODY-->
+<h2 id="door">門和房間是兩種東西</h2>
+<h3>先跑一次：自己當主人，也當客人</h3>
+<p><code>tcp serve</code> 在 8099 開門，再 fork 幾個行程從裡面連過來：</p>
+@@C run=step48/serve@@
+@@O run=step48/serve lines=1-9 marks=3,4,5,6,8@@
+<ol class="marks">
+<li>選 port 只能選一次，別人選過的不行（<code>-98</code>）。門不能讀寫，也不能再拿去連別人。</li>
+<li>領到的新 fd 和 <code>connect</code> 成功的那一種一模一樣，兩邊都能讀寫。</li>
+<li>佇列只有一個位子，來了兩個人。第二個的 SYN 沒有人理，過一秒再送一次就進來了。他只覺得慢了一點。</li>
+<li>兩個行程一起等在門口也可以，一人領走一位。</li>
+<li>門關了，還在排隊的那一位會看到連線被切斷。同一個 port 馬上又可以開門，不用等。</li>
+</ol>
+<p>以前的 socket 有對方，這裡的門沒有。門只記一個 port，永遠不會有資料。每來一位客人，kernel 就另外開一條連線給他：</p>
+<!--gen:f-door-->
+<figure class="fig" id="f-door">
+<svg viewBox="0 0 900 320" role="img" aria-label="聽的 socket 只有一個 port。客人的 SYN 來了，kernel 開一條新的連線、做完握手、排進佇列；accept 領走最前面的一條，變成一個新的 fd">
+<defs><marker id="f-door-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">客人</text>
+<rect class="s-box r-dev" x="20" y="44" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="68.5" text-anchor="middle">客人 A</text>
+<line x1="132" y1="64" x2="208" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-dev" x="20" y="106" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="130.5" text-anchor="middle">客人 B</text>
+<line x1="132" y1="126" x2="208" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-dev" x="20" y="168" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="192.5" text-anchor="middle">客人 C</text>
+<line x1="132" y1="188" x2="208" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<text class="s-mono" x="170" y="54" text-anchor="middle">SYN</text>
+<text class="s-head" x="210" y="26">kernel：還沒有人領的連線</text>
+<rect class="s-box r-c" x="210" y="44" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="315" y="61" text-anchor="middle">ESTABLISHED</text>
+<text class="s-sm" x="315" y="78" text-anchor="middle">從 A 來</text>
+<rect class="s-box r-c" x="210" y="106" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="315" y="123" text-anchor="middle">ESTABLISHED</text>
+<text class="s-sm" x="315" y="140" text-anchor="middle">從 B 來</text>
+<rect class="s-box r-c" x="210" y="168" width="210" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="315" y="185" text-anchor="middle">SYN_RCVD</text>
+<text class="s-sm" x="315" y="202" text-anchor="middle">C 的握手還沒做完</text>
+<line x1="422" y1="64" x2="548" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<text class="s-mono" x="484" y="54" text-anchor="middle">accept</text>
+<text class="s-head" x="550" y="26">HTTPD 的 fd</text>
+<rect class="s-box r-asm" x="550" y="106" width="320" height="40" rx="6"/>
+<text class="s-lbl" x="710" y="123" text-anchor="middle">fd 3</text>
+<text class="s-sm" x="710" y="140" text-anchor="middle">聽的：只有 port 80，不能讀寫</text>
+<rect class="s-box r-asm" x="550" y="44" width="320" height="40" rx="6"/>
+<text class="s-lbl" x="710" y="61" text-anchor="middle">fd 4</text>
+<text class="s-sm" x="710" y="78" text-anchor="middle">A 的這一條：能讀、能寫</text>
+<text class="s-sm" x="20" y="244">握手全部由 kernel 做完，程式在忙別的也沒關係。佇列滿了，新的 SYN 就當作沒看到，客人過一秒會再送。</text>
+<text class="s-sm" x="20" y="266">fd 3 從頭到尾都在。accept 幾次，就多幾個 fd，每一個是一位客人。</text>
+<text class="s-sm" x="20" y="288">三條連線在我們這邊的 port 都是 80。靠四個號碼分辨，不會弄混（Step 44）。</text>
+</svg>
+<figcaption>@@FIG:f-door@@ — 虛線的還不能領。它一樣佔一個位子，因為它一樣用掉了記憶體。</figcaption>
+</figure>
+<!--/gen:f-door-->
+@@L path=kernel/tcp.c lines=657-678 hot=657,659,662,666,668,676 cap="welcome：有人送 SYN 來"@@
+<p>這裡和 <code>tcp_connect</code> 很像，只是反過來。我們連別人的時候先送 SYN，狀態是 SYN_SENT。別人連我們，是先收到 SYN，回 SYN＋ACK，狀態是 SYN_RCVD。再收到一個 ACK，就是 ESTABLISHED，後面的路和以前完全一樣。</p>
+<p>程式要做的只剩下領：</p>
+@@L path=kernel/tcp.c lines=692-707 hot=692,697,700,704 cap="tcp_accept：領走最早來的"@@
+<p>客人可能在排隊的時候就把話說完、也把他那一邊關了。這種一樣要領，他說的話還在接收環裡。已經被切斷的就不留了，沒有人知道他來過。</p>
+
+<h2 id="full">滿了不能說「沒有」</h2>
+<h3>先跑一次：滿了就回 RST</h3>
+<p>佇列改成一個位子，滿了就照「沒有人在聽」的辦法回答。六個人同時來抓：</p>
+@@C run=step48/rst@@
+@@O run=step48/rst lines=1-1 marks=1@@
+<ol class="marks">
+<li>有的人拿到了（1888 或 11200 個 byte），有的沒有。56 個 byte 的那幾個是 <code>curl</code> 自己的錯誤訊息，要不要再試，看他自己。</li>
+</ol>
+<p>RST 的意思是「這裡沒有這種東西」，聽的人會馬上放棄。我們的意思其實是「等一下」，而 TCP 沒有這個詞。最接近的說法是什麼都不說：對方以為封包掉了，過一秒會再送一次。那時候多半就有位子了。</p>
+<div class="ask"><p class="q">listen 的第二個參數（backlog）是什麼？設太小或有人惡意灌 SYN 會怎樣？</p>
+<p><strong>是還沒有被 accept 的連線最多幾條。太小的話，尖峰的時候新的 SYN 會被丟掉，客人那邊看起來是連線慢了一秒、三秒。惡意的人只送 SYN、不回 ACK，佇列就一直滿著，真的客人進不來，叫 SYN flood。解法叫 SYN cookie：先不記任何東西，把該記的事情算進起始序號裡，等對方的 ACK 帶回來再還原。</strong></p>
+<p>myVibeOS：最多 8 條，握手做到一半的也算，15 秒沒有回音就丟掉。沒有 SYN cookie，所以擋不住惡意的人。Linux 把做到一半的和做完的分成兩個佇列。</p></div>
+
+<h2 id="many">一位客人一個行程</h2>
+<h3>先跑一次：自己服務，不 fork</h3>
+<p>瀏覽器會先多開幾條連線放著，等一下要用的時候比較快。在那之前它一句話都不說。三條這樣的，再加上一位真的要看網頁的：</p>
+@@C run=step48/one@@
+@@O run=step48/one lines=1-1 marks=1@@
+<ol class="marks">
+<li>第 4 位等了十幾秒。伺服器在前面三條上各等了 5 秒，才輪到他。</li>
+</ol>
+<p>所以一個人一個行程。這是最老的辦法，也最好懂：每個行程只有一位客人，程式從頭寫到尾，不用記「這一位說到哪裡了」。當掉了也只影響他一個。</p>
+<!--gen:f-fork-->
+<figure class="fig" id="f-fork">
+<svg viewBox="0 0 900 330" role="img" aria-label="fork 兩次：HTTPD fork 出中間那個，中間那個再 fork 出孫子就結束；HTTPD 馬上收掉中間那個，關掉客人的 fd，回去 accept。孫子服務客人，結束後由 pid 0 收">
+<defs><marker id="f-fork-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">時間往右</text>
+<text class="s-key" x="20" y="65">HTTPD</text>
+<text class="s-key" x="20" y="155">中間那個</text>
+<text class="s-key" x="20" y="245">孫子</text>
+<rect class="s-box r-asm" x="120" y="40" width="100" height="38" rx="6"/>
+<text class="s-lbl" x="170" y="63.5" text-anchor="middle">accept</text>
+<rect class="s-box r-asm" x="232" y="40" width="86" height="38" rx="6"/>
+<text class="s-lbl" x="275" y="63.5" text-anchor="middle">fork</text>
+<rect class="s-box r-asm" x="330" y="40" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="425" y="63.5" text-anchor="middle">wait 中間那個</text>
+<rect class="s-box r-asm" x="532" y="40" width="110" height="38" rx="6"/>
+<text class="s-lbl" x="587" y="63.5" text-anchor="middle">close(fd)</text>
+<rect class="s-box r-asm" x="654" y="40" width="216" height="38" rx="6"/>
+<text class="s-lbl" x="762" y="63.5" text-anchor="middle">accept 下一個</text>
+<line x1="276" y1="80" x2="276" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<rect class="s-box r-c" x="240" y="130" width="86" height="38" rx="6"/>
+<text class="s-lbl" x="283" y="153.5" text-anchor="middle">fork</text>
+<rect class="s-box r-bios" x="338" y="130" width="86" height="38" rx="6"/>
+<text class="s-lbl" x="381" y="153.5" text-anchor="middle">exit</text>
+<line x1="424" y1="142" x2="470" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<line x1="284" y1="170" x2="284" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<rect class="s-box r-dev" x="248" y="220" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="323" y="243.5" text-anchor="middle">close(門)</text>
+<rect class="s-box r-dev" x="410" y="220" width="330" height="38" rx="6"/>
+<text class="s-lbl" x="575" y="243.5" text-anchor="middle">讀要求、送檔案</text>
+<rect class="s-box r-bios" x="752" y="220" width="118" height="38" rx="6"/>
+<text class="s-lbl" x="811" y="243.5" text-anchor="middle">exit</text>
+<text class="s-sm" x="20" y="290">中間那個一結束，孫子就沒有爸爸了，變成孤兒。孤兒結束的時候由 pid 0 收（Step 20），HTTPD 不用管。</text>
+<text class="s-sm" x="20" y="312">HTTPD 等的只是「再 fork 一次」那一下子，不是等客人看完。</text>
+</svg>
+<figcaption>@@FIG:f-fork@@ — 兩個 close 都不能少：一邊放掉客人，一邊放掉門。</figcaption>
+</figure>
+<!--/gen:f-fork-->
+@@L path=user/httpd.c lines=265-277 hot=265,266,269,270,271,275 cap="hand_over：fork 兩次"@@
+@@L path=user/httpd.c lines=292-298 hot=292,297,298 cap="main：等下一位"@@
+<p>為什麼不 fork 一次就好？行程結束之後要有人 <code>wait</code>，不然會留下一個殭屍，佔著行程表的一格。<code>wait</code> 一次等一個，可是伺服器不能停下來等，不然又變成一次服務一個人。fork 兩次就把這件事交給了 pid 0。</p>
+<p>行程表只有 8 格，kernel 一定有人在用的有兩三格，所以一次大約服務得了 5 位。滿了的時候 <code>fork</code> 會失敗，等一下再試。這段時間新來的都在佇列裡，由 kernel 顧著。</p>
+<h3>先跑一次：忘了關</h3>
+<p>fork 會把 fd 也抄一份（Step 26）。父行程要是忘了關掉客人的那一個：</p>
+@@C run=step48/leak@@
+@@O run=step48/leak lines=1-5 marks=4,5@@
+<ol class="marks">
+<li>前四位都好好的。標頭有說長度，他們數到了就走，沒有發現連線其實沒關。</li>
+<li>第五位起，沒有人理。一個行程只有 8 個 fd，已經用完了，<code>accept</code> 領不到人。</li>
+</ol>
+<p>這種錯在測試的時候很容易過關，因為前幾次都對。</p>
+<div class="ask"><p class="q">一個伺服器要怎麼同時服務很多人？行程、執行緒、epoll 各有什麼好壞？</p>
+<p><strong>一人一個行程：最簡單，互相隔離，可是每個都要記憶體，幾百個就很重。一人一條執行緒：輕一點，可是共用記憶體，要上鎖，一條當掉全部當掉。一條執行緒用 epoll 看著很多 fd，哪一個有動靜就處理哪一個：可以撐上萬條，可是每一位說到哪裡要自己記，而且中間不能有任何會卡住的呼叫。現在的伺服器多半混著用，例如每顆 CPU 一個行程，裡面各自跑 epoll（nginx）。</strong></p>
+<p>myVibeOS：只有第一種。早期的網頁伺服器也是這樣，Apache 後來先把行程開好等著，省掉每次 fork 的時間。</p></div>
+
+<h2 id="ask">他說要哪個檔案，不能照單全收</h2>
+<h3>先跑一次：不看 ..</h3>
+<p>網站只有 <code>/WWW</code> 底下的東西。把檢查拿掉，照他說的路徑去開檔：</p>
+@@C run=step48/dots@@
+@@O run=step48/dots lines=1-11 marks=1,2,9@@
+<ol class="marks">
+<li>往上走一層，再拿一個外面的檔案。</li>
+<li>給了。</li>
+<li>這是根目錄的 NOTES.TXT，不在網站裡。今天是筆記，換成別台機器就是密碼檔。</li>
+</ol>
+<p>檢查兩個點聽起來很簡單，可是網址裡的字可以寫成 <code>%</code> 加上兩位十六進位，<code>%2e</code> 就是一個點。先後順序錯了，就白檢查了：</p>
+<!--gen:f-percent-->
+<figure class="fig" id="f-percent">
+<svg viewBox="0 0 900 210" role="img" aria-label="/%2e%2e/NOTES.TXT：先檢查再解碼，檢查的時候看不到兩個點；先解碼再檢查，才看得到">
+<defs><marker id="f-percent-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">先檢查，再把 %2e 變回來</text>
+<rect class="s-box" x="20" y="42" width="210" height="40" rx="6"/>
+<text class="s-mono" x="125" y="66.5" text-anchor="middle">/%2e%2e/NOTES.TXT</text>
+<line x1="232" y1="62" x2="288" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-bios" x="290" y="42" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="375" y="66.5" text-anchor="middle">有沒有 .. ？沒有</text>
+<line x1="462" y1="62" x2="518" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-bios" x="520" y="42" width="150" height="40" rx="6"/>
+<text class="s-mono" x="595" y="66.5" text-anchor="middle">/../NOTES.TXT</text>
+<line x1="672" y1="62" x2="708" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-bios" x="710" y="42" width="160" height="40" rx="6"/>
+<text class="s-lbl" x="790" y="66.5" text-anchor="middle">走出去了</text>
+<text class="s-head" x="20" y="122">先變回來，再檢查</text>
+<rect class="s-box" x="20" y="138" width="210" height="40" rx="6"/>
+<text class="s-mono" x="125" y="162.5" text-anchor="middle">/%2e%2e/NOTES.TXT</text>
+<line x1="232" y1="158" x2="288" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-asm" x="290" y="138" width="170" height="40" rx="6"/>
+<text class="s-mono" x="375" y="162.5" text-anchor="middle">/../NOTES.TXT</text>
+<line x1="462" y1="158" x2="518" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-asm" x="520" y="138" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="595" y="162.5" text-anchor="middle">有沒有 .. ？有</text>
+<line x1="672" y1="158" x2="708" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-asm" x="710" y="138" width="160" height="40" rx="6"/>
+<text class="s-lbl" x="790" y="162.5" text-anchor="middle">404</text>
+</svg>
+<figcaption>@@FIG:f-percent@@ — 規矩是：檢查的，要是最後真的拿去用的那一份。</figcaption>
+</figure>
+<!--/gen:f-percent-->
+@@L path=user/httpd.c lines=82-107 hot=82,91,97,100,103 cap="file_path：網址 → 檔案的路徑"@@
+<p>這裡不去想「哪些不行」，而是想「哪些可以」：看得見的字、不太長、每一段都不是「.」開頭。看不見的字、解不開的 <code>%</code>、太長的，通通當作沒有這一頁。沒有想到的花樣，也會落在「不行」那一邊。</p>
+<p>找到檔案之後就很平常了，用的都是前面做好的東西：</p>
+@@L path=user/httpd.c lines=254-262 hot=254,257,259,260 cap="talk 的最後一段：送檔案"@@
+<p>標頭裡的 <code>Content-Type</code> 很重要。瀏覽器不看檔名，只看這一行決定怎麼畫。說錯了的話，樣式表不會生效，網頁會變成一堆原始碼。</p>
+
+<h2 id="rude">不守規矩的客人</h2>
+<h3>先跑一次：主機那一邊看到的</h3>
+<p>測試裡的客人好的壞的都有。這是正常的那幾位：</p>
+@@C run=step48/boot@@
+@@O run=step48/boot lines=67-72 marks=68,69,71@@
+<ol class="marks">
+<li>門開了。</li>
+<li>一位客人一行：要什麼、回答幾號、幾個 byte。</li>
+<li>沒有的頁也是一種回答，不是錯誤。</li>
+</ol>
+<p>壞的那些，每一種都要有人負責：</p>
+<table class="t">
+<thead><tr><th>他做了什麼</th><th>沒有管的話</th><th>怎麼辦</th></tr></thead>
+<tbody>
+<tr><td>連上了，什麼都不說</td><td>佔著一個行程</td><td>5 秒沒有動靜就關，什麼都不用回</td></tr>
+<tr><td>每秒擠一個字</td><td>永遠不算「沒有動靜」</td><td>整個要求超過 10 秒就不聽了，回 408</td></tr>
+<tr><td>要求一直說不完</td><td>緩衝區不夠放</td><td>超過 2 KB 就不聽了，回 431</td></tr>
+<tr><td>看到一半就走</td><td>寫的時候收到 SIGPIPE</td><td>結束的是孫子，伺服器不受影響</td></tr>
+<tr><td>要了檔案，卻不收</td><td><code>write</code> 一直睡</td><td><code>write</code> 也有期限，30 秒都沒有進展就不送了</td></tr>
+</tbody>
+</table>
+<p>最後一種以前沒有想到。第 45 章的 <code>write</code> 會一直等到對方收，對客戶端來說沒有問題，人可以按 Ctrl+C。伺服器沒有人在旁邊看，所以這一章讓它也照 socket 的期限。算的是「多久沒有進展」，不是總共多久，收得慢的人不受影響。讀等 5 秒就好，寫卻要等久一點：線不好的時候，同一段掉三次，光是等重送就要 1＋2＋4 秒。</p>
+<p>回絕的時候還有一件小事：</p>
+@@L path=user/httpd.c lines=219-224 hot=219,220,223 cap="refuse：說完不行，還要聽完"@@
+<p>第 45 章說過，還有沒讀的資料就關掉，送出去的是 RST。對方收到 RST，可能會把剛收到、還沒交給程式的東西也丟掉，那他就看不到我們說了什麼。所以先回答，再把他剩下的話聽完、丟掉，等他自己關。當然，聽也有期限。</p>
+<div class="ask"><p class="q">重開伺服器的時候看到「Address already in use」，是為什麼？</p>
+<p><strong>上一次的連線有些是伺服器先關的，還在 TIME_WAIT，要等一兩分鐘。很多系統預設只要那個 port 還有任何連線，就不讓你 bind。伺服器程式都會先設 SO_REUSEADDR，意思是「有 TIME_WAIT 也沒關係」。這樣是安全的，因為每條連線是用四個號碼認的，舊的封包不會跑到新的連線去。如果真的有另一個程式正在聽，設了也不行。</strong></p>
+<p>myVibeOS：一開始就當作設了。只有別的 socket 選了同一個 port 才會回 <code>-98</code>。</p></div>
+
+<h2 id="page">在瀏覽器打開它</h2>
+<h3>先跑一次：那一頁是當場算的</h3>
+@@O run=step48/boot lines=28-52 marks=32,38,48,50,52@@
+<ol class="marks">
+<li>要先說多長，所以先整頁做在記憶體裡，數完才送。</li>
+<li>檔案不會知道這個。重新整理，數字就變。</li>
+<li>正在產生這一頁的就是它自己。上面那個 zombie 是 fork 兩次的中間那個，剛結束，還沒有人收。</li>
+<li>門。沒有對方。</li>
+<li>你現在看這一頁，用的就是這一條。</li>
+</ol>
+<p>真的瀏覽器怎麼連進來？QEMU 的 user 網路像家裡的分享器：裡面的連得出去，外面的連不進來，要另外開一個洞。<code>make run-web</code> 就是開機的時候多說一句「主機的 127.0.0.1:8080 轉給裡面的 80」：</p>
+<pre class="plain">make run-web          # 開機，畫面在終端機裡
+httpd                 # 等 vibeOS&gt; 出現，在裡面打
+                      # 然後用主機的瀏覽器打開 http://127.0.0.1:8080/</pre>
+<p>Ctrl+C 停掉 HTTPD，回到 shell。要離開 QEMU，先按 Esc 再按 2，打 <code>quit</code>。主機的 8080 有人在用的話，改成 <code>make run-web WEB_PORT=8081</code>，網址也跟著改。</p>
+<!--gen:f-road-->
+<figure class="fig" id="f-road">
+<svg viewBox="0 0 900 300" role="img" aria-label="瀏覽器的一個要求經過主機的 8080、QEMU、e1000、netd、TCP、HTTPD、FAT12 到硬碟，再原路回去">
+<defs><marker id="f-road-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">主機</text>
+<rect class="s-box r-dev" x="20" y="42" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="62" text-anchor="middle">瀏覽器</text>
+<text class="s-sm" x="95" y="79" text-anchor="middle">127.0.0.1:8080</text>
+<line x1="172" y1="65" x2="218" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-dev" x="220" y="42" width="190" height="46" rx="6"/>
+<text class="s-lbl" x="315" y="62" text-anchor="middle">QEMU</text>
+<text class="s-sm" x="315" y="79" text-anchor="middle">8080 → 客機的 80</text>
+<line x1="250" y1="90" x2="128" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<text class="s-head" x="20" y="118">myVibeOS</text>
+<rect class="s-box r-c" x="20" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="81" y="152" text-anchor="middle">e1000</text>
+<text class="s-sm" x="81" y="169" text-anchor="middle">中斷</text>
+<line x1="144" y1="155" x2="163" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-c" x="165" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="226" y="152" text-anchor="middle">netd</text>
+<text class="s-sm" x="226" y="169" text-anchor="middle">IP、TCP</text>
+<line x1="289" y1="155" x2="308" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-c" x="310" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="371" y="152" text-anchor="middle">佇列</text>
+<text class="s-sm" x="371" y="169" text-anchor="middle">等 accept</text>
+<line x1="434" y1="155" x2="453" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-asm" x="455" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="516" y="152" text-anchor="middle">HTTPD</text>
+<text class="s-sm" x="516" y="169" text-anchor="middle">fork 一個</text>
+<line x1="579" y1="155" x2="598" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-c" x="600" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="661" y="152" text-anchor="middle">FAT12</text>
+<text class="s-sm" x="661" y="169" text-anchor="middle">照路徑找</text>
+<line x1="724" y1="155" x2="743" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-dev" x="745" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="806" y="152" text-anchor="middle">硬碟</text>
+<text class="s-sm" x="806" y="169" text-anchor="middle">一次一個磁區</text>
+<text class="s-sm" x="81" y="204" text-anchor="middle">Step 29</text>
+<text class="s-sm" x="226" y="204" text-anchor="middle">30、44</text>
+<text class="s-sm" x="371" y="204" text-anchor="middle">48</text>
+<text class="s-sm" x="516" y="204" text-anchor="middle">26、48</text>
+<text class="s-sm" x="661" y="204" text-anchor="middle">16、38</text>
+<text class="s-sm" x="806" y="204" text-anchor="middle">22</text>
+<text class="s-sm" x="20" y="244">回去的路一樣：檔案的 byte 寫進 socket，放進傳送環，切成封包，從 e1000 出去，掉了再送。</text>
+<text class="s-sm" x="20" y="266">主機的 8080 只開給主機自己，區域網路上的別人連不進來。</text>
+</svg>
+<figcaption>@@FIG:f-road@@ — 框下面的數字是哪一個 step 做的。</figcaption>
+</figure>
+<!--/gen:f-road-->
+<p>只綁 127.0.0.1 是故意的。這個伺服器沒有密碼，也沒有經過很多人檢查，不應該讓區域網路上的別人連進來。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>fork 之後忘了關</h3><dl><dt>症狀</dt><dd>前幾次都好，後來就不理人；或瀏覽器一直轉圈</dd><dt>後果</dt><dd>fd 用完；還有人拿著那條連線，所以一直沒有真的關</dd><dt>正解</dt><dd>父行程關客人的，孩子關門（@@S:many@@）</dd></dl></div>
+<div class="pit"><h3>佇列滿了回 RST</h3><dl><dt>症狀</dt><dd>人一多，就有人說連不上</dd><dt>後果</dt><dd>對方以為沒有這個服務，不會再試</dd><dt>正解</dt><dd>不理他，讓他自己再送（@@S:full@@）</dd></dl></div>
+<div class="pit"><h3>先檢查路徑，再解 %</h3><dl><dt>症狀</dt><dd>擋得住 <code>..</code>，擋不住 <code>%2e%2e</code></dd><dt>後果</dt><dd>網站外面的檔案都拿得到</dd><dt>正解</dt><dd>檢查最後真的要用的那一份（@@S:ask@@）</dd></dl></div>
+<div class="pit"><h3>只有「多久沒動靜」的期限</h3><dl><dt>症狀</dt><dd>幾個很慢的人就把伺服器佔滿</dd><dt>後果</dt><dd>每次都在期限前擠一個字，永遠不逾時</dd><dt>正解</dt><dd>另外算整個要求花了多久（@@S:rude@@）</dd></dl></div>
+<div class="pit"><h3>收過的封包整個丟掉</h3><dl><dt>症狀</dt><dd>什麼都沒有掉，關連線卻常常多等一秒</dd><dt>後果</dt><dd>兩邊幾乎同時關的時候，他重送的 FIN 上面帶著新的確認，我們沒看到，就白白重送</dd><dt>正解</dt><dd>內容不要了，上面的確認還是要看（<code>process</code> 的第一段）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>門只有一個 port，不傳資料；每領一位客人，多一個 fd（@@S:door@@）。</li>
+<li>握手由 kernel 做完，程式忙的時候客人在佇列裡等；滿了就不理，不說「沒有」（@@S:full@@）。</li>
+<li>一位客人一個行程，fork 兩次就不用自己收（@@S:many@@）。</li>
+<li>路徑、長度、時間都是客人說的，每一樣都要有上限（@@S:ask@@、@@S:rude@@）。</li>
+<li>主機開一個洞，瀏覽器就連得進來（@@S:page@@）。</li>
+</ul>
+<p>階段十二到這裡結束。從三個封包的握手開始，到重送、流量控制、壅塞控制，再到抓別人的網頁、給別人網頁。中間沒有用到任何一行別人寫的網路程式。</p>
+<p><strong>目前限制</strong>：只會 GET 與 HEAD。一條連線只回答一次，所以有圖有樣式的一頁要連好幾次。同時約 5 位客人，擋不住惡意的人。沒有 https。只在 QEMU 裡試過。</p>
+<p>下一個階段回到 kernel 裡面：同一個程式，要怎麼用兩條執行緒一起跑？</p>
+
+<details class="quiz"><summary>自我測驗 1：兩個人同時連我們的 port 80，kernel 怎麼知道收到的封包是誰的？</summary><p>看四個號碼：對方的位址、對方的 port、我們的位址、我們的 port。後面兩個都一樣，前面兩個不會都一樣，同一台機器上的兩條連線 port 一定不同（Step 44）。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>accept</code> 還沒有呼叫，客人就送了要求過來。這些資料在哪裡？</summary><p>在那條連線自己的接收環裡。連線在握手的時候就建好了，和有沒有人領沒有關係。領走之後第一次 <code>read</code> 就拿得到。</p></details>
+<details class="quiz"><summary>自我測驗 3：HTTPD 正在服務一位客人的時候按 Ctrl+C，那位客人會怎樣？</summary><p>孫子和 HTTPD 在同一個 process group（Step 28），所以一起結束。kernel 關掉他的 socket，已經寫進傳送環的還是會送完，再送 FIN。他會發現長度不夠，知道沒有拿完整。</p></details>
+<details class="quiz"><summary>自我測驗 4：連續服務兩百位客人，每次都是我們先關，TIME_WAIT 要等 60 秒。表只有 16 格，為什麼沒有滿？</summary><p>真的需要位子的時候，最老的 TIME_WAIT 會讓出來（Step 44）。它等得最久，遲到的封包多半早就到了。代價是萬一還有更晚到的，就沒有人認得它，只會得到一個 RST。</p></details>

@@ -478,6 +478,107 @@ static void dead(void) {
     close(fd);
 }
 
+/* ---------------------------------------------------------------- 等人來連（Step 48）。都在這台機器裡面 */
+
+#define DOOR 8099
+
+static int guest(int wait_ms, int n) {             /* 另一個行程：連 DOOR，送 n 個，收回一樣多個。結束碼 0 = 都對 */
+    int pid = fork();
+    if (pid == 0) {
+        for (int i = 3; i < 8; i++) close(i);      /* fork 也把門抄了一份：不關的話，那一邊關了也還有人在聽 */
+        sleep(wait_ms);
+        int fd = socket(SOCK_TCP, 0), e = connect(fd, ME, DOOR);
+        exit(e ? 1 : n == 0 ? read(fd, in, 1) != -ECONNRESET : send(fd, 0, n, 700, 0) != n || receive(fd, n, 1) != n);
+    }
+    return pid;
+}
+
+static int host_one(int door, int n) {             /* 領一個，收 n 個，送回去 */
+    int fd = accept(door), r = fd < 0 ? fd : receive(fd, n, 0);
+    if (r == n) r = send(fd, 0, n, 700, 1);
+    if (fd >= 0) close(fd);
+    return r;
+}
+
+static void serve(void) {
+    int door = socket(SOCK_TCP, 0), other = socket(SOCK_TCP, 0), udp = socket(SOCK_UDP, 0), code = -1, code2 = -1;
+    show("tcp: bind to port 0 = ", bind(door, 0));
+    int e1 = bind(door, 65536), e2 = bind(udp, DOOR), e3 = bind(1, DOOR), e4 = bind(7, DOOR), e5 = listen(door, 1), e6 = accept(door);
+    show(", 65536 = ", e1);
+    show(", UDP = ", e2);
+    show(", not a socket = ", e3);
+    show(", not open = ", e4);
+    show("; listen before bind = ", e5);
+    show(", accept before listen = ", e6);
+    check(e1 == -EINVAL && e2 == -EINVAL && e3 == -ENOTSOCK && e4 == -EBADF && e5 == -EINVAL && e6 == -EINVAL);
+
+    int b = bind(door, DOOR), b2 = bind(other, DOOR), b3 = bind(door, DOOR + 1), c = connect(door, HOST, P_WAIT), l = listen(door, 1), l2 = listen(door, 1);
+    int r = read(door, in, 1), w = write(door, "x", 1);
+    show("tcp: bind = ", b);
+    show(", somebody else on the same port = ", b2);
+    show(", twice = ", b3);
+    show(", connect = ", c);
+    show("; listen = ", l);
+    show(", twice = ", l2);
+    show("; read = ", r);
+    show(", write = ", w);
+    check(b == 0 && b2 == -EADDRINUSE && b3 == -EINVAL && c == -EINVAL && l == 0 && l2 == -EINVAL && r == -ENOTCONN && w == -ENOTCONN);
+
+    int pid = guest(50, 20000), n = host_one(door, 20000);
+    wait(pid, &code);
+    show("tcp: one guest, there and back: ", n);
+    check(n == 20000 && code == 0);
+
+    /* 佇列只有 1 格，先不領：第二個人的 SYN 沒有人理，他過一秒再送一次就排得進去 */
+    pid = guest(0, 300);
+    int pid2 = guest(20, 300);
+    sleep(300);
+    n = host_one(door, 300);
+    int n2 = host_one(door, 300);
+    wait(pid, &code);
+    wait(pid2, &code2);
+    show("tcp: two guests, room for one in the queue: ", n);
+    show(" and ", n2);
+    check(n == 300 && n2 == 300 && code == 0 && code2 == 0);
+
+    /* 兩個行程一起等在同一個門口：一人領一個 */
+    pid = fork();
+    if (pid == 0) exit(host_one(door, 500) != 500);
+    int g = guest(50, 500), g2 = guest(1200, 500), gc = -1, gc2 = -1;
+    n = host_one(door, 500);
+    wait(pid, &code);
+    wait(g, &gc);
+    wait(g2, &gc2);
+    show("tcp: two of us at the door: ", n);
+    show(", the other one: ", code);
+    check(n == 500 && code == 0 && gc == 0 && gc2 == 0);
+
+    signal(SIGINT, on_signal);
+    pid = poke();
+    n = accept(door);
+    wait(pid, 0);
+    signal(SIGINT, SIG_DFL);
+    show("tcp: a signal while we wait for a guest: ", n);
+    check(n == -EINTR);
+
+    /* 有人在排隊，我們不做了：他看到連線被切斷。剛剛的連線還在 TIME_WAIT，同一個 port 馬上可以再用 */
+    pid = guest(0, 0);
+    sleep(300);
+    close(door);
+    wait(pid, &code);
+    b2 = bind(other, DOOR);
+    l = listen(other, 5);
+    pid = guest(0, 300);
+    n = host_one(other, 300);
+    wait(pid, &code2);
+    show("tcp: we leave while somebody waits: he sees a reset: ", code == 0);
+    show("; the same port again at once: ", b2);
+    show(", ", n);
+    check(code == 0 && b2 == 0 && l == 0 && n == 300 && code2 == 0);
+    close(other);
+    close(udp);
+}
+
 int main(int argc, char **argv) {
     touch_all();
     if (argc == 1) {
@@ -488,8 +589,10 @@ int main(int argc, char **argv) {
     else if (same(argv[1], "data")) stream();
     else if (same(argv[1], "loss")) lossy();
     else if (same(argv[1], "dead")) dead();
+    else if (same(argv[1], "serve")) serve();
+    else if (same(argv[1], "settle")) bad |= !settled();      /* 等連線都關完：tests/httpd-loss.keys */
     else {
-        eputs("usage: tcp, tcp out, tcp data, tcp loss or tcp dead\n");
+        eputs("usage: tcp, tcp out, tcp data, tcp loss, tcp dead, tcp serve or tcp settle\n");
         return 1;
     }
     if (argc > 1) puts(bad ? "tcp: something is WRONG\n" : "tcp: all of it as it should be\n");

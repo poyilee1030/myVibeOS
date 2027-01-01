@@ -54,6 +54,9 @@ int  file_is_pipe(const struct task *t, int fd);                  /* 這個 fd �
 int  file_pipe(struct task *t, int fds[2]);                       /* 建一條 pipe、佔兩個 fd；0 或 -errno */
 int  file_socket(struct task *t, int kind, uint32_t timeout_ms);  /* Step 32：開一個 socket、佔一個 fd；回 fd 或 -errno */
 int  file_connect(struct task *t, int fd, uint32_t ip, uint32_t port);
+int  file_bind(struct task *t, int fd, uint32_t port);   /* Step 48 */
+int  file_listen(struct task *t, int fd, uint32_t most);
+int  file_accept(struct task *t, int fd);                /* 新的 fd，或 -errno */
 int  file_dup2(struct task *t, int from, int to);                 /* 讓 to 指到 from 指的東西（to 原本開著就先關）；回 to */
 
 /* Step 35：不經過 fd 用一個檔案：載入程式、mmap */
