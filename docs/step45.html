@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 45：收送資料</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step44.html">← 前章 Step 44：TCP 連線</a>
+  <span class="off">後章 → Step 46：TCP：掉封包也不壞（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 45</span><span class="phase">階段十二 · TCP，用瀏覽器打開 myVibeOS 的網頁（選修）</span></div>
+  <h1>TCP：收送資料</h1>
+  <div class="lede"><p>上一章打了招呼就說再見，中間沒有講話。這一章把中間補上：<code>write</code> 進去的 byte，一個不少、照順序從另一台機器的 <code>read</code> 出來，和 <strong class="k">pipe</strong> 用起來一樣。差別在兩邊不共用記憶體，所以「滿了」這件事，也要用封包告訴對方。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#stream">45.1</a></td><td><code>kernel/socket.c</code>（修改）</td><td><code>read</code>、<code>write</code> 轉給 tcp.c</td></tr>
+<tr><td class="num"><a href="#stream">45.1</a></td><td><code>user/tcp.c</code>（修改）</td><td>新的 <code>tcp data</code>；自己跟自己傳資料</td></tr>
+<tr><td class="num"><a href="#stream">45.1</a></td><td><code>scripts/tcp-stub.py</code>（修改）</td><td>四個新的 port：照樣送回、慢慢讀、一直塞、核對</td></tr>
+<tr><td class="num"><a href="#stream">45.1</a></td><td><code class="new">tests/tcp-data.keys</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#stream">45.1</a></td><td><code class="new">tests/tcp-data.expect</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#rings">45.2</a></td><td><code>kernel/tcp.c</code>（修改）</td><td>兩個環、送多少、視窗、收資料、讀寫</td></tr>
+<tr><td class="num"><a href="#rings">45.2</a></td><td><code>kernel/tcp.h</code>（修改）</td><td><code>tcp_read</code>、<code>tcp_write</code>、PSH</td></tr>
+<tr><td class="num"><a href="#rings">45.2</a></td><td><code>kernel/ip.c</code>（修改）</td><td><code>ip_ready</code>：只問 MAC，不送</td></tr>
+<tr><td class="num"><a href="#rings">45.2</a></td><td><code>kernel/ip.h</code>（修改）</td><td>宣告</td></tr>
+<tr><td class="num"><a href="#window">45.3</a></td><td><code>scripts/pcap-check.py</code>（修改）</td><td>資料有沒有超過對方說的視窗</td></tr>
+<tr><td class="num"><a href="#take">45.5</a></td><td><code>tests/net/test_tcp.c</code>（修改）</td><td>視窗、重疊、MSS、沒讀完就關</td></tr>
+<tr><td class="num"><a href="#page">45.6</a></td><td><code>scripts/smp-suite.sh</code>（修改）</td><td>兩顆 CPU 也跑一次</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>兩台機器之間有一條 byte 流：寫的人塞滿了會睡，讀的人讀到檔尾才拿到 0，中間怎麼切成封包，程式看不到。</dd>
+<dt>誰和誰互動</dt><dd>寫：<code>tcp_write</code> 抄進傳送環，<code>output</code> 切成封包送出去。收：netd 在 <code>process</code> 裡用 <code>take</code> 抄進接收環，叫醒 <code>tcp_read</code>。對方的每個 ACK 進來，<code>process_ack</code> 空出傳送環，再叫一次 <code>output</code>。</dd>
+<dt>這一章不講</dt><dd>封包掉了怎麼辦（Step 46）。現在掉一個就卡住，QEMU 的線不會掉，所以還能用。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>745405d</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step45 745405d
+cd ../myvibeos-step45</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step45</code> 收掉。</p>
+</header>
+
+<h2 id="stream"><span class="no">45.1</span>一串 byte，不是一個一個封包</h2>
+<h3>先跑一次：怎麼切著寫都一樣</h3>
+<p>主機上那支小程式多了四個 port。<code>tcp data</code> 跟它們傳資料，每一個 byte 都核對：</p>
+<div class="cmdblock" data-run="step45/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make
+python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 150 -p build/tcp-data.pcap -k tests/tcp-data.keys tests/tcp-data.expect
+tr -d '\r' &lt; build/serial.log | sed -n '/^tcp: to ourselves/,/^tcp: a child wrote/p'
+tr -d '\r' &lt; build/serial.log | sed -n '/^vibeOS&gt; tcp data/,/^tcp: all/p'
+python3 scripts/tcp-trace.py build/tcp-data.pcap 10087 &gt; build/late.txt
+sed -n '1,14p' build/late.txt
+python3 scripts/tcp-trace.py build/tcp-data.pcap 10086 &gt; build/slow.txt
+grep -n -m1 -B3 -A3 '&lt;-.*視窗 0$' build/slow.txt
+python3 scripts/pcap-check.py build/tcp-data.pcap tcp-data</pre></div>
+<div class="outblock" data-run="step45/boot" data-lines="176-184"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">vibeOS&gt; tcp data
+tcp: 100000 bytes there and back: 100000  <span class="mk">①</span>
+tcp: 1 byte at a time: ok, 20000 at once: ok, 1461 at a time: ok  <span class="mk">②</span>
+tcp: they read slowly: ok, we waited for them  <span class="mk">③</span>
+tcp: we read late: 100000, then the end: 0, CLOSE_WAIT  <span class="mk">④</span>
+tcp: two connections at once, different bytes: 2 of 2 right
+tcp: they reset: read = -104, a child wrote: exit code 141, SIGPIPE ignored: write = -32  <span class="mk">⑤</span>
+tcp: read into a 64 KB buffer = 2000, frames taken: 1
+tcp: all of it as it should be</pre></div><p class="outnote">節錄：只列出第 176–184 行，完整輸出共 206 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>一邊送 100 KB，一邊收它原樣送回來的。</li>
+<li><b>②</b>同樣的內容，一次寫 1 個、20000 個、1461 個 byte，對方收到的都一樣。1461 剛好比一個封包多 1。</li>
+<li><b>③</b>對方發呆三秒才開始讀。我們的 <code>write</code> 塞滿了就睡，等它。</li>
+<li><b>④</b>反過來，我們晚了才讀，對方早就送完關掉了。先讀完剩下的，才看到檔尾。</li>
+<li><b>⑤</b>對方突然切斷：讀的人拿到 −104，寫的人收到 SIGPIPE，和 pipe 一樣。</li>
+</ol>
+<!--gen:f-stream-->
+<figure class="fig" id="f-stream">
+<svg viewBox="0 0 900 290" role="img" aria-label="同一串 byte 切了三次：程式寫 1000、1000、1000，線上是 1000、1460、540，對方讀 3000 一次。三層的切點互不相干，byte 的順序一樣">
+<defs><marker id="f-stream-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">同樣的 3000 個 byte，三層各切各的</text>
+<text class="s-key" x="20" y="74">程式 write</text>
+<rect class="s-box" x="150" y="48" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="251.333" y="73.5" text-anchor="middle">1000</text>
+<rect class="s-box" x="356.667" y="48" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="458" y="73.5" text-anchor="middle">1000</text>
+<rect class="s-box" x="563.333" y="48" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="664.667" y="73.5" text-anchor="middle">1000</text>
+<text class="s-key" x="20" y="144">線上的封包</text>
+<rect class="s-box r-dev" x="150" y="118" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="251.333" y="143.5" text-anchor="middle">1000</text>
+<rect class="s-box r-dev" x="356.667" y="118" width="297.733" height="42" rx="6"/>
+<text class="s-lbl" x="505.533" y="143.5" text-anchor="middle">1460</text>
+<rect class="s-box r-dev" x="658.4" y="118" width="107.6" height="42" rx="6"/>
+<text class="s-lbl" x="712.2" y="143.5" text-anchor="middle">540</text>
+<text class="s-key" x="20" y="214">對方 read</text>
+<rect class="s-box r-c" x="150" y="188" width="616" height="42" rx="6"/>
+<text class="s-lbl" x="458" y="213.5" text-anchor="middle">3000</text>
+<text class="s-sm" x="20" y="258">第一次寫的時候沒有東西在路上，所以馬上送。後面兩次寫進來時對方的視窗滿了，等它打開，就合成一個滿的與一個尾巴。</text>
+<text class="s-sm" x="20" y="278">切在哪裡每次都可能不一樣。不會變的只有：第幾個 byte 是什麼。</text>
+</svg>
+<figcaption>圖 45.1 — TCP 只保證 byte 的順序，不保證你寫幾次、對方就讀幾次。</figcaption>
+</figure>
+<!--/gen:f-stream-->
+<p>這是用 TCP 最常犯的錯。對方寫一次 1000 個 byte，你 <code>read</code> 一次，平常剛好拿到 1000 個，看起來是一對一。哪天線上切在別的地方，就只拿到 540 個。要知道一則訊息到哪裡為止，得自己在內容裡說，例如先送長度，或用換行分開。</p>
+<p>每個 byte 都有編號，這一點上一章就說過了。SYN 是第 0 號，所以資料從第 1 號開始，一個 byte 一號，FIN 排在最後一個 byte 後面。</p>
+<div class="ask"><p class="q">什麼是「黏包」？TCP 要怎麼處理？</p>
+<p><strong>寫兩次、對方一次讀到，或寫一次、對方分兩次讀到，都是正常的。TCP 本來就沒有「包」，它給的是一串 byte。所以這不是 TCP 的問題，是應用程式的協定要定出邊界：固定長度、先送長度再送內容、或用分隔符號。讀的那一邊要一直讀到湊滿一則為止。</strong></p>
+<p>myVibeOS：<code>user/tcp.c</code> 的 <code>receive</code> 就是一個讀到湊滿的迴圈。</p></div>
+
+<h2 id="rings"><span class="no">45.2</span>兩個環，六個序號</h2>
+<p>每條連線從 heap 拿兩個 8 KB 的環。寫的那個放「程式寫了、對方還沒確認」的，讀的那個放「收到了、程式還沒讀」的。全部的狀態就是六個序號：</p>
+<!--gen:f-rings-->
+<figure class="fig" id="f-rings">
+<svg viewBox="0 0 900 340" role="img" aria-label="傳送環：snd_una 到 snd_nxt 是送出去還沒確認的，snd_nxt 到 snd_end 是還沒送的。接收環：rcv_read 到 rcv_nxt 是收到還沒讀的，rcv_nxt 到 rcv_told 是說過放得下的">
+<defs><marker id="f-rings-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">傳送環：程式從右邊放，對方確認了才從左邊空出來</text>
+<rect class="s-box" x="40" y="44" width="150" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="115" y="71.5" text-anchor="middle">確認過，不要了</text>
+<rect class="s-box r-bios" x="190" y="44" width="230" height="46" rx="6"/>
+<text class="s-lbl" x="305" y="71.5" text-anchor="middle">送出去了，還沒有回音</text>
+<line x1="190" y1="120" x2="190" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="190" y="136" text-anchor="middle">snd_una</text>
+<rect class="s-box r-asm" x="420" y="44" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="525" y="71.5" text-anchor="middle">程式寫了，還沒送</text>
+<line x1="420" y1="120" x2="420" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="420" y="136" text-anchor="middle">snd_nxt</text>
+<rect class="s-box" x="630" y="44" width="230" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="745" y="71.5" text-anchor="middle">空的</text>
+<line x1="630" y1="120" x2="630" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="630" y="136" text-anchor="middle">snd_end</text>
+<text class="s-head" x="20" y="176">接收環：netd 從右邊放，程式從左邊讀走</text>
+<rect class="s-box" x="40" y="194" width="150" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="115" y="221.5" text-anchor="middle">讀過了</text>
+<rect class="s-box r-asm" x="190" y="194" width="230" height="46" rx="6"/>
+<text class="s-lbl" x="305" y="221.5" text-anchor="middle">收到了，還沒讀</text>
+<line x1="190" y1="270" x2="190" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="190" y="286" text-anchor="middle">rcv_read</text>
+<rect class="s-box r-dev" x="420" y="194" width="300" height="46" rx="6"/>
+<text class="s-lbl" x="570" y="221.5" text-anchor="middle">說過放得下：對方可以送到這裡</text>
+<line x1="420" y1="270" x2="420" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="420" y="286" text-anchor="middle">rcv_nxt</text>
+<rect class="s-box" x="720" y="194" width="140" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="790" y="221.5" text-anchor="middle">還不能送</text>
+<line x1="720" y1="270" x2="720" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="720" y="286" text-anchor="middle">rcv_told</text>
+<text class="s-sm" x="20" y="314">每一條線都是一個序號，只會往右走。環裡的位置是「序號除以 8192 的餘數」，所以不用另外記。</text>
+<text class="s-sm" x="20" y="332">橘色那一段送出去了還留著：要是掉在路上，只有這裡還有一份。</text>
+</svg>
+<figcaption>圖 45.2 — 六個序號，就是一條連線的資料的全部狀態。</figcaption>
+</figure>
+<!--/gen:f-rings-->
+<p>送出去的東西不能馬上丟。封包要是掉了，只有傳送環還有一份。所以空位是從 <code>snd_una</code> 算起，不是從 <code>snd_nxt</code>。</p>
+<p>環的大小是 2 的 13 次方，所以「序號除以 8192 的餘數」就是位置，序號繞回 0 的時候也剛好接得上。環的頭和尾都不用另外記。</p>
+<p>接下來是一次送多少：</p>
+<!--gen:f-pick-->
+<figure class="fig" id="f-pick">
+<svg viewBox="0 0 900 250" role="img" aria-label="一次送多少：還沒送的、對方還放得下的、一個封包裝得下的，三個取最小。放得下的比想送的少，而且路上還有東西，就先不送">
+<defs><marker id="f-pick-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一個封包裝多少？三個取最小</text>
+<text class="s-key" x="20" y="60">還沒送的</text>
+<text class="s-mono" x="20" y="76">snd_end − snd_nxt</text>
+<rect class="s-box r-asm" x="220" y="44" width="600" height="36" rx="6"/>
+<text class="s-lbl" x="520" y="66.5" text-anchor="middle">5000</text>
+<text class="s-key" x="20" y="106">對方還放得下的</text>
+<text class="s-mono" x="20" y="122">視窗 − 路上的</text>
+<rect class="s-box r-dev" x="220" y="90" width="360" height="36" rx="6"/>
+<text class="s-lbl" x="400" y="112.5" text-anchor="middle">3000</text>
+<text class="s-key" x="20" y="152">一個封包裝得下的</text>
+<text class="s-mono" x="20" y="168">對方說的 MSS</text>
+<rect class="s-box r-c" x="220" y="136" width="175.2" height="36" rx="6"/>
+<text class="s-lbl" x="307.6" y="158.5" text-anchor="middle">1460</text>
+<line x1="396" y1="40" x2="396" y2="184" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="20" y="212">這裡是 1460。送完再算一次：還沒送的剩 3540、放得下的剩 1540，又是 1460。第三次放得下的只剩 80。</text>
+<text class="s-sm" x="20" y="232">80 個 byte 也能送，可是標頭就要 54 個。路上還有兩個封包，等它們的回音，下一次就有更大的空位。</text>
+</svg>
+<figcaption>圖 45.3 — 送多少由三個人決定：自己、對方、線。</figcaption>
+</figure>
+<!--/gen:f-pick-->
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="144-165"><figcaption>kernel/tcp.c@745405d:144–165 — output：把現在可以送的都送出去</figcaption><pre><span class="ln hot" data-n="144"><span class="t-kw">static</span> <span class="t-kw">int</span> output(<span class="t-kw">struct</span> tcp *c) {</span><span class="ln" data-n="145">    <span class="t-kw">int</span> sent = <span class="t-num">0</span>;</span><span class="ln" data-n="146">    <span class="t-kw">if</span> (c-&gt;state != ESTABLISHED &amp;&amp; c-&gt;state != CLOSE_WAIT &amp;&amp; c-&gt;state != FIN_WAIT_1 &amp;&amp; c-&gt;state != CLOSING &amp;&amp; c-&gt;state != LAST_ACK) {</span><span class="ln" data-n="147">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="148">    }</span><span class="ln" data-n="149">    <span class="t-kw">while</span> (!fin_sent(c)) {</span><span class="ln" data-n="150">        <span class="t-kw">uint32_t</span> flying = c-&gt;snd_nxt - c-&gt;snd_una, left = c-&gt;snd_end - c-&gt;snd_nxt;</span><span class="ln hot" data-n="151">        <span class="t-kw">uint32_t</span> room = c-&gt;snd_wnd &gt; flying ? c-&gt;snd_wnd - flying : <span class="t-num">0</span>;</span><span class="ln hot" data-n="152">        <span class="t-kw">uint32_t</span> n = left &lt; c-&gt;mss ? left : c-&gt;mss;</span><span class="ln" data-n="153">        <span class="t-kw">if</span> (n &gt; room) {</span><span class="ln hot" data-n="154">            n = flying ? <span class="t-num">0</span> : room;     <span class="t-cmt">/* 只剩一點點空位：等路上的都到了再說，不要把資料切得很碎 */</span></span><span class="ln" data-n="155">        }</span><span class="ln hot" data-n="156">        <span class="t-kw">int</span> fin = c-&gt;fin &amp;&amp; n == left;</span><span class="ln" data-n="157">        <span class="t-kw">if</span> (n == <span class="t-num">0</span> &amp;&amp; !fin) {</span><span class="ln" data-n="158">            <span class="t-kw">break</span>;</span><span class="ln" data-n="159">        }</span><span class="ln" data-n="160">        <span class="t-kw">uint32_t</span> seq = c-&gt;snd_nxt;</span><span class="ln" data-n="161">        c-&gt;snd_nxt += n + (<span class="t-kw">uint32_t</span>)fin;</span><span class="ln" data-n="162">        send(c, (<span class="t-kw">uint8_t</span>)(TCP_ACK | (n &amp;&amp; n == left ? TCP_PSH : <span class="t-num">0</span>) | (fin ? TCP_FIN : <span class="t-num">0</span>)), seq, n);</span><span class="ln" data-n="163">        sent = <span class="t-num">1</span>;</span><span class="ln" data-n="164">    }</span><span class="ln" data-n="165">    <span class="t-kw">return</span> sent;</span></pre></figure>
+<p>FIN 只跟在最後一個 byte 後面。程式 <code>close</code> 的時候傳送環裡可能還有好幾千個 byte，所以 <code>close</code> 只立一個旗子，<code>output</code> 送到最後才輪到它。那時候程式可能早就結束了，由 netd 收到一個 ACK、送一段，慢慢送完。</p>
+<p>一個封包最多裝多少，由對方在 SYN 的選項裡說，叫 MSS。沒說就當 536。這個值是對方寫的，不能照單全收：寫 0 的話會永遠送不出去，所以太小的當成 64。</p>
+
+<h2 id="window"><span class="no">45.3</span>視窗：我還放得下多少</h2>
+<h3>先跑一次：不管對方放不放得下</h3>
+<p>pipe 滿了，寫的人看得到同一個環，自己就知道要睡。這裡看不到對方的環，所以每個封包都要帶一個數字：我還放得下多少。不理它的話會怎樣？</p>
+<div class="cmdblock" data-run="step45/overrun"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/tcp.c'
+s = open(p).read()
+old = 'c-&gt;snd_wnd &gt; flying ? c-&gt;snd_wnd - flying : 0;'
+assert s.count(old) == 1
+open(p, 'w').write(s.replace(old, 'BUF;                     /* 實驗：不管對方放得下多少 */'))
+def keys(line):
+    return ''.join('sendkey ' + {' ': 'spc'}.get(c, c) + '\n' for c in line) + 'sendkey ret\n'
+open('build/x.keys', 'w').write('waitfor vibeOS&gt; \n' + keys('tcp data') + 'waitfor they read slowly\nquit\n')
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 75 -p build/x.pcap -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; tcp data/,$p'
+python3 scripts/tcp-trace.py build/x.pcap 10086 &gt; build/x.txt
+grep -n -m1 -A7 '&lt;-.*視窗 0$' build/x.txt
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step45/overrun" data-lines="1-11"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">vibeOS&gt; tcp data
+tcp: 100000 bytes there and back: 100000
+tcp: 1 byte at a time: ok, 20000 at once: ok, 1461 at a time: ok  <span class="mk">①</span>
+4427:   0.087 s &lt;- ACK      序號 1，確認 2941261，視窗 0  <span class="mk">②</span>
+4428-   0.087 s -&gt; ACK      序號 2942925，1176 bytes，確認 1，視窗 8192
+4429-   0.087 s &lt;- ACK      序號 1，確認 2941261，視窗 0
+4430-   0.087 s -&gt; ACK      序號 2944101，1460 bytes，確認 1，視窗 8192  <span class="mk">③</span>
+4431-   0.087 s &lt;- ACK      序號 1，確認 2941261，視窗 0
+4432-   0.087 s -&gt; ACK      序號 2945561，1460 bytes，確認 1，視窗 8192
+4433-   0.087 s &lt;- ACK      序號 1，確認 2941261，視窗 0
+4434-   0.087 s -&gt; ACK      序號 2947021，1176 bytes，確認 1，視窗 8192</pre></div>
+<ol class="marks">
+<li><b>①</b>對方讀得快的時候看不出來。下一個測試是讀得慢的，就停在這裡，再也沒有下一行。</li>
+<li><b>②</b>對方說：我只收到 2941261，而且放不下了（視窗 0）。</li>
+<li><b>③</b>我們還是一直送，它每收一個就丟一個、再說一次。丟掉的那些我們以為送到了，永遠不會再送。</li>
+</ol>
+<p>照規矩來的時候，同一個地方是這樣：</p>
+<div class="outblock" data-run="step45/boot" data-lines="199-205"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">4417-   0.088 s -&gt; ACK      序號 2939309，696 bytes，確認 1，視窗 8192
+4418-   0.088 s &lt;- ACK      序號 1，確認 2940005，視窗 1256
+4419-   0.088 s -&gt; ACK      序號 2940005，1256 bytes，確認 1，視窗 8192  <span class="mk">①</span>
+4420:   0.088 s &lt;- ACK      序號 1，確認 2941261，視窗 0  <span class="mk">②</span>
+4421-   8.661 s &lt;- ACK      序號 1，確認 2941261，視窗 65535  <span class="mk">③</span>
+4422-   8.662 s -&gt; ACK      序號 2941261，1460 bytes，確認 1，視窗 8192  <span class="mk">④</span>
+4423-   8.662 s &lt;- ACK      序號 1，確認 2942721，視窗 65535</pre></div><p class="outnote">節錄：只列出第 199–205 行，完整輸出共 206 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>它只剩 1256 個 byte 的位置，我們就剛好送 1256 個。</li>
+<li><b>②</b>滿了。我們停下來，環很快也塞滿，<code>write</code> 睡著。</li>
+<li><b>③</b>八秒半之後，它的程式開始讀，主動說「空了」。</li>
+<li><b>④</b>馬上繼續送。一個 byte 都沒有白送。</li>
+</ol>
+<p>反過來，我們晚了才讀，每個 ACK 裡的視窗就越來越小：</p>
+<div class="outblock" data-run="step45/boot" data-lines="185-198"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:49159 與 10.0.2.2:10087
+   0.000 s -&gt; SYN      序號 0
+   0.007 s &lt;- SYN+ACK  序號 0，確認 1，視窗 65535
+   0.007 s -&gt; ACK      序號 1，確認 1，視窗 8192  <span class="mk">①</span>
+   0.008 s &lt;- ACK      序號 1，1440 bytes，確認 1，視窗 65535
+   0.008 s &lt;- ACK      序號 1441，1440 bytes，確認 1，視窗 65535
+   0.009 s -&gt; ACK      序號 1，確認 1441，視窗 6752  <span class="mk">②</span>
+   0.009 s &lt;- ACK      序號 2881，1440 bytes，確認 1，視窗 65535
+   0.009 s &lt;- ACK      序號 4321，1440 bytes，確認 1，視窗 65535
+   0.009 s -&gt; ACK      序號 1，確認 2881，視窗 5312
+   0.009 s &lt;- ACK      序號 5761，1440 bytes，確認 1，視窗 65535
+   0.009 s -&gt; ACK      序號 1，確認 4321，視窗 3872
+   0.009 s -&gt; ACK      序號 1，確認 5761，視窗 2432  <span class="mk">③</span>
+   0.009 s -&gt; ACK      序號 1，確認 7201，視窗 992  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 185–198 行，完整輸出共 206 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>我們說：放得下 8192。</li>
+<li><b>②</b>收到 1440，程式還沒讀，剩 6752。</li>
+<li><b>③</b>確認往右走，視窗跟著變小，兩個加起來一直是 8193。</li>
+<li><b>④</b>剩 992，放不下一個滿的封包了。對方就停了。</li>
+</ol>
+<!--gen:f-edge-->
+<figure class="fig" id="f-edge">
+<svg viewBox="0 0 900 300" role="img" aria-label="視窗的右邊界。收到 1440 個 byte，還沒讀，確認往右、視窗變小，右邊界不動；讀走之後右邊界才往右">
+<defs><marker id="f-edge-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">視窗其實是一條界線：「到第幾號之前都可以送」</text>
+<text class="s-key" x="20" y="70">剛連上</text>
+<rect class="s-box r-dev" x="220" y="48" width="507.904" height="34" rx="6"/>
+<text class="s-lbl" x="473.952" y="69.5" text-anchor="middle">8192</text>
+<text class="s-key" x="20" y="120">收了一個</text>
+<rect class="s-box r-asm" x="220" y="98" width="89.28" height="34" rx="6"/>
+<text class="s-lbl" x="264.64" y="119.5" text-anchor="middle">收到了</text>
+<rect class="s-box r-dev" x="309.28" y="98" width="418.624" height="34" rx="6"/>
+<text class="s-lbl" x="518.592" y="119.5" text-anchor="middle">6752</text>
+<text class="s-key" x="20" y="170">收了五個</text>
+<rect class="s-box r-asm" x="220" y="148" width="446.4" height="34" rx="6"/>
+<text class="s-lbl" x="443.2" y="169.5" text-anchor="middle">收到了</text>
+<rect class="s-box r-dev" x="666.4" y="148" width="61.504" height="34" rx="6"/>
+<text class="s-lbl" x="697.152" y="169.5" text-anchor="middle"></text>
+<text class="s-key" x="735.904" y="170">992</text>
+<text class="s-key" x="20" y="220">程式讀了 4096</text>
+<rect class="s-box r-asm" x="220" y="198" width="446.4" height="34" rx="6"/>
+<text class="s-lbl" x="443.2" y="219.5" text-anchor="middle">收到了</text>
+<rect class="s-box r-dev" x="666.4" y="198" width="315.456" height="34" rx="6"/>
+<text class="s-lbl" x="824.128" y="219.5" text-anchor="middle">5088</text>
+<line x1="727.904" y1="40" x2="727.904" y2="240" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="20" y="268">前三列的右邊都停在同一個地方，因為程式還沒讀。說出去的界線不能往左收：對方可能已經照它送了。</text>
+<text class="s-sm" x="20" y="288">標頭裡寫的是長度，不是界線。對方把「確認到第幾號」加上「視窗」，就是那條線。</text>
+</svg>
+<figcaption>圖 45.4 — 收到資料，線不動；讀走資料，線才往右。</figcaption>
+</figure>
+<!--/gen:f-edge-->
+<div class="ask"><p class="q">流量控制和壅塞控制有什麼不同？</p>
+<p><strong>流量控制怕的是對方來不及讀：對方在每個封包裡說自己還放得下多少，送的人不能超過。壅塞控制怕的是中間的路塞住：沒有人會告訴你，只能從掉封包或變慢去猜，自己少送一點。實際能送多少，是兩個裡面比較小的。</strong></p>
+<p>myVibeOS：這一章只有前一個（<code>snd_wnd</code>），後一個在 Step 46。</p></div>
+
+<h2 id="silly"><span class="no">45.4</span>空出來了，什麼時候說</h2>
+<h3>先跑一次：空出來了，不說</h3>
+<p>視窗是附在別的封包上講的。對方停下來等的時候，沒有封包給我們附，所以程式讀走之後要自己送一個 ACK 去說。忘了這件事：</p>
+<div class="cmdblock" data-run="step45/noupdate"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/tcp.c'
+s = open(p).read()
+old = 'c-&gt;rcv_read + BUF - c-&gt;rcv_told &gt;= BUF / 2)'
+assert s.count(old) == 1
+open(p, 'w').write(s.replace(old, 'c-&gt;peer == NET_IP &amp;&amp; ' + old + '   /* 實驗：對方是別台機器的時候不說 */'))
+def keys(line):
+    return ''.join('sendkey ' + {' ': 'spc'}.get(c, c) + '\n' for c in line) + 'sendkey ret\n'
+open('build/x.keys', 'w').write('waitfor vibeOS&gt; \n' + keys('tcp data') + 'waitfor they read slowly\nsleep 15\nquit\n')
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 75 -p build/x.pcap -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; tcp data/,$p'
+python3 scripts/tcp-trace.py build/x.pcap 10087 | sed -n '1p;12,18p'
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step45/noupdate" data-lines="1-12"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">vibeOS&gt; tcp data
+tcp: 100000 bytes there and back: 100000
+tcp: 1 byte at a time: ok, 20000 at once: ok, 1461 at a time: ok
+tcp: they read slowly: ok, we waited for them  <span class="mk">①</span>
+10.0.2.15:49159 與 10.0.2.2:10087
+   0.009 s -&gt; ACK      序號 1，確認 4321，視窗 3872
+   0.009 s -&gt; ACK      序號 1，確認 5761，視窗 2432
+   0.009 s -&gt; ACK      序號 1，確認 7201，視窗 992  <span class="mk">②</span>
+   4.848 s &lt;- ACK      序號 7201，992 bytes，確認 1，視窗 65535  <span class="mk">③</span>
+   4.848 s -&gt; ACK      序號 1，確認 8193，視窗 7200  <span class="mk">④</span>
+   4.848 s &lt;- ACK      序號 8193，1440 bytes，確認 1，視窗 65535
+   4.848 s &lt;- ACK      序號 9633，1440 bytes，確認 1，視窗 65535</pre></div>
+<ol class="marks">
+<li><b>①</b>下一個測試是我們晚讀，就卡在那裡，30 秒也沒有做完。</li>
+<li><b>②</b>我們說剩 992。之後程式把環讀空了，可是沒有人告訴對方。</li>
+<li><b>③</b>將近五秒，是對方自己等不下去，塞了剩下的 992 個進來試試看。</li>
+<li><b>④</b>這時候我們有封包要回，新的視窗才跟著出去。過一會兒又滿，又等五秒。</li>
+</ol>
+<p>救了我們的是對方的耐心。換一個不會來問的對手，就永遠停在這裡。</p>
+<h3>再跑一次：空出幾個，就說幾個</h3>
+<p>那讀走一點就馬上說呢？把程式改成一次只讀 100 個 byte，比比看：</p>
+<div class="cmdblock" data-run="step45/silly"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; build/try.sh &lt;&lt;'SH'
+make &gt; /dev/null 2&gt;&amp;1
+python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 90 -p build/x.pcap -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+python3 - &lt;&lt;'PY'
+import sys
+sys.path.insert(0, 'scripts')
+from importlib import import_module
+m = import_module('pcap-check')
+s = [x for x in m.tcp_segments(m.packets('build/x.pcap'))[1] if x[4] == 10087 and not x[1] and x[9]]
+n = [len(x[9]) for x in s]
+print(len(n), 'packets for', sum(n), 'bytes, smallest', min(n), ', typical', sorted(n)[len(n) // 2])
+PY
+SH
+python3 - &lt;&lt;'PY'
+p = 'user/tcp.c'
+s = open(p).read()
+old = 'static char got[3000];'
+assert s.count(old) == 1
+open(p, 'w').write(s.replace(old, 'static char got[100]; '))          # 程式一次只讀 100 bytes
+def keys(line):
+    return ''.join('sendkey ' + {' ': 'spc'}.get(c, c) + '\n' for c in line) + 'sendkey ret\n'
+open('build/x.keys', 'w').write('waitfor vibeOS&gt; \n' + keys('tcp data') + 'waitfor we read late\nwaitfor CLOSE\nquit\n')
+open('build/x.expect', 'w').write('[test] PASS: socket\n')
+PY
+echo 'as it is:'; bash build/try.sh
+python3 - &lt;&lt;'PY'
+p = 'kernel/tcp.c'
+s = open(p).read()
+for old, new in (('    if (edge - c-&gt;rcv_told &gt;= MSS) {', '    if (c-&gt;peer != NET_IP || edge - c-&gt;rcv_told &gt;= MSS) {   /* 實驗：空出幾個就說幾個 */'),
+                 ('c-&gt;rcv_read + BUF - c-&gt;rcv_told &gt;= BUF / 2)', '(c-&gt;peer == NET_IP ? BUF / 2 : 1))')):
+    assert s.count(old) == 1
+    s = s.replace(old, new)
+open(p, 'w').write(s)
+PY
+echo 'every byte announced:'; bash build/try.sh
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step45/silly" data-lines="1-4"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">as it is:
+70 packets for 100000 bytes, smallest 640 , typical 1440  <span class="mk">①</span>
+every byte announced:
+Traceback (most recent call last):  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 1–4 行，完整輸出共 6 行（存檔 docs/_build/runs/step45/silly.txt）。</p>
+<ol class="marks">
+<li><b>①</b>現在的做法：空出一半才說。封包幾乎都是滿的。</li>
+<li><b>②</b>空出多少就說多少：封包多了很多，大部分很小。同樣的資料，標頭變多了好幾倍。</li>
+</ol>
+<!--gen:f-silly-->
+<figure class="fig" id="f-silly">
+<svg viewBox="0 0 900 236" role="img" aria-label="程式一次讀 100 個 byte。每讀一次就說一次，對方每次送 100 個，標頭佔掉三分之一；等空出一半再說，對方送的是滿的封包">
+<defs><marker id="f-silly-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">環滿了，程式一次只讀 100 個 byte</text>
+<text class="s-key" x="20" y="62">每讀一次就說</text>
+<rect class="s-box r-bios" x="190" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="218" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="272" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="300" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="354" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="382" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="436" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="464" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="518" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="546" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="600" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="628" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="682" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="710" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="764" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="792" y="42" width="46" height="32" rx="6"/>
+<text class="s-sm" x="190" y="96">每個封包：標頭 54（橘）、資料 100（綠）</text>
+<text class="s-key" x="20" y="142">空出一半才說</text>
+<rect class="s-box r-bios" x="190" y="122" width="12" height="32" rx="6"/>
+<rect class="s-box r-dev" x="202" y="122" width="300" height="32" rx="6"/>
+<text class="s-lbl" x="352" y="142.5" text-anchor="middle">1440</text>
+<rect class="s-box r-bios" x="520" y="122" width="12" height="32" rx="6"/>
+<rect class="s-box r-dev" x="532" y="122" width="300" height="32" rx="6"/>
+<text class="s-lbl" x="682" y="142.5" text-anchor="middle">1440</text>
+<text class="s-sm" x="190" y="176">一樣的標頭，載十四倍的資料</text>
+<text class="s-sm" x="20" y="212">一旦變小就回不去了：對方填 100，我們讀 100、又說 100。所以兩邊都要忍住，收的人不說小的空位，送的人不填小的空位。</text>
+</svg>
+<figcaption>圖 45.5 — 只空出一點點的時候，先不要講。</figcaption>
+</figure>
+<!--/gen:f-silly-->
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="108-113"><figcaption>kernel/tcp.c@745405d:108–113 — window：說出去的界線，只往右，而且一次至少一個封包</figcaption><pre><span class="ln hot" data-n="108"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> window(<span class="t-kw">struct</span> tcp *c) {</span><span class="ln hot" data-n="109">    <span class="t-kw">uint32_t</span> edge = c-&gt;rcv_read + BUF;</span><span class="ln hot" data-n="110">    <span class="t-kw">if</span> (edge - c-&gt;rcv_told &gt;= MSS) {</span><span class="ln hot" data-n="111">        c-&gt;rcv_told = edge;</span><span class="ln" data-n="112">    }</span><span class="ln hot" data-n="113">    <span class="t-kw">return</span> c-&gt;rcv_told - c-&gt;rcv_nxt;</span></pre></figure>
+<p><code>rcv_told</code> 是跟對方說過的那條界線。空位不到一個封包，就照舊說原來的那條。規格把這種越切越碎的情形叫做糊塗視窗症候群，收的人和送的人都要避免，<code>output</code> 裡的 <code>flying ? 0 : room</code> 就是送的那一邊。</p>
+
+<h2 id="take"><span class="no">45.5</span>收下來：只收剛好接得上的</h2>
+<p>對方沒聽到我們的 ACK，就會再送一次，而且這次可能多帶一些新的。所以收到的一段資料，前面可能有一截已經收過：</p>
+<!--gen:f-overlap-->
+<figure class="fig" id="f-overlap">
+<svg viewBox="0 0 900 300" role="img" aria-label="收到的資料和已經收過的比，有四種：剛好接上，收；前半收過了，只收後半；全部收過了，不收；中間有洞，不收。四種都回 ACK">
+<defs><marker id="f-overlap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一段資料到了，跟「下一個要收的」比</text>
+<line x1="430" y1="42" x2="430" y2="248" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-mono" x="430" y="264" text-anchor="middle">rcv_nxt</text>
+<text class="s-key" x="20" y="70">剛好接上</text>
+<rect class="s-box r-asm" x="430" y="48" width="200" height="34" rx="6"/>
+<text class="s-lbl" x="530" y="69.5" text-anchor="middle">收</text>
+<text class="s-lbl" x="710" y="70">收</text>
+<text class="s-key" x="20" y="120">前面收過了</text>
+<rect class="s-box" x="310" y="98" width="120" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="370" y="119.5" text-anchor="middle">丟</text>
+<rect class="s-box r-asm" x="430" y="98" width="130" height="34" rx="6"/>
+<text class="s-lbl" x="495" y="119.5" text-anchor="middle">收</text>
+<text class="s-lbl" x="710" y="120">只收後面那一截</text>
+<text class="s-key" x="20" y="170">全部收過了</text>
+<rect class="s-box" x="210" y="148" width="170" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="295" y="169.5" text-anchor="middle">丟</text>
+<text class="s-lbl" x="710" y="170">一個都不收</text>
+<text class="s-key" x="20" y="220">中間有洞</text>
+<rect class="s-box" x="520" y="198" width="160" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="600" y="219.5" text-anchor="middle">丟</text>
+<text class="s-lbl" x="710" y="220">不收，等前面的</text>
+<text class="s-sm" x="20" y="290">四種都要回：我在等第幾號。全部收過的那種最容易忘，可是對方會再送一次，正是因為上次的回音沒有到。</text>
+</svg>
+<figcaption>圖 45.6 — 序號一減，就知道前面有幾個收過了。</figcaption>
+</figure>
+<!--/gen:f-overlap-->
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="337-345"><figcaption>kernel/tcp.c@745405d:337–345 — take：抄進接收環</figcaption><pre><span class="ln hot" data-n="337"><span class="t-kw">static</span> <span class="t-kw">uint32_t</span> take(<span class="t-kw">struct</span> tcp *c, <span class="t-kw">const</span> <span class="t-kw">uint8_t</span> *data, <span class="t-kw">uint32_t</span> len) {</span><span class="ln hot" data-n="338">    <span class="t-kw">uint32_t</span> room = c-&gt;rcv_told - c-&gt;rcv_nxt, n = len &lt; room ? len : room;</span><span class="ln" data-n="339">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln hot" data-n="340">        c-&gt;r-&gt;rcv[(c-&gt;rcv_nxt + i) &amp; (BUF - <span class="t-num">1</span>)] = data[i];</span><span class="ln" data-n="341">    }</span><span class="ln hot" data-n="342">    c-&gt;rcv_nxt += n;</span><span class="ln" data-n="343">    <span class="t-kw">if</span> (n) wake_all(&amp;c-&gt;changed);</span><span class="ln" data-n="344">    <span class="t-kw">return</span> n;</span><span class="ln" data-n="345">}</span></pre></figure>
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="379-390"><figcaption>kernel/tcp.c@745405d:379–390 — process 的後半：資料，然後才是 FIN</figcaption><pre><span class="ln hot" data-n="379">    <span class="t-kw">int</span> fin = (s-&gt;flags &amp; TCP_FIN) != <span class="t-num">0</span>;</span><span class="ln hot" data-n="380">    <span class="t-kw">uint32_t</span> len = s-&gt;len - (<span class="t-kw">uint32_t</span>)fin - had;   <span class="t-cmt">/* 還沒收過的資料有幾個 byte */</span></span><span class="ln" data-n="381">    <span class="t-kw">if</span> (len &amp;&amp; !c-&gt;ended) {</span><span class="ln" data-n="382">        <span class="t-kw">if</span> (!c-&gt;held) {</span><span class="ln hot" data-n="383">            cut(c, <span class="t-num">0</span>);                 <span class="t-cmt">/* 程式早就關了，沒有人會來讀 */</span></span><span class="ln" data-n="384">            <span class="t-kw">return</span>;</span><span class="ln" data-n="385">        }</span><span class="ln hot" data-n="386">        fin &amp;= take(c, s-&gt;data + had, len) == len;   <span class="t-cmt">/* 放不下的那一截不算收到，排在它後面的 FIN 也是 */</span></span><span class="ln" data-n="387">    }</span><span class="ln" data-n="388">    <span class="t-kw">if</span> (fin &amp;&amp; !c-&gt;ended) {</span><span class="ln hot" data-n="389">        c-&gt;rcv_nxt++;                  <span class="t-cmt">/* FIN 也佔一個序號 */</span></span><span class="ln" data-n="390">        c-&gt;ended = <span class="t-num">1</span>;</span></pre></figure>
+<p>兩個地方不能省。第一，<code>take</code> 收的上限是我們說過的界線，對方多送的不收，也不算收到。第二，資料有一截放不下的話，同一個封包裡的 FIN 也不能算，因為它排在那一截後面。要是先認了 FIN，程式會看到檔尾，以為全部收完了。</p>
+<p>ACK 那一邊很簡單，<code>snd_una</code> 往右移，叫醒等空位的人，再記下新的視窗：</p>
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="315-322"><figcaption>kernel/tcp.c@745405d:315–322 — process_ack 的一段</figcaption><pre><span class="ln hot" data-n="315">    <span class="t-kw">int</span> news = (int32_t)(s-&gt;ack - c-&gt;snd_una) &gt; <span class="t-num">0</span>;</span><span class="ln" data-n="316">    <span class="t-kw">if</span> (news) {</span><span class="ln hot" data-n="317">        c-&gt;snd_una = s-&gt;ack;           <span class="t-cmt">/* 傳送環的這一段現在才空出來：在那之前都可能要重送 */</span></span><span class="ln" data-n="318">        wake_all(&amp;c-&gt;changed);</span><span class="ln" data-n="319">    }</span><span class="ln" data-n="320">    <span class="t-kw">if</span> (s-&gt;ack == c-&gt;snd_una) {</span><span class="ln hot" data-n="321">        c-&gt;snd_wnd = s-&gt;window;        <span class="t-cmt">/* 確認到更早的那些是晚到的，說的是以前的事：不聽 */</span></span><span class="ln" data-n="322">    }</span></pre></figure>
+<p>封包可能晚到，先送的後到。確認得比較早的那個，它說的視窗也是以前的，所以不聽。</p>
+
+<h2 id="page"><span class="no">45.6</span>read 與 write：會睡的先做完</h2>
+<p>程式給的緩衝區可能還沒有實體頁，要準備一個，那可能要讀硬碟，會睡。睡著的時候，同一個 fd 的另一個行程可能先把資料讀走：</p>
+<!--gen:f-page-->
+<figure class="fig" id="f-page">
+<svg viewBox="0 0 900 270" role="img" aria-label="先算好有 10 個，再準備頁；睡著的時候另一個行程讀走 6 個；醒來照 10 個抄，就抄到還沒收的。對的順序是先準備頁，再看有幾個">
+<defs><marker id="f-page-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">兩個行程讀同一個 fd；準備頁的時候可能會睡</text>
+<text class="s-key" x="20" y="76">錯的</text>
+<rect class="s-box" x="90" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="175" y="75.5" text-anchor="middle">看：有 10 個</text>
+<line x1="262" y1="71" x2="288" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-bios" x="290" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="375" y="75.5" text-anchor="middle">準備頁…睡著</text>
+<line x1="462" y1="71" x2="488" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-asm" x="490" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="75.5" text-anchor="middle">別人讀走 6 個</text>
+<line x1="662" y1="71" x2="688" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-bios" x="690" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="775" y="75.5" text-anchor="middle">照 10 個抄</text>
+<text class="s-key" x="20" y="166">對的</text>
+<rect class="s-box r-bios" x="90" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="175" y="165.5" text-anchor="middle">準備頁…睡著</text>
+<line x1="262" y1="161" x2="288" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-asm" x="290" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="375" y="165.5" text-anchor="middle">別人讀走 6 個</text>
+<line x1="462" y1="161" x2="488" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-c" x="490" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="165.5" text-anchor="middle">看：剩 4 個</text>
+<line x1="662" y1="161" x2="688" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-c" x="690" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="775" y="165.5" text-anchor="middle">抄 4 個</text>
+<text class="s-sm" x="90" y="118">最後 6 個是環裡的舊東西，而且 rcv_read 會超過 rcv_nxt。</text>
+<text class="s-sm" x="90" y="208">看完到抄完之間不會睡，所以看到的就是抄到的。</text>
+<text class="s-sm" x="20" y="246">Step 35 的 pipe 也是這個順序。睡過之後，之前看到的都要當作過期了。</text>
+</svg>
+<figcaption>圖 45.7 — 會睡的事先做完，再看環。</figcaption>
+</figure>
+<!--/gen:f-page-->
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="480-511"><figcaption>kernel/tcp.c@745405d:480–511 — tcp_read</figcaption><pre><span class="ln hot" data-n="480"><span class="t-kw">int</span> tcp_read(<span class="t-kw">struct</span> tcp *c, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len, <span class="t-kw">uint32_t</span> timeout) {</span><span class="ln" data-n="481">    <span class="t-kw">uint32_t</span> done = <span class="t-num">0</span>, give_up = pit_ticks() + timeout;</span><span class="ln" data-n="482">    <span class="t-kw">while</span> (done &lt; len) {</span><span class="ln" data-n="483">        <span class="t-kw">uint32_t</span> want = len - done &lt; CHUNK ? len - done : CHUNK, have = c-&gt;rcv_nxt - (<span class="t-kw">uint32_t</span>)c-&gt;ended - c-&gt;rcv_read;</span><span class="ln" data-n="484">        <span class="t-kw">if</span> (have == <span class="t-num">0</span> &amp;&amp; done) {</span><span class="ln" data-n="485">            <span class="t-kw">break</span>;                     <span class="t-cmt">/* 拿光了 */</span></span><span class="ln" data-n="486">        }</span><span class="ln" data-n="487">        <span class="t-kw">if</span> (have &amp;&amp; have &lt; want) {</span><span class="ln" data-n="488">            want = have;               <span class="t-cmt">/* 後面的頁放不到東西，不用準備 */</span></span><span class="ln" data-n="489">        }</span><span class="ln hot" data-n="490">        <span class="t-kw">if</span> (user_pages_in(ubuf + done, want, <span class="t-num">1</span>) != <span class="t-num">0</span>) {</span><span class="ln" data-n="491">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EFAULT;</span><span class="ln" data-n="492">        }</span><span class="ln hot" data-n="493">        <span class="t-kw">uint32_t</span> left = c-&gt;rcv_nxt - (<span class="t-kw">uint32_t</span>)c-&gt;ended - c-&gt;rcv_read;</span><span class="ln" data-n="494">        <span class="t-kw">if</span> (left == <span class="t-num">0</span> || connecting(c)) {</span><span class="ln" data-n="495">            <span class="t-kw">if</span> (done || c-&gt;ended) <span class="t-kw">break</span>;              <span class="t-cmt">/* 準備頁的時候被別的行程讀走了；或是他說完了，而且讀光了：檔尾 */</span></span><span class="ln" data-n="496">            <span class="t-kw">if</span> (c-&gt;state == CLOSED) <span class="t-kw">return</span> c-&gt;error;</span><span class="ln hot" data-n="497">            <span class="t-kw">int</span> e = timeout ? sleep_on_until(&amp;c-&gt;changed, give_up) : sleep_on_intr(&amp;c-&gt;changed);</span><span class="ln" data-n="498">            <span class="t-kw">if</span> (e &amp;&amp; c-&gt;rcv_nxt == c-&gt;rcv_read &amp;&amp; c-&gt;state != CLOSED) <span class="t-kw">return</span> e;   <span class="t-cmt">/* 時間到的同一刻也可能剛好有東西來 */</span></span><span class="ln" data-n="499">            <span class="t-kw">continue</span>;</span><span class="ln" data-n="500">        }</span><span class="ln" data-n="501">        <span class="t-kw">uint32_t</span> at = c-&gt;rcv_read &amp; (BUF - <span class="t-num">1</span>), n = left &lt; want ? left : want;</span><span class="ln" data-n="502">        <span class="t-kw">if</span> (n &gt; BUF - at) n = BUF - at;               <span class="t-cmt">/* 繞過環的結尾時分兩次 */</span></span><span class="ln hot" data-n="503">        copy_to_user(ubuf + done, c-&gt;r-&gt;rcv + at, n);  <span class="t-cmt">/* 剛準備好：不會失敗、不會睡 */</span></span><span class="ln hot" data-n="504">        c-&gt;rcv_read += n;</span><span class="ln" data-n="505">        done += n;</span><span class="ln hot" data-n="506">        <span class="t-kw">if</span> (!c-&gt;ended &amp;&amp; c-&gt;state != CLOSED &amp;&amp; c-&gt;rcv_read + BUF - c-&gt;rcv_told &gt;= BUF / <span class="t-num">2</span>) {</span><span class="ln" data-n="507">            send_ack(c);               <span class="t-cmt">/* 空出了一半以上：對方可能正在等，主動說一聲 */</span></span><span class="ln" data-n="508">        }</span><span class="ln" data-n="509">    }</span><span class="ln" data-n="510">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)done;</span><span class="ln" data-n="511">}</span></pre></figure>
+<p>開頭也看了一次環裡有幾個，那只是為了不要多準備用不到的頁。真正要抄幾個，是準備完之後再看一次才決定的。</p>
+<p>檔尾的條件是兩個：對方的 FIN 到了，而且環讀空了。少看一個，最後幾千個 byte 就不見了。</p>
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="514-542"><figcaption>kernel/tcp.c@745405d:514–542 — tcp_write</figcaption><pre><span class="ln hot" data-n="514"><span class="t-kw">int</span> tcp_write(<span class="t-kw">struct</span> tcp *c, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="515">    <span class="t-kw">uint32_t</span> done = <span class="t-num">0</span>;</span><span class="ln" data-n="516">    <span class="t-kw">while</span> (done &lt; len) {</span><span class="ln" data-n="517">        <span class="t-kw">uint32_t</span> want = len - done &lt; CHUNK ? len - done : CHUNK;</span><span class="ln hot" data-n="518">        <span class="t-kw">if</span> (user_pages_in(ubuf + done, want, <span class="t-num">0</span>) != <span class="t-num">0</span>) {</span><span class="ln" data-n="519">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EFAULT;</span><span class="ln" data-n="520">        }</span><span class="ln" data-n="521">        <span class="t-kw">if</span> (!connecting(c) &amp;&amp; c-&gt;state != ESTABLISHED &amp;&amp; c-&gt;state != CLOSE_WAIT) {   <span class="t-cmt">/* 斷了。對方說完了（CLOSE_WAIT）還是可以寫 */</span></span><span class="ln" data-n="522">            <span class="t-kw">if</span> (c-&gt;error == -ETIMEDOUT) <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -ETIMEDOUT;</span><span class="ln hot" data-n="523">            signal_send(task_current(), SIGPIPE);</span><span class="ln" data-n="524">            <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EPIPE;</span><span class="ln" data-n="525">        }</span><span class="ln hot" data-n="526">        <span class="t-kw">uint32_t</span> room = BUF - (c-&gt;snd_end - c-&gt;snd_una);</span><span class="ln" data-n="527">        <span class="t-kw">if</span> (room == <span class="t-num">0</span> || connecting(c)) {</span><span class="ln hot" data-n="528">            <span class="t-kw">if</span> (sleep_on_intr(&amp;c-&gt;changed) != <span class="t-num">0</span>) <span class="t-kw">return</span> done ? (<span class="t-kw">int</span>)done : -EINTR;</span><span class="ln" data-n="529">            <span class="t-kw">continue</span>;                  <span class="t-cmt">/* 醒來從頭看：可能是有空位，也可能是斷了 */</span></span><span class="ln" data-n="530">        }</span><span class="ln" data-n="531">        <span class="t-kw">if</span> (want &gt; room) want = room;</span><span class="ln hot" data-n="532">        <span class="t-kw">while</span> (want) {                 <span class="t-cmt">/* 繞過環的結尾時分兩次抄；抄完才送，不要因為這樣多切一個小封包 */</span></span><span class="ln" data-n="533">            <span class="t-kw">uint32_t</span> at = c-&gt;snd_end &amp; (BUF - <span class="t-num">1</span>), n = want &lt; BUF - at ? want : BUF - at;</span><span class="ln" data-n="534">            copy_from_user(c-&gt;r-&gt;snd + at, ubuf + done, n);</span><span class="ln" data-n="535">            c-&gt;snd_end += n;</span><span class="ln" data-n="536">            done += n;</span><span class="ln" data-n="537">            want -= n;</span><span class="ln" data-n="538">        }</span><span class="ln hot" data-n="539">        output(c);</span><span class="ln" data-n="540">    }</span><span class="ln" data-n="541">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)done;</span><span class="ln" data-n="542">}</span></pre></figure>
+<p><code>write</code> 返回，只代表資料抄進了傳送環。對方有沒有收到、它的程式有沒有讀，都不知道。要確定的話，只能讓對方的程式回一句話。</p>
+<div class="ask"><p class="q"><code>write</code> 成功返回，是不是代表對方收到了？</p>
+<p><strong>不是，只代表 kernel 收下了。資料可能還在傳送緩衝區、在路上，或已經到了對方的 kernel、但程式還沒讀。之後連線斷掉的話，要到下一次 read 或 write 才知道，而且不知道對方到底收了多少。需要確定的協定，都要在應用層回一個確認，資料庫的 commit 就是這樣。</strong></p>
+<p>myVibeOS：這一章的每個「ok」都是主機核對完內容之後，自己送回來的兩個字。</p></div>
+
+<h2 id="cut"><span class="no">45.7</span>沒讀完就關</h2>
+<p>對方送來的還沒讀完，程式就 <code>close</code> 了，要怎麼說再見？</p>
+<!--gen:f-unread-->
+<figure class="fig" id="f-unread">
+<svg viewBox="0 0 900 250" role="img" aria-label="close 的時候接收環還有沒讀的資料，送 RST；都讀完了，把傳送環的送完再送 FIN">
+<defs><marker id="f-unread-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="100" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="127.5" text-anchor="middle">close</text>
+<line x1="170" y1="123" x2="238" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<line x1="170" y1="123" x2="238" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<rect class="s-box r-bios" x="240" y="38" width="220" height="48" rx="6"/>
+<text class="s-lbl" x="350" y="59" text-anchor="middle">還有沒讀的</text>
+<text class="s-sm" x="350" y="76" text-anchor="middle">你送的我沒看完</text>
+<rect class="s-box r-c" x="240" y="164" width="220" height="48" rx="6"/>
+<text class="s-lbl" x="350" y="185" text-anchor="middle">都讀完了</text>
+<text class="s-sm" x="350" y="202" text-anchor="middle">好好說再見</text>
+<line x1="460" y1="62" x2="518" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<line x1="460" y1="188" x2="518" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<rect class="s-box r-bios" x="520" y="38" width="350" height="48" rx="6"/>
+<text class="s-lbl" x="695" y="59" text-anchor="middle">RST，當場結束</text>
+<text class="s-sm" x="695" y="76" text-anchor="middle">對方的 read、write 會知道出事了</text>
+<rect class="s-box r-c" x="520" y="164" width="350" height="48" rx="6"/>
+<text class="s-lbl" x="695" y="185" text-anchor="middle">先送完傳送環，再送 FIN</text>
+<text class="s-sm" x="695" y="202" text-anchor="middle">程式可以已經不在了，netd 會送完</text>
+<text class="s-sm" x="20" y="240">送 FIN 的意思是「我說完了，你說的我都收到了」。沒有讀完卻送 FIN，就是說謊。</text>
+</svg>
+<figcaption>圖 45.8 — 對方送來的最後幾個 byte 沒有人讀，它應該要知道。</figcaption>
+</figure>
+<!--/gen:f-unread-->
+<figure class="listing" data-src="kernel/tcp.c" data-rev="745405d" data-lines="544-557"><figcaption>kernel/tcp.c@745405d:544–557 — tcp_close</figcaption><pre><span class="ln hot" data-n="544"><span class="t-kw">void</span> tcp_close(<span class="t-kw">struct</span> tcp *c) {</span><span class="ln" data-n="545">    <span class="t-kw">uint32_t</span> flags = irq_save();       <span class="t-cmt">/* pid 0 拆行程的時候中斷是開著的 */</span></span><span class="ln" data-n="546">    c-&gt;held = <span class="t-num">0</span>;</span><span class="ln" data-n="547">    <span class="t-kw">if</span> (c-&gt;state == SYN_SENT || c-&gt;state == CLOSED) {</span><span class="ln" data-n="548">        die(c, <span class="t-num">0</span>);                     <span class="t-cmt">/* 對方還不知道有這條連線，或已經斷了：不用說再見 */</span></span><span class="ln hot" data-n="549">    } <span class="t-kw">else</span> <span class="t-kw">if</span> (c-&gt;rcv_nxt - (<span class="t-kw">uint32_t</span>)c-&gt;ended != c-&gt;rcv_read) {</span><span class="ln hot" data-n="550">        cut(c, <span class="t-num">0</span>);                     <span class="t-cmt">/* 對方送來的還沒讀完就不要了：好好說再見的話，他會以為我們都收到了 */</span></span><span class="ln" data-n="551">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="552">        c-&gt;fin = <span class="t-num">1</span>;                    <span class="t-cmt">/* 寫進來的還沒送完也沒關係：FIN 排在最後面 */</span></span><span class="ln" data-n="553">        enter(c, c-&gt;state == CLOSE_WAIT ? LAST_ACK : FIN_WAIT_1);</span><span class="ln hot" data-n="554">        output(c);</span><span class="ln" data-n="555">    }</span><span class="ln" data-n="556">    irq_restore(flags);</span><span class="ln" data-n="557">}</span></pre></figure>
+<p>關掉之後才到的資料也一樣：沒有人會讀了，回一個 RST。這件事在 Step 48 會再碰到。網頁伺服器還沒讀完要求就回答、關掉的話，送出去的是 RST，瀏覽器會把整頁丟掉。</p>
+
+<h2 id="pitfalls"><span class="no">45.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>以為一次 read 就是對方的一次 write</h3><dl><dt>症狀</dt><dd>平常都對，資料大一點或線路慢一點就少一截</dd><dt>後果</dt><dd>下一則訊息從中間開始讀，後面全部錯位</dd><dt>正解</dt><dd>自己定邊界，讀到湊滿為止（<a href="#stream">45.1</a>）</dd></dl></div>
+<div class="pit"><h3>送出去就從環裡拿掉</h3><dl><dt>症狀</dt><dd>線路好的時候完全正常</dd><dt>後果</dt><dd>掉一個封包，就再也沒有那一段</dd><dt>正解</dt><dd>對方確認了才空出來（<a href="#rings">45.2</a>）</dd></dl></div>
+<div class="pit"><h3>重複收到的，沒有回答</h3><dl><dt>症狀</dt><dd>對方一直送同一段</dd><dt>後果</dt><dd>它就是因為沒聽到回音才再送的，不回就永遠不會停</dd><dt>正解</dt><dd>不收，但是要回 ACK（<a href="#take">45.5</a>）</dd></dl></div>
+<div class="pit"><h3>FIN 到了就回檔尾</h3><dl><dt>症狀</dt><dd>檔案少了最後一段</dd><dt>後果</dt><dd>沒有任何錯誤，只是短了</dd><dt>正解</dt><dd>FIN 也有號碼，前面的都讀完才算（<a href="#page">45.6</a>）</dd></dl></div>
+<div class="pit"><h3>空出位子，沒有告訴對方</h3><dl><dt>症狀</dt><dd>每滿一次就停好幾秒</dd><dt>後果</dt><dd>遇到不會來問的對手，兩邊永遠互等</dd><dt>正解</dt><dd>空出一半就主動說（<a href="#silly">45.4</a>）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">45.9</span>小結與下一步</h2>
+<ul>
+<li>TCP 給的是一串 byte，切在哪裡不保證（<a href="#stream">45.1</a>）。</li>
+<li>兩個環、六個序號，位置就是序號的餘數（<a href="#rings">45.2</a>）。</li>
+<li>視窗是一條只往右的界線：到第幾號之前都可以送（<a href="#window">45.3</a>）。</li>
+<li>空出來要說，只空一點點先不說（<a href="#silly">45.4</a>）。</li>
+<li>只收剛好接得上的；不收的也要回答（<a href="#take">45.5</a>）。</li>
+<li>先準備好頁，再看環（<a href="#page">45.6</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：封包掉了不會重送，那條連線就停在那裡，直到程式按 Ctrl+C 或關掉。跳號的封包直接丟掉，不會先留著。每收到一段就回一個 ACK，沒有湊著一起回，所以封包比別的系統多。環只有 8 KB，隔著遠一點的網路會很慢，因為每一趟來回最多只能送 8 KB。</p>
+<p>下一章換成一條真的會掉封包的線。那時候傳送環裡留著的那一份，才真的派上用場。</p>
+
+<details class="quiz"><summary>自我測驗 1：來回一趟要 200 毫秒，環是 8 KB，最快一秒能送多少？</summary><p>一趟最多 8192 個 byte，一秒五趟，大約 40 KB。線路再快也沒有用。這就是為什麼一般系統的環會大到好幾 MB，標頭裡的視窗只有 16 位元，還要另外加一個放大倍數的選項。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>take</code> 的上限為什麼是「說過放得下的」，不是「真的還空著的」？</summary><p>真的空著的比較多的時候，收下來也沒有壞處。但是那樣一來，我們的確認就超過了自己說過的界線，下一次算視窗會變成負的。兩邊都照說過的話做，界線只有一條，比較不會錯。</p></details>
+<details class="quiz"><summary>自我測驗 3：對方的視窗剩 80，我們有 5000 個 byte 要送，路上什麼都沒有。會送嗎？</summary><p>會，送 80 個。路上有東西的話，等它們的回音回來，視窗自然會變大，可以等。路上什麼都沒有，就不會再有回音了，這時候還等，就是兩邊互等。</p></details>
+<details class="quiz"><summary>自我測驗 4：兩個行程 fork 之後都往同一條連線寫，各寫 20000 個 byte。對方收到的會是什麼樣子？</summary><p>每一個 byte 都在，同一個行程寫的順序也對，但是兩邊會交錯，切點在某一邊塞滿環、睡著的地方。pipe 保證 4096 個以內的一次寫入不會被切開，TCP 沒有這種保證。要不交錯，得自己約好誰先寫。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step44.html">← 前章 Step 44：TCP 連線</a>
+  <span class="off">後章 → Step 46：TCP：掉封包也不壞（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>745405d</code>（<code>git show 745405d:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step45/</code>，實跑日期 2027-01-01，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step45.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

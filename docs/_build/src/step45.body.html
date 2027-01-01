@@ -1,0 +1,402 @@
+<!--LEDE-->
+<p>上一章打了招呼就說再見，中間沒有講話。這一章把中間補上：<code>write</code> 進去的 byte，一個不少、照順序從另一台機器的 <code>read</code> 出來，和 <strong class="k">pipe</strong> 用起來一樣。差別在兩邊不共用記憶體，所以「滿了」這件事，也要用封包告訴對方。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>兩台機器之間有一條 byte 流：寫的人塞滿了會睡，讀的人讀到檔尾才拿到 0，中間怎麼切成封包，程式看不到。</dd>
+<dt>誰和誰互動</dt><dd>寫：<code>tcp_write</code> 抄進傳送環，<code>output</code> 切成封包送出去。收：netd 在 <code>process</code> 裡用 <code>take</code> 抄進接收環，叫醒 <code>tcp_read</code>。對方的每個 ACK 進來，<code>process_ack</code> 空出傳送環，再叫一次 <code>output</code>。</dd>
+<dt>這一章不講</dt><dd>封包掉了怎麼辦（Step 46）。現在掉一個就卡住，QEMU 的線不會掉，所以還能用。</dd>
+<!--FILES-->
+kernel/tcp.c | 兩個環、送多少、視窗、收資料、讀寫 | rings
+kernel/tcp.h | <code>tcp_read</code>、<code>tcp_write</code>、PSH | rings
+kernel/ip.c | <code>ip_ready</code>：只問 MAC，不送 | rings
+kernel/ip.h | 宣告 | rings
+kernel/socket.c | <code>read</code>、<code>write</code> 轉給 tcp.c | stream
+user/tcp.c | 新的 <code>tcp data</code>；自己跟自己傳資料 | stream
+scripts/tcp-stub.py | 四個新的 port：照樣送回、慢慢讀、一直塞、核對 | stream
+scripts/pcap-check.py | 資料有沒有超過對方說的視窗 | window
+scripts/smp-suite.sh | 兩顆 CPU 也跑一次 | page
+tests/tcp-data.keys | 新檔 | stream
+tests/tcp-data.expect | 新檔 | stream
+tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
+<!--BODY-->
+<h2 id="stream">一串 byte，不是一個一個封包</h2>
+<h3>先跑一次：怎麼切著寫都一樣</h3>
+<p>主機上那支小程式多了四個 port。<code>tcp data</code> 跟它們傳資料，每一個 byte 都核對：</p>
+@@C run=step45/boot@@
+@@O run=step45/boot lines=176-184 marks=177,178,179,180,182@@
+<ol class="marks">
+<li>一邊送 100 KB，一邊收它原樣送回來的。</li>
+<li>同樣的內容，一次寫 1 個、20000 個、1461 個 byte，對方收到的都一樣。1461 剛好比一個封包多 1。</li>
+<li>對方發呆三秒才開始讀。我們的 <code>write</code> 塞滿了就睡，等它。</li>
+<li>反過來，我們晚了才讀，對方早就送完關掉了。先讀完剩下的，才看到檔尾。</li>
+<li>對方突然切斷：讀的人拿到 −104，寫的人收到 SIGPIPE，和 pipe 一樣。</li>
+</ol>
+<!--gen:f-stream-->
+<figure class="fig" id="f-stream">
+<svg viewBox="0 0 900 290" role="img" aria-label="同一串 byte 切了三次：程式寫 1000、1000、1000，線上是 1000、1460、540，對方讀 3000 一次。三層的切點互不相干，byte 的順序一樣">
+<defs><marker id="f-stream-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">同樣的 3000 個 byte，三層各切各的</text>
+<text class="s-key" x="20" y="74">程式 write</text>
+<rect class="s-box" x="150" y="48" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="251.333" y="73.5" text-anchor="middle">1000</text>
+<rect class="s-box" x="356.667" y="48" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="458" y="73.5" text-anchor="middle">1000</text>
+<rect class="s-box" x="563.333" y="48" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="664.667" y="73.5" text-anchor="middle">1000</text>
+<text class="s-key" x="20" y="144">線上的封包</text>
+<rect class="s-box r-dev" x="150" y="118" width="202.667" height="42" rx="6"/>
+<text class="s-lbl" x="251.333" y="143.5" text-anchor="middle">1000</text>
+<rect class="s-box r-dev" x="356.667" y="118" width="297.733" height="42" rx="6"/>
+<text class="s-lbl" x="505.533" y="143.5" text-anchor="middle">1460</text>
+<rect class="s-box r-dev" x="658.4" y="118" width="107.6" height="42" rx="6"/>
+<text class="s-lbl" x="712.2" y="143.5" text-anchor="middle">540</text>
+<text class="s-key" x="20" y="214">對方 read</text>
+<rect class="s-box r-c" x="150" y="188" width="616" height="42" rx="6"/>
+<text class="s-lbl" x="458" y="213.5" text-anchor="middle">3000</text>
+<text class="s-sm" x="20" y="258">第一次寫的時候沒有東西在路上，所以馬上送。後面兩次寫進來時對方的視窗滿了，等它打開，就合成一個滿的與一個尾巴。</text>
+<text class="s-sm" x="20" y="278">切在哪裡每次都可能不一樣。不會變的只有：第幾個 byte 是什麼。</text>
+</svg>
+<figcaption>@@FIG:f-stream@@ — TCP 只保證 byte 的順序，不保證你寫幾次、對方就讀幾次。</figcaption>
+</figure>
+<!--/gen:f-stream-->
+<p>這是用 TCP 最常犯的錯。對方寫一次 1000 個 byte，你 <code>read</code> 一次，平常剛好拿到 1000 個，看起來是一對一。哪天線上切在別的地方，就只拿到 540 個。要知道一則訊息到哪裡為止，得自己在內容裡說，例如先送長度，或用換行分開。</p>
+<p>每個 byte 都有編號，這一點上一章就說過了。SYN 是第 0 號，所以資料從第 1 號開始，一個 byte 一號，FIN 排在最後一個 byte 後面。</p>
+<div class="ask"><p class="q">什麼是「黏包」？TCP 要怎麼處理？</p>
+<p><strong>寫兩次、對方一次讀到，或寫一次、對方分兩次讀到，都是正常的。TCP 本來就沒有「包」，它給的是一串 byte。所以這不是 TCP 的問題，是應用程式的協定要定出邊界：固定長度、先送長度再送內容、或用分隔符號。讀的那一邊要一直讀到湊滿一則為止。</strong></p>
+<p>myVibeOS：<code>user/tcp.c</code> 的 <code>receive</code> 就是一個讀到湊滿的迴圈。</p></div>
+
+<h2 id="rings">兩個環，六個序號</h2>
+<p>每條連線從 heap 拿兩個 8 KB 的環。寫的那個放「程式寫了、對方還沒確認」的，讀的那個放「收到了、程式還沒讀」的。全部的狀態就是六個序號：</p>
+<!--gen:f-rings-->
+<figure class="fig" id="f-rings">
+<svg viewBox="0 0 900 340" role="img" aria-label="傳送環：snd_una 到 snd_nxt 是送出去還沒確認的，snd_nxt 到 snd_end 是還沒送的。接收環：rcv_read 到 rcv_nxt 是收到還沒讀的，rcv_nxt 到 rcv_told 是說過放得下的">
+<defs><marker id="f-rings-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">傳送環：程式從右邊放，對方確認了才從左邊空出來</text>
+<rect class="s-box" x="40" y="44" width="150" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="115" y="71.5" text-anchor="middle">確認過，不要了</text>
+<rect class="s-box r-bios" x="190" y="44" width="230" height="46" rx="6"/>
+<text class="s-lbl" x="305" y="71.5" text-anchor="middle">送出去了，還沒有回音</text>
+<line x1="190" y1="120" x2="190" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="190" y="136" text-anchor="middle">snd_una</text>
+<rect class="s-box r-asm" x="420" y="44" width="210" height="46" rx="6"/>
+<text class="s-lbl" x="525" y="71.5" text-anchor="middle">程式寫了，還沒送</text>
+<line x1="420" y1="120" x2="420" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="420" y="136" text-anchor="middle">snd_nxt</text>
+<rect class="s-box" x="630" y="44" width="230" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="745" y="71.5" text-anchor="middle">空的</text>
+<line x1="630" y1="120" x2="630" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="630" y="136" text-anchor="middle">snd_end</text>
+<text class="s-head" x="20" y="176">接收環：netd 從右邊放，程式從左邊讀走</text>
+<rect class="s-box" x="40" y="194" width="150" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="115" y="221.5" text-anchor="middle">讀過了</text>
+<rect class="s-box r-asm" x="190" y="194" width="230" height="46" rx="6"/>
+<text class="s-lbl" x="305" y="221.5" text-anchor="middle">收到了，還沒讀</text>
+<line x1="190" y1="270" x2="190" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="190" y="286" text-anchor="middle">rcv_read</text>
+<rect class="s-box r-dev" x="420" y="194" width="300" height="46" rx="6"/>
+<text class="s-lbl" x="570" y="221.5" text-anchor="middle">說過放得下：對方可以送到這裡</text>
+<line x1="420" y1="270" x2="420" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="420" y="286" text-anchor="middle">rcv_nxt</text>
+<rect class="s-box" x="720" y="194" width="140" height="46" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="790" y="221.5" text-anchor="middle">還不能送</text>
+<line x1="720" y1="270" x2="720" y2="244" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rings-ar)"/>
+<text class="s-mono" x="720" y="286" text-anchor="middle">rcv_told</text>
+<text class="s-sm" x="20" y="314">每一條線都是一個序號，只會往右走。環裡的位置是「序號除以 8192 的餘數」，所以不用另外記。</text>
+<text class="s-sm" x="20" y="332">橘色那一段送出去了還留著：要是掉在路上，只有這裡還有一份。</text>
+</svg>
+<figcaption>@@FIG:f-rings@@ — 六個序號，就是一條連線的資料的全部狀態。</figcaption>
+</figure>
+<!--/gen:f-rings-->
+<p>送出去的東西不能馬上丟。封包要是掉了，只有傳送環還有一份。所以空位是從 <code>snd_una</code> 算起，不是從 <code>snd_nxt</code>。</p>
+<p>環的大小是 2 的 13 次方，所以「序號除以 8192 的餘數」就是位置，序號繞回 0 的時候也剛好接得上。環的頭和尾都不用另外記。</p>
+<p>接下來是一次送多少：</p>
+<!--gen:f-pick-->
+<figure class="fig" id="f-pick">
+<svg viewBox="0 0 900 250" role="img" aria-label="一次送多少：還沒送的、對方還放得下的、一個封包裝得下的，三個取最小。放得下的比想送的少，而且路上還有東西，就先不送">
+<defs><marker id="f-pick-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一個封包裝多少？三個取最小</text>
+<text class="s-key" x="20" y="60">還沒送的</text>
+<text class="s-mono" x="20" y="76">snd_end − snd_nxt</text>
+<rect class="s-box r-asm" x="220" y="44" width="600" height="36" rx="6"/>
+<text class="s-lbl" x="520" y="66.5" text-anchor="middle">5000</text>
+<text class="s-key" x="20" y="106">對方還放得下的</text>
+<text class="s-mono" x="20" y="122">視窗 − 路上的</text>
+<rect class="s-box r-dev" x="220" y="90" width="360" height="36" rx="6"/>
+<text class="s-lbl" x="400" y="112.5" text-anchor="middle">3000</text>
+<text class="s-key" x="20" y="152">一個封包裝得下的</text>
+<text class="s-mono" x="20" y="168">對方說的 MSS</text>
+<rect class="s-box r-c" x="220" y="136" width="175.2" height="36" rx="6"/>
+<text class="s-lbl" x="307.6" y="158.5" text-anchor="middle">1460</text>
+<line x1="396" y1="40" x2="396" y2="184" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="20" y="212">這裡是 1460。送完再算一次：還沒送的剩 3540、放得下的剩 1540，又是 1460。第三次放得下的只剩 80。</text>
+<text class="s-sm" x="20" y="232">80 個 byte 也能送，可是標頭就要 54 個。路上還有兩個封包，等它們的回音，下一次就有更大的空位。</text>
+</svg>
+<figcaption>@@FIG:f-pick@@ — 送多少由三個人決定：自己、對方、線。</figcaption>
+</figure>
+<!--/gen:f-pick-->
+@@L path=kernel/tcp.c lines=144-165 hot=144,151,152,154,156 cap="output：把現在可以送的都送出去"@@
+<p>FIN 只跟在最後一個 byte 後面。程式 <code>close</code> 的時候傳送環裡可能還有好幾千個 byte，所以 <code>close</code> 只立一個旗子，<code>output</code> 送到最後才輪到它。那時候程式可能早就結束了，由 netd 收到一個 ACK、送一段，慢慢送完。</p>
+<p>一個封包最多裝多少，由對方在 SYN 的選項裡說，叫 MSS。沒說就當 536。這個值是對方寫的，不能照單全收：寫 0 的話會永遠送不出去，所以太小的當成 64。</p>
+
+<h2 id="window">視窗：我還放得下多少</h2>
+<h3>先跑一次：不管對方放不放得下</h3>
+<p>pipe 滿了，寫的人看得到同一個環，自己就知道要睡。這裡看不到對方的環，所以每個封包都要帶一個數字：我還放得下多少。不理它的話會怎樣？</p>
+@@C run=step45/overrun@@
+@@O run=step45/overrun lines=1-11 marks=3,4,7@@
+<ol class="marks">
+<li>對方讀得快的時候看不出來。下一個測試是讀得慢的，就停在這裡，再也沒有下一行。</li>
+<li>對方說：我只收到 2941261，而且放不下了（視窗 0）。</li>
+<li>我們還是一直送，它每收一個就丟一個、再說一次。丟掉的那些我們以為送到了，永遠不會再送。</li>
+</ol>
+<p>照規矩來的時候，同一個地方是這樣：</p>
+@@O run=step45/boot lines=199-205 marks=201,202,203,204@@
+<ol class="marks">
+<li>它只剩 1256 個 byte 的位置，我們就剛好送 1256 個。</li>
+<li>滿了。我們停下來，環很快也塞滿，<code>write</code> 睡著。</li>
+<li>八秒半之後，它的程式開始讀，主動說「空了」。</li>
+<li>馬上繼續送。一個 byte 都沒有白送。</li>
+</ol>
+<p>反過來，我們晚了才讀，每個 ACK 裡的視窗就越來越小：</p>
+@@O run=step45/boot lines=185-198 marks=188,191,197,198@@
+<ol class="marks">
+<li>我們說：放得下 8192。</li>
+<li>收到 1440，程式還沒讀，剩 6752。</li>
+<li>確認往右走，視窗跟著變小，兩個加起來一直是 8193。</li>
+<li>剩 992，放不下一個滿的封包了。對方就停了。</li>
+</ol>
+<!--gen:f-edge-->
+<figure class="fig" id="f-edge">
+<svg viewBox="0 0 900 300" role="img" aria-label="視窗的右邊界。收到 1440 個 byte，還沒讀，確認往右、視窗變小，右邊界不動；讀走之後右邊界才往右">
+<defs><marker id="f-edge-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">視窗其實是一條界線：「到第幾號之前都可以送」</text>
+<text class="s-key" x="20" y="70">剛連上</text>
+<rect class="s-box r-dev" x="220" y="48" width="507.904" height="34" rx="6"/>
+<text class="s-lbl" x="473.952" y="69.5" text-anchor="middle">8192</text>
+<text class="s-key" x="20" y="120">收了一個</text>
+<rect class="s-box r-asm" x="220" y="98" width="89.28" height="34" rx="6"/>
+<text class="s-lbl" x="264.64" y="119.5" text-anchor="middle">收到了</text>
+<rect class="s-box r-dev" x="309.28" y="98" width="418.624" height="34" rx="6"/>
+<text class="s-lbl" x="518.592" y="119.5" text-anchor="middle">6752</text>
+<text class="s-key" x="20" y="170">收了五個</text>
+<rect class="s-box r-asm" x="220" y="148" width="446.4" height="34" rx="6"/>
+<text class="s-lbl" x="443.2" y="169.5" text-anchor="middle">收到了</text>
+<rect class="s-box r-dev" x="666.4" y="148" width="61.504" height="34" rx="6"/>
+<text class="s-lbl" x="697.152" y="169.5" text-anchor="middle"></text>
+<text class="s-key" x="735.904" y="170">992</text>
+<text class="s-key" x="20" y="220">程式讀了 4096</text>
+<rect class="s-box r-asm" x="220" y="198" width="446.4" height="34" rx="6"/>
+<text class="s-lbl" x="443.2" y="219.5" text-anchor="middle">收到了</text>
+<rect class="s-box r-dev" x="666.4" y="198" width="315.456" height="34" rx="6"/>
+<text class="s-lbl" x="824.128" y="219.5" text-anchor="middle">5088</text>
+<line x1="727.904" y1="40" x2="727.904" y2="240" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-sm" x="20" y="268">前三列的右邊都停在同一個地方，因為程式還沒讀。說出去的界線不能往左收：對方可能已經照它送了。</text>
+<text class="s-sm" x="20" y="288">標頭裡寫的是長度，不是界線。對方把「確認到第幾號」加上「視窗」，就是那條線。</text>
+</svg>
+<figcaption>@@FIG:f-edge@@ — 收到資料，線不動；讀走資料，線才往右。</figcaption>
+</figure>
+<!--/gen:f-edge-->
+<div class="ask"><p class="q">流量控制和壅塞控制有什麼不同？</p>
+<p><strong>流量控制怕的是對方來不及讀：對方在每個封包裡說自己還放得下多少，送的人不能超過。壅塞控制怕的是中間的路塞住：沒有人會告訴你，只能從掉封包或變慢去猜，自己少送一點。實際能送多少，是兩個裡面比較小的。</strong></p>
+<p>myVibeOS：這一章只有前一個（<code>snd_wnd</code>），後一個在 Step 46。</p></div>
+
+<h2 id="silly">空出來了，什麼時候說</h2>
+<h3>先跑一次：空出來了，不說</h3>
+<p>視窗是附在別的封包上講的。對方停下來等的時候，沒有封包給我們附，所以程式讀走之後要自己送一個 ACK 去說。忘了這件事：</p>
+@@C run=step45/noupdate@@
+@@O run=step45/noupdate lines=1-12 marks=4,8,9,10@@
+<ol class="marks">
+<li>下一個測試是我們晚讀，就卡在那裡，30 秒也沒有做完。</li>
+<li>我們說剩 992。之後程式把環讀空了，可是沒有人告訴對方。</li>
+<li>將近五秒，是對方自己等不下去，塞了剩下的 992 個進來試試看。</li>
+<li>這時候我們有封包要回，新的視窗才跟著出去。過一會兒又滿，又等五秒。</li>
+</ol>
+<p>救了我們的是對方的耐心。換一個不會來問的對手，就永遠停在這裡。</p>
+<h3>再跑一次：空出幾個，就說幾個</h3>
+<p>那讀走一點就馬上說呢？把程式改成一次只讀 100 個 byte，比比看：</p>
+@@C run=step45/silly@@
+@@O run=step45/silly lines=1-4 marks=2,4@@
+<ol class="marks">
+<li>現在的做法：空出一半才說。封包幾乎都是滿的。</li>
+<li>空出多少就說多少：封包多了很多，大部分很小。同樣的資料，標頭變多了好幾倍。</li>
+</ol>
+<!--gen:f-silly-->
+<figure class="fig" id="f-silly">
+<svg viewBox="0 0 900 236" role="img" aria-label="程式一次讀 100 個 byte。每讀一次就說一次，對方每次送 100 個，標頭佔掉三分之一；等空出一半再說，對方送的是滿的封包">
+<defs><marker id="f-silly-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">環滿了，程式一次只讀 100 個 byte</text>
+<text class="s-key" x="20" y="62">每讀一次就說</text>
+<rect class="s-box r-bios" x="190" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="218" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="272" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="300" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="354" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="382" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="436" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="464" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="518" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="546" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="600" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="628" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="682" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="710" y="42" width="46" height="32" rx="6"/>
+<rect class="s-box r-bios" x="764" y="42" width="28" height="32" rx="6"/>
+<rect class="s-box r-dev" x="792" y="42" width="46" height="32" rx="6"/>
+<text class="s-sm" x="190" y="96">每個封包：標頭 54（橘）、資料 100（綠）</text>
+<text class="s-key" x="20" y="142">空出一半才說</text>
+<rect class="s-box r-bios" x="190" y="122" width="12" height="32" rx="6"/>
+<rect class="s-box r-dev" x="202" y="122" width="300" height="32" rx="6"/>
+<text class="s-lbl" x="352" y="142.5" text-anchor="middle">1440</text>
+<rect class="s-box r-bios" x="520" y="122" width="12" height="32" rx="6"/>
+<rect class="s-box r-dev" x="532" y="122" width="300" height="32" rx="6"/>
+<text class="s-lbl" x="682" y="142.5" text-anchor="middle">1440</text>
+<text class="s-sm" x="190" y="176">一樣的標頭，載十四倍的資料</text>
+<text class="s-sm" x="20" y="212">一旦變小就回不去了：對方填 100，我們讀 100、又說 100。所以兩邊都要忍住，收的人不說小的空位，送的人不填小的空位。</text>
+</svg>
+<figcaption>@@FIG:f-silly@@ — 只空出一點點的時候，先不要講。</figcaption>
+</figure>
+<!--/gen:f-silly-->
+@@L path=kernel/tcp.c lines=108-113 hot=108,109,110,111,113 cap="window：說出去的界線，只往右，而且一次至少一個封包"@@
+<p><code>rcv_told</code> 是跟對方說過的那條界線。空位不到一個封包，就照舊說原來的那條。規格把這種越切越碎的情形叫做糊塗視窗症候群，收的人和送的人都要避免，<code>output</code> 裡的 <code>flying ? 0 : room</code> 就是送的那一邊。</p>
+
+<h2 id="take">收下來：只收剛好接得上的</h2>
+<p>對方沒聽到我們的 ACK，就會再送一次，而且這次可能多帶一些新的。所以收到的一段資料，前面可能有一截已經收過：</p>
+<!--gen:f-overlap-->
+<figure class="fig" id="f-overlap">
+<svg viewBox="0 0 900 300" role="img" aria-label="收到的資料和已經收過的比，有四種：剛好接上，收；前半收過了，只收後半；全部收過了，不收；中間有洞，不收。四種都回 ACK">
+<defs><marker id="f-overlap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一段資料到了，跟「下一個要收的」比</text>
+<line x1="430" y1="42" x2="430" y2="248" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-mono" x="430" y="264" text-anchor="middle">rcv_nxt</text>
+<text class="s-key" x="20" y="70">剛好接上</text>
+<rect class="s-box r-asm" x="430" y="48" width="200" height="34" rx="6"/>
+<text class="s-lbl" x="530" y="69.5" text-anchor="middle">收</text>
+<text class="s-lbl" x="710" y="70">收</text>
+<text class="s-key" x="20" y="120">前面收過了</text>
+<rect class="s-box" x="310" y="98" width="120" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="370" y="119.5" text-anchor="middle">丟</text>
+<rect class="s-box r-asm" x="430" y="98" width="130" height="34" rx="6"/>
+<text class="s-lbl" x="495" y="119.5" text-anchor="middle">收</text>
+<text class="s-lbl" x="710" y="120">只收後面那一截</text>
+<text class="s-key" x="20" y="170">全部收過了</text>
+<rect class="s-box" x="210" y="148" width="170" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="295" y="169.5" text-anchor="middle">丟</text>
+<text class="s-lbl" x="710" y="170">一個都不收</text>
+<text class="s-key" x="20" y="220">中間有洞</text>
+<rect class="s-box" x="520" y="198" width="160" height="34" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="600" y="219.5" text-anchor="middle">丟</text>
+<text class="s-lbl" x="710" y="220">不收，等前面的</text>
+<text class="s-sm" x="20" y="290">四種都要回：我在等第幾號。全部收過的那種最容易忘，可是對方會再送一次，正是因為上次的回音沒有到。</text>
+</svg>
+<figcaption>@@FIG:f-overlap@@ — 序號一減，就知道前面有幾個收過了。</figcaption>
+</figure>
+<!--/gen:f-overlap-->
+@@L path=kernel/tcp.c lines=337-345 hot=337,338,340,342 cap="take：抄進接收環"@@
+@@L path=kernel/tcp.c lines=379-390 hot=379,380,383,386,389 cap="process 的後半：資料，然後才是 FIN"@@
+<p>兩個地方不能省。第一，<code>take</code> 收的上限是我們說過的界線，對方多送的不收，也不算收到。第二，資料有一截放不下的話，同一個封包裡的 FIN 也不能算，因為它排在那一截後面。要是先認了 FIN，程式會看到檔尾，以為全部收完了。</p>
+<p>ACK 那一邊很簡單，<code>snd_una</code> 往右移，叫醒等空位的人，再記下新的視窗：</p>
+@@L path=kernel/tcp.c lines=315-322 hot=315,317,321 cap="process_ack 的一段"@@
+<p>封包可能晚到，先送的後到。確認得比較早的那個，它說的視窗也是以前的，所以不聽。</p>
+
+<h2 id="page">read 與 write：會睡的先做完</h2>
+<p>程式給的緩衝區可能還沒有實體頁，要準備一個，那可能要讀硬碟，會睡。睡著的時候，同一個 fd 的另一個行程可能先把資料讀走：</p>
+<!--gen:f-page-->
+<figure class="fig" id="f-page">
+<svg viewBox="0 0 900 270" role="img" aria-label="先算好有 10 個，再準備頁；睡著的時候另一個行程讀走 6 個；醒來照 10 個抄，就抄到還沒收的。對的順序是先準備頁，再看有幾個">
+<defs><marker id="f-page-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">兩個行程讀同一個 fd；準備頁的時候可能會睡</text>
+<text class="s-key" x="20" y="76">錯的</text>
+<rect class="s-box" x="90" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="175" y="75.5" text-anchor="middle">看：有 10 個</text>
+<line x1="262" y1="71" x2="288" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-bios" x="290" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="375" y="75.5" text-anchor="middle">準備頁…睡著</text>
+<line x1="462" y1="71" x2="488" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-asm" x="490" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="75.5" text-anchor="middle">別人讀走 6 個</text>
+<line x1="662" y1="71" x2="688" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-bios" x="690" y="48" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="775" y="75.5" text-anchor="middle">照 10 個抄</text>
+<text class="s-key" x="20" y="166">對的</text>
+<rect class="s-box r-bios" x="90" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="175" y="165.5" text-anchor="middle">準備頁…睡著</text>
+<line x1="262" y1="161" x2="288" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-asm" x="290" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="375" y="165.5" text-anchor="middle">別人讀走 6 個</text>
+<line x1="462" y1="161" x2="488" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-c" x="490" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="575" y="165.5" text-anchor="middle">看：剩 4 個</text>
+<line x1="662" y1="161" x2="688" y2="161" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-page-ar)"/>
+<rect class="s-box r-c" x="690" y="138" width="170" height="46" rx="6"/>
+<text class="s-lbl" x="775" y="165.5" text-anchor="middle">抄 4 個</text>
+<text class="s-sm" x="90" y="118">最後 6 個是環裡的舊東西，而且 rcv_read 會超過 rcv_nxt。</text>
+<text class="s-sm" x="90" y="208">看完到抄完之間不會睡，所以看到的就是抄到的。</text>
+<text class="s-sm" x="20" y="246">Step 35 的 pipe 也是這個順序。睡過之後，之前看到的都要當作過期了。</text>
+</svg>
+<figcaption>@@FIG:f-page@@ — 會睡的事先做完，再看環。</figcaption>
+</figure>
+<!--/gen:f-page-->
+@@L path=kernel/tcp.c lines=480-511 hot=480,490,493,497,503,504,506 cap="tcp_read"@@
+<p>開頭也看了一次環裡有幾個，那只是為了不要多準備用不到的頁。真正要抄幾個，是準備完之後再看一次才決定的。</p>
+<p>檔尾的條件是兩個：對方的 FIN 到了，而且環讀空了。少看一個，最後幾千個 byte 就不見了。</p>
+@@L path=kernel/tcp.c lines=514-542 hot=514,518,523,526,528,532,539 cap="tcp_write"@@
+<p><code>write</code> 返回，只代表資料抄進了傳送環。對方有沒有收到、它的程式有沒有讀，都不知道。要確定的話，只能讓對方的程式回一句話。</p>
+<div class="ask"><p class="q"><code>write</code> 成功返回，是不是代表對方收到了？</p>
+<p><strong>不是，只代表 kernel 收下了。資料可能還在傳送緩衝區、在路上，或已經到了對方的 kernel、但程式還沒讀。之後連線斷掉的話，要到下一次 read 或 write 才知道，而且不知道對方到底收了多少。需要確定的協定，都要在應用層回一個確認，資料庫的 commit 就是這樣。</strong></p>
+<p>myVibeOS：這一章的每個「ok」都是主機核對完內容之後，自己送回來的兩個字。</p></div>
+
+<h2 id="cut">沒讀完就關</h2>
+<p>對方送來的還沒讀完，程式就 <code>close</code> 了，要怎麼說再見？</p>
+<!--gen:f-unread-->
+<figure class="fig" id="f-unread">
+<svg viewBox="0 0 900 250" role="img" aria-label="close 的時候接收環還有沒讀的資料，送 RST；都讀完了，把傳送環的送完再送 FIN">
+<defs><marker id="f-unread-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="100" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="127.5" text-anchor="middle">close</text>
+<line x1="170" y1="123" x2="238" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<line x1="170" y1="123" x2="238" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<rect class="s-box r-bios" x="240" y="38" width="220" height="48" rx="6"/>
+<text class="s-lbl" x="350" y="59" text-anchor="middle">還有沒讀的</text>
+<text class="s-sm" x="350" y="76" text-anchor="middle">你送的我沒看完</text>
+<rect class="s-box r-c" x="240" y="164" width="220" height="48" rx="6"/>
+<text class="s-lbl" x="350" y="185" text-anchor="middle">都讀完了</text>
+<text class="s-sm" x="350" y="202" text-anchor="middle">好好說再見</text>
+<line x1="460" y1="62" x2="518" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<line x1="460" y1="188" x2="518" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-unread-ar)"/>
+<rect class="s-box r-bios" x="520" y="38" width="350" height="48" rx="6"/>
+<text class="s-lbl" x="695" y="59" text-anchor="middle">RST，當場結束</text>
+<text class="s-sm" x="695" y="76" text-anchor="middle">對方的 read、write 會知道出事了</text>
+<rect class="s-box r-c" x="520" y="164" width="350" height="48" rx="6"/>
+<text class="s-lbl" x="695" y="185" text-anchor="middle">先送完傳送環，再送 FIN</text>
+<text class="s-sm" x="695" y="202" text-anchor="middle">程式可以已經不在了，netd 會送完</text>
+<text class="s-sm" x="20" y="240">送 FIN 的意思是「我說完了，你說的我都收到了」。沒有讀完卻送 FIN，就是說謊。</text>
+</svg>
+<figcaption>@@FIG:f-unread@@ — 對方送來的最後幾個 byte 沒有人讀，它應該要知道。</figcaption>
+</figure>
+<!--/gen:f-unread-->
+@@L path=kernel/tcp.c lines=544-557 hot=544,549,550,552,554 cap="tcp_close"@@
+<p>關掉之後才到的資料也一樣：沒有人會讀了，回一個 RST。這件事在 Step 48 會再碰到。網頁伺服器還沒讀完要求就回答、關掉的話，送出去的是 RST，瀏覽器會把整頁丟掉。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>以為一次 read 就是對方的一次 write</h3><dl><dt>症狀</dt><dd>平常都對，資料大一點或線路慢一點就少一截</dd><dt>後果</dt><dd>下一則訊息從中間開始讀，後面全部錯位</dd><dt>正解</dt><dd>自己定邊界，讀到湊滿為止（@@S:stream@@）</dd></dl></div>
+<div class="pit"><h3>送出去就從環裡拿掉</h3><dl><dt>症狀</dt><dd>線路好的時候完全正常</dd><dt>後果</dt><dd>掉一個封包，就再也沒有那一段</dd><dt>正解</dt><dd>對方確認了才空出來（@@S:rings@@）</dd></dl></div>
+<div class="pit"><h3>重複收到的，沒有回答</h3><dl><dt>症狀</dt><dd>對方一直送同一段</dd><dt>後果</dt><dd>它就是因為沒聽到回音才再送的，不回就永遠不會停</dd><dt>正解</dt><dd>不收，但是要回 ACK（@@S:take@@）</dd></dl></div>
+<div class="pit"><h3>FIN 到了就回檔尾</h3><dl><dt>症狀</dt><dd>檔案少了最後一段</dd><dt>後果</dt><dd>沒有任何錯誤，只是短了</dd><dt>正解</dt><dd>FIN 也有號碼，前面的都讀完才算（@@S:page@@）</dd></dl></div>
+<div class="pit"><h3>空出位子，沒有告訴對方</h3><dl><dt>症狀</dt><dd>每滿一次就停好幾秒</dd><dt>後果</dt><dd>遇到不會來問的對手，兩邊永遠互等</dd><dt>正解</dt><dd>空出一半就主動說（@@S:silly@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>TCP 給的是一串 byte，切在哪裡不保證（@@S:stream@@）。</li>
+<li>兩個環、六個序號，位置就是序號的餘數（@@S:rings@@）。</li>
+<li>視窗是一條只往右的界線：到第幾號之前都可以送（@@S:window@@）。</li>
+<li>空出來要說，只空一點點先不說（@@S:silly@@）。</li>
+<li>只收剛好接得上的；不收的也要回答（@@S:take@@）。</li>
+<li>先準備好頁，再看環（@@S:page@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：封包掉了不會重送，那條連線就停在那裡，直到程式按 Ctrl+C 或關掉。跳號的封包直接丟掉，不會先留著。每收到一段就回一個 ACK，沒有湊著一起回，所以封包比別的系統多。環只有 8 KB，隔著遠一點的網路會很慢，因為每一趟來回最多只能送 8 KB。</p>
+<p>下一章換成一條真的會掉封包的線。那時候傳送環裡留著的那一份，才真的派上用場。</p>
+
+<details class="quiz"><summary>自我測驗 1：來回一趟要 200 毫秒，環是 8 KB，最快一秒能送多少？</summary><p>一趟最多 8192 個 byte，一秒五趟，大約 40 KB。線路再快也沒有用。這就是為什麼一般系統的環會大到好幾 MB，標頭裡的視窗只有 16 位元，還要另外加一個放大倍數的選項。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>take</code> 的上限為什麼是「說過放得下的」，不是「真的還空著的」？</summary><p>真的空著的比較多的時候，收下來也沒有壞處。但是那樣一來，我們的確認就超過了自己說過的界線，下一次算視窗會變成負的。兩邊都照說過的話做，界線只有一條，比較不會錯。</p></details>
+<details class="quiz"><summary>自我測驗 3：對方的視窗剩 80，我們有 5000 個 byte 要送，路上什麼都沒有。會送嗎？</summary><p>會，送 80 個。路上有東西的話，等它們的回音回來，視窗自然會變大，可以等。路上什麼都沒有，就不會再有回音了，這時候還等，就是兩邊互等。</p></details>
+<details class="quiz"><summary>自我測驗 4：兩個行程 fork 之後都往同一條連線寫，各寫 20000 個 byte。對方收到的會是什麼樣子？</summary><p>每一個 byte 都在，同一個行程寫的順序也對，但是兩邊會交錯，切點在某一邊塞滿環、睡著的地方。pipe 保證 4096 個以內的一次寫入不會被切開，TCP 沒有這種保證。要不交錯，得自己約好誰先寫。</p></details>
