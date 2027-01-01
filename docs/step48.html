@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 48：網頁伺服器</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step47.html">← 前章 Step 47：抓網頁</a>
+  <span class="off">後章 → Step 49：一個行程，兩條執行緒（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 48</span><span class="phase">階段十二 · TCP，用瀏覽器打開 myVibeOS 的網頁（選修）</span></div>
+  <h1>讓瀏覽器打開 myVibeOS 的網頁</h1>
+  <div class="lede"><p>前面四章都是我們去找別人。這一章反過來，坐在原地等人來。做完之後，在主機的瀏覽器打開一個網址，看到的每一個字都是 myVibeOS 送出去的：它自己的硬碟、自己的檔案系統、自己的 TCP、自己的網頁伺服器。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/tcp.c</code>（修改）</td><td>在聽的那幾個 port、佇列、有人送 SYN 來怎麼辦；<code>write</code> 也有期限；收過的封包，上面的確認還是要看</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/tcp.h</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/socket.c</code>（修改）</td><td>聽的 socket，<code>accept</code> 生出新的</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/socket.h</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/file.c</code>（修改）</td><td><code>accept</code> 要給一個新的 fd</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/file.h</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/syscall.c</code>（修改）</td><td>三個新的 system call</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>35、36、37 號，<code>EADDRINUSE</code></td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>bind</code>、<code>listen</code>、<code>accept</code></td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>user/tcp.c</code>（修改）</td><td><code>tcp serve</code>：在自己裡面當客人也當主人</td></tr>
+<tr><td class="num"><a href="#door">48.1</a></td><td><code>tests/net/test_tcp.c</code>（修改）</td><td>佇列滿了、還沒領就走了、同一個 port 又來了</td></tr>
+<tr><td class="num"><a href="#many">48.3</a></td><td><code class="new">user/httpd.c</code></td><td>新檔：<code>HTTPD.ELF</code></td></tr>
+<tr><td class="num"><a href="#many">48.3</a></td><td><code class="new">tests/httpd.keys</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#many">48.3</a></td><td><code class="new">tests/httpd.expect</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#many">48.3</a></td><td><code class="new">tests/httpd-loss.keys</code></td><td>新檔：線會掉封包的時候</td></tr>
+<tr><td class="num"><a href="#many">48.3</a></td><td><code class="new">tests/httpd-loss.expect</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#rude">48.5</a></td><td><code class="new">scripts/web-check.py</code></td><td>新檔：從主機這一邊當客人，好的壞的都有</td></tr>
+<tr><td class="num"><a href="#rude">48.5</a></td><td><code>scripts/bad-wire.py</code>（修改）</td><td>連進來的連線也會掉封包</td></tr>
+<tr><td class="num"><a href="#rude">48.5</a></td><td><code>scripts/pcap-check.py</code>（修改）</td><td>每一位客人都好好送走</td></tr>
+<tr><td class="num"><a href="#rude">48.5</a></td><td><code>scripts/smp-suite.sh</code>（修改）</td><td>兩顆 CPU 也跑一次</td></tr>
+<tr><td class="num"><a href="#page">48.6</a></td><td><code class="new">fs/WWW/INDEX.HTM</code></td><td>新檔：首頁</td></tr>
+<tr><td class="num"><a href="#page">48.6</a></td><td><code class="new">fs/WWW/HOW.TXT</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#page">48.6</a></td><td><code class="new">fs/WWW/PATH.SVG</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#page">48.6</a></td><td><code class="new">fs/WWW/STYLE.CSS</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#page">48.6</a></td><td><code>Makefile</code>（修改）</td><td><code>make run-web</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd><code>bind</code> 選 port、<code>listen</code> 開門、<code>accept</code> 領走一位客人。領到的是一個新的 fd，客人用它，門還是原來那一個。</dd>
+<dt>誰和誰互動</dt><dd>客人的 SYN 由 <code>tcp.c</code> 的 <code>welcome</code> 接，握手做完排在佇列裡；HTTPD 從 <code>accept</code> 醒來，fork 一個行程給他，那個行程讀要求、讀檔案、寫回去。</dd>
+<dt>這一章不講</dt><dd>https、一條連線問好幾次（keep-alive）、讓區域網路上的別人連進來。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>6686b30</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step48 6686b30
+cd ../myvibeos-step48</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step48</code> 收掉。</p>
+</header>
+
+<h2 id="door"><span class="no">48.1</span>門和房間是兩種東西</h2>
+<h3>先跑一次：自己當主人，也當客人</h3>
+<p><code>tcp serve</code> 在 8099 開門，再 fork 幾個行程從裡面連過來：</p>
+<div class="cmdblock" data-run="step48/serve"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf '%s\n' 'waitfor vibeOS&gt; ' 'enter tcp serve' 'waitfor tcp: all of it' 'waitfor vibeOS&gt; ' 'enter netstat' 'waitfor vibeOS&gt; ' 'sleep 1' quit &gt; build/x.keys
+echo '[test] PASS: socket' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; tcp serve/,$p' | sed '$d'</pre></div>
+<div class="outblock" data-run="step48/serve" data-lines="1-9"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">vibeOS&gt; tcp serve
+tcp: bind to port 0 = -22, 65536 = -22, UDP = -22, not a socket = -88, not open = -9; listen before bind = -22, accept before listen = -22
+tcp: bind = 0, somebody else on the same port = -98, twice = -22, connect = -22; listen = 0, twice = -22; read = -107, write = -107  <span class="mk">①</span>
+tcp: one guest, there and back: 20000  <span class="mk">②</span>
+tcp: two guests, room for one in the queue: 300 and 300  <span class="mk">③</span>
+tcp: two of us at the door: 500, the other one: 0  <span class="mk">④</span>
+tcp: a signal while we wait for a guest: -4
+tcp: we leave while somebody waits: he sees a reset: 1; the same port again at once: 0, 300  <span class="mk">⑤</span>
+tcp: all of it as it should be</pre></div><p class="outnote">節錄：只列出第 1–9 行，完整輸出共 18 行（存檔 docs/_build/runs/step48/serve.txt）。</p>
+<ol class="marks">
+<li><b>①</b>選 port 只能選一次，別人選過的不行（<code>-98</code>）。門不能讀寫，也不能再拿去連別人。</li>
+<li><b>②</b>領到的新 fd 和 <code>connect</code> 成功的那一種一模一樣，兩邊都能讀寫。</li>
+<li><b>③</b>佇列只有一個位子，來了兩個人。第二個的 SYN 沒有人理，過一秒再送一次就進來了。他只覺得慢了一點。</li>
+<li><b>④</b>兩個行程一起等在門口也可以，一人領走一位。</li>
+<li><b>⑤</b>門關了，還在排隊的那一位會看到連線被切斷。同一個 port 馬上又可以開門，不用等。</li>
+</ol>
+<p>以前的 socket 有對方，這裡的門沒有。門只記一個 port，永遠不會有資料。每來一位客人，kernel 就另外開一條連線給他：</p>
+<!--gen:f-door-->
+<figure class="fig" id="f-door">
+<svg viewBox="0 0 900 320" role="img" aria-label="聽的 socket 只有一個 port。客人的 SYN 來了，kernel 開一條新的連線、做完握手、排進佇列；accept 領走最前面的一條，變成一個新的 fd">
+<defs><marker id="f-door-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">客人</text>
+<rect class="s-box r-dev" x="20" y="44" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="68.5" text-anchor="middle">客人 A</text>
+<line x1="132" y1="64" x2="208" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-dev" x="20" y="106" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="130.5" text-anchor="middle">客人 B</text>
+<line x1="132" y1="126" x2="208" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<rect class="s-box r-dev" x="20" y="168" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="192.5" text-anchor="middle">客人 C</text>
+<line x1="132" y1="188" x2="208" y2="188" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<text class="s-mono" x="170" y="54" text-anchor="middle">SYN</text>
+<text class="s-head" x="210" y="26">kernel：還沒有人領的連線</text>
+<rect class="s-box r-c" x="210" y="44" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="315" y="61" text-anchor="middle">ESTABLISHED</text>
+<text class="s-sm" x="315" y="78" text-anchor="middle">從 A 來</text>
+<rect class="s-box r-c" x="210" y="106" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="315" y="123" text-anchor="middle">ESTABLISHED</text>
+<text class="s-sm" x="315" y="140" text-anchor="middle">從 B 來</text>
+<rect class="s-box r-c" x="210" y="168" width="210" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="315" y="185" text-anchor="middle">SYN_RCVD</text>
+<text class="s-sm" x="315" y="202" text-anchor="middle">C 的握手還沒做完</text>
+<line x1="422" y1="64" x2="548" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-door-ar)"/>
+<text class="s-mono" x="484" y="54" text-anchor="middle">accept</text>
+<text class="s-head" x="550" y="26">HTTPD 的 fd</text>
+<rect class="s-box r-asm" x="550" y="106" width="320" height="40" rx="6"/>
+<text class="s-lbl" x="710" y="123" text-anchor="middle">fd 3</text>
+<text class="s-sm" x="710" y="140" text-anchor="middle">聽的：只有 port 80，不能讀寫</text>
+<rect class="s-box r-asm" x="550" y="44" width="320" height="40" rx="6"/>
+<text class="s-lbl" x="710" y="61" text-anchor="middle">fd 4</text>
+<text class="s-sm" x="710" y="78" text-anchor="middle">A 的這一條：能讀、能寫</text>
+<text class="s-sm" x="20" y="244">握手全部由 kernel 做完，程式在忙別的也沒關係。佇列滿了，新的 SYN 就當作沒看到，客人過一秒會再送。</text>
+<text class="s-sm" x="20" y="266">fd 3 從頭到尾都在。accept 幾次，就多幾個 fd，每一個是一位客人。</text>
+<text class="s-sm" x="20" y="288">三條連線在我們這邊的 port 都是 80。靠四個號碼分辨，不會弄混（Step 44）。</text>
+</svg>
+<figcaption>圖 48.1 — 虛線的還不能領。它一樣佔一個位子，因為它一樣用掉了記憶體。</figcaption>
+</figure>
+<!--/gen:f-door-->
+<figure class="listing" data-src="kernel/tcp.c" data-rev="6686b30" data-lines="657-678"><figcaption>kernel/tcp.c@6686b30:657–678 — welcome：有人送 SYN 來</figcaption><pre><span class="ln hot" data-n="657"><span class="t-kw">static</span> <span class="t-kw">void</span> welcome(<span class="t-kw">struct</span> listener *l, <span class="t-kw">const</span> <span class="t-kw">struct</span> seg *s, <span class="t-kw">struct</span> tcp *old) {</span><span class="ln" data-n="658">    <span class="t-kw">static</span> <span class="t-kw">uint32_t</span> comers;</span><span class="ln hot" data-n="659">    <span class="t-kw">struct</span> rings *r = queued(l) &lt; l-&gt;most ? kmalloc(<span class="t-kw">sizeof</span> *r) : <span class="t-num">0</span>;</span><span class="ln" data-n="660">    <span class="t-kw">struct</span> tcp *c = !r ? <span class="t-num">0</span> : old ? old : claim();</span><span class="ln" data-n="661">    <span class="t-kw">uint32_t</span> after = old ? old-&gt;snd_max : <span class="t-num">0</span>;</span><span class="ln hot" data-n="662">    <span class="t-kw">if</span> (!c) {                          <span class="t-cmt">/* 滿了：不理他，他等一下會再送 */</span></span><span class="ln" data-n="663">        kfree(r);</span><span class="ln" data-n="664">        <span class="t-kw">return</span>;</span><span class="ln" data-n="665">    }</span><span class="ln hot" data-n="666">    *c = (<span class="t-kw">struct</span> tcp){ .state = SYN_RCVD, .held = <span class="t-num">1</span>, .from = l, .came = ++comers, .peer = s-&gt;src, .peer_port = s-&gt;src_port, .local = s-&gt;dst_port,</span><span class="ln" data-n="667">                       .r = r, .mss = their_mss(s), .snd_wnd = s-&gt;window, .rto = RTO_MIN };</span><span class="ln hot" data-n="668">    c-&gt;rcv_nxt = c-&gt;rcv_read = c-&gt;rcv_told = s-&gt;seq + <span class="t-num">1</span>;</span><span class="ln" data-n="669">    c-&gt;snd_una = first_seq(c);</span><span class="ln" data-n="670">    <span class="t-kw">if</span> (old &amp;&amp; (int32_t)(c-&gt;snd_una - after) &lt;= <span class="t-num">0</span>) c-&gt;snd_una = after + <span class="t-num">1</span>;</span><span class="ln" data-n="671">    c-&gt;snd_nxt = c-&gt;snd_max = c-&gt;snd_end = c-&gt;snd_una + <span class="t-num">1</span>;</span><span class="ln" data-n="672">    c-&gt;recover = c-&gt;snd_una;</span><span class="ln" data-n="673">    c-&gt;timing = <span class="t-num">1</span>;</span><span class="ln" data-n="674">    c-&gt;timed_seq = c-&gt;snd_una;</span><span class="ln" data-n="675">    c-&gt;timed_at = pit_ticks();</span><span class="ln hot" data-n="676">    send(c, TCP_SYN | TCP_ACK, c-&gt;snd_una, <span class="t-num">0</span>);</span><span class="ln" data-n="677">    watch(c);</span><span class="ln" data-n="678">}</span></pre></figure>
+<p>這裡和 <code>tcp_connect</code> 很像，只是反過來。我們連別人的時候先送 SYN，狀態是 SYN_SENT。別人連我們，是先收到 SYN，回 SYN＋ACK，狀態是 SYN_RCVD。再收到一個 ACK，就是 ESTABLISHED，後面的路和以前完全一樣。</p>
+<p>程式要做的只剩下領：</p>
+<figure class="listing" data-src="kernel/tcp.c" data-rev="6686b30" data-lines="692-707"><figcaption>kernel/tcp.c@6686b30:692–707 — tcp_accept：領走最早來的</figcaption><pre><span class="ln hot" data-n="692"><span class="t-kw">int</span> tcp_accept(<span class="t-kw">struct</span> listener *l, <span class="t-kw">struct</span> tcp **out) {</span><span class="ln" data-n="693">    <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="694">        <span class="t-kw">struct</span> tcp *first = <span class="t-num">0</span>;</span><span class="ln" data-n="695">        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; TCP_MAX; i++) {</span><span class="ln" data-n="696">            <span class="t-kw">struct</span> tcp *c = &amp;table[i];</span><span class="ln hot" data-n="697">            <span class="t-kw">if</span> (c-&gt;from == l &amp;&amp; c-&gt;opened &amp;&amp; (!first || (int32_t)(c-&gt;came - first-&gt;came) &lt; <span class="t-num">0</span>)) first = c;</span><span class="ln" data-n="698">        }</span><span class="ln" data-n="699">        <span class="t-kw">if</span> (first) {</span><span class="ln hot" data-n="700">            first-&gt;from = <span class="t-num">0</span>;           <span class="t-cmt">/* 現在歸程式的 fd 拿著 */</span></span><span class="ln" data-n="701">            *out = first;</span><span class="ln" data-n="702">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="703">        }</span><span class="ln hot" data-n="704">        <span class="t-kw">int</span> e = sleep_on_intr(&amp;l-&gt;comers);</span><span class="ln" data-n="705">        <span class="t-kw">if</span> (e) <span class="t-kw">return</span> e;</span><span class="ln" data-n="706">    }</span><span class="ln" data-n="707">}</span></pre></figure>
+<p>客人可能在排隊的時候就把話說完、也把他那一邊關了。這種一樣要領，他說的話還在接收環裡。已經被切斷的就不留了，沒有人知道他來過。</p>
+
+<h2 id="full"><span class="no">48.2</span>滿了不能說「沒有」</h2>
+<h3>先跑一次：滿了就回 RST</h3>
+<p>佇列改成一個位子，滿了就照「沒有人在聽」的辦法回答。六個人同時來抓：</p>
+<div class="cmdblock" data-run="step48/rst"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/tcp.c'
+s = open(p).read()
+old = '    if (!c) {                          /* 滿了：不理他，他等一下會再送 */\n        kfree(r);\n'
+assert s.count(old) == 1
+s = s.replace(old, '    if (!c) {\n        kfree(r);\n        refuse(s);   /* 實驗：滿了就說沒有 */\n')
+h = open('user/httpd.c').read()
+open('user/httpd.c', 'w').write(h.replace('listen(door, 8)', 'listen(door, 1)'))
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/web-check.py --only together scripts/qemu-check.sh -t 60 -f 18080:80 -p build/x.pcap -k tests/httpd-loss.keys -l build/x.log build/x.expect | grep '主機'
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step48/rst" data-lines="1-1"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">FAIL: 從主機看： 6 個一起抓：'[1888, 56, 56, 11200, 1888, 56]'  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>有的人拿到了（1888 或 11200 個 byte），有的沒有。56 個 byte 的那幾個是 <code>curl</code> 自己的錯誤訊息，要不要再試，看他自己。</li>
+</ol>
+<p>RST 的意思是「這裡沒有這種東西」，聽的人會馬上放棄。我們的意思其實是「等一下」，而 TCP 沒有這個詞。最接近的說法是什麼都不說：對方以為封包掉了，過一秒會再送一次。那時候多半就有位子了。</p>
+<div class="ask"><p class="q">listen 的第二個參數（backlog）是什麼？設太小或有人惡意灌 SYN 會怎樣？</p>
+<p><strong>是還沒有被 accept 的連線最多幾條。太小的話，尖峰的時候新的 SYN 會被丟掉，客人那邊看起來是連線慢了一秒、三秒。惡意的人只送 SYN、不回 ACK，佇列就一直滿著，真的客人進不來，叫 SYN flood。解法叫 SYN cookie：先不記任何東西，把該記的事情算進起始序號裡，等對方的 ACK 帶回來再還原。</strong></p>
+<p>myVibeOS：最多 8 條，握手做到一半的也算，15 秒沒有回音就丟掉。沒有 SYN cookie，所以擋不住惡意的人。Linux 把做到一半的和做完的分成兩個佇列。</p></div>
+
+<h2 id="many"><span class="no">48.3</span>一位客人一個行程</h2>
+<h3>先跑一次：自己服務，不 fork</h3>
+<p>瀏覽器會先多開幾條連線放著，等一下要用的時候比較快。在那之前它一句話都不說。三條這樣的，再加上一位真的要看網頁的：</p>
+<div class="cmdblock" data-run="step48/one"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/httpd.c'
+s = open(p).read()
+old = 'while (!hand_over(door, fd)) sleep(50);'
+assert s.count(old) == 1
+s = s.replace(old, 'talk(fd);   /* 實驗：自己服務，不 fork */')
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/web-check.py --only silent scripts/qemu-check.sh -t 90 -f 18080:80 -p build/x.pcap -k tests/httpd-loss.keys -l build/x.log build/x.expect | grep '主機' | sed "s/, b'.*/ …/; s/, b.'.*/ …/"
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step48/one" data-lines="1-1"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">FAIL: 從主機看： 3 條不說話的連線，第 4 條照樣拿得到：'(14.004081082000994 …  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>第 4 位等了十幾秒。伺服器在前面三條上各等了 5 秒，才輪到他。</li>
+</ol>
+<p>所以一個人一個行程。這是最老的辦法，也最好懂：每個行程只有一位客人，程式從頭寫到尾，不用記「這一位說到哪裡了」。當掉了也只影響他一個。</p>
+<!--gen:f-fork-->
+<figure class="fig" id="f-fork">
+<svg viewBox="0 0 900 330" role="img" aria-label="fork 兩次：HTTPD fork 出中間那個，中間那個再 fork 出孫子就結束；HTTPD 馬上收掉中間那個，關掉客人的 fd，回去 accept。孫子服務客人，結束後由 pid 0 收">
+<defs><marker id="f-fork-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">時間往右</text>
+<text class="s-key" x="20" y="65">HTTPD</text>
+<text class="s-key" x="20" y="155">中間那個</text>
+<text class="s-key" x="20" y="245">孫子</text>
+<rect class="s-box r-asm" x="120" y="40" width="100" height="38" rx="6"/>
+<text class="s-lbl" x="170" y="63.5" text-anchor="middle">accept</text>
+<rect class="s-box r-asm" x="232" y="40" width="86" height="38" rx="6"/>
+<text class="s-lbl" x="275" y="63.5" text-anchor="middle">fork</text>
+<rect class="s-box r-asm" x="330" y="40" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="425" y="63.5" text-anchor="middle">wait 中間那個</text>
+<rect class="s-box r-asm" x="532" y="40" width="110" height="38" rx="6"/>
+<text class="s-lbl" x="587" y="63.5" text-anchor="middle">close(fd)</text>
+<rect class="s-box r-asm" x="654" y="40" width="216" height="38" rx="6"/>
+<text class="s-lbl" x="762" y="63.5" text-anchor="middle">accept 下一個</text>
+<line x1="276" y1="80" x2="276" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<rect class="s-box r-c" x="240" y="130" width="86" height="38" rx="6"/>
+<text class="s-lbl" x="283" y="153.5" text-anchor="middle">fork</text>
+<rect class="s-box r-bios" x="338" y="130" width="86" height="38" rx="6"/>
+<text class="s-lbl" x="381" y="153.5" text-anchor="middle">exit</text>
+<line x1="424" y1="142" x2="470" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<line x1="284" y1="170" x2="284" y2="218" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fork-ar)"/>
+<rect class="s-box r-dev" x="248" y="220" width="150" height="38" rx="6"/>
+<text class="s-lbl" x="323" y="243.5" text-anchor="middle">close(門)</text>
+<rect class="s-box r-dev" x="410" y="220" width="330" height="38" rx="6"/>
+<text class="s-lbl" x="575" y="243.5" text-anchor="middle">讀要求、送檔案</text>
+<rect class="s-box r-bios" x="752" y="220" width="118" height="38" rx="6"/>
+<text class="s-lbl" x="811" y="243.5" text-anchor="middle">exit</text>
+<text class="s-sm" x="20" y="290">中間那個一結束，孫子就沒有爸爸了，變成孤兒。孤兒結束的時候由 pid 0 收（Step 20），HTTPD 不用管。</text>
+<text class="s-sm" x="20" y="312">HTTPD 等的只是「再 fork 一次」那一下子，不是等客人看完。</text>
+</svg>
+<figcaption>圖 48.2 — 兩個 close 都不能少：一邊放掉客人，一邊放掉門。</figcaption>
+</figure>
+<!--/gen:f-fork-->
+<figure class="listing" data-src="user/httpd.c" data-rev="6686b30" data-lines="265-277"><figcaption>user/httpd.c@6686b30:265–277 — hand_over：fork 兩次</figcaption><pre><span class="ln hot" data-n="265"><span class="t-kw">static</span> <span class="t-kw">int</span> hand_over(<span class="t-kw">int</span> door, <span class="t-kw">int</span> fd) {</span><span class="ln hot" data-n="266">    <span class="t-kw">int</span> code = <span class="t-num">1</span>, mid = fork();</span><span class="ln" data-n="267">    <span class="t-kw">if</span> (mid &lt; <span class="t-num">0</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="268">    <span class="t-kw">if</span> (mid == <span class="t-num">0</span>) {</span><span class="ln hot" data-n="269">        <span class="t-kw">int</span> pid = fork();</span><span class="ln hot" data-n="270">        <span class="t-kw">if</span> (pid) exit(pid &lt; <span class="t-num">0</span>);</span><span class="ln hot" data-n="271">        close(door);</span><span class="ln" data-n="272">        talk(fd);</span><span class="ln" data-n="273">        exit(<span class="t-num">0</span>);                                       <span class="t-cmt">/* fd 也關了：客人看到檔尾，就知道送完了 */</span></span><span class="ln" data-n="274">    }</span><span class="ln hot" data-n="275">    wait(mid, &amp;code);</span><span class="ln" data-n="276">    <span class="t-kw">return</span> code == <span class="t-num">0</span>;</span><span class="ln" data-n="277">}</span></pre></figure>
+<figure class="listing" data-src="user/httpd.c" data-rev="6686b30" data-lines="292-298"><figcaption>user/httpd.c@6686b30:292–298 — main：等下一位</figcaption><pre><span class="ln hot" data-n="292">        <span class="t-kw">int</span> fd = accept(door);</span><span class="ln" data-n="293">        <span class="t-kw">if</span> (fd &lt; <span class="t-num">0</span>) {                                  <span class="t-cmt">/* 記憶體一時不夠：客人還在佇列裡，等一下再領 */</span></span><span class="ln" data-n="294">            sleep(<span class="t-num">50</span>);</span><span class="ln" data-n="295">            <span class="t-kw">continue</span>;</span><span class="ln" data-n="296">        }</span><span class="ln hot" data-n="297">        <span class="t-kw">while</span> (!hand_over(door, fd)) sleep(<span class="t-num">50</span>);        <span class="t-cmt">/* 行程表滿了：等前面的客人走。這時新來的在佇列裡等 */</span></span><span class="ln hot" data-n="298">        close(fd);                                     <span class="t-cmt">/* 一定要關：這裡還拿著的話，孫子關了也不算關，客人一直等不到結束 */</span></span></pre></figure>
+<p>為什麼不 fork 一次就好？行程結束之後要有人 <code>wait</code>，不然會留下一個殭屍，佔著行程表的一格。<code>wait</code> 一次等一個，可是伺服器不能停下來等，不然又變成一次服務一個人。fork 兩次就把這件事交給了 pid 0。</p>
+<p>行程表只有 8 格，kernel 一定有人在用的有兩三格，所以一次大約服務得了 5 位。滿了的時候 <code>fork</code> 會失敗，等一下再試。這段時間新來的都在佇列裡，由 kernel 顧著。</p>
+<h3>先跑一次：忘了關</h3>
+<p>fork 會把 fd 也抄一份（Step 26）。父行程要是忘了關掉客人的那一個：</p>
+<div class="cmdblock" data-run="step48/leak"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/httpd.c'
+s = open(p).read()
+old = '        close(fd);  '
+assert s.count(old) == 1
+s = s.replace(old, '        /* 實驗：忘了關 */  ')
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/web-check.py --show /how.txt --show /how.txt --show /how.txt --show /how.txt --show /how.txt scripts/qemu-check.sh -t 100 -f 18080:80 -p build/x.pcap -k tests/httpd-loss.keys -l build/x.log build/x.expect | grep '^HTTP\|^curl'
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step48/leak" data-lines="1-5"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">HTTP/1.0 200 OK
+HTTP/1.0 200 OK
+HTTP/1.0 200 OK
+HTTP/1.0 200 OK  <span class="mk">①</span>
+curl: curl: (28) Operation timed out after 30002 milliseconds with 0 bytes received  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>前四位都好好的。標頭有說長度，他們數到了就走，沒有發現連線其實沒關。</li>
+<li><b>②</b>第五位起，沒有人理。一個行程只有 8 個 fd，已經用完了，<code>accept</code> 領不到人。</li>
+</ol>
+<p>這種錯在測試的時候很容易過關，因為前幾次都對。</p>
+<div class="ask"><p class="q">一個伺服器要怎麼同時服務很多人？行程、執行緒、epoll 各有什麼好壞？</p>
+<p><strong>一人一個行程：最簡單，互相隔離，可是每個都要記憶體，幾百個就很重。一人一條執行緒：輕一點，可是共用記憶體，要上鎖，一條當掉全部當掉。一條執行緒用 epoll 看著很多 fd，哪一個有動靜就處理哪一個：可以撐上萬條，可是每一位說到哪裡要自己記，而且中間不能有任何會卡住的呼叫。現在的伺服器多半混著用，例如每顆 CPU 一個行程，裡面各自跑 epoll（nginx）。</strong></p>
+<p>myVibeOS：只有第一種。早期的網頁伺服器也是這樣，Apache 後來先把行程開好等著，省掉每次 fork 的時間。</p></div>
+
+<h2 id="ask"><span class="no">48.4</span>他說要哪個檔案，不能照單全收</h2>
+<h3>先跑一次：不看 ..</h3>
+<p>網站只有 <code>/WWW</code> 底下的東西。把檢查拿掉，照他說的路徑去開檔：</p>
+<div class="cmdblock" data-run="step48/dots"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'user/httpd.c'
+s = open(p).read()
+old = "if (n &gt; from &amp;&amp; path[from] == '.') return 0;"
+assert s.count(old) == 1
+s = s.replace(old, '/* 實驗：不看 .. */')
+open(p, 'w').write(s)
+PY
+make &gt; /dev/null 2&gt;&amp;1
+echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/web-check.py --show /../notes.txt scripts/qemu-check.sh -t 60 -f 18080:80 -p build/x.pcap -k tests/httpd-loss.keys -l build/x.log build/x.expect | sed -n '1,/03 after/p'
+git checkout -q kernel/ user/</pre></div>
+<div class="outblock" data-run="step48/dots" data-lines="1-11"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">$ curl -i http://127.0.0.1:18080/../notes.txt  <span class="mk">①</span>
+HTTP/1.0 200 OK  <span class="mk">②</span>
+Server: myVibeOS
+Content-Type: text/plain; charset=utf-8
+Content-Length: 1600
+Cache-Control: no-store
+Connection: close
+
+01 how a file is found on this disk  <span class="mk">③</span>
+02 the boot sector holds the BPB: sizes of everything else
+03 after the log sectors come two copies of the FAT</pre></div>
+<ol class="marks">
+<li><b>①</b>往上走一層，再拿一個外面的檔案。</li>
+<li><b>②</b>給了。</li>
+<li><b>③</b>這是根目錄的 NOTES.TXT，不在網站裡。今天是筆記，換成別台機器就是密碼檔。</li>
+</ol>
+<p>檢查兩個點聽起來很簡單，可是網址裡的字可以寫成 <code>%</code> 加上兩位十六進位，<code>%2e</code> 就是一個點。先後順序錯了，就白檢查了：</p>
+<!--gen:f-percent-->
+<figure class="fig" id="f-percent">
+<svg viewBox="0 0 900 210" role="img" aria-label="/%2e%2e/NOTES.TXT：先檢查再解碼，檢查的時候看不到兩個點；先解碼再檢查，才看得到">
+<defs><marker id="f-percent-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">先檢查，再把 %2e 變回來</text>
+<rect class="s-box" x="20" y="42" width="210" height="40" rx="6"/>
+<text class="s-mono" x="125" y="66.5" text-anchor="middle">/%2e%2e/NOTES.TXT</text>
+<line x1="232" y1="62" x2="288" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-bios" x="290" y="42" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="375" y="66.5" text-anchor="middle">有沒有 .. ？沒有</text>
+<line x1="462" y1="62" x2="518" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-bios" x="520" y="42" width="150" height="40" rx="6"/>
+<text class="s-mono" x="595" y="66.5" text-anchor="middle">/../NOTES.TXT</text>
+<line x1="672" y1="62" x2="708" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-bios" x="710" y="42" width="160" height="40" rx="6"/>
+<text class="s-lbl" x="790" y="66.5" text-anchor="middle">走出去了</text>
+<text class="s-head" x="20" y="122">先變回來，再檢查</text>
+<rect class="s-box" x="20" y="138" width="210" height="40" rx="6"/>
+<text class="s-mono" x="125" y="162.5" text-anchor="middle">/%2e%2e/NOTES.TXT</text>
+<line x1="232" y1="158" x2="288" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-asm" x="290" y="138" width="170" height="40" rx="6"/>
+<text class="s-mono" x="375" y="162.5" text-anchor="middle">/../NOTES.TXT</text>
+<line x1="462" y1="158" x2="518" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-asm" x="520" y="138" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="595" y="162.5" text-anchor="middle">有沒有 .. ？有</text>
+<line x1="672" y1="158" x2="708" y2="158" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-percent-ar)"/>
+<rect class="s-box r-asm" x="710" y="138" width="160" height="40" rx="6"/>
+<text class="s-lbl" x="790" y="162.5" text-anchor="middle">404</text>
+</svg>
+<figcaption>圖 48.3 — 規矩是：檢查的，要是最後真的拿去用的那一份。</figcaption>
+</figure>
+<!--/gen:f-percent-->
+<figure class="listing" data-src="user/httpd.c" data-rev="6686b30" data-lines="82-107"><figcaption>user/httpd.c@6686b30:82–107 — file_path：網址 → 檔案的路徑</figcaption><pre><span class="ln hot" data-n="82"><span class="t-kw">static</span> <span class="t-kw">int</span> file_path(<span class="t-kw">const</span> <span class="t-kw">char</span> *url, <span class="t-kw">char</span> *path) {</span><span class="ln" data-n="83">    <span class="t-kw">int</span> n = <span class="t-num">0</span>, from;</span><span class="ln" data-n="84">    <span class="t-kw">for</span> (<span class="t-kw">const</span> <span class="t-kw">char</span> *r = ROOT; *r; r++) path[n++] = *r;</span><span class="ln" data-n="85">    <span class="t-kw">while</span> (*url == <span class="t-str">'/'</span>) {</span><span class="ln" data-n="86">        <span class="t-kw">while</span> (*url == <span class="t-str">'/'</span>) url++;</span><span class="ln" data-n="87">        path[n++] = <span class="t-str">'/'</span>;</span><span class="ln" data-n="88">        from = n;</span><span class="ln" data-n="89">        <span class="t-kw">for</span> (; *url &amp;&amp; *url != <span class="t-str">'/'</span> &amp;&amp; *url != <span class="t-str">'?'</span>; url++) {</span><span class="ln" data-n="90">            <span class="t-kw">char</span> c = *url;</span><span class="ln hot" data-n="91">            <span class="t-kw">if</span> (c == <span class="t-str">'%'</span>) {</span><span class="ln" data-n="92">                <span class="t-kw">int</span> hi = hex(url[<span class="t-num">1</span>]), lo = hi &lt; <span class="t-num">0</span> ? -<span class="t-num">1</span> : hex(url[<span class="t-num">2</span>]);</span><span class="ln" data-n="93">                <span class="t-kw">if</span> (lo &lt; <span class="t-num">0</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="94">                c = (<span class="t-kw">char</span>)(hi &lt;&lt; <span class="t-num">4</span> | lo);</span><span class="ln" data-n="95">                url += <span class="t-num">2</span>;</span><span class="ln" data-n="96">            }</span><span class="ln hot" data-n="97">            <span class="t-kw">if</span> (c &lt;= <span class="t-str">' '</span> || c &gt; <span class="t-str">'~'</span> || c == <span class="t-str">'/'</span> || n &gt;= PATH_MAX - <span class="t-num">10</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="98">            path[n++] = c;</span><span class="ln" data-n="99">        }</span><span class="ln hot" data-n="100">        <span class="t-kw">if</span> (n &gt; from &amp;&amp; path[from] == <span class="t-str">'.'</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;               <span class="t-cmt">/* . 與 ..：不准往上走。磁碟上也沒有「.」開頭的檔名 */</span></span><span class="ln" data-n="101">    }</span><span class="ln" data-n="102">    <span class="t-kw">if</span> (path[n - <span class="t-num">1</span>] == <span class="t-str">'/'</span>) {</span><span class="ln hot" data-n="103">        <span class="t-kw">for</span> (<span class="t-kw">const</span> <span class="t-kw">char</span> *i = <span class="t-str">"INDEX.HTM"</span>; *i; i++) path[n++] = *i;</span><span class="ln" data-n="104">    }</span><span class="ln" data-n="105">    path[n] = <span class="t-num">0</span>;</span><span class="ln" data-n="106">    <span class="t-kw">return</span> <span class="t-num">1</span>;</span><span class="ln" data-n="107">}</span></pre></figure>
+<p>這裡不去想「哪些不行」，而是想「哪些可以」：看得見的字、不太長、每一段都不是「.」開頭。看不見的字、解不開的 <code>%</code>、太長的，通通當作沒有這一頁。沒有想到的花樣，也會落在「不行」那一邊。</p>
+<p>找到檔案之後就很平常了，用的都是前面做好的東西：</p>
+<figure class="listing" data-src="user/httpd.c" data-rev="6686b30" data-lines="254-262"><figcaption>user/httpd.c@6686b30:254–262 — talk 的最後一段：送檔案</figcaption><pre><span class="ln hot" data-n="254">    head(<span class="t-str">"200 OK"</span>, type_of(path), size);</span><span class="ln" data-n="255">    note(ask, <span class="t-str">"200"</span>, size);</span><span class="ln" data-n="256">    <span class="t-kw">for</span> (<span class="t-kw">int</span> left = body ? size : <span class="t-num">0</span>; ; len = <span class="t-num">0</span>) {      <span class="t-cmt">/* 標頭和第一塊一起送；檔案讀多少送多少，不用整個放進記憶體 */</span></span><span class="ln hot" data-n="257">        <span class="t-kw">int</span> room = (<span class="t-kw">int</span>)<span class="t-kw">sizeof</span> out - len, r = left ? read(f, out + len, left &lt; room ? left : room) : <span class="t-num">0</span>;</span><span class="ln" data-n="258">        <span class="t-kw">if</span> (r &gt; <span class="t-num">0</span>) len += r;</span><span class="ln hot" data-n="259">        <span class="t-kw">if</span> (!send(fd, out, len) || r &lt;= <span class="t-num">0</span>) <span class="t-kw">return</span>;     <span class="t-cmt">/* 讀到一半出錯：直接關。說好的長度不夠，他看得出來 */</span></span><span class="ln hot" data-n="260">        left -= r;</span><span class="ln" data-n="261">    }</span><span class="ln" data-n="262">}</span></pre></figure>
+<p>標頭裡的 <code>Content-Type</code> 很重要。瀏覽器不看檔名，只看這一行決定怎麼畫。說錯了的話，樣式表不會生效，網頁會變成一堆原始碼。</p>
+
+<h2 id="rude"><span class="no">48.5</span>不守規矩的客人</h2>
+<h3>先跑一次：主機那一邊看到的</h3>
+<p>測試裡的客人好的壞的都有。這是正常的那幾位：</p>
+<div class="cmdblock" data-run="step48/boot"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">echo '[test] PASS: socket' &gt; build/x.expect
+python3 scripts/web-check.py --show / --show /status --show /nope.htm scripts/qemu-check.sh -t 100 -f 18080:80 -p build/web.pcap -k tests/httpd-loss.keys -l build/x.log build/x.expect | sed '/行期望/,$d'
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; httpd/,/^vibeOS&gt; mem/p' | sed '$d'
+python3 scripts/tcp-trace.py build/web.pcap 80 1</pre></div>
+<div class="outblock" data-run="step48/boot" data-lines="67-72"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">vibeOS&gt; httpd
+httpd: waiting on port 80, Ctrl+C to stop  <span class="mk">①</span>
+httpd: GET / 200 862  <span class="mk">②</span>
+httpd: GET /status 200 989
+httpd: GET /nope.htm 404 113  <span class="mk">③</span>
+httpd: GET /DONE-1 404 113</pre></div><p class="outnote">節錄：只列出第 67–72 行，完整輸出共 87 行（存檔 docs/_build/runs/step48/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>門開了。</li>
+<li><b>②</b>一位客人一行：要什麼、回答幾號、幾個 byte。</li>
+<li><b>③</b>沒有的頁也是一種回答，不是錯誤。</li>
+</ol>
+<p>壞的那些，每一種都要有人負責：</p>
+<table class="t">
+<thead><tr><th>他做了什麼</th><th>沒有管的話</th><th>怎麼辦</th></tr></thead>
+<tbody>
+<tr><td>連上了，什麼都不說</td><td>佔著一個行程</td><td>5 秒沒有動靜就關，什麼都不用回</td></tr>
+<tr><td>每秒擠一個字</td><td>永遠不算「沒有動靜」</td><td>整個要求超過 10 秒就不聽了，回 408</td></tr>
+<tr><td>要求一直說不完</td><td>緩衝區不夠放</td><td>超過 2 KB 就不聽了，回 431</td></tr>
+<tr><td>看到一半就走</td><td>寫的時候收到 SIGPIPE</td><td>結束的是孫子，伺服器不受影響</td></tr>
+<tr><td>要了檔案，卻不收</td><td><code>write</code> 一直睡</td><td><code>write</code> 也有期限，30 秒都沒有進展就不送了</td></tr>
+</tbody>
+</table>
+<p>最後一種以前沒有想到。第 45 章的 <code>write</code> 會一直等到對方收，對客戶端來說沒有問題，人可以按 Ctrl+C。伺服器沒有人在旁邊看，所以這一章讓它也照 socket 的期限。算的是「多久沒有進展」，不是總共多久，收得慢的人不受影響。讀等 5 秒就好，寫卻要等久一點：線不好的時候，同一段掉三次，光是等重送就要 1＋2＋4 秒。</p>
+<p>回絕的時候還有一件小事：</p>
+<figure class="listing" data-src="user/httpd.c" data-rev="6686b30" data-lines="219-224"><figcaption>user/httpd.c@6686b30:219–224 — refuse：說完不行，還要聽完</figcaption><pre><span class="ln hot" data-n="219"><span class="t-kw">static</span> <span class="t-kw">void</span> refuse(<span class="t-kw">int</span> fd, <span class="t-kw">const</span> <span class="t-kw">char</span> *what, <span class="t-kw">const</span> <span class="t-kw">char</span> *status, <span class="t-kw">const</span> <span class="t-kw">char</span> *why) {</span><span class="ln hot" data-n="220">    answer(fd, what, status, why, <span class="t-num">1</span>);</span><span class="ln" data-n="221">    <span class="t-cmt">/* 他可能還在送。沒讀完就關，送出去的是 RST，他會把剛收到的回答丟掉（Step 45）：讀到他關為止，也只等 PATIENCE 這麼久 */</span></span><span class="ln" data-n="222">    <span class="t-kw">unsigned</span> start = now_ms();</span><span class="ln hot" data-n="223">    <span class="t-kw">for</span> (<span class="t-kw">int</span> got = <span class="t-num">0</span>, n; got &lt; <span class="t-num">65536</span> &amp;&amp; now_ms() - start &lt; PATIENCE &amp;&amp; (n = read(fd, ask, <span class="t-kw">sizeof</span> ask)) &gt; <span class="t-num">0</span>; got += n) { }</span><span class="ln" data-n="224">}</span></pre></figure>
+<p>第 45 章說過，還有沒讀的資料就關掉，送出去的是 RST。對方收到 RST，可能會把剛收到、還沒交給程式的東西也丟掉，那他就看不到我們說了什麼。所以先回答，再把他剩下的話聽完、丟掉，等他自己關。當然，聽也有期限。</p>
+<div class="ask"><p class="q">重開伺服器的時候看到「Address already in use」，是為什麼？</p>
+<p><strong>上一次的連線有些是伺服器先關的，還在 TIME_WAIT，要等一兩分鐘。很多系統預設只要那個 port 還有任何連線，就不讓你 bind。伺服器程式都會先設 SO_REUSEADDR，意思是「有 TIME_WAIT 也沒關係」。這樣是安全的，因為每條連線是用四個號碼認的，舊的封包不會跑到新的連線去。如果真的有另一個程式正在聽，設了也不行。</strong></p>
+<p>myVibeOS：一開始就當作設了。只有別的 socket 選了同一個 port 才會回 <code>-98</code>。</p></div>
+
+<h2 id="page"><span class="no">48.6</span>在瀏覽器打開它</h2>
+<h3>先跑一次：那一頁是當場算的</h3>
+<div class="outblock" data-run="step48/boot" data-lines="28-52"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">$ curl -i http://127.0.0.1:18080/status
+HTTP/1.0 200 OK
+Server: myVibeOS
+Content-Type: text/html; charset=utf-8
+Content-Length: 989  <span class="mk">①</span>
+Cache-Control: no-store
+Connection: close
+
+&lt;!doctype html&gt;&lt;html lang="zh-Hant"&gt;&lt;meta charset="utf-8"&gt;&lt;meta name="viewport" content="width=device-width"&gt;&lt;title&gt;現在的 myVibeOS&lt;/title&gt;&lt;link rel="icon" href="data:,"&gt;&lt;link rel="stylesheet" href="/STYLE.CSS"&gt;
+&lt;h1&gt;這台機器現在的樣子&lt;/h1&gt;&lt;p&gt;這一頁不是檔案，是剛剛算出來的。重新整理，數字就會變。&lt;/p&gt;&lt;table&gt;
+&lt;tr&gt;&lt;th&gt;開機到現在&lt;td&gt;16 秒  <span class="mk">②</span>
+&lt;tr&gt;&lt;th&gt;空的記憶體&lt;td&gt;129632 KB
+&lt;tr&gt;&lt;th&gt;從硬碟讀過&lt;td&gt;1348 個磁區
+&lt;tr&gt;&lt;th&gt;CPU&lt;td&gt;1 顆&lt;/table&gt;
+&lt;h2&gt;正在跑的&lt;/h2&gt;&lt;table&gt;&lt;tr&gt;&lt;th&gt;PID&lt;th&gt;狀態&lt;th&gt;名字
+&lt;tr&gt;&lt;td&gt;0&lt;td&gt;ready&lt;td&gt;kernel
+&lt;tr&gt;&lt;td&gt;73&lt;td&gt;blocked&lt;td&gt;netd
+&lt;tr&gt;&lt;td&gt;105&lt;td&gt;blocked&lt;td&gt;SHELL.ELF
+&lt;tr&gt;&lt;td&gt;108&lt;td&gt;ready&lt;td&gt;HTTPD.ELF
+&lt;tr&gt;&lt;td&gt;111&lt;td&gt;zombie&lt;td&gt;HTTPD.ELF
+&lt;tr&gt;&lt;td&gt;112&lt;td&gt;running&lt;td&gt;HTTPD.ELF&lt;/table&gt;  <span class="mk">③</span>
+&lt;h2&gt;TCP 連線&lt;/h2&gt;&lt;table&gt;&lt;tr&gt;&lt;th&gt;這裡的 port&lt;th&gt;對方&lt;th&gt;狀態
+&lt;tr&gt;&lt;td&gt;80&lt;td&gt;&lt;td&gt;LISTEN  <span class="mk">④</span>
+&lt;tr&gt;&lt;td&gt;49152&lt;td&gt;10.0.2.15:49152&lt;td&gt;TIME_WAIT
+&lt;tr&gt;&lt;td&gt;80&lt;td&gt;10.0.2.2:38936&lt;td&gt;ESTABLISHED&lt;/table&gt;  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 28–52 行，完整輸出共 87 行（存檔 docs/_build/runs/step48/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>要先說多長，所以先整頁做在記憶體裡，數完才送。</li>
+<li><b>②</b>檔案不會知道這個。重新整理，數字就變。</li>
+<li><b>③</b>正在產生這一頁的就是它自己。上面那個 zombie 是 fork 兩次的中間那個，剛結束，還沒有人收。</li>
+<li><b>④</b>門。沒有對方。</li>
+<li><b>⑤</b>你現在看這一頁，用的就是這一條。</li>
+</ol>
+<p>真的瀏覽器怎麼連進來？QEMU 的 user 網路像家裡的分享器：裡面的連得出去，外面的連不進來，要另外開一個洞。<code>make run-web</code> 就是開機的時候多說一句「主機的 127.0.0.1:8080 轉給裡面的 80」：</p>
+<pre class="plain">make run-web          # 開機，畫面在終端機裡
+httpd                 # 等 vibeOS&gt; 出現，在裡面打
+                      # 然後用主機的瀏覽器打開 http://127.0.0.1:8080/</pre>
+<p>Ctrl+C 停掉 HTTPD，回到 shell。要離開 QEMU，先按 Esc 再按 2，打 <code>quit</code>。主機的 8080 有人在用的話，改成 <code>make run-web WEB_PORT=8081</code>，網址也跟著改。</p>
+<!--gen:f-road-->
+<figure class="fig" id="f-road">
+<svg viewBox="0 0 900 300" role="img" aria-label="瀏覽器的一個要求經過主機的 8080、QEMU、e1000、netd、TCP、HTTPD、FAT12 到硬碟，再原路回去">
+<defs><marker id="f-road-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">主機</text>
+<rect class="s-box r-dev" x="20" y="42" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="62" text-anchor="middle">瀏覽器</text>
+<text class="s-sm" x="95" y="79" text-anchor="middle">127.0.0.1:8080</text>
+<line x1="172" y1="65" x2="218" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-dev" x="220" y="42" width="190" height="46" rx="6"/>
+<text class="s-lbl" x="315" y="62" text-anchor="middle">QEMU</text>
+<text class="s-sm" x="315" y="79" text-anchor="middle">8080 → 客機的 80</text>
+<line x1="250" y1="90" x2="128" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<text class="s-head" x="20" y="118">myVibeOS</text>
+<rect class="s-box r-c" x="20" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="81" y="152" text-anchor="middle">e1000</text>
+<text class="s-sm" x="81" y="169" text-anchor="middle">中斷</text>
+<line x1="144" y1="155" x2="163" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-c" x="165" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="226" y="152" text-anchor="middle">netd</text>
+<text class="s-sm" x="226" y="169" text-anchor="middle">IP、TCP</text>
+<line x1="289" y1="155" x2="308" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-c" x="310" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="371" y="152" text-anchor="middle">佇列</text>
+<text class="s-sm" x="371" y="169" text-anchor="middle">等 accept</text>
+<line x1="434" y1="155" x2="453" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-asm" x="455" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="516" y="152" text-anchor="middle">HTTPD</text>
+<text class="s-sm" x="516" y="169" text-anchor="middle">fork 一個</text>
+<line x1="579" y1="155" x2="598" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-c" x="600" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="661" y="152" text-anchor="middle">FAT12</text>
+<text class="s-sm" x="661" y="169" text-anchor="middle">照路徑找</text>
+<line x1="724" y1="155" x2="743" y2="155" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-road-ar)"/>
+<rect class="s-box r-dev" x="745" y="130" width="122" height="50" rx="6"/>
+<text class="s-lbl" x="806" y="152" text-anchor="middle">硬碟</text>
+<text class="s-sm" x="806" y="169" text-anchor="middle">一次一個磁區</text>
+<text class="s-sm" x="81" y="204" text-anchor="middle">Step 29</text>
+<text class="s-sm" x="226" y="204" text-anchor="middle">30、44</text>
+<text class="s-sm" x="371" y="204" text-anchor="middle">48</text>
+<text class="s-sm" x="516" y="204" text-anchor="middle">26、48</text>
+<text class="s-sm" x="661" y="204" text-anchor="middle">16、38</text>
+<text class="s-sm" x="806" y="204" text-anchor="middle">22</text>
+<text class="s-sm" x="20" y="244">回去的路一樣：檔案的 byte 寫進 socket，放進傳送環，切成封包，從 e1000 出去，掉了再送。</text>
+<text class="s-sm" x="20" y="266">主機的 8080 只開給主機自己，區域網路上的別人連不進來。</text>
+</svg>
+<figcaption>圖 48.4 — 框下面的數字是哪一個 step 做的。</figcaption>
+</figure>
+<!--/gen:f-road-->
+<p>只綁 127.0.0.1 是故意的。這個伺服器沒有密碼，也沒有經過很多人檢查，不應該讓區域網路上的別人連進來。</p>
+
+<h2 id="pitfalls"><span class="no">48.7</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>fork 之後忘了關</h3><dl><dt>症狀</dt><dd>前幾次都好，後來就不理人；或瀏覽器一直轉圈</dd><dt>後果</dt><dd>fd 用完；還有人拿著那條連線，所以一直沒有真的關</dd><dt>正解</dt><dd>父行程關客人的，孩子關門（<a href="#many">48.3</a>）</dd></dl></div>
+<div class="pit"><h3>佇列滿了回 RST</h3><dl><dt>症狀</dt><dd>人一多，就有人說連不上</dd><dt>後果</dt><dd>對方以為沒有這個服務，不會再試</dd><dt>正解</dt><dd>不理他，讓他自己再送（<a href="#full">48.2</a>）</dd></dl></div>
+<div class="pit"><h3>先檢查路徑，再解 %</h3><dl><dt>症狀</dt><dd>擋得住 <code>..</code>，擋不住 <code>%2e%2e</code></dd><dt>後果</dt><dd>網站外面的檔案都拿得到</dd><dt>正解</dt><dd>檢查最後真的要用的那一份（<a href="#ask">48.4</a>）</dd></dl></div>
+<div class="pit"><h3>只有「多久沒動靜」的期限</h3><dl><dt>症狀</dt><dd>幾個很慢的人就把伺服器佔滿</dd><dt>後果</dt><dd>每次都在期限前擠一個字，永遠不逾時</dd><dt>正解</dt><dd>另外算整個要求花了多久（<a href="#rude">48.5</a>）</dd></dl></div>
+<div class="pit"><h3>收過的封包整個丟掉</h3><dl><dt>症狀</dt><dd>什麼都沒有掉，關連線卻常常多等一秒</dd><dt>後果</dt><dd>兩邊幾乎同時關的時候，他重送的 FIN 上面帶著新的確認，我們沒看到，就白白重送</dd><dt>正解</dt><dd>內容不要了，上面的確認還是要看（<code>process</code> 的第一段）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">48.8</span>小結與下一步</h2>
+<ul>
+<li>門只有一個 port，不傳資料；每領一位客人，多一個 fd（<a href="#door">48.1</a>）。</li>
+<li>握手由 kernel 做完，程式忙的時候客人在佇列裡等；滿了就不理，不說「沒有」（<a href="#full">48.2</a>）。</li>
+<li>一位客人一個行程，fork 兩次就不用自己收（<a href="#many">48.3</a>）。</li>
+<li>路徑、長度、時間都是客人說的，每一樣都要有上限（<a href="#ask">48.4</a>、<a href="#rude">48.5</a>）。</li>
+<li>主機開一個洞，瀏覽器就連得進來（<a href="#page">48.6</a>）。</li>
+</ul>
+<p>階段十二到這裡結束。從三個封包的握手開始，到重送、流量控制、壅塞控制，再到抓別人的網頁、給別人網頁。中間沒有用到任何一行別人寫的網路程式。</p>
+<p><strong>目前限制</strong>：只會 GET 與 HEAD。一條連線只回答一次，所以有圖有樣式的一頁要連好幾次。同時約 5 位客人，擋不住惡意的人。沒有 https。只在 QEMU 裡試過。</p>
+<p>下一個階段回到 kernel 裡面：同一個程式，要怎麼用兩條執行緒一起跑？</p>
+
+<details class="quiz"><summary>自我測驗 1：兩個人同時連我們的 port 80，kernel 怎麼知道收到的封包是誰的？</summary><p>看四個號碼：對方的位址、對方的 port、我們的位址、我們的 port。後面兩個都一樣，前面兩個不會都一樣，同一台機器上的兩條連線 port 一定不同（Step 44）。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>accept</code> 還沒有呼叫，客人就送了要求過來。這些資料在哪裡？</summary><p>在那條連線自己的接收環裡。連線在握手的時候就建好了，和有沒有人領沒有關係。領走之後第一次 <code>read</code> 就拿得到。</p></details>
+<details class="quiz"><summary>自我測驗 3：HTTPD 正在服務一位客人的時候按 Ctrl+C，那位客人會怎樣？</summary><p>孫子和 HTTPD 在同一個 process group（Step 28），所以一起結束。kernel 關掉他的 socket，已經寫進傳送環的還是會送完，再送 FIN。他會發現長度不夠，知道沒有拿完整。</p></details>
+<details class="quiz"><summary>自我測驗 4：連續服務兩百位客人，每次都是我們先關，TIME_WAIT 要等 60 秒。表只有 16 格，為什麼沒有滿？</summary><p>真的需要位子的時候，最老的 TIME_WAIT 會讓出來（Step 44）。它等得最久，遲到的封包多半早就到了。代價是萬一還有更晚到的，就沒有人認得它，只會得到一個 RST。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step47.html">← 前章 Step 47：抓網頁</a>
+  <span class="off">後章 → Step 49：一個行程，兩條執行緒（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>6686b30</code>（<code>git show 6686b30:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step48/</code>，實跑日期 2027-01-01，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step48.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

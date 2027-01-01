@@ -36,7 +36,8 @@ static int unreachable;
 uint32_t pit_ticks(void) { return now; }
 void net_drop(uint32_t *counter) { (*counter)++; }
 void net_wake(void) { netd_timed = tcp_deadline(&netd_until); }
-void wake_all(struct wait_queue *q) { (void)q; woken = 1; }
+static struct wait_queue *sleeping;    /* 睡在哪一條上：叫別條的，叫不醒 */
+void wake_all(struct wait_queue *q) { woken |= q == sleeping; }
 
 static uint32_t add(uint32_t sum, const void *p, uint32_t len) {       /* 自己寫一份，不用 ip.c 的 */
     const uint8_t *b = p;
@@ -101,7 +102,7 @@ static void tick(void) {
 static void pass(uint32_t ticks) { while (ticks--) tick(); }
 
 int sleep_on_until(struct wait_queue *q, unsigned until) {
-    (void)q;
+    sleeping = q;
     for (int i = 0; i < 1000000; i++) {
         if ((int32_t)(now - until) >= 0) return -ETIMEDOUT;
         if (interrupt_at && now >= (uint32_t)interrupt_at) return interrupt_at = 0, -EINTR;
@@ -166,6 +167,7 @@ static void begin(const char *name) {
     for (int i = 0; i < TCP_MAX; i++) kfree(table[i].r);
     CHECK(given == 0);                            /* 表裡沒有的環，都要還回去了 */
     memset(table, 0, sizeof table);
+    memset(listening, 0, sizeof listening);
     his_window = 8192;
     his_options_len = 0;
     nsent = seen = netd_timed = unreachable = interrupt_at = 0;
@@ -437,7 +439,7 @@ static void test_names(void) {
     begin("netstat");
     struct connent e;
     open_to();
-    CHECK(tcp_list(0, &e) == 1 && e.local == local && e.peer == HIM && e.peer_port == 80 && !strcmp(e.state, "ESTABLISHED"));
+    CHECK(tcp_list(LISTEN_MAX, &e) == 1 && e.local == local && e.peer == HIM && e.peer_port == 80 && !strcmp(e.state, "ESTABLISHED"));
     CHECK(tcp_list(1, &e) == 0 && tcp_list(TCP_MAX, &e) == 0);
 }
 
@@ -584,19 +586,19 @@ static void test_write(void) {
     his_options_len = 8;
     struct tcp *c = open_to();
     CHECK(c->mss == 1024);
-    CHECK(tcp_write(c, 0, 5000) == 5000);         /* 抄進環就返回 */
+    CHECK(tcp_write(c, 0, 5000, 0) == 5000);         /* 抄進環就返回 */
     CHECK(flows(0) == 2048 && longest == 1024);   /* 第三段只放得下 952：等路上的到了再說 */
     acked = 0;
     each_tick = slowly;
-    CHECK(tcp_write(c, 5000, 20000) == 20000);    /* 環只有 8 KB：中間一定要睡 */
+    CHECK(tcp_write(c, 5000, 20000, 0) == 20000);    /* 環只有 8 KB：中間一定要睡 */
     for (int i = 0; i < 60; i++) slowly();
     each_tick = 0;
     CHECK(flows(2048) == 25000 && longest == 1024 && acked == 25000 && c->snd_una == c->snd_end);
-    CHECK(tcp_write(c, BAD, 5) == -EFAULT && tcp_write(c, 0, 0) == 0);
+    CHECK(tcp_write(c, BAD, 5, 0) == -EFAULT && tcp_write(c, 0, 0, 0) == 0);
 
     his_window = 0;                               /* 關上；之後再打開 */
     give(TCP_ACK, irs + 1, iss + 1 + 25000);
-    CHECK(tcp_write(c, 25000, 700) == 700 && quiet());
+    CHECK(tcp_write(c, 25000, 700, 0) == 700 && quiet());
     his_window = 300;
     give(TCP_ACK, irs + 1, iss + 1 + 25000);
     CHECK(flows(25000) == 25300);                 /* 路上沒有東西：再小也送，不然永遠不動 */
@@ -605,15 +607,15 @@ static void test_write(void) {
     CHECK(flows(25300) == 25700);
 
     interrupt_at = (int)now + 3;
-    CHECK(tcp_write(c, 25700, 9000) == 8192 - 400);   /* 環裡還有 400 個沒人確認。 塞滿了還沒寫完，按了 Ctrl+C：寫進去的算數 */
+    CHECK(tcp_write(c, 25700, 9000, 0) == 8192 - 400);   /* 環裡還有 400 個沒人確認。 塞滿了還沒寫完，按了 Ctrl+C：寫進去的算數 */
     interrupt_at = (int)now + 3;
-    CHECK(tcp_write(c, 0, 1) == -EINTR);
+    CHECK(tcp_write(c, 0, 1, 0) == -EINTR);
 }
 
 static void test_old_window(void) {
     begin("晚到的封包說的視窗不算");
     struct tcp *c = open_to();
-    CHECK(tcp_write(c, 0, 500) == 500);
+    CHECK(tcp_write(c, 0, 500, 0) == 500);
     his_window = 100;
     from(HIM, 80, TCP_ACK, irs + 1, iss + 501, 5);
     his_window = 5000;
@@ -630,14 +632,14 @@ static void test_old_window(void) {
     c->snd_una = c->snd_nxt = c->snd_max = c->snd_end = 0xFFFFFFFF - 99;       /* 序號也剛好繞回 0 */
     iss = c->snd_una - 1;
     seen = nsent;
-    CHECK(tcp_write(c, 0, 500) == 500 && flows(0) == 500 && longest == 500);
+    CHECK(tcp_write(c, 0, 500, 0) == 500 && flows(0) == 500 && longest == 500);
 }
 
 static void test_last_words(void) {
     begin("關了之後，寫進去的還是要送完，FIN 在最後");
     his_window = 1000;
     struct tcp *c = open_to();
-    CHECK(tcp_write(c, 0, 2500) == 2500);
+    CHECK(tcp_write(c, 0, 2500, 0) == 2500);
     tcp_close(c);
     CHECK(c->state == FIN_WAIT_1 && flows(0) == 536);
     acked = 0;
@@ -649,7 +651,7 @@ static void test_last_words(void) {
     begin("對方說完了，我們還可以說");
     c = open_to();
     give(TCP_FIN | TCP_ACK, irs + 1, iss + 1);
-    CHECK(tcp_read(c, 0, 1, 0) == 0 && tcp_write(c, 0, 400) == 400 && flows(0) == 400);
+    CHECK(tcp_read(c, 0, 1, 0) == 0 && tcp_write(c, 0, 400, 0) == 400 && flows(0) == 400);
 }
 
 static void test_broken(void) {
@@ -658,7 +660,7 @@ static void test_broken(void) {
     from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 6);
     give(TCP_RST, irs + 7, 0);
     CHECK(tcp_read(c, 0, 100, 0) == 6 && right(0, 0, 6) && tcp_read(c, 0, 100, 0) == -ECONNRESET);
-    CHECK(tcp_write(c, 0, 10) == -EPIPE && pipes == 1);
+    CHECK(tcp_write(c, 0, 10, 0) == -EPIPE && pipes == 1);
     seen = nsent;
     tcp_close(c);
     CHECK(used() == 0 && quiet());
@@ -716,16 +718,16 @@ static void late_answer(void) {        /* 第 late_by 個 SYN 才回 */
 static void test_resend(void) {
     begin("沒有回音：1、2、4、8、16 秒重送，63 秒放棄");
     struct tcp *c = open_to();
-    CHECK(tcp_write(c, 0, 100) == 100 && flows(0) == 100);
+    CHECK(tcp_write(c, 0, 100, 0) == 100 && flows(0) == 100);
     for (uint32_t wait = PIT_HZ; wait <= 16 * PIT_HZ; wait *= 2) {
         CHECK(just_then(wait, 1) && flows(0) == 100);
     }
     CHECK(just_then(32 * PIT_HZ, 1) && next_is(TCP_RST | TCP_ACK, iss + 101, irs + 1));
-    CHECK(tcp_read(c, 0, 1, 0) == -ETIMEDOUT && tcp_write(c, 0, 1) == -ETIMEDOUT);
+    CHECK(tcp_read(c, 0, 1, 0) == -ETIMEDOUT && tcp_write(c, 0, 1, 0) == -ETIMEDOUT);
 
     begin("塞滿了在等的 write，放棄的時候也要醒");
     c = open_to();
-    CHECK(tcp_write(c, 0, 20000) == 8192 && tcp_write(c, 0, 1) == -ETIMEDOUT);
+    CHECK(tcp_write(c, 0, 20000, 0) == 8192 && tcp_write(c, 0, 1, 0) == -ETIMEDOUT);
 
     begin("SYN 沒有回音：再送 3 次，15 秒放棄");
     c = 0;
@@ -735,9 +737,9 @@ static void test_resend(void) {
 
     begin("有回音就從頭計時，不是從送出去的時候");
     c = open_to();
-    CHECK(tcp_write(c, 0, 200) == 200);
+    CHECK(tcp_write(c, 0, 200, 0) == 200);
     pass(PIT_HZ - 10);
-    CHECK(tcp_write(c, 200, 200) == 200);
+    CHECK(tcp_write(c, 200, 200, 0) == 200);
     give(TCP_ACK, irs + 1, iss + 201);
     flows(0);
     CHECK(just_then(c->rto, 1) && flows(200) == 400);
@@ -747,9 +749,9 @@ static void test_resend(void) {
 
     begin("又送了新的，也不能把時間往後推");
     c = open_to();
-    CHECK(tcp_write(c, 0, 10) == 10);
+    CHECK(tcp_write(c, 0, 10, 0) == 10);
     pass(PIT_HZ / 2);
-    CHECK(tcp_write(c, 10, 10) == 10 && flows(0) == 20);
+    CHECK(tcp_write(c, 10, 10, 0) == 10 && flows(0) == 20);
     CHECK(just_then(PIT_HZ / 2, 1) && flows(0) == 20);
 
     begin("SYN 掉過：從一個封包開始，等 3 秒");
@@ -775,7 +777,7 @@ static void test_resend(void) {
 
 static uint32_t trip;
 static void round_trip(struct tcp *c, uint32_t at) {       /* 送一段，過 trip 個 tick 才有回音 */
-    CHECK(tcp_write(c, at, 10) == 10);
+    CHECK(tcp_write(c, at, 10, 0) == 10);
     pass(trip);
     give(TCP_ACK, irs + 1, iss + 1 + at + 10);
     seen = nsent;
@@ -797,7 +799,7 @@ static void test_measure(void) {
     CHECK(c->rto > 2 * PIT_HZ + 20);              /* 忽快忽慢：等久一點 */
     uint32_t rto = c->rto;
 
-    CHECK(tcp_write(c, 440, 10) == 10);           /* 重送過的不能量：分不出是回答哪一次 */
+    CHECK(tcp_write(c, 440, 10, 0) == 10);           /* 重送過的不能量：分不出是回答哪一次 */
     pass(rto + 1);
     give(TCP_ACK, irs + 1, iss + 451);
     CHECK(c->rto == 2 * rto && !c->timing);       /* 加倍之後，量到新的才改回來 */
@@ -842,7 +844,7 @@ static void test_later(void) {
 
     begin("跳號的來了，剛好也有資料要送：還是要單獨回一個");
     c = open_to();
-    CHECK(tcp_write(c, 0, 3000) == 3000 && flows(0) == 1608);
+    CHECK(tcp_write(c, 0, 3000, 0) == 3000 && flows(0) == 1608);
     from(HIM, 80, TCP_ACK, irs + 11, iss + 1 + 1608, 5);
     CHECK(sent[nsent - 1].len == 0 && ntohl(sent[nsent - 1].h.ack) == irs + 1 && flows(1608) == 3000);
 
@@ -868,7 +870,7 @@ static void test_three_dups(void) {
     give(TCP_ACK, irs + 1, iss + 1);
     c->mss = 1000;
     c->cwnd = 8000;
-    CHECK(tcp_write(c, 0, 8000) == 8000 && flows(0) == 8000);
+    CHECK(tcp_write(c, 0, 8000, 0) == 8000 && flows(0) == 8000);
     give(TCP_ACK, irs + 1, iss + 1);
     give(TCP_ACK, irs + 1, iss + 1);
     his_window = 19000;
@@ -895,7 +897,7 @@ static void test_far(void) {
     }
     c->cwnd = 8000;
     seen = nsent;
-    CHECK(tcp_write(c, 0, 4000) == 4000);
+    CHECK(tcp_write(c, 0, 4000, 0) == 4000);
     flows(0);
     for (int i = 0; i < 3; i++) give(TCP_ACK, irs + 1, iss + 1);
     CHECK(seen + 1 == nsent && flows(0) == 536);
@@ -907,7 +909,7 @@ static void test_cwnd(void) {
     memcpy(his_options, (uint8_t[]){ 2, 4, 3, 232 }, 4);           /* MSS 1000 */
     his_options_len = 4;
     struct tcp *c = open_to();
-    CHECK(tcp_write(c, 0, 8000) == 8000 && flows(0) == 3000);
+    CHECK(tcp_write(c, 0, 8000, 0) == 8000 && flows(0) == 3000);
     give(TCP_ACK, irs + 1, iss + 1 + 1000);       /* 每個 ACK 多放一個：走一個，進兩個 */
     CHECK(flows(3000) == 5000);
     give(TCP_ACK, irs + 1, iss + 1 + 2000);
@@ -929,7 +931,7 @@ static void test_probe(void) {
     struct tcp *c = open_to();
     his_window = 0;
     give(TCP_ACK, irs + 1, iss + 1);
-    CHECK(tcp_write(c, 0, 1500) == 1500 && quiet());
+    CHECK(tcp_write(c, 0, 1500, 0) == 1500 && quiet());
     for (int i = 0; i < 20; i++) {
         int before = nsent;
         for (int k = 0; k < 61 * PIT_HZ && nsent == before; k++) tick();
@@ -945,7 +947,7 @@ static void test_probe(void) {
     c = open_to();
     his_window = 0;
     give(TCP_ACK, irs + 1, iss + 1);
-    CHECK(tcp_write(c, 0, 10) == 10 && just_then(c->rto, 1) && flows(0) == 1);
+    CHECK(tcp_write(c, 0, 10, 0) == 10 && just_then(c->rto, 1) && flows(0) == 1);
     from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 5);
     CHECK(next_is(TCP_ACK, iss + 1, irs + 6));
 
@@ -953,7 +955,7 @@ static void test_probe(void) {
     c = open_to();
     his_window = 0;
     give(TCP_ACK, irs + 1, iss + 1);
-    CHECK(tcp_write(c, 0, 1000) == 1000);
+    CHECK(tcp_write(c, 0, 1000, 0) == 1000);
     tcp_close(c);                                 /* 程式關了：只問 5 次 */
     for (int i = 0; i < 5; i++) {
         pass(c->rto);
@@ -968,7 +970,7 @@ static void test_probe(void) {
     c = open_to();
     his_window = 0;
     give(TCP_ACK, irs + 1, iss + 1);
-    CHECK(tcp_write(c, 0, 100) == 100);
+    CHECK(tcp_write(c, 0, 100, 0) == 100);
     pass(PIT_HZ * 3 / 2);
     his_window = 8000;
     give(TCP_ACK, irs + 1, iss + 1);
@@ -979,7 +981,7 @@ static void test_probe(void) {
     c = open_to();
     his_window = 0;
     give(TCP_ACK, irs + 1, iss + 1);
-    CHECK(tcp_write(c, 0, 3000) == 3000);
+    CHECK(tcp_write(c, 0, 3000, 0) == 3000);
     tcp_close(c);
     for (int k = 0; k < 130 * PIT_HZ; k++) {
         int before = nsent;
@@ -1050,7 +1052,7 @@ static void test_bad_road(void) {
         while ((e = tcp_connect(NET_IP, local, local, &c)) == -ETIMEDOUT) { }
         CHECK(e == 0);
         for (uint32_t at = 0; at < 100000 && c->state == ESTABLISHED; ) {
-            int n = 1 + (int)roll(9000), w = tcp_write(c, at, (uint32_t)n < 100000 - at ? (uint32_t)n : 100000 - at);
+            int n = 1 + (int)roll(9000), w = tcp_write(c, at, (uint32_t)n < 100000 - at ? (uint32_t)n : 100000 - at, 0);
             CHECK(w > 0 || w == -ETIMEDOUT);
             if (w > 0) at += (uint32_t)w;
         }
@@ -1071,6 +1073,276 @@ static void test_bad_road(void) {
     }
     CHECK(unlucky <= 4);
     if (unlucky > 4) printf("     （400 輪裡有 %d 輪一分鐘都沒有進展，放棄了）\n", unlucky);
+}
+
+/* ------------------------------------------------------------------ 等人來連（Step 48）*/
+static void knocks(uint16_t sport) {   /* HIM:sport 送 SYN 來 */
+    from(HIM, sport, TCP_SYN, irs, 0, 0);
+}
+static void answers(uint16_t sport) {  /* 我們回了 SYN＋ACK，他確認 */
+    iss = ntohl(sent[nsent - 1].h.seq);
+    CHECK(next_is(TCP_SYN | TCP_ACK, iss, irs + 1) && ntohs(sent[seen - 1].h.dst_port) == sport && sent[seen - 1].len == 0);
+    from(HIM, sport, TCP_ACK, irs + 1, iss + 1, 0);
+}
+static struct listener *listen_here(uint32_t most) {
+    struct listener *l = 0;
+    CHECK(tcp_listen(local, most, &l) == 0 && l);
+    return l;
+}
+static void comes_later(void) {        /* 程式睡在 accept 的時候，有人來了 */
+    if (now % 10 == 3) knocks(6001);
+    else if (now % 10 == 6 && seen < nsent) answers(6001);
+}
+
+static void test_accept(void) {
+    begin("有人來連：握手我們做，程式只要領");
+    struct listener *l = listen_here(4);
+    struct tcp *c = 0, *d = 0;
+    his_window = 700;
+    his_options_len = 4;
+    memcpy(his_options, (uint8_t[]){ 2, 4, 500 >> 8, 500 & 0xFF }, 4);
+    knocks(6000);
+    CHECK(used() == 1 && table[0].state == SYN_RCVD);
+    interrupt_at = (int)now + 5;
+    CHECK(tcp_accept(l, &c) == -EINTR);          /* 握手還沒做完的，不能領 */
+    answers(6000);
+    CHECK(quiet() && table[0].state == ESTABLISHED && table[0].held);
+    from(HIM, 6000, TCP_ACK | TCP_PSH, irs + 1, iss + 1, 30);        /* 還沒有人領，他已經在說話了 */
+    CHECK(next_is(TCP_ACK, iss + 1, irs + 31));
+    CHECK(tcp_accept(l, &c) == 0 && c == &table[0] && !c->from);
+    CHECK(tcp_read(c, 1000, 100, 0) == 30 && right(1000, 0, 30));
+    CHECK(tcp_write(c, 0, 2000, 0) == 2000 && flows(0) == 500 && longest == 500);      /* 他的 SYN 說的 MSS 與視窗都要聽 */
+
+    his_options_len = 0;
+    each_tick = comes_later;                     /* 沒有人：睡到有人來為止 */
+    CHECK(tcp_accept(l, &d) == 0 && d && d != c && d->peer_port == 6001);
+    each_tick = 0;
+    interrupt_at = (int)now + 5;
+    CHECK(tcp_accept(l, &d) == -EINTR);
+    struct connent e;
+    CHECK(tcp_list(0, &e) && !strcmp(e.state, "LISTEN") && e.local == local && !e.peer && !tcp_list(1, &e));
+    CHECK(tcp_list(LISTEN_MAX, &e) && !strcmp(e.state, "ESTABLISHED") && e.peer_port == 6000 && !tcp_list(LISTEN_MAX + TCP_MAX, &e));
+    tcp_unlisten(l);
+    CHECK(used() == 2 && c->state == ESTABLISHED && !tcp_list(0, &e));      /* 領走的不受影響 */
+}
+
+static void test_queue(void) {
+    begin("排隊：滿了就不理新的，先來的先領");
+    struct listener *l = listen_here(2);
+    struct tcp *c[3];
+    knocks(6000);
+    uint32_t first = ntohl(sent[0].h.seq);
+    seen = nsent;
+    knocks(6001);
+    answers(6001);                               /* 一個握手做到一半，一個做完：都算 */
+    knocks(6002);
+    CHECK(quiet() && used() == 2 && given == 2); /* 不回 RST，也不佔記憶體 */
+    from(HIM, 6000, TCP_ACK, irs + 1, first + 1, 0);
+    CHECK(tcp_accept(l, &c[0]) == 0 && c[0]->peer_port == 6000);
+    knocks(6002);                                /* 他再問一次，有空位了 */
+    answers(6002);
+    CHECK(tcp_accept(l, &c[1]) == 0 && c[1]->peer_port == 6001 && tcp_accept(l, &c[2]) == 0 && c[2]->peer_port == 6002);
+
+    begin("排隊：最多幾條，不是程式說多少就多少");
+    l = listen_here(1000);
+    for (uint16_t i = 0; i < 20; i++) knocks((uint16_t)(7000 + i));
+    CHECK(used() == QUEUE_MAX && given == QUEUE_MAX && nsent == QUEUE_MAX);
+    tcp_unlisten(l);
+    CHECK(used() == 0 && given == 0);
+    begin("排隊：0 條的當成 1 條");
+    l = listen_here(0);
+    knocks(6000);
+    CHECK(used() == 1);
+
+    begin("在聽的 port 也有上限");
+    for (int i = 0; i < LISTEN_MAX; i++) CHECK(tcp_listen((uint16_t)(100 + i), 1, &l) == 0);
+    CHECK(tcp_listen(200, 1, &l) == -ENOBUFS);
+    tcp_unlisten(&listening[2]);
+    CHECK(tcp_listen(200, 1, &l) == 0 && l == &listening[2]);
+}
+
+static void test_leaves_early(void) {
+    begin("還沒有人領就走了");
+    struct listener *l = listen_here(1);
+    struct tcp *c = 0;
+    knocks(6000);
+    answers(6000);
+    from(HIM, 6000, TCP_RST, irs + 1, 0, 0);
+    CHECK(used() == 0 && given == 0);            /* 切掉的：當作沒來過，位子也空出來 */
+    knocks(6001);
+    from(HIM, 6001, TCP_RST, irs + 1, 0, 0);     /* 握手做到一半 */
+    CHECK(used() == 0 && given == 0);
+    seen = nsent;
+    knocks(6002);
+    answers(6002);
+    from(HIM, 6002, TCP_ACK | TCP_FIN, irs + 1, iss + 1, 10);
+    CHECK(next_is(TCP_ACK, iss + 1, irs + 12));
+    CHECK(tcp_accept(l, &c) == 0 && c->state == CLOSE_WAIT);      /* 說完就好好關了的：他說的話還在，要領 */
+    CHECK(tcp_read(c, 0, 100, 0) == 10 && tcp_read(c, 0, 100, 0) == 0);
+    CHECK(tcp_write(c, 0, 5, 0) == 5 && flows(0) == 5);
+    tcp_close(c);
+    CHECK(c->state == LAST_ACK);
+
+    begin("伺服器不聽了：還沒有人領的都切掉");
+    l = listen_here(3);
+    knocks(6000);
+    answers(6000);
+    knocks(6001);
+    seen = nsent;
+    tcp_unlisten(l);
+    CHECK(nsent == seen + 2 && used() == 0 && given == 0 && next_is(TCP_RST | TCP_ACK, iss + 1, irs + 1));
+    knocks(6002);
+    CHECK(ntohs(sent[nsent - 1].h.dst_port) == 6002 && sent[nsent - 1].h.flags == (TCP_RST | TCP_ACK));
+}
+
+static void test_lost_answer(void) {
+    begin("我們的 SYN＋ACK 掉了");
+    struct listener *l = listen_here(1);
+    knocks(6000);
+    iss = ntohl(sent[0].h.seq);
+    CHECK(next_is(TCP_SYN | TCP_ACK, iss, irs + 1));
+    knocks(6000);                                /* 他先等不及：再回一次一樣的 */
+    CHECK(next_is(TCP_SYN | TCP_ACK, iss, irs + 1) && quiet() && used() == 1);
+    pass(PIT_HZ + 1);
+    CHECK(next_is(TCP_SYN | TCP_ACK, iss, irs + 1));      /* 我們先等不及 */
+    from(HIM, 6000, TCP_ACK, irs + 1, iss + 1, 20);       /* 他的 ACK 掉了，先到的是資料 */
+    struct tcp *c = 0;
+    CHECK(tcp_accept(l, &c) == 0 && tcp_read(c, 0, 100, 0) == 20);
+
+    begin("問了就不見了的人，不能一直佔著位子");
+    l = listen_here(1);
+    knocks(6000);
+    pass(16 * PIT_HZ);
+    CHECK(used() == 0 && given == 0 && nsent == 4 && sent[3].h.flags == (TCP_SYN | TCP_ACK));
+}
+
+static void test_not_a_syn(void) {
+    begin("在聽的 port，來的不是 SYN");
+    listen_here(2);
+    from(HIM, 6000, TCP_ACK, 5, 77, 3);
+    CHECK(next_is(TCP_RST, 77, 0));
+    from(HIM, 6000, TCP_SYN | TCP_ACK, 5, 77, 0);
+    CHECK(next_is(TCP_RST, 77, 0));
+    from(HIM, 6000, TCP_RST, 5, 0, 0);
+    from(HIM, 6000, TCP_RST | TCP_SYN, 5, 0, 0);
+    CHECK(quiet() && used() == 0);
+    knocks(6000);                                /* 確認了我們沒送過的：不是他 */
+    iss = ntohl(sent[nsent - 1].h.seq);
+    seen = nsent;
+    from(HIM, 6000, TCP_ACK, irs + 1, iss + 9, 0);
+    CHECK(next_is(TCP_RST, iss + 9, 0) && table[0].state == SYN_RCVD);
+    from(HIM, 6000, TCP_ACK, irs + 1, iss, 0);
+    CHECK(table[0].state == SYN_RCVD);
+}
+
+static void test_same_port_again(void) {
+    begin("TIME_WAIT 的時候，他用同一個 port 又來了");
+    struct listener *l = listen_here(2);
+    struct tcp *c = 0;
+    knocks(6000);
+    answers(6000);
+    CHECK(tcp_accept(l, &c) == 0);
+    c->snd_una = c->snd_nxt = c->snd_max = c->snd_end = first_seq(c) + 5000000;      /* 送得很快：序號跑到時鐘前面了 */
+    uint32_t end = c->snd_max + 1;
+    tcp_close(c);
+    from(HIM, 6000, TCP_ACK | TCP_FIN, irs + 1, end, 0);
+    CHECK(c->state == TIME_WAIT);
+    seen = nsent;
+    from(HIM, 6000, TCP_SYN, irs, 0, 0);         /* 遲到的舊 SYN：序號不在後面 */
+    CHECK(next_is(TCP_ACK, end, irs + 2) && c->state == TIME_WAIT);
+    knocks(6001);                                /* 佇列滿了：上一條用到第幾號，要留到真的換人的時候 */
+    knocks(6002);
+    from(HIM, 6000, TCP_SYN, irs + 1000, 0, 0);
+    CHECK(c->state == TIME_WAIT && used() == 3);
+    from(HIM, 6001, TCP_RST, irs + 1, 0, 0);
+    from(HIM, 6000, TCP_SYN, irs + 1000, 0, 0);
+    CHECK(used() == 2 && c->state == SYN_RCVD && c->from == l);
+    CHECK((int32_t)(ntohl(sent[nsent - 1].h.seq) - end) >= 0 && ntohl(sent[nsent - 1].h.ack) == irs + 1001);
+
+    begin("同上，可是沒有人在聽了");
+    l = listen_here(2);
+    knocks(6000);
+    answers(6000);
+    CHECK(tcp_accept(l, &c) == 0);
+    tcp_close(c);
+    from(HIM, 6000, TCP_ACK | TCP_FIN, irs + 1, iss + 2, 0);
+    tcp_unlisten(l);
+    from(HIM, 6000, TCP_SYN, irs + 1000, 0, 0);
+    CHECK(c->state == TIME_WAIT);
+}
+
+static void test_write_connecting(void) {
+    begin("還沒連上就寫：按 Ctrl+C 與期限都要有用");
+    listen_here(1);
+    knocks(6000);
+    interrupt_at = (int)now + 5;
+    CHECK(tcp_write(&table[0], 0, 10, 0) == -EINTR);
+    CHECK(tcp_write(&table[0], 0, 10, 50) == -ETIMEDOUT);
+}
+
+static void test_never_closes(void) {
+    begin("我們關了，他不關：視窗關了又開，還是只等 60 秒");
+    struct tcp *c = open_to();
+    tcp_close(c);
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 2);
+    CHECK(c->state == FIN_WAIT_2);
+    his_window = 8192;
+    give(TCP_ACK, irs + 1, iss + 2);
+    pass(FIN_WAIT_2_TICKS + 10);
+    CHECK(used() == 0);
+}
+
+static int sips;
+static uint32_t sipped;
+static void sip(void) {                /* 每 3 秒才收 1000 個 */
+    if (sips && now - sipped >= 3 * PIT_HZ) {
+        sips--;
+        sipped = now;
+        give(TCP_ACK, irs + 1, table[0].snd_una + 1000);
+    }
+}
+static void test_dup_still_says(void) {
+    begin("收過的 FIN 又來一次，上面的確認是新的");      /* 兩邊幾乎同時關：他的 FIN 先送了，看到我們的才再送一次 */
+    struct tcp *c = open_to();
+    tcp_close(c);
+    CHECK(next_is(TCP_FIN | TCP_ACK, iss + 1, irs + 1));
+    give(TCP_FIN | TCP_ACK, irs + 1, iss + 1);
+    CHECK(next_is(TCP_ACK, iss + 2, irs + 2) && c->state == CLOSING);
+    give(TCP_FIN | TCP_ACK, irs + 1, iss + 2);
+    CHECK(next_is(TCP_ACK, iss + 2, irs + 2) && c->state == TIME_WAIT);
+    pass(3 * PIT_HZ);
+    CHECK(quiet());                              /* 他確認過了，不用再送一次 FIN */
+
+    begin("收過的資料又來一次，上面的確認是新的");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 8192, 0) == 8192);
+    seen = nsent;
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 10);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1 + 1460, 10);
+    CHECK(c->snd_una == iss + 1 + 1460 && c->timed);
+    give(TCP_RST, irs + 1, iss + 2000);          /* 收過的那一號的 RST 還是不聽 */
+    CHECK(c->state == ESTABLISHED);
+}
+
+static void test_write_deadline(void) {
+    begin("對方一直不收：write 有期限");
+    struct tcp *c = open_to();
+    his_window = 0;
+    give(TCP_ACK, irs + 1, c->snd_una);          /* 他還在，只是一個都放不下 */
+    CHECK(tcp_write(c, 0, 8192, 500) == 8192);
+    uint32_t t = now;
+    CHECK(tcp_write(c, 0, 100, 5 * PIT_HZ) == -ETIMEDOUT && now - t == 5 * PIT_HZ && c->state == ESTABLISHED);
+
+    begin("對方收得慢：write 不算逾時");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 8192, 500) == 8192);
+    sips = 3;
+    sipped = now;
+    each_tick = sip;
+    t = now;
+    CHECK(tcp_write(c, 0, 20000, 5 * PIT_HZ) == 3000);    /* 後來不收了，寫進去的算數 */
+    CHECK(now - t > 8 * PIT_HZ);
 }
 
 int main(void) {
@@ -1102,6 +1374,16 @@ int main(void) {
     test_far();
     test_cwnd();
     test_probe();
+    test_accept();
+    test_queue();
+    test_leaves_early();
+    test_lost_answer();
+    test_not_a_syn();
+    test_same_port_again();
+    test_dup_still_says();
+    test_never_closes();
+    test_write_connecting();
+    test_write_deadline();
     test_bad_road();
     begin("最後");
     printf(failed ? "FAIL: %d 個地方不對\n" : "PASS: tcp.c 的每一條路都對\n", failed);

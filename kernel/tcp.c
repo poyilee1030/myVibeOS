@@ -1,5 +1,5 @@
 /* =============================================================================
- * tcp.c — TCP：連線的狀態（Step 44）、資料（Step 45）、重送（Step 46）
+ * tcp.c — TCP：連線的狀態（Step 44）、資料（Step 45）、重送（Step 46）、等人來連（Step 48）
  * =============================================================================
  *
  * 【連線在哪裡】線上什麼都沒有，只有兩邊各記的一份：對方是誰、我送到第幾號、對方送到第幾號、現在是什麼狀態。
@@ -28,6 +28,10 @@
  *  對方連說三次「我還在等第 N 號」，就不用等到逾時。掉封包多半是路上塞車，所以重送的時候也送少一點（cwnd）。
  *  送出去還沒確認的都在傳送環裡，重送就是 snd_nxt 退回 snd_una 再送一次；snd_max 記著送到過哪裡，不會退。
  *  後面的先到，先放進接收環它該在的位置，另外記下是哪幾段（later）；前面的補上了就一起算收到。
+ *
+ * 【等人來連】聽的那一個（struct listener）只有一個 port，不是連線，永遠不會有資料（Step 48）。有人送 SYN 來，就開一條新的
+ *  連線：SYN_RCVD ──ACK──▶ ESTABLISHED，握手全部在這裡做完，程式不用醒著。還沒有人領的連線用 from 指著它，這就是佇列；
+ *  accept 領走一條，from 就清掉。佇列滿了不回 RST，當作沒收到：RST 是「沒有人在聽」，沒收到的話對方等一下會再送。
  * ========================================================================== */
 
 #include "tcp.h"
@@ -55,12 +59,19 @@
 #define MSS_UNSAID 536u                /* 對方沒說的話，照規格當成 536 */
 #define MSS_MIN   64u                  /* 說得比這個還小的不信：標頭都比資料大了 */
 #define LATER     4                    /* 先到的資料，最多記幾段 */
+#define QUEUE_MAX 8                    /* 一個 listener 最多讓幾條等人領：表的一半，總要留一些給自己連出去 */
 #define CHUNK     4096u                /* write、read 一次準備多少使用者的記憶體 */
 
 enum state { CLOSED, SYN_SENT, SYN_RCVD, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSING, TIME_WAIT, CLOSE_WAIT, LAST_ACK };
 
 static const char *const state_name[] = { "CLOSED", "SYN_SENT", "SYN_RCVD", "ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2",
                                           "CLOSING", "TIME_WAIT", "CLOSE_WAIT", "LAST_ACK" };
+
+static struct listener {               /* port 0 = 空的格子 */
+    uint16_t port;
+    int      most;                     /* 還沒有人領的，最多幾條 */
+    struct wait_queue comers;          /* 睡在 accept 的 */
+} listening[LISTEN_MAX];
 
 struct tcp {                           /* CLOSED、沒有 fd 指著它、也沒有人睡在上面 = 空的格子 */
     enum state state;
@@ -96,6 +107,8 @@ struct tcp {                           /* CLOSED、沒有 fd 指著它、也沒�
     int      mending;                  /* 1 = 正在補洞：對方確認到 recover 才算補完 */
     uint32_t recover;
     struct wait_queue changed;         /* 狀態變了就叫醒睡在這裡的人 */
+    struct listener *from;             /* 從哪裡來的、還沒有人領（held 是 1：佇列拿著它）；0 = 不在佇列裡 */
+    uint32_t came;                     /* 第幾個來的：先來的先領 */
 };
 
 struct rings {
@@ -322,6 +335,10 @@ static void cut(struct tcp *c, int error) {
 
 static void die(struct tcp *c, int error) {
     c->error = error;
+    if (c->from) {                     /* 還沒有人領就斷了：沒有人知道它來過 */
+        c->from = 0;
+        c->held = 0;
+    }
     enter(c, CLOSED);
 }
 
@@ -427,6 +444,7 @@ static void opened(struct tcp *c) {
     c->ssthresh = BUF;
     c->tries = 0;
     enter(c, ESTABLISHED);
+    if (c->from) wake_all(&c->from->comers);
 }
 
 static void process_syn_sent(struct tcp *c, const struct seg *s) {
@@ -482,7 +500,7 @@ static int process_ack(struct tcp *c, const struct seg *s) {
         }
     }
     if (s->ack == c->snd_una) {        /* 確認到更早的那些是晚到的，說的是以前的事：不聽 */
-        if (!c->snd_wnd && s->window) {   /* 視窗打開了。拿去問的那個 byte 他沒有收，從那裡重新送；問了幾次、問了多久都不算 */
+        if (!c->snd_wnd && s->window && c->state != FIN_WAIT_2 && c->state != TIME_WAIT) {   /* 視窗打開了（那兩個沒有東西要送了，期限等的是別的）。拿去問的那個 byte 他沒有收，從那裡重新送；問了幾次、問了多久都不算 */
             c->snd_nxt = c->snd_una;
             c->tries = c->timed = c->timing = 0;
             settle(c);
@@ -559,8 +577,16 @@ static void process(struct tcp *c, const struct seg *s) {
         if (s->flags & TCP_RST) {
             return;
         }
+        if (had && (s->flags & (TCP_SYN | TCP_ACK)) == TCP_ACK) {   /* 內容收過了，上面的確認可能是新的（Step 48）：不看的話，我們會白白重送 */
+            if (!process_ack(c, s)) return;
+            output(c, 0);
+        }
         if (c->state == TIME_WAIT && (s->flags & TCP_FIN)) {
             enter(c, TIME_WAIT);       /* 我們最後那個 ACK 掉了：再回一次，60 秒從頭算 */
+        }
+        if (c->state == SYN_RCVD && (s->flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) {
+            send(c, TCP_SYN | TCP_ACK, c->snd_una, 0);   /* 我們的 SYN＋ACK 掉了，他又問一次：只回 ACK 他看不懂 */
+            return;
         }
         if (s->len || had) {
             send_ack(c);               /* 跳號、又不佔序號的不回：那是他的 ACK，不是要我們補什麼。自己連自己的時候回了，會一直回下去 */
@@ -609,6 +635,96 @@ static void process(struct tcp *c, const struct seg *s) {
     }
 }
 
+/* ------------------------------------------------------------------ 等人來連 */
+
+static uint32_t first_seq(const struct tcp *c);
+
+static struct listener *listener_at(uint16_t port) {
+    for (int i = 0; i < LISTEN_MAX; i++) {
+        if (port && listening[i].port == port) return &listening[i];
+    }
+    return 0;
+}
+
+/* 佇列裡有幾條。握手做到一半的也算：它們一樣佔著記憶體 */
+static int queued(const struct listener *l) {
+    int n = 0;
+    for (int i = 0; i < TCP_MAX; i++) n += table[i].from == l;
+    return n;
+}
+
+/* 有人送 SYN 來：開一條新的連線，回 SYN＋ACK。old：同樣四個號碼的上一條，在 TIME_WAIT；新的序號要排在它後面，就用它那一格。0 = 沒有 */
+static void welcome(struct listener *l, const struct seg *s, struct tcp *old) {
+    static uint32_t comers;
+    struct rings *r = queued(l) < l->most ? kmalloc(sizeof *r) : 0;
+    struct tcp *c = !r ? 0 : old ? old : claim();
+    uint32_t after = old ? old->snd_max : 0;
+    if (!c) {                          /* 滿了：不理他，他等一下會再送 */
+        kfree(r);
+        return;
+    }
+    *c = (struct tcp){ .state = SYN_RCVD, .held = 1, .from = l, .came = ++comers, .peer = s->src, .peer_port = s->src_port, .local = s->dst_port,
+                       .r = r, .mss = their_mss(s), .snd_wnd = s->window, .rto = RTO_MIN };
+    c->rcv_nxt = c->rcv_read = c->rcv_told = s->seq + 1;
+    c->snd_una = first_seq(c);
+    if (old && (int32_t)(c->snd_una - after) <= 0) c->snd_una = after + 1;
+    c->snd_nxt = c->snd_max = c->snd_end = c->snd_una + 1;
+    c->recover = c->snd_una;
+    c->timing = 1;
+    c->timed_seq = c->snd_una;
+    c->timed_at = pit_ticks();
+    send(c, TCP_SYN | TCP_ACK, c->snd_una, 0);
+    watch(c);
+}
+
+int tcp_listen(uint16_t port, uint32_t most, struct listener **out) {
+    for (int i = 0; i < LISTEN_MAX; i++) {
+        if (!listening[i].port) {
+            listening[i] = (struct listener){ .port = port, .most = most < 1 ? 1 : most > QUEUE_MAX ? QUEUE_MAX : (int)most };
+            *out = &listening[i];
+            return 0;
+        }
+    }
+    return -ENOBUFS;
+}
+
+/* 領走最早連上的那一條；沒有就睡。對方可能已經說完了（CLOSE_WAIT），他送的還在，一樣要領 */
+int tcp_accept(struct listener *l, struct tcp **out) {
+    for (;;) {
+        struct tcp *first = 0;
+        for (int i = 0; i < TCP_MAX; i++) {
+            struct tcp *c = &table[i];
+            if (c->from == l && c->opened && (!first || (int32_t)(c->came - first->came) < 0)) first = c;
+        }
+        if (first) {
+            first->from = 0;           /* 現在歸程式的 fd 拿著 */
+            *out = first;
+            return 0;
+        }
+        int e = sleep_on_intr(&l->comers);
+        if (e) return e;
+    }
+}
+
+void tcp_unlisten(struct listener *l) {
+    uint32_t flags = irq_save();
+    for (int i = 0; i < TCP_MAX; i++) {
+        if (table[i].from == l) cut(&table[i], 0);   /* 沒有人會來領了 */
+    }
+    l->port = 0;
+    irq_restore(flags);
+}
+
+/* 送給不認得的連線的封包：是 SYN 而且有人在聽才理。其他的都是「沒有這條連線」*/
+static void knock(const struct seg *s, struct tcp *old) {
+    struct listener *l = listener_at(s->dst_port);
+    if (l && (s->flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN) {
+        welcome(l, s, old);
+    } else {
+        refuse(s);
+    }
+}
+
 void tcp_input(uint32_t src, const uint8_t *p, uint32_t len) {
     const struct tcp_hdr *h = (const struct tcp_hdr *)p;
     uint32_t hlen = len < TCP_HLEN ? 0 : (h->off >> 4) * 4u;
@@ -621,10 +737,12 @@ void tcp_input(uint32_t src, const uint8_t *p, uint32_t len) {
                      .flags = h->flags, .len = len - hlen + ((h->flags & TCP_SYN) != 0) + ((h->flags & TCP_FIN) != 0) };
     uint32_t flags = irq_save();
     struct tcp *c = find(src, s.src_port, s.dst_port);
-    if (c) {
+    if (c && c->state == TIME_WAIT && (s.flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && (int32_t)(s.seq - c->rcv_nxt) > 0 && listener_at(s.dst_port)) {
+        knock(&s, c);                  /* 他用同一個 port 又來了，序號排在上一條後面：上一條真的結束了，不用等滿 60 秒 */
+    } else if (c) {
         process(c, &s);
     } else {
-        refuse(&s);
+        knock(&s, 0);
     }
     irq_restore(flags);
 }
@@ -729,7 +847,7 @@ int tcp_read(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
 }
 
 /* 抄進傳送環就返回，不等對方收到。滿了才睡 */
-int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len) {
+int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
     uint32_t done = 0;
     while (done < len) {
         uint32_t want = len - done < CHUNK ? len - done : CHUNK;
@@ -743,7 +861,8 @@ int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len) {
         }
         uint32_t room = BUF - (c->snd_end - c->snd_una);
         if (room == 0 || connecting(c)) {
-            if (doze(c, 0, 0) != 0) return done ? (int)done : -EINTR;
+            int e = doze(c, timeout, pit_ticks() + timeout);   /* 期限從上一次有空位算起：對方收得慢沒關係，一直不收才算 */
+            if (e && (connecting(c) || BUF - (c->snd_end - c->snd_una) == 0) && c->state != CLOSED) return done ? (int)done : e;
             continue;                  /* 醒來從頭看：可能是有空位，也可能是斷了 */
         }
         if (want > room) want = room;
@@ -775,12 +894,16 @@ void tcp_close(struct tcp *c) {
 }
 
 int tcp_list(uint32_t i, struct connent *out) {
-    const struct tcp *c = &table[i];
-    if (i >= TCP_MAX || c->state == CLOSED) {
-        return 0;
+    const char *name = "LISTEN";       /* 先列在聽的，再列連線 */
+    if (i < LISTEN_MAX) {
+        if (!listening[i].port) return 0;
+        *out = (struct connent){ .local = listening[i].port };
+    } else {
+        const struct tcp *c = &table[i - LISTEN_MAX];
+        if (i >= LISTEN_MAX + TCP_MAX || c->state == CLOSED) return 0;
+        name = state_name[c->state];
+        *out = (struct connent){ .local = c->local, .peer = c->peer, .peer_port = c->peer_port };
     }
-    const char *name = state_name[c->state];
-    *out = (struct connent){ .local = c->local, .peer = c->peer, .peer_port = c->peer_port };
     for (int k = 0; name[k]; k++) {
         out->state[k] = name[k];
     }

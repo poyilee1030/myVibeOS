@@ -349,6 +349,9 @@ static int32_t sys_sleep(struct regs *r) {
 /* Step 32：網路。收送用 read、write，所以只多兩個 system call */
 static int32_t sys_socket(struct regs *r)  { return file_socket(task_current(), (int)r->ebx, r->ecx); }
 static int32_t sys_connect(struct regs *r) { return file_connect(task_current(), (int)r->ebx, r->ecx, r->edx); }
+static int32_t sys_bind(struct regs *r)    { return file_bind(task_current(), (int)r->ebx, r->ecx); }      /* Step 48 */
+static int32_t sys_listen(struct regs *r)  { return file_listen(task_current(), (int)r->ebx, r->ecx); }
+static int32_t sys_accept(struct regs *r)  { return file_accept(task_current(), (int)r->ebx); }
 
 /* 和 ps 一樣：先確定整段放得下。逐格抄：抄的時候可能睡著，那一格已經在自己的堆疊上了 */
 static int32_t sys_netstat(struct regs *r) {
@@ -356,14 +359,14 @@ static int32_t sys_netstat(struct regs *r) {
     if ((int32_t)max < 0) {
         return -EINVAL;
     }
-    if (max > TCP_MAX) {
-        max = TCP_MAX;
+    if (max > LISTEN_MAX + TCP_MAX) {
+        max = LISTEN_MAX + TCP_MAX;
     }
     if (!user_range_ok(ubuf, max * sizeof(struct connent), 1)) {
         return -EFAULT;
     }
     struct connent e;
-    for (uint32_t i = 0; i < TCP_MAX && n < max; i++) {
+    for (uint32_t i = 0; i < LISTEN_MAX + TCP_MAX && n < max; i++) {
         if (tcp_list(i, &e) && copy_to_user(ubuf + n++ * sizeof e, &e, sizeof e) != 0) {
             return -EFAULT;
         }
@@ -428,6 +431,9 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_SOCKET] = sys_socket,
     [SYS_CONNECT] = sys_connect,
     [SYS_NETSTAT] = sys_netstat,
+    [SYS_BIND]   = sys_bind,
+    [SYS_LISTEN] = sys_listen,
+    [SYS_ACCEPT] = sys_accept,
     [SYS_MMAP]   = sys_mmap,
     [SYS_MUNMAP] = sys_munmap,
 };

@@ -46,7 +46,10 @@
 #define SYS_CHDIR   32    /* chdir(path)             換目前的目錄，回傳 0（Step 38）*/
 #define SYS_GETCWD  33    /* getcwd(buf, len)        目前的目錄叫什麼："/DOCS/DEEP"，回傳幾個字（Step 38）*/
 #define SYS_NETSTAT 34    /* netstat(list, max)      TCP 連線的快照，回傳抄了幾個（Step 44）*/
-#define SYS_COUNT   35
+#define SYS_BIND    35    /* bind(fd, port)          這個 TCP socket 用這個 port，回傳 0（Step 48）*/
+#define SYS_LISTEN  36    /* listen(fd, n)           從現在起有人連得上；沒有人領的最多 n 條，回傳 0（Step 48）*/
+#define SYS_ACCEPT  37    /* accept(fd)              等一個人來，回傳跟他說話用的新 fd（Step 48）*/
+#define SYS_COUNT   38
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -67,7 +70,7 @@
 
 #define MAP_SHARED  1     /* mmap 的 flags（Step 35）：fork 之後兩邊看到同一份。只有空的記憶體（fd = -1）可以；不給就是各寫各的 */
 
-/* socket 的種類（Step 32）。timeout 是 read 最多等幾毫秒，0 = 一直等。位址是平常的數字：10.0.2.2 就是 0x0A000202 */
+/* socket 的種類（Step 32）。timeout 是 read（TCP 的話還有 write，Step 48）最多等幾毫秒，0 = 一直等。位址是平常的數字：10.0.2.2 就是 0x0A000202 */
 #define SOCK_PING   1     /* 收送 ICMP echo：程式寫 8 bytes 標頭與內容，kernel 填識別碼與檢查和；port 用不到 */
 #define SOCK_UDP    2     /* UDP：一次 write 一個封包，最多 1472 bytes；port 是對方的，自己的由 kernel 配（Step 33）*/
 #define SOCK_TCP    3     /* TCP：connect 真的去連，連上才返回；close 好好說再見（Step 44）*/
@@ -98,6 +101,7 @@
 #define ENOTEMPTY   39    /* 目錄裡還有東西，不能刪（Step 38）*/
 #define ENOTSOCK    88    /* 這個 fd 不是 socket（Step 32）*/
 #define EMSGSIZE    90    /* 一個封包放不下（Step 32）*/
+#define EADDRINUSE  98    /* 那個 port 已經有人選了（Step 48）*/
 #define ECONNRESET  104   /* 對方把連線切掉了（Step 44）*/
 #define ENOBUFS     105   /* 網卡忙，沒送出去（Step 32）；連線表滿了（Step 44）*/
 #define EISCONN     106   /* 已經連上了（Step 44）*/
@@ -149,7 +153,7 @@ struct psent {
 struct connent {                    /* 一條 TCP 連線（Step 44）*/
     unsigned int local;             /* 我們的 port */
     unsigned int peer, peer_port;   /* 對方的位址與 port */
-    char state[16];                 /* "ESTABLISHED"、"TIME_WAIT"…… */
+    char state[16];                 /* "ESTABLISHED"、"TIME_WAIT"……；"LISTEN" 的沒有對方，是 0（Step 48）*/
 };
 
 #endif /* SYSCALL_NR_H */

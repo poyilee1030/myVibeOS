@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # smp-suite.sh — 原本在一顆 CPU 上的測試，用好幾顆 CPU 再跑一次（Step 42）：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap
 #
-# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns tcp tcp-data tcp-loss get swap；不給就全部）
+# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns tcp tcp-data tcp-loss get httpd httpd-loss swap；不給就全部）
 #   打的字與期望都和一顆的時候同一份；只有 signal 的期望要放寬幾行（見下面）。
 set -euo pipefail
 N="$1"; shift
@@ -43,6 +43,15 @@ get() {
   python3 scripts/mem-check.py "build/serial-smp$N-get.log"
 }
 get-inside() { run get -t 180 -p build/smp-get.pcap -k tests/get.keys tests/get.expect; }
+httpd() {
+  python3 scripts/web-check.py scripts/qemu-check.sh -c "$N" -t 200 -f 18080:80 -p build/smp-httpd.pcap -k tests/httpd.keys -l "build/serial-smp$N-httpd.log" tests/httpd.expect
+  python3 scripts/pcap-check.py build/smp-httpd.pcap httpd
+  python3 scripts/mem-check.py "build/serial-smp$N-httpd.log"
+}
+httpd-loss() {
+  python3 scripts/web-check.py --bad python3 scripts/bad-wire.py scripts/qemu-check.sh -c "$N" -t 150 -n wire -f 18080:80 -k tests/httpd-loss.keys -l "build/serial-smp$N-httpd-loss.log" tests/httpd-loss.expect
+  python3 scripts/mem-check.py "build/serial-smp$N-httpd-loss.log"
+}
 tcp-loss() {
   python3 scripts/tcp-stub.py python3 scripts/bad-wire.py "$0" "$N" tcp-loss-inside
   python3 scripts/pcap-check.py build/smp-tcp-loss.pcap tcp-loss
@@ -60,4 +69,4 @@ signal() {
   run signal -t 120 -k tests/signal.keys build/smp-signal.expect
 }
 
-for t in ${@:-signal files dirs ping dns tcp tcp-data tcp-loss get swap}; do "$t"; done
+for t in ${@:-signal files dirs ping dns tcp tcp-data tcp-loss get httpd httpd-loss swap}; do "$t"; done

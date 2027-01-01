@@ -445,7 +445,8 @@ int file_pipe(struct task *t, int fds[2]) {
 }
 
 /* Step 32：一個 socket 是一個開檔物件，之後 read、write、close、fork 都照舊 */
-int file_socket(struct task *t, int kind, uint32_t timeout_ms) {
+/* 新的 socket 佔一個 fd：自己開的（from = 0），或從 from 那個在聽的領來的（Step 48）*/
+static int new_socket(struct task *t, int kind, uint32_t timeout_ms, struct socket *from) {
     int fd = free_fd(t, 0);
     if (fd < 0) {
         return -EMFILE;
@@ -454,7 +455,7 @@ int file_socket(struct task *t, int kind, uint32_t timeout_ms) {
     if (!f) {
         return -ENOMEM;
     }
-    int e = sock_create(kind, timeout_ms, &f->sock);
+    int e = from ? sock_accept(from, &f->sock) : sock_create(kind, timeout_ms, &f->sock);
     if (e) {
         kfree(f);
         return e;
@@ -464,6 +465,25 @@ int file_socket(struct task *t, int kind, uint32_t timeout_ms) {
     f->off = 0;
     t->files[fd] = f;
     return fd;
+}
+
+int file_socket(struct task *t, int kind, uint32_t timeout_ms) {
+    return new_socket(t, kind, timeout_ms, 0);
+}
+
+int file_bind(struct task *t, int fd, uint32_t port) {
+    struct file *f = lookup(t, fd);
+    return !f ? -EBADF : f->kind != FILE_SOCKET ? -ENOTSOCK : sock_bind(f->sock, port);
+}
+
+int file_listen(struct task *t, int fd, uint32_t most) {
+    struct file *f = lookup(t, fd);
+    return !f ? -EBADF : f->kind != FILE_SOCKET ? -ENOTSOCK : sock_listen(f->sock, most);
+}
+
+int file_accept(struct task *t, int fd) {
+    struct file *f = lookup(t, fd);
+    return !f ? -EBADF : f->kind != FILE_SOCKET ? -ENOTSOCK : new_socket(t, 0, 0, f->sock);
 }
 
 int file_connect(struct task *t, int fd, uint32_t ip, uint32_t port) {

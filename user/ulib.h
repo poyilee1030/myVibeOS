@@ -61,6 +61,11 @@ static inline int tcsetpgrp(int pgid)                     { return syscall3(SYS_
 static inline int socket(int kind, int timeout)           { return syscall3(SYS_SOCKET, kind, timeout, 0); }
 static inline int connect(int fd, unsigned ip, int port)  { return syscall3(SYS_CONNECT, fd, (int)ip, port); }
 
+/* Step 48：等人來連。accept 給的 fd 才能讀寫，原來的那個只能再 accept；讀寫的期限和原來的一樣 */
+static inline int bind(int fd, int port)                  { return syscall3(SYS_BIND, fd, port, 0); }
+static inline int listen(int fd, int most)                { return syscall3(SYS_LISTEN, fd, most, 0); }
+static inline int accept(int fd)                          { return syscall3(SYS_ACCEPT, fd, 0, 0); }
+
 static inline int netstat(struct connent *list, int max)  { return syscall3(SYS_NETSTAT, (long)list, max, 0); }   /* Step 44 */
 
 /* Step 35：把檔案（或 fd = -1：一塊全是 0 的記憶體）變成一段位址，之後直接用指標讀寫。寫了不會回到檔案。

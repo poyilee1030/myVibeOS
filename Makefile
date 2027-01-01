@@ -85,7 +85,7 @@ FS_FILES   = $(shell find fs)
 
 OS_IMG     = build/os.img
 
-.PHONY: all run run-again run-curses clean user-test tcp-test
+.PHONY: all run run-again run-curses run-web clean user-test tcp-test
 
 all: $(OS_IMG)
 
@@ -141,7 +141,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -201,7 +201,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
@@ -233,6 +233,14 @@ run-again:
 run-curses: $(OS_IMG)
 	cp $(OS_IMG) build/disk.img
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -display curses
+
+# 讓主機的瀏覽器連進來（Step 48）：開好之後在 shell 打 httpd，再用瀏覽器打開 http://127.0.0.1:8080/
+#   主機的 127.0.0.1:8080 轉給客機的 port 80。只綁 127.0.0.1，區域網路上的別人連不進來。
+#   不加進 make run：主機的 8080 有人在用的話，QEMU 會直接開不了機。那時候換一個：make run-web WEB_PORT=8081
+WEB_PORT ?= 8080
+run-web: $(OS_IMG)
+	cp $(OS_IMG) build/disk.img
+	$(QEMU) -drive format=raw,file=build/disk.img -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$(WEB_PORT)-:80 -device e1000,netdev=net0 -display curses
 
 # 階段八補審：在主機上跑 ping、host 與查名字的程式，配一個假的 kernel（tests/user/test_user.c）：
 #  網卡忙、回應太慢這些情況在 QEMU 裡等不到。用主機自己的 cc，不是 cross-compiler
