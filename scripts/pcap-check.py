@@ -364,7 +364,7 @@ def check_loss(flows):
     messy = [f["again"][0] for f in by[10100]]
     if len(messy) != 2 or 0 in messy:
         bad.append(f"10100：兩條亂來的連線，每一條都應該重送過，實際 {messy}")
-    came = [(f["next"][1] - f["isn"][1] - 2) & 0xFFFFFFFF for f in by[10100]]      # 對方送到第幾號：不算 SYN 與 FIN
+    came = [(f["next"][1] - f["isn"][1] - 1 - (1 in f["fins"])) & 0xFFFFFFFF for f in by[10100]]      # 對方送到第幾號：不算 SYN 與 FIN
     if any(f["data"][0] != 100000 for f in by[10100]) or any(n != 100000 for n in came):
         bad.append(f"10100：來回應該各 100000 bytes，實際 {[f['data'][0] for f in by[10100]]} 與 {came}")
     return bad, f"；線斷了之後隔 {'、'.join(map(str, dying))} 秒重送；亂來的兩條各重送 {'、'.join(map(str, messy))} 段；視窗關著的時候問了 {len(asked)} 次"
