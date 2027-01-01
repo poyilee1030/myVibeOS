@@ -15,6 +15,7 @@
 #define PORT     80
 #define PATIENCE 5000                  /* 這麼久沒有動靜就不等了（毫秒）：讀是他沒說話，寫是他不收 */
 #define ASK_TIME 10000                 /* 整個要求說了這麼久就不聽了：每 4 秒擠一個 byte 也不行。最後一次 read 可能再多等 PATIENCE */
+#define SEND_TRIES 6                   /* 送的時候多等幾次：30 秒都不收，才是真的不要了 */
 #define ROOT     "/WWW"
 
 static char ask[2048];                 /* 他的要求。標頭都不看，可是要讀完 */
@@ -32,10 +33,12 @@ static void addn(int v) {
     }
 }
 
-/* 全部送出去；他不收了回 0 */
+/* 全部送出去；他不在了，或 SEND_TRIES 次都沒有進展，回 0。
+ *  只等一個 PATIENCE 的話，線不好的人會被誤殺：同一段掉三次，光等重送就要 1＋2＋4 秒（Step 46）*/
 static int send(int fd, const char *p, int n) {
-    while (n > 0) {
-        int w = write(fd, p, n);
+    for (int stuck = 0; n > 0; stuck = 0) {
+        int w;
+        while ((w = write(fd, p, n)) == -ETIMEDOUT && ++stuck < SEND_TRIES) { }
         if (w <= 0) return 0;
         p += w;
         n -= w;
