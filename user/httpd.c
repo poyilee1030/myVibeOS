@@ -14,7 +14,7 @@
 
 #define PORT     80
 #define PATIENCE 5000                  /* 這麼久沒有動靜就不等了（毫秒）：讀是他沒說話，寫是他不收 */
-#define ASK_TIME 10000                 /* 整個要求最多說這麼久：每 4 秒擠一個 byte 也不行 */
+#define ASK_TIME 10000                 /* 整個要求說了這麼久就不聽了：每 4 秒擠一個 byte 也不行。最後一次 read 可能再多等 PATIENCE */
 #define ROOT     "/WWW"
 
 static char ask[2048];                 /* 他的要求。標頭都不看，可是要讀完 */
@@ -94,7 +94,7 @@ static int file_path(const char *url, char *path) {
             if (c <= ' ' || c > '~' || c == '/' || n >= PATH_MAX - 10) return 0;
             path[n++] = c;
         }
-        if (path[from] == '.') return 0;               /* . 與 ..：不准往上走。磁碟上也沒有「.」開頭的檔名 */
+        if (n > from && path[from] == '.') return 0;               /* . 與 ..：不准往上走。磁碟上也沒有「.」開頭的檔名 */
     }
     if (path[n - 1] == '/') {
         for (const char *i = "INDEX.HTM"; *i; i++) path[n++] = *i;
@@ -243,7 +243,8 @@ static void talk(int fd) {
     int ok = file_path(url, path);
     if (ok && same(path, ROOT "/STATUS")) return answer(fd, ask, "200 OK", 0, body);
     int f = ok ? open(path) : -ENOENT, size = f < 0 ? f : lseek(f, 0, SEEK_END);
-    if (f == -ENOMEM || (f >= 0 && (size < 0 || lseek(f, 0, SEEK_SET) < 0))) {
+    int none = f == -ENOENT || f == -ENOTDIR || f == -EISDIR || f == -ENAMETOOLONG;
+    if ((f < 0 && !none) || (f >= 0 && (size < 0 || lseek(f, 0, SEEK_SET) < 0))) {
         return refuse(fd, ask, "500 Internal Server Error", "這台機器自己出錯了。");
     }
     if (f < 0) return answer(fd, ask, "404 Not Found", "沒有這一頁。", body);

@@ -500,7 +500,7 @@ static int process_ack(struct tcp *c, const struct seg *s) {
         }
     }
     if (s->ack == c->snd_una) {        /* 確認到更早的那些是晚到的，說的是以前的事：不聽 */
-        if (!c->snd_wnd && s->window) {   /* 視窗打開了。拿去問的那個 byte 他沒有收，從那裡重新送；問了幾次、問了多久都不算 */
+        if (!c->snd_wnd && s->window && c->state != FIN_WAIT_2 && c->state != TIME_WAIT) {   /* 視窗打開了（那兩個沒有東西要送了，期限等的是別的）。拿去問的那個 byte 他沒有收，從那裡重新送；問了幾次、問了多久都不算 */
             c->snd_nxt = c->snd_una;
             c->tries = c->timed = c->timing = 0;
             settle(c);
@@ -653,11 +653,12 @@ static int queued(const struct listener *l) {
     return n;
 }
 
-/* 有人送 SYN 來：開一條新的連線，回 SYN＋ACK。after：同樣四個號碼的上一條用到第幾號，新的要排在後面 */
-static void welcome(struct listener *l, const struct seg *s, uint32_t after) {
+/* 有人送 SYN 來：開一條新的連線，回 SYN＋ACK。old：同樣四個號碼的上一條，在 TIME_WAIT；新的序號要排在它後面，就用它那一格。0 = 沒有 */
+static void welcome(struct listener *l, const struct seg *s, struct tcp *old) {
     static uint32_t comers;
     struct rings *r = queued(l) < l->most ? kmalloc(sizeof *r) : 0;
-    struct tcp *c = r ? claim() : 0;
+    struct tcp *c = !r ? 0 : old ? old : claim();
+    uint32_t after = old ? old->snd_max : 0;
     if (!c) {                          /* 滿了：不理他，他等一下會再送 */
         kfree(r);
         return;
@@ -666,7 +667,7 @@ static void welcome(struct listener *l, const struct seg *s, uint32_t after) {
                        .r = r, .mss = their_mss(s), .snd_wnd = s->window, .rto = RTO_MIN };
     c->rcv_nxt = c->rcv_read = c->rcv_told = s->seq + 1;
     c->snd_una = first_seq(c);
-    if (after && (int32_t)(c->snd_una - after) <= 0) c->snd_una = after + 1;
+    if (old && (int32_t)(c->snd_una - after) <= 0) c->snd_una = after + 1;
     c->snd_nxt = c->snd_max = c->snd_end = c->snd_una + 1;
     c->recover = c->snd_una;
     c->timing = 1;
@@ -715,10 +716,10 @@ void tcp_unlisten(struct listener *l) {
 }
 
 /* 送給不認得的連線的封包：是 SYN 而且有人在聽才理。其他的都是「沒有這條連線」*/
-static void knock(const struct seg *s, uint32_t after) {
+static void knock(const struct seg *s, struct tcp *old) {
     struct listener *l = listener_at(s->dst_port);
     if (l && (s->flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN) {
-        welcome(l, s, after);
+        welcome(l, s, old);
     } else {
         refuse(s);
     }
@@ -737,9 +738,7 @@ void tcp_input(uint32_t src, const uint8_t *p, uint32_t len) {
     uint32_t flags = irq_save();
     struct tcp *c = find(src, s.src_port, s.dst_port);
     if (c && c->state == TIME_WAIT && (s.flags & (TCP_SYN | TCP_ACK | TCP_RST)) == TCP_SYN && (int32_t)(s.seq - c->rcv_nxt) > 0 && listener_at(s.dst_port)) {
-        uint32_t used = c->snd_max;    /* 他用同一個 port 又來了，序號排在上一條後面：上一條真的結束了，不用等滿 60 秒 */
-        die(c, 0);
-        knock(&s, used);
+        knock(&s, c);                  /* 他用同一個 port 又來了，序號排在上一條後面：上一條真的結束了，不用等滿 60 秒 */
     } else if (c) {
         process(c, &s);
     } else {
@@ -863,7 +862,7 @@ int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
         uint32_t room = BUF - (c->snd_end - c->snd_una);
         if (room == 0 || connecting(c)) {
             int e = doze(c, timeout, pit_ticks() + timeout);   /* 期限從上一次有空位算起：對方收得慢沒關係，一直不收才算 */
-            if (e && BUF - (c->snd_end - c->snd_una) == 0 && c->state != CLOSED) return done ? (int)done : e;
+            if (e && (connecting(c) || BUF - (c->snd_end - c->snd_una) == 0) && c->state != CLOSED) return done ? (int)done : e;
             continue;                  /* 醒來從頭看：可能是有空位，也可能是斷了 */
         }
         if (want > room) want = room;

@@ -114,7 +114,7 @@ def good_guests():
                        ("/PATH.SVG", "200 image/svg+xml 1888")):
         code, _, size = want.rpartition(" ")[0], 0, (WWW / (path[1:] or "INDEX.HTM")).stat().st_size
         check(f"{path} 的種類與長度", (got := status(path)) == f"{code} {size}", got)
-    head = curl("/HOW.TXT", "-I").decode()
+    head = say(b"HEAD /HOW.TXT HTTP/1.0\r\n\r\n").decode()
     check("HEAD 只有標頭", "200 OK" in head and f"Content-Length: {(WWW / 'HOW.TXT').stat().st_size}" in head and head.endswith("\r\n\r\n"), head)
     one, two = curl("/STATUS").decode(), curl("/status").decode()
     check("當場算的那一頁", "HTTPD.ELF" in one and "<td>80<td>10.0.2.2:" in one and "ESTABLISHED" in one and "<td>80<td><td>LISTEN" in one and one.endswith("</html>\n"), one)
@@ -128,6 +128,11 @@ def silent_guests():
     check("3 條不說話的連線，第 4 條照樣拿得到", got == (WWW / "INDEX.HTM").read_bytes() and t < 3, (t, got))
     got, t = timed(lambda: [rest(s) for s in quiet])
     check("不說話的，過一下就關掉，什麼都不說", got == [b""] * 3 and t < 10, (t, got))
+    with dial() as s:                              # 空行切成好幾次才到
+        for piece in (b"GET /STYLE.CSS HTTP/1.1\r\nHost: x\r\n", b"\r", b"\n"):
+            s.sendall(piece)
+            time.sleep(0.3)
+        check("空行切成好幾次到", (got := rest(s)).endswith((WWW / "STYLE.CSS").read_bytes()), got)
     with dial() as s:                              # 先開好、等一下才用的那一種
         time.sleep(2)
         s.sendall(b"GET /STYLE.CSS HTTP/1.1\r\nHost: x\r\n\r\n")

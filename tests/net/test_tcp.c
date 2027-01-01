@@ -1250,8 +1250,13 @@ static void test_same_port_again(void) {
     seen = nsent;
     from(HIM, 6000, TCP_SYN, irs, 0, 0);         /* 遲到的舊 SYN：序號不在後面 */
     CHECK(next_is(TCP_ACK, end, irs + 2) && c->state == TIME_WAIT);
+    knocks(6001);                                /* 佇列滿了：上一條用到第幾號，要留到真的換人的時候 */
+    knocks(6002);
     from(HIM, 6000, TCP_SYN, irs + 1000, 0, 0);
-    CHECK(used() == 1 && c->state == SYN_RCVD && c->from == l);
+    CHECK(c->state == TIME_WAIT && used() == 3);
+    from(HIM, 6001, TCP_RST, irs + 1, 0, 0);
+    from(HIM, 6000, TCP_SYN, irs + 1000, 0, 0);
+    CHECK(used() == 2 && c->state == SYN_RCVD && c->from == l);
     CHECK((int32_t)(ntohl(sent[nsent - 1].h.seq) - end) >= 0 && ntohl(sent[nsent - 1].h.ack) == irs + 1001);
 
     begin("同上，可是沒有人在聽了");
@@ -1264,6 +1269,28 @@ static void test_same_port_again(void) {
     tcp_unlisten(l);
     from(HIM, 6000, TCP_SYN, irs + 1000, 0, 0);
     CHECK(c->state == TIME_WAIT);
+}
+
+static void test_write_connecting(void) {
+    begin("還沒連上就寫：按 Ctrl+C 與期限都要有用");
+    listen_here(1);
+    knocks(6000);
+    interrupt_at = (int)now + 5;
+    CHECK(tcp_write(&table[0], 0, 10, 0) == -EINTR);
+    CHECK(tcp_write(&table[0], 0, 10, 50) == -ETIMEDOUT);
+}
+
+static void test_never_closes(void) {
+    begin("我們關了，他不關：視窗關了又開，還是只等 60 秒");
+    struct tcp *c = open_to();
+    tcp_close(c);
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 2);
+    CHECK(c->state == FIN_WAIT_2);
+    his_window = 8192;
+    give(TCP_ACK, irs + 1, iss + 2);
+    pass(FIN_WAIT_2_TICKS + 10);
+    CHECK(used() == 0);
 }
 
 static int sips;
@@ -1354,6 +1381,8 @@ int main(void) {
     test_not_a_syn();
     test_same_port_again();
     test_dup_still_says();
+    test_never_closes();
+    test_write_connecting();
     test_write_deadline();
     test_bad_road();
     begin("最後");
