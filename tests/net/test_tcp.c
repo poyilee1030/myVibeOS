@@ -915,6 +915,14 @@ static void test_probe(void) {
     CHECK(flows(0) == 1500);
     give(TCP_ACK, irs + 1, iss + 1 + 1500);
 
+    begin("拿去問的那個 byte 他沒收：之後的 ACK 不能算它");
+    c = open_to();
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(tcp_write(c, 0, 10) == 10 && just_then(c->rto, 1) && flows(0) == 1);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 5);
+    CHECK(next_is(TCP_ACK, iss + 1, irs + 6));
+
     begin("程式不在了，就不會問一輩子");
     c = open_to();
     his_window = 0;
@@ -1010,6 +1018,7 @@ static void test_bad_road(void) {
         }
     }
     CHECK(unlucky <= 4);
+    if (unlucky > 4) printf("     （400 輪裡有 %d 輪一分鐘都沒有進展，放棄了）\n", unlucky);
 }
 
 int main(void) {
