@@ -382,7 +382,13 @@ static uint32_t their_mss(const struct seg *s) {
     return MSS_UNSAID;
 }
 
-/* 量到一趟 ticks（RFC 6298）：平均往新的靠八分之一，變動往新的靠四分之一，等平均加四倍的變動 */
+/* 現在該等多久：平均加四倍的變動（RFC 6298）；還沒量過就是下限 */
+static void settle(struct tcp *c) {
+    uint32_t rto = c->srtt / 8 + (c->rttvar ? c->rttvar : 1);
+    c->rto = rto < RTO_MIN ? RTO_MIN : rto > RTO_MAX ? RTO_MAX : rto;
+}
+
+/* 量到一趟 ticks：平均往新的靠八分之一，變動往新的靠四分之一 */
 static void measure(struct tcp *c, uint32_t ticks) {
     ticks++;                           /* 不到一個 tick 也算一個 */
     if (c->srtt == 0) {
@@ -393,8 +399,7 @@ static void measure(struct tcp *c, uint32_t ticks) {
         c->rttvar += off - c->rttvar / 4;
         c->srtt += ticks - mean;
     }
-    uint32_t rto = c->srtt / 8 + (c->rttvar ? c->rttvar : 1);
-    c->rto = rto < RTO_MIN ? RTO_MIN : rto > RTO_MAX ? RTO_MAX : rto;
+    settle(c);
 }
 
 /* 對方確認到 ack 了：有進展 */
@@ -408,6 +413,9 @@ static void heard(struct tcp *c, uint32_t ack) {
         c->snd_nxt = ack;              /* 退回去重送到一半，原來後面的他早就有了 */
     }
     if (c->state != SYN_SENT && c->state != SYN_RCVD) c->tries = 0;
+    if (!c->mending && (int32_t)(ack - c->recover) > 0) {
+        c->recover = ack;              /* 跟著走：落後超過 2 GB 的話，相減會變成負的 */
+    }
     c->dups = 0;
     c->timed = 0;                      /* 還有在路上的話，等一下從頭計時 */
 }
@@ -415,7 +423,7 @@ static void heard(struct tcp *c, uint32_t ack) {
 /* 連上了：可以送資料了。SYN 掉過的話，路不太好，從一個封包開始，也等久一點 */
 static void opened(struct tcp *c) {
     c->cwnd = c->tries ? c->mss : 3 * c->mss;
-    if (c->tries && c->rto < 3 * PIT_HZ) c->rto = 3 * PIT_HZ;
+    if (c->tries) c->rto = 3 * PIT_HZ;
     c->ssthresh = BUF;
     c->tries = 0;
     enter(c, ESTABLISHED);
@@ -474,7 +482,11 @@ static int process_ack(struct tcp *c, const struct seg *s) {
         }
     }
     if (s->ack == c->snd_una) {        /* 確認到更早的那些是晚到的，說的是以前的事：不聽 */
-        if (!c->snd_wnd && s->window) c->snd_nxt = c->snd_una;   /* 視窗打開了。拿去問的那個 byte 他沒有收，從那裡重新送 */
+        if (!c->snd_wnd && s->window) {   /* 視窗打開了。拿去問的那個 byte 他沒有收，從那裡重新送；問了幾次、問了多久都不算 */
+            c->snd_nxt = c->snd_una;
+            c->tries = c->timed = c->timing = 0;
+            settle(c);
+        }
         if (!s->window && c->held) c->tries = 0;   /* 放不下，可是他還在：一直問下去。程式已經不在的，就只問到 RESENDS 次 */
         c->snd_wnd = s->window;
     }

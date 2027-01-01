@@ -705,8 +705,9 @@ static int just_then(uint32_t ticks, int n) {
     return 1;
 }
 
-static void late_answer(void) {        /* 第二個 SYN 才回 */
-    if (nsent < 2) return;
+static int late_by = 2;
+static void late_answer(void) {        /* 第 late_by 個 SYN 才回 */
+    if (nsent < late_by) return;
     iss = ntohl(sent[0].h.seq);
     give(TCP_SYN | TCP_ACK, irs, iss + 1);
     seen = nsent;
@@ -756,6 +757,14 @@ static void test_resend(void) {
     each_tick = late_answer;
     CHECK(tcp_connect(HIM, 80, local, &c) == 0 && c->cwnd == c->mss && c->rto == 3 * PIT_HZ);
     each_tick = 0;
+
+    begin("SYN 掉了三次：連上之後也是等 3 秒");
+    c = 0;
+    late_by = 4;
+    each_tick = late_answer;
+    CHECK(tcp_connect(HIM, 80, local, &c) == 0 && c->rto == 3 * PIT_HZ);
+    each_tick = 0;
+    late_by = 2;
 
     begin("FIN 沒有回音也重送");
     c = open_to();
@@ -875,6 +884,23 @@ static void test_three_dups(void) {
     CHECK(quiet() && !c->mending && c->cwnd == 4000);
 }
 
+static void test_far(void) {
+    begin("送了 2 GB 都沒有掉過，之後掉了一段");
+    struct tcp *c = open_to();
+    c->snd_una = c->snd_nxt = c->snd_max = c->snd_end = iss + 1;
+    for (int i = 0; i < 5; i++) {                 /* 一次跳半個 GB：只有序號往前走，當作中間的都送過了 */
+        iss += 0x20000000;
+        c->snd_nxt = c->snd_max = c->snd_end = iss + 1;
+        give(TCP_ACK, irs + 1, iss + 1);
+    }
+    c->cwnd = 8000;
+    seen = nsent;
+    CHECK(tcp_write(c, 0, 4000) == 4000);
+    flows(0);
+    for (int i = 0; i < 3; i++) give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(seen + 1 == nsent && flows(0) == 536);
+}
+
 static void test_cwnd(void) {
     begin("路上放多少：從 3 個開始，逾時就回到 1 個");
     his_window = 60000;
@@ -922,6 +948,32 @@ static void test_probe(void) {
     CHECK(tcp_write(c, 0, 10) == 10 && just_then(c->rto, 1) && flows(0) == 1);
     from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 5);
     CHECK(next_is(TCP_ACK, iss + 1, irs + 6));
+
+    begin("問了很久才打開：之後掉的那一段，從頭算時間與次數");
+    c = open_to();
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(tcp_write(c, 0, 1000) == 1000);
+    tcp_close(c);                                 /* 程式關了：只問 5 次 */
+    for (int i = 0; i < 5; i++) {
+        pass(c->rto);
+        give(TCP_ACK, irs + 1, iss + 1);
+    }
+    his_window = 8000;
+    give(TCP_ACK, irs + 1, iss + 1);
+    seen = nsent;
+    CHECK(c->rto == RTO_MIN && just_then(PIT_HZ, 1) && flows(0) == 536 && used() == 1);
+
+    begin("問的那段時間，不是來回的時間");
+    c = open_to();
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(tcp_write(c, 0, 100) == 100);
+    pass(PIT_HZ * 3 / 2);
+    his_window = 8000;
+    give(TCP_ACK, irs + 1, iss + 1);
+    give(TCP_ACK, irs + 1, iss + 101);
+    CHECK(c->rto == RTO_MIN && c->srtt < 20);
 
     begin("程式不在了，就不會問一輩子");
     c = open_to();
@@ -1047,6 +1099,7 @@ int main(void) {
     test_measure();
     test_later();
     test_three_dups();
+    test_far();
     test_cwnd();
     test_probe();
     test_bad_road();
