@@ -272,7 +272,7 @@ int main(void) {
     k.answer = good;
     check("get: not an address: ask DNS", get("http://a.test/", "") == 1 && on_wire == 1);
 
-    static const char *const bad_urls[] = { "https://10.0.2.2/", "http://", "http:///x", "http://10.0.2.2:/", "http://10.0.2.2:0/", "http://10.0.2.2:65536/", "http://10.0.2.2:99999999999/", "http://10.0.2.2:8o/" };
+    static const char *const bad_urls[] = { "https://10.0.2.2/", "http://", "http:///x", "http://10.0.2.2:/", "http://10.0.2.2:0/", "http://10.0.2.2:65536/", "http://10.0.2.2:4294967376/", "http://10.0.2.2:8o/" };
     for (unsigned i = 0; i < sizeof bad_urls / sizeof *bad_urls; i++) {
         reset();
         check(bad_urls[i], get(bad_urls[i], "") == 1 && !dialed && strstr(err, i ? "not an address" : "encryption"));
@@ -287,7 +287,7 @@ int main(void) {
     check("get: a name that does not fit", get(longest, "") == 1 && !dialed && strstr(err, "too long"));
 
     k.page_end = 0;
-    check("get: headers in any case, read in any pieces", every_way("HTTP/1.1 200 Fine\r\nServer: x\r\ncOnTeNt-LeNgTh:\t 7 \r\nX-Content-Length: 3\r\n\r\n\r\nhi\r\n!extra", 0, "\r\nhi\r\n!", "get: 7 bytes\n"));
+    check("get: headers in any case, read in any pieces", every_way("HTTP/1.1 200 Fine\r\nServer: x\r\nContent: 3\r\ncOnTeNt-LeNgTh:\t 7 \r\nX-Content-Length: 3\r\n\r\n\r\nhi\r\n!extra", 0, "\r\nhi\r\n!", "get: 7 bytes\n"));
     check("get: no length: until the end", every_way("HTTP/1.0 200 OK\r\n\r\nall of it", 0, "all of it", "get: 9 bytes\n"));
     check("get: lines that end with \\n alone", every_way("HTTP/1.0 200\nContent-Length: 2\n\nok", 0, "ok", "get: 2 bytes\n"));
     check("get: an empty page", every_way("HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n", 0, "", "get: 0 bytes\n"));
@@ -297,7 +297,8 @@ int main(void) {
     check("get: what they wrote cannot move the cursor", every_way("HTTP/1.0 500 a\033[2Jb\001\r\n\r\n", 1, "", "500 a?[2Jb?\n"));
     check("get: chunks", every_way("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", 1, "", "chunks"));
     check("get: not HTTP", every_way("220 mail server ready\r\n", 1, "", "not a web server"));
-    check("get: a length that makes no sense", every_way("HTTP/1.0 200 OK\r\nContent-Length: 99999999999\r\n\r\nx", 1, "", "no sense") && every_way("HTTP/1.0 200 OK\r\nContent-Length: -1\r\n\r\nx", 1, "", "no sense"));
+    check("get: a length that makes no sense", every_way("HTTP/1.0 200 OK\r\nContent-Length: 99999999999\r\n\r\nx", 1, "", "no sense") && every_way("HTTP/1.0 200 OK\r\nContent-Length: -1\r\n\r\nx", 1, "", "no sense")
+          && every_way("HTTP/1.0 200 OK\r\nContent-Length: 1x\r\n\r\nx", 1, "", "no sense"));
     check("get: it ends in the headers", every_way("HTTP/1.0 200 OK\r\nContent-Le", 1, "", "in the middle of the headers"));
     check("get: it ends before anything", every_way("", 1, "", "they just closed"));
     k.page_end = -ECONNRESET;

@@ -245,7 +245,7 @@ user-test:
 	$(HOST_USER) -Dmain=get_main -o build/host/get.o user/get.c
 	$(HOST_USER) -o build/host/dns.o user/dns.c
 	$(HOSTCC) -std=gnu99 -O1 -Wall -Wextra -Ikernel -o build/host/test_user tests/user/test_user.c build/host/ping.o build/host/host.o build/host/get.o build/host/dns.o
-	build/host/test_user
+	timeout 60 build/host/test_user
 
 # Step 44：在主機上跑 kernel/tcp.c，對手與時鐘都是假的（tests/net/test_tcp.c）：QEMU 太守規矩，很多路走不到
 tcp-test:
