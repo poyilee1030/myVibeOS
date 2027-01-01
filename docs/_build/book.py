@@ -183,7 +183,7 @@ CHAPTERS = [
          title="在 shell 抓一個網頁", rev="6af475f", tools=TOOLS_SHIM),
     dict(key="step48", file="step48.html", num="48", badge="STEP 48", phase=PHASE12,
          label="Step 48", short="網頁伺服器",
-         title="讓瀏覽器打開 myVibeOS 的網頁", rev="5b6a378", tools=TOOLS_SHIM),
+         title="讓瀏覽器打開 myVibeOS 的網頁", rev="ed7e510", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
