@@ -171,7 +171,7 @@ CHAPTERS = [
          title="拆開大鎖", rev="1131b3f", tools=TOOLS_SHIM),
     dict(key="step44", file="step44.html", num="44", badge="STEP 44", phase=PHASE12,
          label="Step 44", short="TCP 連線",
-         title="TCP：建立與結束一條連線", rev="9143f08", tools=TOOLS_SHIM),
+         title="TCP：建立與結束一條連線", rev="e2f43f0", tools=TOOLS_SHIM),
     dict(key="step45", file="step45.html", num="45", badge="STEP 45", phase=PHASE12,
          label="Step 45", short="收送資料",
          title="TCP：收送資料", rev="d2237db", tools=TOOLS_SHIM),
