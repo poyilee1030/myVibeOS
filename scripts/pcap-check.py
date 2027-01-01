@@ -320,9 +320,10 @@ def check_data(flows):
         bad.append("我們睡著不讀的時候，視窗應該小到放不下一個封包，之後再打開")
     if not by[10086][0]["none"][1]:
         bad.append("對方不讀的時候，他的視窗應該到 0，之後再打開")
-    again = [sum(f["again"][k] for f in flows) for k in (0, 1)]
-    if again[0]:
-        bad.append(f"沒有掉封包，我們卻重送了 {again[0]} 段")
+    # 同一號送兩次以上就是重送。10086 的視窗會關上，拿 1 個 byte 去問的不算（Step 46）
+    again = sum(f["port"] != 10086 or a[1] != 1 for f in flows for tries in f["sent"].values() for a in tries[:-1])
+    if again:
+        bad.append(f"沒有掉封包，我們卻重送了 {again} 段")
     small = [f for f in by[10089] if f["data"][0] == 3004][0]["segs"][0]
     if small < 3000:
         bad.append(f"一次寫 1 byte、不湊的話，應該有 3000 個以上的封包，實際 {small}")
