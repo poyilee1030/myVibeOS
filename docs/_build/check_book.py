@@ -154,8 +154,10 @@ for name in chapters:
             if attr not in head:
                 failed = True
                 print(f'{name} svg#{i}: 缺 {attr}')
+        # 畫在圖裡的網址（第 47 章）沒有關係；會去抓東西的是屬性的值與 url(…)
+        outside = re.sub(r'aria-label="[^"]*"', '', ''.join(re.findall(r'<[^>]*>', raw)))
         for bad in ('<image', 'foreignObject', 'http'):
-            if bad in raw:
+            if bad in (outside if bad == 'http' else raw):
                 failed = True
                 print(f'{name} svg#{i}: 圖內出現 {bad}，違反單檔自足')
         # ⚠ HTML-only 標籤放進 inline SVG 會觸發 HTML 解析器的 foreign-content
