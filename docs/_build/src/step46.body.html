@@ -1,0 +1,431 @@
+<!--LEDE-->
+<p>到目前為止，封包都會到，因為 QEMU 的網路從來不掉東西。真的網路會：掉了、重複了、後面的先到。這一章先做一條<strong class="k">會出事的線</strong>，再讓 TCP 在上面一個 byte 都不差。最難的地方在於，沒有人會告訴你封包掉了。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>線路丟掉一成的封包，程式讀到的還是完整的；整條線斷了，<code>write</code> 會在一分鐘左右回 −110，不會永遠卡著。</dd>
+<dt>誰和誰互動</dt><dd>netd 收到 ACK：<code>process_ack</code> 看有沒有進展、是不是一直在說同一句話。時間到：<code>tcp_expire</code> → <code>timeout</code>，退回去重送。收到跳號的：<code>take</code> 先放好，<code>keep</code> 記下是哪一段。主機上：<code>bad-wire.py</code> 在中間動手腳。</dd>
+<dt>這一章不講</dt><dd>告訴對方「我有哪幾段」的 SACK 選項、比較新的壅塞控制（CUBIC、BBR）。</dd>
+<!--FILES-->
+kernel/tcp.c | 逾時、重送、先到的、壅塞視窗、視窗探測 | wait
+scripts/bad-wire.py | 新檔：一條會掉封包的線 | wire
+scripts/qemu-check.sh | <code>-n wire</code>：把那條線接上 | wire
+scripts/tcp-stub.py | 十一個新的 port，各配一種壞法 | wire
+scripts/pcap-check.py | 該重送的有沒有重送、隔多久 | wait
+user/tcp.c | <code>tcp loss</code> | wire
+scripts/smp-suite.sh | 兩顆 CPU 也跑一次 | wire
+tests/tcp-loss.keys | 新檔 | wire
+tests/tcp-loss.expect | 新檔 | wire
+tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
+<!--BODY-->
+<h2 id="wire">先做一條壞的線</h2>
+<h3>先跑一次：在壞的線上傳資料</h3>
+<p>網卡和 QEMU 的網路中間插一支小程式，每個封包都要經過它。它對每個 port 有一種壞法，每條連線只丟最要緊的那一個：</p>
+@@C run=step46/boot@@
+@@O run=step46/boot lines=174-188 marks=175,182,183,184,187@@
+<ol class="marks">
+<li>第一個 SYN 不見了，還是連得上。下面幾行是 SYN+ACK、FIN、資料，各丟一次。</li>
+<li>這一個不用等一秒，後面會講為什麼。</li>
+<li>對方說「有空位了」的那個封包不見了，我們自己去問。</li>
+<li>兩個方向各丟一成、重複一成、晚到一成，來回十萬個 byte 都對。</li>
+<li>線真的斷了。一分鐘之後放棄，程式拿到 −110。</li>
+</ol>
+<!--gen:f-wire-->
+<figure class="fig" id="f-wire">
+<svg viewBox="0 0 900 210" role="img" aria-label="網卡接到一個 QEMU socket，封包變成 UDP 交給 bad-wire.py，它丟掉、重複或晚點送，再交給另一個 socket，經過 hub 到 user 網路">
+<defs><marker id="f-wire-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">每個 Ethernet 封包變成一個 UDP 封包，中間的程式就可以動手腳</text>
+<rect class="s-box r-c" x="20" y="60" width="130" height="56" rx="6"/>
+<text class="s-key" x="85" y="85" text-anchor="middle">e1000</text>
+<text class="s-sm" x="85" y="102" text-anchor="middle">我們的網卡</text>
+<line x1="152" y1="88" x2="178" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wire-ar)"/>
+<rect class="s-box" x="180" y="60" width="120" height="56" rx="6"/>
+<text class="s-key" x="240" y="85" text-anchor="middle">socket</text>
+<text class="s-sm" x="240" y="102" text-anchor="middle">QEMU</text>
+<line x1="302" y1="88" x2="333" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wire-ar)"/>
+<rect class="s-box r-bios" x="335" y="60" width="190" height="56" rx="6"/>
+<text class="s-key" x="430" y="85" text-anchor="middle">bad-wire.py</text>
+<text class="s-sm" x="430" y="102" text-anchor="middle">丟、重複、晚送</text>
+<line x1="527" y1="88" x2="558" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wire-ar)"/>
+<rect class="s-box" x="560" y="60" width="120" height="56" rx="6"/>
+<text class="s-key" x="620" y="85" text-anchor="middle">socket</text>
+<text class="s-sm" x="620" y="102" text-anchor="middle">QEMU</text>
+<line x1="682" y1="88" x2="713" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wire-ar)"/>
+<rect class="s-box r-dev" x="715" y="60" width="150" height="56" rx="6"/>
+<text class="s-key" x="790" y="85" text-anchor="middle">user 網路</text>
+<text class="s-sm" x="790" y="102" text-anchor="middle">一份完整的 TCP</text>
+<text class="s-sm" x="20" y="152">兩邊的 TCP 都不知道中間有人。一個 port 一種壞法：10090 丟掉第一個 SYN，10097 丟掉我們的第三段，10100 什麼都亂來。</text>
+<text class="s-sm" x="20" y="174">亂數的種子固定，所以壞在哪裡大致重現得出來。時間還是會飄，不會每次一模一樣。</text>
+<text class="s-sm" x="20" y="196">ARP、ping、UDP 原樣通過。</text>
+</svg>
+<figcaption>@@FIG:f-wire@@ — QEMU 的網路從不掉封包，所以自己做一條會掉的。</figcaption>
+</figure>
+<!--/gen:f-wire-->
+<h3>再跑一次：一次都不重送</h3>
+<p>同一條線，把重送拿掉，就知道上一章的做法有多脆弱。每條連線只丟了一個封包：</p>
+@@C run=step46/never@@
+@@O run=step46/never lines=1-9 marks=2,4,5,7,9@@
+<ol class="marks">
+<li>SYN 掉了就連不上。</li>
+<li>FIN 掉了，資料是都到了，連線關不乾淨。</li>
+<li>掉的是對方的封包就沒事，因為重送的是對方。</li>
+<li>第一段資料掉了，一個 byte 都沒有回來。</li>
+<li>這一個還是好的。它靠的不是時間，是後面會講的另一個辦法（@@S:dups@@）。</li>
+</ol>
+
+<h2 id="wait">等多久才算掉了</h2>
+<h3>先跑一次：線斷掉之後</h3>
+<p>沒有回音有兩種可能：掉了，或只是慢。等太短，慢的會白送一次；等太久，掉了要停很久。線斷掉的那條連線，最後幾個封包是這樣：</p>
+@@O run=step46/boot lines=189-197 marks=191,192,193,196,197@@
+<ol class="marks">
+<li>最後一批送出去，對方再也沒有回音。</li>
+<li>一秒之後，從對方確認到的地方再送一次。</li>
+<li>再等兩秒。</li>
+<li>第五次重送，已經隔了十六秒。</li>
+<li>又等三十二秒，還是沒有。放棄，說一聲 RST，雖然對方多半聽不到。</li>
+</ol>
+<!--gen:f-rto-->
+<figure class="fig" id="f-rto">
+<svg viewBox="0 0 900 200" role="img" aria-label="同一段資料在第 0、1、3、7、15、31 秒各送一次，第 63 秒放棄">
+<defs><marker id="f-rto-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">線斷了之後，同一段資料送出去的時刻</text>
+<line x1="40" y1="84" x2="859" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-rto-ar)"/>
+<rect class="s-box r-c" x="36" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="40" y="104" text-anchor="middle">0</text>
+<rect class="s-box r-c" x="48.6" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="52.6" y="104" text-anchor="middle">1</text>
+<rect class="s-box r-c" x="73.8" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="77.8" y="104" text-anchor="middle">3</text>
+<rect class="s-box r-c" x="124.2" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="128.2" y="104" text-anchor="middle">7</text>
+<rect class="s-box r-c" x="225" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="229" y="104" text-anchor="middle">15</text>
+<rect class="s-box r-c" x="426.6" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="430.6" y="104" text-anchor="middle">31</text>
+<rect class="s-box r-bios" x="829.8" y="62" width="8" height="22" rx="2"/>
+<text class="s-mono" x="833.8" y="104" text-anchor="middle">63</text>
+<text class="s-key" x="827.8" y="54" text-anchor="middle">放棄</text>
+<text class="s-sm" x="103" y="78" text-anchor="middle">4 秒</text>
+<text class="s-sm" x="178.6" y="78" text-anchor="middle">8 秒</text>
+<text class="s-sm" x="329.8" y="78" text-anchor="middle">16 秒</text>
+<text class="s-sm" x="632.2" y="78" text-anchor="middle">32 秒</text>
+<text class="s-sm" x="20" y="142">每次都等兩倍久。真的是路上塞車的話，大家一直用同樣的速度重送，只會更塞。</text>
+<text class="s-sm" x="20" y="164">中間只要有一次回音，次數就從頭算。</text>
+<text class="s-sm" x="20" y="186">還沒連上的 SYN 只送四次，15 秒就放棄，因為通常有人坐在螢幕前面等。</text>
+</svg>
+<figcaption>@@FIG:f-rto@@ — 沒有人會說「掉了」，只能自己決定等到什麼時候。</figcaption>
+</figure>
+<!--/gen:f-rto-->
+<p>一秒是下限。線路慢的話，要用量的：送出一段，記下時間，等它的確認回來。平均值每次往新的靠八分之一，再另外記「每次差多少」，等的時間是平均加上四倍的變動。變動大的線，就多等一點：</p>
+@@L path=kernel/tcp.c lines=386-403 hot=386,387,388,394,398,399 cap="settle 與 measure：等多久是量出來的（RFC 6298）"@@
+<!--gen:f-karn-->
+<figure class="fig" id="f-karn">
+<svg viewBox="0 0 900 250" role="img" aria-label="送一次，逾時，又送一次，然後回音來了。不知道是回答第一次還是第二次：從第一次算是 1.2 秒，從第二次算是 0.2 秒">
+<defs><marker id="f-karn-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">重送過的，不知道回音是回答哪一次</text>
+<text class="s-key" x="230" y="54" text-anchor="middle">我們</text>
+<line class="axis" x1="230" y1="62" x2="230" y2="212"/>
+<text class="s-key" x="640" y="54" text-anchor="middle">對方</text>
+<line class="axis" x1="640" y1="62" x2="640" y2="212"/>
+<line x1="234" y1="76" x2="636" y2="92" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-karn-ar)"/>
+<line x1="234" y1="156" x2="636" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-karn-ar)"/>
+<line x1="636" y1="178" x2="234" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-karn-ar)"/>
+<text class="s-sm" x="218" y="80" text-anchor="end">第一次</text>
+<text class="s-sm" x="218" y="160" text-anchor="end">1 秒後再送</text>
+<text class="s-sm" x="218" y="204" text-anchor="end">回音</text>
+<text class="s-sm" x="660" y="100">是這個很慢才到？</text>
+<text class="s-sm" x="660" y="180">還是這個很快就到？</text>
+<text class="s-sm" x="20" y="238">猜錯了，量出來的時間就越來越離譜。所以只量沒有重送過的；等久了的那個時間先留著，量到新的才改。</text>
+</svg>
+<figcaption>@@FIG:f-karn@@ — 分不出來的就不量。</figcaption>
+</figure>
+<!--/gen:f-karn-->
+<p>時間到了，從對方確認到的地方重送。傳送環裡還留著那一份，所以只要把 <code>snd_nxt</code> 退回去：</p>
+<!--gen:f-back-->
+<figure class="fig" id="f-back">
+<svg viewBox="0 0 900 250" role="img" aria-label="傳送環的三個序號。逾時的時候 snd_nxt 退回 snd_una，snd_max 留在原地；對方其實有後面的，確認一下子跳過去，snd_nxt 就跟著跳">
+<defs><marker id="f-back-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">逾時：從對方確認到的地方再送一次</text>
+<text class="s-key" x="20" y="68">逾時之前</text>
+<rect class="s-box r-bios" x="140" y="44" width="146" height="36" rx="6"/>
+<text class="s-lbl" x="213" y="66.5" text-anchor="middle">第一段（掉了）</text>
+<rect class="s-box r-asm" x="290" y="44" width="146" height="36" rx="6"/>
+<text class="s-lbl" x="363" y="66.5" text-anchor="middle">第二段</text>
+<rect class="s-box r-asm" x="440" y="44" width="146" height="36" rx="6"/>
+<text class="s-lbl" x="513" y="66.5" text-anchor="middle">第三段</text>
+<rect class="s-box" x="590" y="44" width="146" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="663" y="66.5" text-anchor="middle">還沒送</text>
+<line x1="590" y1="98" x2="590" y2="83" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-back-ar)"/>
+<text class="s-mono" x="596" y="98">snd_nxt</text>
+<text class="s-key" x="20" y="134">逾時</text>
+<rect class="s-box r-bios" x="140" y="110" width="146" height="36" rx="6"/>
+<text class="s-lbl" x="213" y="132.5" text-anchor="middle">第一段（掉了）</text>
+<rect class="s-box r-asm" x="290" y="110" width="146" height="36" rx="6"/>
+<text class="s-lbl" x="363" y="132.5" text-anchor="middle">第二段</text>
+<rect class="s-box r-asm" x="440" y="110" width="146" height="36" rx="6"/>
+<text class="s-lbl" x="513" y="132.5" text-anchor="middle">第三段</text>
+<rect class="s-box" x="590" y="110" width="146" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="663" y="132.5" text-anchor="middle">還沒送</text>
+<line x1="140" y1="164" x2="140" y2="149" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-back-ar)"/>
+<text class="s-mono" x="146" y="164">snd_nxt</text>
+<text class="s-key" x="20" y="200">回音來了</text>
+<rect class="s-box" x="140" y="176" width="146" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="213" y="198.5" text-anchor="middle">第一段（掉了）</text>
+<rect class="s-box" x="290" y="176" width="146" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="363" y="198.5" text-anchor="middle">第二段</text>
+<rect class="s-box" x="440" y="176" width="146" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="513" y="198.5" text-anchor="middle">第三段</text>
+<rect class="s-box" x="590" y="176" width="146" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="663" y="198.5" text-anchor="middle">還沒送</text>
+<line x1="590" y1="230" x2="590" y2="215" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-back-ar)"/>
+<text class="s-mono" x="596" y="230">snd_nxt</text>
+<text class="s-mono" x="600" y="164">snd_max 還在這裡</text>
+<text class="s-sm" x="20" y="244">補上第一段之後，對方一次確認到第三段的結尾，因為後面兩段他早就有了。不用再送。</text>
+</svg>
+<figcaption>@@FIG:f-back@@ — 退回去的是「下一個要送的」，不是「送到過哪裡」。</figcaption>
+</figure>
+<!--/gen:f-back-->
+@@L path=kernel/tcp.c lines=329-354 hot=329,336,340,341,349,352,353 cap="timeout：等太久沒有回音"@@
+<p>計時器也有規矩。有進展就從頭計時，新送一段不能把時間往後推。不然程式一直寫，第一段掉了也永遠不會逾時。</p>
+<div class="ask"><p class="q">TCP 的重送時間怎麼決定？為什麼重送過的封包不能拿來量？</p>
+<p><strong>用量到的來回時間：平均值加四倍的變動，有一個下限（規格是一秒，Linux 是 200 毫秒），每逾時一次就加倍。重送過的那一段收到確認時，分不出確認的是第一次還是第二次，用錯的那一個去算，平均值會偏掉，這叫 Karn 演算法。有了時間戳記選項就分得出來，可以照樣量。</strong></p>
+<p>myVibeOS：<code>timing</code> 在重送的時候歸零，等下一段新的資料再量。</p></div>
+
+<h2 id="later">後面的先到</h2>
+<h3>先跑一次：跳號的都丟掉</h3>
+<p>掉了第二段，第三、四段還是會到。上一章遇到跳號的直接丟，對方就得全部重送。這次先留著：</p>
+<!--gen:f-later-->
+<figure class="fig" id="f-later">
+<svg viewBox="0 0 900 230" role="img" aria-label="接收環：已經接上的、中間一個洞、後面先到的一段。洞補上之後，rcv_nxt 一次跳到那一段的結尾">
+<defs><marker id="f-later-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-key" x="20" y="66">第二段掉了</text>
+<rect class="s-box r-asm" x="150" y="40" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="225" y="64.5" text-anchor="middle">第一段</text>
+<rect class="s-box" x="300" y="40" width="150" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="375" y="64.5" text-anchor="middle">洞</text>
+<rect class="s-box r-bios" x="450" y="40" width="300" height="40" rx="6"/>
+<text class="s-lbl" x="600" y="64.5" text-anchor="middle">第三、四段：先放在這裡</text>
+<line x1="300" y1="102" x2="300" y2="83" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-later-ar)"/>
+<text class="s-mono" x="306" y="102">rcv_nxt</text>
+<text class="s-key" x="20" y="152">第二段到了</text>
+<rect class="s-box r-asm" x="150" y="126" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="225" y="150.5" text-anchor="middle">第一段</text>
+<rect class="s-box r-asm" x="300" y="126" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="375" y="150.5" text-anchor="middle">第二段</text>
+<rect class="s-box r-asm" x="450" y="126" width="300" height="40" rx="6"/>
+<text class="s-lbl" x="600" y="150.5" text-anchor="middle">第三、四段</text>
+<line x1="750" y1="188" x2="750" y2="169" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-later-ar)"/>
+<text class="s-mono" x="756" y="188">rcv_nxt</text>
+<text class="s-head" x="20" y="20">環的位置由序號決定，所以先到的直接放在它該在的地方</text>
+<text class="s-sm" x="20" y="218">只要另外記「從第幾號到第幾號先到了」。碰在一起的併成一段，最多記四段，記不下的就丟，反正對方會再送。</text>
+</svg>
+<figcaption>@@FIG:f-later@@ — 不用另外準備放的地方，只要記得哪裡有東西。</figcaption>
+</figure>
+<!--/gen:f-later-->
+<p>這段程式拿掉，在主機上的測試會這樣：</p>
+@@C run=step46/nolater@@
+@@O run=step46/nolater lines=1-2 marks=1@@
+<ol class="marks">
+<li>最後一段、第二段、第三段先到，第一段最後才到。應該一次讀到 50 個。</li>
+</ol>
+@@L path=kernel/tcp.c lines=527-547 hot=527,528,529,533,535,538,542 cap="take：放在它該在的位置"@@
+<p>FIN 也會先到。它的號碼先記下來，等前面的都到齊，<code>rcv_nxt</code> 剛好走到那一號，才算對方說完了。</p>
+@@L path=kernel/tcp.c lines=507-524 hot=507,511,512,520,521 cap="keep：記下先到的是哪一段"@@
+
+<h2 id="dups">三個一樣的 ACK</h2>
+<h3>先跑一次：第三段掉了</h3>
+<p>等一秒在電腦裡是很久的事。其實對方已經給了線索。每收到一個跳號的封包，它都會回一個「我還在等第幾號」：</p>
+@@O run=step46/boot lines=198-211 marks=200,206,209,210,211@@
+<ol class="marks">
+<li>第三段。這個封包在中間的線上不見了。</li>
+<li>後面的到了，對方說：我還在等 2921。這是第一個一樣的。</li>
+<li>說第三次了。</li>
+<li>馬上補第三段，從頭到尾不到一毫秒。</li>
+<li>對方一口氣確認到後面，因為後面的早就有了。</li>
+</ol>
+<!--gen:f-dups-->
+<figure class="fig" id="f-dups">
+<svg viewBox="0 0 900 360" role="img" aria-label="第三段掉了。第四、五、六段到了，對方每次都回答我還在等第三段。第三個一樣的 ACK 一到，就只補第三段，對方一次確認到最後">
+<defs><marker id="f-dups-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-key" x="260" y="24" text-anchor="middle">我們</text>
+<line class="axis" x1="260" y1="32" x2="260" y2="312"/>
+<text class="s-key" x="620" y="24" text-anchor="middle">對方</text>
+<line class="axis" x1="620" y1="32" x2="620" y2="312"/>
+<line x1="264" y1="48" x2="420" y2="54" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-dups-ar)"/>
+<text class="s-key" x="430" y="58">掉了</text>
+<text class="s-mono" x="340" y="44" text-anchor="middle">第三段</text>
+<line x1="264" y1="77" x2="616" y2="89" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="77" text-anchor="middle">第四段</text>
+<line x1="616" y1="106" x2="264" y2="118" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="106" text-anchor="middle">在等第三段</text>
+<text class="s-sm" x="248" y="122" text-anchor="end">第一個一樣的</text>
+<line x1="264" y1="135" x2="616" y2="147" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="135" text-anchor="middle">第五段</text>
+<line x1="616" y1="164" x2="264" y2="176" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="164" text-anchor="middle">在等第三段</text>
+<text class="s-sm" x="248" y="180" text-anchor="end">第二個</text>
+<line x1="264" y1="193" x2="616" y2="205" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="193" text-anchor="middle">第六段</text>
+<line x1="616" y1="222" x2="264" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="222" text-anchor="middle">在等第三段</text>
+<text class="s-sm" x="248" y="238" text-anchor="end">第三個：掉了，補</text>
+<line x1="264" y1="251" x2="616" y2="263" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="251" text-anchor="middle">第三段</text>
+<line x1="616" y1="280" x2="264" y2="292" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dups-ar)"/>
+<text class="s-mono" x="440" y="280" text-anchor="middle">到第六段都有了</text>
+<text class="s-sm" x="20" y="332">一兩個一樣的，可能只是路上先後顛倒，過一下就好了。三個就當作掉了。</text>
+<text class="s-sm" x="20" y="352">他只說「缺第三段」，沒有說後面有沒有別的洞。補完發現還缺，就再補下一個。</text>
+</svg>
+<figcaption>@@FIG:f-dups@@ — 對方一直說同一句話，就是在告訴你掉了哪一段。</figcaption>
+</figure>
+<!--/gen:f-dups-->
+<p>不看這個線索，只靠逾時的話：</p>
+@@C run=step46/nofast@@
+@@O run=step46/nofast lines=1-1 marks=1@@
+<ol class="marks">
+<li>資料是對的，可是等了一秒以上，測試說不合格。</li>
+</ol>
+@@L path=kernel/tcp.c lines=475-483 hot=475,477,478,481 cap="process_ack 的一段：一樣的 ACK"@@
+<p>條件有四個，少一個都會誤判。沒有帶資料、視窗也沒有變，才是「同一句話」，不然他可能是來說別的。路上要真的有東西在等。而且不能是上一次補洞留下來的回音。</p>
+
+<h2 id="cwnd">路也會塞</h2>
+<h3>先跑一次：對方放得下多少，就送多少</h3>
+<p>對方說放得下 65535 個，不表示中間的路走得下。封包多半不是壞掉，是路口的機器滿了，被丟掉的。一發現掉了就拚命重送，只會更塞。所以另外記一個數字 <code>cwnd</code>，路上最多放這麼多。不管它的話：</p>
+@@C run=step46/nocwnd@@
+@@O run=step46/nocwnd lines=1-1 marks=1@@
+<ol class="marks">
+<li>剛連上，還不知道路有多寬，就一次丟出 8000 個 byte。應該先送 3000 個試試看。</li>
+</ol>
+<!--gen:f-cwnd-->
+<figure class="fig" id="f-cwnd">
+<svg viewBox="0 0 900 300" role="img" aria-label="路上最多放幾個封包。從 3 個開始，每個回音多放一個，很快加倍；掉了就砍到一半，從那裡起一趟只加一個">
+<defs><marker id="f-cwnd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">每一趟來回，路上最多放幾個封包（環很大的時候）</text>
+<rect class="s-box r-c" x="60" y="205" width="52" height="21" rx="3"/>
+<text class="s-key" x="86" y="199" text-anchor="middle">3</text>
+<text class="s-sm" x="86" y="244" text-anchor="middle">第 1 趟</text>
+<rect class="s-box r-c" x="144" y="184" width="52" height="42" rx="3"/>
+<text class="s-key" x="170" y="178" text-anchor="middle">6</text>
+<text class="s-sm" x="170" y="244" text-anchor="middle">第 2 趟</text>
+<rect class="s-box r-c" x="228" y="142" width="52" height="84" rx="3"/>
+<text class="s-key" x="254" y="136" text-anchor="middle">12</text>
+<text class="s-sm" x="254" y="244" text-anchor="middle">第 3 趟</text>
+<rect class="s-box r-c" x="312" y="58" width="52" height="168" rx="3"/>
+<text class="s-key" x="338" y="52" text-anchor="middle">24</text>
+<text class="s-sm" x="338" y="244" text-anchor="middle">第 4 趟</text>
+<rect class="s-box r-bios" x="396" y="142" width="52" height="84" rx="3"/>
+<text class="s-key" x="422" y="136" text-anchor="middle">12</text>
+<text class="s-sm" x="422" y="244" text-anchor="middle">第 5 趟</text>
+<rect class="s-box r-asm" x="480" y="135" width="52" height="91" rx="3"/>
+<text class="s-key" x="506" y="129" text-anchor="middle">13</text>
+<text class="s-sm" x="506" y="244" text-anchor="middle">第 6 趟</text>
+<rect class="s-box r-asm" x="564" y="128" width="52" height="98" rx="3"/>
+<text class="s-key" x="590" y="122" text-anchor="middle">14</text>
+<text class="s-sm" x="590" y="244" text-anchor="middle">第 7 趟</text>
+<rect class="s-box r-asm" x="648" y="121" width="52" height="105" rx="3"/>
+<text class="s-key" x="674" y="115" text-anchor="middle">15</text>
+<text class="s-sm" x="674" y="244" text-anchor="middle">第 8 趟</text>
+<rect class="s-box r-asm" x="732" y="114" width="52" height="112" rx="3"/>
+<text class="s-key" x="758" y="108" text-anchor="middle">16</text>
+<text class="s-sm" x="758" y="244" text-anchor="middle">第 9 趟</text>
+<text class="s-key" x="390" y="60">掉了一個</text>
+<line x1="432" y1="66" x2="422" y2="120" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-cwnd-ar)"/>
+<text class="s-sm" x="20" y="270">一開始不知道路有多寬，所以加得很快；掉過之後知道大概的上限了，就慢慢試。</text>
+<text class="s-sm" x="20" y="290">我們的環只有 8 KB，不到 6 個封包，所以實際上很快就是對方的視窗與環在限制，圖的右半邊幾乎碰不到。</text>
+</svg>
+<figcaption>@@FIG:f-cwnd@@ — 視窗怕對方塞，這個怕路塞；兩個取比較小的。</figcaption>
+</figure>
+<!--/gen:f-cwnd-->
+@@L path=kernel/tcp.c lines=464-474 hot=464,465,469,470,471 cap="process_ack 的一段：有進展的時候"@@
+<p>規格要求一定要做這件事，不是為了自己，是為了同一條路上的別人。要老實說的是，我們的環只有 8 KB，<code>cwnd</code> 長到 8 KB 就沒有用了，平常幾乎感覺不到它。看得到的只有開頭：先送三段，收到回音才多送。</p>
+<div class="ask"><p class="q">慢啟動明明是指數成長，為什麼叫「慢」？</p>
+<p><strong>是跟更早的做法比：以前一連上就把對方的視窗塞滿，路口的機器立刻爆掉。慢啟動從幾個封包開始，每收到一個確認就多放一個，所以一趟來回大約加倍。到了門檻（上次掉封包時的一半）就改成一趟只加一個。逾時的話回到一個重新開始；只是收到三個重複的 ACK，表示後面的還過得去，砍一半就好。</strong></p>
+<p>myVibeOS：<code>slow_down</code> 算新的門檻，<code>timeout</code> 與 <code>process_ack</code> 各自決定要退多少。</p></div>
+
+<h2 id="probe">沒有人會重送一個 ACK</h2>
+<h3>先跑一次：視窗打開了，沒有人告訴我們</h3>
+<p>資料掉了有人重送，純粹的 ACK 掉了沒有。平常沒關係，下一個 ACK 會把話補上。只有一種情形會出事：對方的視窗是 0，它後來說「有空位了」，而這一句掉了。</p>
+@@C run=step46/noprobe@@
+@@O run=step46/noprobe lines=1-3 marks=1,3@@
+<ol class="marks">
+<li>上一個測試做完，接著就是這一個，之後什麼都沒有了。</li>
+<li>這條連線的最後一個封包。對方說放不下，我們就一直等，40 秒也沒有動。</li>
+</ol>
+<!--gen:f-probe-->
+<figure class="fig" id="f-probe">
+<svg viewBox="0 0 900 290" role="img" aria-label="對方的視窗是 0，打開的那個封包掉了。對方以為我們知道，我們以為還沒打開。我們隔一陣子送 1 個 byte 去問，對方回答的時候帶著新的視窗">
+<defs><marker id="f-probe-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-key" x="260" y="24" text-anchor="middle">我們</text>
+<line class="axis" x1="260" y1="32" x2="260" y2="236"/>
+<text class="s-key" x="640" y="24" text-anchor="middle">對方</text>
+<line class="axis" x1="640" y1="32" x2="640" y2="236"/>
+<line x1="636" y1="50" x2="264" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-mono" x="450" y="50" text-anchor="middle">視窗 0</text>
+<text class="s-sm" x="248" y="66" text-anchor="end">停下來等</text>
+<line x1="636" y1="92" x2="470" y2="98" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-probe-ar)"/>
+<text class="s-key" x="420" y="102">掉了</text>
+<text class="s-mono" x="560" y="88" text-anchor="middle">視窗 65535</text>
+<text class="s-sm" x="654" y="96">說過了，等他送</text>
+<text class="s-sm" x="248" y="128" text-anchor="end">還在等</text>
+<line x1="264" y1="150" x2="636" y2="162" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-mono" x="450" y="150" text-anchor="middle">1 個 byte</text>
+<text class="s-sm" x="248" y="154" text-anchor="end">時間到，問一下</text>
+<line x1="636" y1="180" x2="264" y2="192" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-mono" x="450" y="180" text-anchor="middle">確認，視窗 65535</text>
+<line x1="264" y1="210" x2="636" y2="222" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-probe-ar)"/>
+<text class="s-mono" x="450" y="210" text-anchor="middle">繼續送</text>
+<text class="s-sm" x="20" y="260">確認不佔序號，所以掉了也沒有人會重送它。這是少數「掉了會永遠互等」的地方。</text>
+<text class="s-sm" x="20" y="280">放不下的話，那個 byte 對方不收，只回答「還是 0」。下一次等兩倍久。</text>
+</svg>
+<figcaption>@@FIG:f-probe@@ — 兩邊都覺得輪到對方，就要有一個人先開口。</figcaption>
+</figure>
+<!--/gen:f-probe-->
+<p>所以視窗是 0 的時候也要計時，時間到就送一個 byte 去問：</p>
+@@O run=step46/boot lines=212-224 marks=213,214,215,220,221@@
+<ol class="marks">
+<li>對方滿了。</li>
+<li>一秒之後送一個 byte 去問。</li>
+<li>還是放不下，那個 byte 也沒有收。</li>
+<li>每次隔兩倍久，問到第四次。</li>
+<li>這次收下了，也說有空位了，馬上繼續。</li>
+</ol>
+<p>問這件事和重送共用同一個計時器、同一段程式，只差在 <code>output</code> 多一個「視窗是 0 也送一個」。對方一直回答放不下，就表示它還活著，可以一直問下去。程式已經不在的連線例外，問到第六次就算了，不然一格表會永遠被佔著。</p>
+
+<div class="ask"><p class="q">一條連線兩邊都還在 ESTABLISHED，可是很久沒有資料了。怎麼知道是誰的問題？</p>
+<p><strong>先看兩邊的佇列（<code>ss -tn</code> 的 Recv-Q 與 Send-Q）。接收那邊的 Recv-Q 很大，是它的程式沒有在讀，視窗關著。傳送那邊的 Send-Q 很大而對方的 Recv-Q 是 0，是封包沒有到，在重送。兩邊都是 0，就是程式自己都在等對方先說話，和 TCP 無關。最後抓封包看有沒有重送，或視窗是 0 的探測。</strong></p>
+<p>myVibeOS：沒有印佇列的工具，只能錄成 pcap，用 <code>tcp-trace.py</code> 看。</p></div>
+
+<h2 id="bare">ACK 自己用哪一號</h2>
+<h3>先跑一次：退回去的時候，ACK 也跟著退</h3>
+<p>每個封包都要寫序號，不帶資料的 ACK 也要。很自然會填 <code>snd_nxt</code>，平常也是對的。重送的時候 <code>snd_nxt</code> 退回去了，就不對了：</p>
+@@C run=step46/ackseq@@
+@@O run=step46/ackseq lines=1-1 marks=1@@
+<ol class="marks">
+<li>自己連自己，中間的線亂丟，跑四百輪。對的做法只有一輪真的倒楣到要放棄，這樣改之後有七成傳到一半就停住。</li>
+</ol>
+<p>對方收到一個序號比較舊的封包，會當成是重複的，回一句「我在等第幾號」，就不看裡面的確認了。我們的確認一直沒有被聽到，就一直重送。兩邊都在說話，沒有人聽得到對方：</p>
+@@L path=kernel/tcp.c lines=157-159 hot=157,158 cap="不帶資料的封包用哪一號"@@
+<p>這個錯在一般的測試裡看不到，只丟一個封包也看不到。要兩邊同時在送、又剛好在重送的時候才會出現。所以主機上的測試讓一條連線自己連自己，中間用亂數丟封包，跑四百輪，時間是假的，所以不到兩秒。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>每送一段就重設計時器</h3><dl><dt>症狀</dt><dd>程式一直寫的時候，掉了的那段永遠不重送</dd><dt>後果</dt><dd>時間一直被往後推，不會到</dd><dt>正解</dt><dd>已經在計時就不動，有進展才從頭算（@@S:wait@@）</dd></dl></div>
+<div class="pit"><h3>逾時就把整個視窗重送一遍</h3><dl><dt>症狀</dt><dd>線路越差，送的越多</dd><dt>後果</dt><dd>路更塞，掉得更多</dd><dt>正解</dt><dd>只送一段，看對方確認到哪裡再說（@@S:cwnd@@）</dd></dl></div>
+<div class="pit"><h3>程式關掉就不再重送</h3><dl><dt>症狀</dt><dd>最後一段資料或 FIN 偶爾不見</dd><dt>後果</dt><dd>對方等不到檔尾</dd><dt>正解</dt><dd>計時器屬於連線，不屬於 fd（@@S:wait@@）</dd></dl></div>
+<div class="pit"><h3>先到的幾段直接接在後面</h3><dl><dt>症狀</dt><dd>長度對，內容錯位</dd><dt>後果</dt><dd>程式收到壞的資料，而且沒有任何錯誤</dd><dt>正解</dt><dd>位置由序號決定，不是由到達的順序（@@S:later@@）</dd></dl></div>
+<div class="pit"><h3>只測「掉資料」</h3><dl><dt>症狀</dt><dd>上線之後才發現連不上、關不掉</dd><dt>後果</dt><dd>SYN、ACK、FIN 各走不同的程式</dd><dt>正解</dt><dd>每一種封包各丟一次，再亂丟（@@S:wire@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>掉封包只能用猜的：等太久，或對方一直說同一句話（@@S:wait@@、@@S:dups@@）。</li>
+<li>等多久用量的，每次逾時就加倍；重送過的不量（@@S:wait@@）。</li>
+<li>先到的放在它該在的位置，記下哪裡有洞（@@S:later@@）。</li>
+<li>掉了就送慢一點，路是大家的（@@S:cwnd@@）。</li>
+<li>視窗是 0 也要去問，因為 ACK 掉了沒有人會重送（@@S:probe@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：一次來回只補一個洞，掉得多就慢，亂丟的那條線傳 200 KB 要十幾秒。有 SACK 的話對方會直接說缺哪幾段。放棄的時間比規格短：資料 63 秒，SYN 15 秒。環只有 8 KB，壅塞控制幾乎沒有機會表現。</p>
+<p>TCP 到這裡就完整了。下一章終於用它做點事：在 shell 裡打一個網址，把網頁抓回來。</p>
+
+<details class="quiz"><summary>自我測驗 1：只掉了最後一段資料，後面沒有別的封包了。三個一樣的 ACK 幫得上忙嗎？</summary><p>幫不上。沒有後面的封包，對方就不會重複說話，只能等逾時。這種尾巴掉了的情形很常見，一個網頁的最後一小段就是。比較新的系統會提早再送一次最後一段，專門處理它。</p></details>
+<details class="quiz"><summary>自我測驗 2：逾時之後 <code>snd_nxt</code> 退回去了，對方確認到 <code>snd_max</code>。怎麼知道這個確認不是亂寫的？</summary><p>和 <code>snd_max</code> 比，不是和 <code>snd_nxt</code> 比。送到過 <code>snd_max</code>，確認到那裡就是合理的。拿 <code>snd_nxt</code> 比的話，會以為他確認了還沒送的東西，就把一個好的確認丟掉了。</p></details>
+<details class="quiz"><summary>自我測驗 3：TCP 已經保證資料會到，為什麼應用程式有時候還要自己重試？</summary><p>TCP 保證的是「連線還在的時候，一個 byte 都不差」。連線斷了就什麼都不保證，而且斷的時候不知道對方收到了多少。重新連線、重新送，是應用程式的事，所以它的要求最好重複做也沒關係。</p></details>
+<details class="quiz"><summary>自我測驗 4：ping 顯示掉了 5% 的封包，可是下載還是很慢，慢的程度遠超過 5%。為什麼？</summary><p>TCP 把掉封包當成塞車。每掉一次就把路上的量砍一半，再慢慢加回來，還沒加回來又掉了。所以速度大約跟掉封包率的平方根成反比，不是少 5%。無線網路常常是訊號不好才掉的，不是塞車，這正是新的壅塞控制想解決的問題。</p></details>

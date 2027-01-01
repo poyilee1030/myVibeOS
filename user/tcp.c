@@ -4,6 +4,7 @@
  *  tcp        只跟自己說話，不靠外面：kernel 的開機測試跑它（run_checked，結束碼 0 = 全部正確）
  *  tcp out    跟主機上的 scripts/tcp-stub.py 說話：每個 port 一種脾氣（tests/tcp.keys）
  *  tcp data   也是跟它說話，送資料（tests/tcp-data.keys）
+ *  tcp loss   中間的線會掉封包（scripts/bad-wire.py、tests/tcp-loss.keys）
  *  tcp dead   線斷了（QEMU monitor 的 set_link net0 off）：沒有人回答
  * ========================================================================== */
 #include "ulib.h"
@@ -20,6 +21,12 @@
 #define P_SLOW  10086                  /* 先發呆 3 秒，再慢慢讀 */
 #define P_SRC   10087                  /* 一連上就塞 100000 bytes 過來，送完就關 */
 #define P_CHECK 10089                  /* 核對收到的，回答 ok 或哪裡不對 */
+/* scripts/bad-wire.py：一個 port 一種壞法 */
+#define P_NO_SYN    10090              /* 第一個 SYN 不見 */
+#define P_NO_THIRD  10097              /* 我們的第 3 段不見 */
+#define P_NO_OPEN   10098              /* 「視窗打開了」不見，直到我們去問 */
+#define P_CUT       10099              /* 20 個封包之後再也不通 */
+#define P_MESSY     10100              /* 丟、重複、晚到 */
 #define LIST    32
 #define BIG     100000
 
@@ -51,9 +58,9 @@ static const char *state_of(int port) {
     return "gone";
 }
 
-/* 狀態要等對方的封包才會變：等它變成 want，最多一秒 */
+/* 狀態要等對方的封包才會變：等它變成 want，最多 5 秒（FIN 掉了要重送）*/
 static int becomes(int port, const char *want) {
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 500; i++) {
         if (same(state_of(port), want)) return 1;
         sleep(10);
     }
@@ -285,14 +292,16 @@ static int ask(int port, int n, int piece) {       /* 送 n 個給 port，回傳
     return 1;
 }
 
-static int echo(int twist) {           /* 一邊寫一邊讀：都等著寫的話，兩邊都塞滿就動不了了 */
-    int e, fd = call(HOST, P_ECHO, 0, &e), pid = fork(), code = -1;
+static int echo_at(int port, int twist) {          /* 一邊寫一邊讀：都等著寫的話，兩邊都塞滿就動不了了 */
+    int e, fd = call(HOST, port, 0, &e), pid = fork(), code = -1;
     if (pid == 0) exit(send(fd, 0, BIG, 5000, twist) != BIG);
     int r = receive(fd, BIG, twist);
     wait(pid, &code);
     close(fd);
     return e == 0 && code == 0 ? r : -2;
 }
+
+static int echo(int twist) { return echo_at(P_ECHO, twist); }
 
 static void stream(void) {
     struct sysinfo t0, t1;
@@ -372,6 +381,71 @@ static void stream(void) {
     close(fd);
 }
 
+static int since(const struct sysinfo *t0) {      /* 過了幾毫秒 */
+    struct sysinfo t;
+    sysinfo(&t);
+    return (int)((t.ticks - t0->ticks) * 1000 / t.hz);
+}
+
+static void lossy(void) {
+    static const char *const what[] = { "the first SYN", "the first SYN+ACK", "our first FIN", "their first FIN", "the ACK of their FIN",
+                                        "our first data", "their first data", "our third packet" };
+    struct sysinfo t0, t1;
+    int e, code, cut[2], cutter;
+    pipe(cut);
+    sysinfo(&t1);
+    if ((cutter = fork()) == 0) {      /* 線斷掉的這一條要等一分鐘才放棄：另外跑 */
+        int fd = call(HOST, P_CUT, 0, &e), w;
+        signal(SIGPIPE, SIG_IGN);
+        do w = write(fd, data, 5000); while (w > 0);
+        int r[3] = { w, read(fd, in, 1), since(&t1) / 1000 };
+        write(cut[1], (char *)r, sizeof r);
+        exit(0);
+    }
+    for (int i = 0; i < 8; i++) {
+        int port = P_NO_SYN + i;
+        sysinfo(&t0);
+        int fast = port == P_NO_THIRD, n = fast ? 20000 : 7000;     /* 後面要還有夠多的封包，才會有三個一樣的 ACK */
+        int fd = call(HOST, port, 0, &e), w = send(fd, 0, n, n, 0), r = receive(fd, n, 0), ms = since(&t0);
+        close(fd);
+        int ok = e == 0 && w == n && r == n && becomes(port, "TIME_WAIT");
+        puts("tcp: lost ");
+        puts(what[i]);
+        show(": there and back: ", r);
+        puts(ok ? ", closed" : ", WRONG");
+        puts(fast && ms < 900 ? ", and we did not have to wait a second" : "");
+        check(ok && (!fast || ms < 900));
+    }
+    sysinfo(&t0);
+    int ok = ask(P_NO_OPEN, 3200000, 20000);
+    puts("tcp: their window opened and nobody told us: ");
+    puts(ok ? "we asked" : "WRONG");
+    check(ok);
+    for (int i = 0; i < 2; i++) {
+        int n = echo_at(P_MESSY, i);
+        show("tcp: lost, doubled and late: there and back: ", n);
+        check(n == BIG);
+    }
+
+    /* 自己連自己，一次寫 1 個：送給自己的佇列只放得下 32 個，多的就掉了 */
+    int port = 49152, fd = socket(SOCK_TCP, 0);
+    while (connect(fd, ME, port) == -ECONNREFUSED) port++;
+    int w = send(fd, 0, 2000, 1, 0), r = receive(fd, 2000, 0);
+    close(fd);
+    show("tcp: to ourselves, 1 byte at a time: ", r);
+    check(w == 2000 && r == 2000);
+
+    int got[3] = { 0, 0, 0 };
+    read(cut[0], (char *)got, sizeof got);
+    wait(cutter, &code);
+    show("tcp: the wire died: write = ", got[0]);
+    show(", read = ", got[1]);
+    puts(got[2] >= 62 && got[2] <= 70 ? ", after about a minute" : ", at the WRONG time");
+    check(got[0] == -ETIMEDOUT && got[1] == -ETIMEDOUT && got[2] >= 62 && got[2] <= 70);
+    close(cut[0]);
+    close(cut[1]);
+}
+
 static void dead(void) {
     struct sysinfo t0, t1;
     int e, was = count(0);
@@ -380,12 +454,12 @@ static void dead(void) {
     sysinfo(&t1);
     int s = (int)((t1.ticks - t0.ticks) / t1.hz);
     show("tcp: the wire is cut: connect = ", e);
-    puts(s >= 9 && s <= 12 ? " after about 10 seconds" : " at the WRONG time");
+    puts(s >= 14 && s <= 17 ? " after about 15 seconds" : " at the WRONG time");
     signal(SIGINT, on_signal);
     int pid = poke(), r = connect(fd, HOST, P_WAIT);
     wait(pid, 0);
     show("; a signal while waiting = ", r);
-    check(e == -ETIMEDOUT && s >= 9 && s <= 12 && r == -EINTR && count(0) <= was && count(0) == count("TIME_WAIT"));   /* 表滿的時候，這兩條會各趕走一個 TIME_WAIT */
+    check(e == -ETIMEDOUT && s >= 14 && s <= 17 && r == -EINTR && count(0) <= was && count(0) == count("TIME_WAIT"));   /* 表滿的時候，這兩條會各趕走一個 TIME_WAIT */
     close(fd);
 }
 
@@ -397,9 +471,10 @@ int main(int argc, char **argv) {
     }
     else if (same(argv[1], "out")) outside();
     else if (same(argv[1], "data")) stream();
+    else if (same(argv[1], "loss")) lossy();
     else if (same(argv[1], "dead")) dead();
     else {
-        eputs("usage: tcp, tcp out, tcp data or tcp dead\n");
+        eputs("usage: tcp, tcp out, tcp data, tcp loss or tcp dead\n");
         return 1;
     }
     if (argc > 1) puts(bad ? "tcp: something is WRONG\n" : "tcp: all of it as it should be\n");

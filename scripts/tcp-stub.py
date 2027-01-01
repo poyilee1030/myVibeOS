@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tcp-stub.py — 測試用的 TCP 對手（Step 44、45）。
+"""tcp-stub.py — 測試用的 TCP 對手（Step 44 到 46）。
 
 真的網站不會故意出錯，也不會等我們先關。這支只聽 127.0.0.1，每個 port 固定一種脾氣。
 QEMU 的 user 網路把客機連到 10.0.2.2:PORT 的 TCP 接到這裡。
@@ -12,6 +12,9 @@ QEMU 的 user 網路把客機連到 10.0.2.2:PORT 的 TCP 接到這裡。
   10085  收到什麼就送回什麼，對方關了才關
   10086  先發呆 3 秒，再慢慢讀；讀到的對不對照 10089 的辦法回答
   10087  一連上就把 100000 bytes 塞過來，送完就關
+  10090～10097、10100  和 10085 一樣；中間那條線各有各的壞法（scripts/bad-wire.py）
+  10098  和 10086 一樣；線會弄丟「視窗打開了」
+  10099  和 10080 一樣；線會斷掉
   10089  先收 4 bytes 的長度（低位在前），再收那麼多，回答一行：ok，或第幾個 byte 開始不對
 
 資料的第 i 個 byte 是 pattern(i)：錯開一個封包、少一個 byte 都看得出來（user/tcp.c 有一份一樣的）。
@@ -31,6 +34,7 @@ from pathlib import Path
 
 WAIT, CLOSE, RESET, CALL_BACK, FORWARDED = 10080, 10081, 10082, 10084, 10088
 ECHO, SLOW, SOURCE, CHECK = 10085, 10086, 10087, 10089
+BAD_WIRE, SLOW_TOO, CUT = range(10090, 10101), 10098, 10099
 
 
 def pattern(n):
@@ -90,7 +94,7 @@ def talk(port, s):
     try:
         with s:
             s.settimeout(60)
-            if port == WAIT:
+            if port in (WAIT, CUT):
                 return f"they closed after {until_closed(s)} bytes"
             if port == RESET:
                 time.sleep(0.3)
@@ -98,10 +102,10 @@ def talk(port, s):
                 return "reset"
             if port == CALL_BACK:
                 return "called back: " + call_back()
-            if port == ECHO:
+            if port in (CHECK, SLOW, SLOW_TOO):
+                return check(s, port != CHECK)
+            if port == ECHO or port in BAD_WIRE:
                 return echo(s)
-            if port in (CHECK, SLOW):
-                return check(s, port == SLOW)
             if port == SOURCE:
                 s.sendall(pattern(100000))
                 return "sent 100000 bytes"
@@ -126,9 +130,9 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()
     listeners = []
-    for port in (WAIT, CLOSE, RESET, CALL_BACK, ECHO, SLOW, SOURCE, CHECK):
+    for port in (WAIT, CLOSE, RESET, CALL_BACK, ECHO, SLOW, SOURCE, CHECK, *BAD_WIRE):
         s = socket.socket()
-        if port == SLOW:
+        if port in (SLOW, SLOW_TOO):
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)   # 主機這邊替它收著的越少，越早輪到客機等
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:

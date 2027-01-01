@@ -149,6 +149,13 @@ jobs:
           python3 scripts/pcap-check.py build/tcp-data.pcap tcp-data
           python3 scripts/mem-check.py build/serial-tcp-data.log
 
+      # Step 46：中間的線會掉封包、重複、先後顛倒，最後整條斷掉。種子固定
+      - name: TCP over a wire that loses packets
+        run: |
+          python3 scripts/tcp-stub.py python3 scripts/bad-wire.py scripts/qemu-check.sh -t 200 -n wire -p build/tcp-loss.pcap -k tests/tcp-loss.keys -l build/serial-tcp-loss.log tests/tcp-loss.expect
+          python3 scripts/pcap-check.py build/tcp-loss.pcap tcp-loss
+          python3 scripts/mem-check.py build/serial-tcp-loss.log
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect

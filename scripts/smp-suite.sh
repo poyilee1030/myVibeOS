@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # smp-suite.sh — 原本在一顆 CPU 上的測試，用好幾顆 CPU 再跑一次（Step 42）：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap
 #
-# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns tcp tcp-data swap；不給就全部）
+# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns tcp tcp-data tcp-loss swap；不給就全部）
 #   打的字與期望都和一顆的時候同一份；只有 signal 的期望要放寬幾行（見下面）。
 set -euo pipefail
 N="$1"; shift
@@ -36,6 +36,12 @@ tcp-data() {
   python3 scripts/pcap-check.py build/smp-tcp-data.pcap tcp-data
   python3 scripts/mem-check.py "build/serial-smp$N-tcp-data.log"
 }
+tcp-loss() {
+  python3 scripts/tcp-stub.py python3 scripts/bad-wire.py "$0" "$N" tcp-loss-inside
+  python3 scripts/pcap-check.py build/smp-tcp-loss.pcap tcp-loss
+  python3 scripts/mem-check.py "build/serial-smp$N-tcp-loss.log"
+}
+tcp-loss-inside() { run tcp-loss -t 200 -n wire -p build/smp-tcp-loss.pcap -k tests/tcp-loss.keys tests/tcp-loss.expect; }
 tcp-data-inside() { run tcp-data -t 180 -p build/smp-tcp-data.pcap -k tests/tcp-data.keys tests/tcp-data.expect; }
 tcp-inside() { run tcp -t 240 -f 10088:80 -p build/smp-tcp.pcap -k tests/tcp.keys tests/tcp.expect; }
 dns-inside() { run dns -t 180 -p build/smp-dns.pcap -k tests/dns.keys tests/dns.expect; }
@@ -47,4 +53,4 @@ signal() {
   run signal -t 120 -k tests/signal.keys build/smp-signal.expect
 }
 
-for t in ${@:-signal files dirs ping dns tcp tcp-data swap}; do "$t"; done
+for t in ${@:-signal files dirs ping dns tcp tcp-data tcp-loss swap}; do "$t"; done
