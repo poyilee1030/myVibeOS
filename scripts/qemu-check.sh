@@ -13,7 +13,8 @@
 #     最常用的是 `sendkey shift-h` 這種模擬按鍵；`sleep 秒數` 這一行由本腳本自己執行
 #     （讓 kernel 有時間開完機、處理完按鍵）。空行與 # 開頭的行略過。
 #     `waitfor 文字` 也由本腳本執行：等到序列埠輸出出現那段文字（從上一個 waitfor 找到的地方往後找）。
-#     `type 文字` 也是：一個字元送一個 sendkey（只有小寫字母與數字）。
+#     `type 文字` 也是：一個字元送一個 sendkey（小寫字母、數字、空白與 . / : > | - ?，要 shift 的自己會按）；打完按 Enter 另外寫。
+#     `enter 文字`：打完再按 Enter（Step 47：網址很長，一個字寫一行太難看）。
 #     比 sleep 準：機器快就不用白等，機器慢也不會太早打字。最後一行寫 `quit` 就提早結束 QEMU。
 #   兩份檔案裡的 {shell} 是 init 啟動的 shell 的 pid，{shell+7} 是再往後第 7 個（Step 42）：從這一次的序列埠輸出讀，
 #     因為開機測試用掉幾個 pid，和有幾顆 CPU、跑得快不快有關。
@@ -122,6 +123,19 @@ waitfor() {
   done
 }
 
+# 一個字元一個 sendkey。QEMU 的鍵盤有緩衝，shell 也讀得夠快：停 0.05 秒就好
+typing() {
+  local i c
+  for ((i = 0; i < ${#1}; i++)); do
+    c="${1:i:1}"
+    case "$c" in
+      ' ') c=spc ;; .) c=dot ;; /) c=slash ;; :) c=shift-semicolon ;; '>') c=shift-dot ;; '|') c=shift-backslash ;; -) c=minus ;; '?') c=shift-slash ;;
+    esac
+    printf 'sendkey %s\n' "$c"
+    sleep 0.05
+  done
+}
+
 # {shell+N} → pid。還沒開到 shell 就會是空的，所以要用在 waitfor 之後
 fill() {
   local shell rest="$1" n
@@ -142,7 +156,8 @@ feed() {
         ''|'#'*) continue ;;
         sleep\ *) sleep "${line#sleep }" ;;
         waitfor\ *) waitfor "${line#waitfor }" ;;
-        type\ *) fill "${line#type }" | sed 's/./sendkey &\n/g' | while IFS= read -r key; do printf '%s\n' "$key"; sleep 0.1; done ;;
+        type\ *) typing "$(fill "${line#type }")" ;;
+        enter\ *) typing "$(fill "${line#enter }")"; printf 'sendkey ret\n'; sleep 0.1 ;;
         *) printf '%s\n' "$line"; sleep 0.1 ;;   # 每個按鍵之間停 0.1 秒，像人在打字
       esac
     done < "$KEYS"

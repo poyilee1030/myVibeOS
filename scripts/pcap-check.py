@@ -370,6 +370,17 @@ def check_loss(flows):
     return bad, f"；線斷了之後隔 {'、'.join(map(str, dying))} 秒重送；亂來的兩條各重送 {'、'.join(map(str, messy))} 段；視窗關著的時候問了 {len(asked)} 次"
 
 
+def check_get(flows):
+    """tests/get.keys（Step 47）：一個網頁一條連線，要求放得進一個封包，最後每一條都關了"""
+    ends = sorted((f["port"], f["end"]) for f in flows)
+    want = [(8000, "closed")] * 5 + [(8001, "closed")] * 7 + [(8001, "reset"), (8002, "refused")]
+    bad = [] if ends == want else [f"每一條連線的結束應該是 {want}，實際 {ends}"]
+    for f in flows:
+        if f["end"] != "refused" and f["segs"][0] != 1 or f["again"][0]:
+            bad.append(f"{f['port']}：要求應該剛好一個封包、沒有重送，實際 {f['segs'][0]} 個、重送 {f['again'][0]} 段")
+    return bad, f"；{len(flows) - 1} 個要求各一個封包，收到 {sum(f['data'][1] for f in flows)} bytes"
+
+
 def check_open_close(flows):
     """tests/tcp.keys（Step 44）：每個 port 各有幾條、誰先關的"""
     ends = {}
@@ -469,6 +480,10 @@ def main():
         ping += tcp
     elif "tcp-data" in sys.argv[2:]:
         more, tcp = check_data(flows)
+        bad += more
+        ping += tcp
+    elif "get" in sys.argv[2:]:
+        more, tcp = check_get(flows)
         bad += more
         ping += tcp
     elif "tcp" in sys.argv[2:]:

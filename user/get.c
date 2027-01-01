@@ -152,7 +152,9 @@ static int dial(const char *url, int port) {
             eputs("get: ");
             eputs(host);
             eputs(": ");
-            return fail(resolve_error(e), "");
+            eputs(resolve_error(e));
+            eputs("\n");
+            return 1;
         }
     }
     int e = fd = socket(SOCK_TCP, PATIENCE);
