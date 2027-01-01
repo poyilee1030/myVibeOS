@@ -355,9 +355,10 @@ def check_loss(flows):
     for port in (10093, 10094, 10096):
         if by[port][0]["again"][0]:
             bad.append(f"{port}：掉的是對方送的，我們卻重送了 {by[port][0]['again'][0]} 段")
-    asked = [n for tries in by[10098][0]["sent"].values() for _, n, _ in tries if n == 1]
-    if not 1 <= len(asked) <= 6:
-        bad.append(f"10098：視窗是 0 的時候，應該送 1 個 byte 去問幾次，實際 {len(asked)} 次")
+    asked = sorted(t for tries in by[10098][0]["sent"].values() for t, n, _ in tries if n == 1)
+    wait = [round(b - a, 2) for a, b in zip(asked, asked[1:])]
+    if not asked or min(wait, default=1) < 0.95:       # 關幾次要看對方讀多快，所以不數次數，看有沒有等夠久才問
+        bad.append(f"10098：視窗是 0 的時候，應該每次等 1 秒以上、送 1 個 byte 去問，實際問 {len(asked)} 次，隔 {wait}")
     dying = gaps(10099, lambda at, n, fl: n > 0)
     if len(dying) != 5 or dying[0] < 0.95 or any(not 1.9 < b / a < 2.1 for a, b in zip(dying, dying[1:])):
         bad.append(f"10099：線斷了之後應該重送 5 次，每次隔兩倍久，實際隔 {dying}")
