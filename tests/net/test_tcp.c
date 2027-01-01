@@ -705,6 +705,13 @@ static int just_then(uint32_t ticks, int n) {
     return 1;
 }
 
+static void late_answer(void) {        /* 第二個 SYN 才回 */
+    if (nsent < 2) return;
+    iss = ntohl(sent[0].h.seq);
+    give(TCP_SYN | TCP_ACK, irs, iss + 1);
+    seen = nsent;
+}
+
 static void test_resend(void) {
     begin("沒有回音：1、2、4、8、16 秒重送，63 秒放棄");
     struct tcp *c = open_to();
@@ -736,6 +743,19 @@ static void test_resend(void) {
     give(TCP_ACK, irs + 1, iss + 401);
     pass(100 * PIT_HZ);
     CHECK(quiet());                               /* 都到了：不再計時 */
+
+    begin("又送了新的，也不能把時間往後推");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 10) == 10);
+    pass(PIT_HZ / 2);
+    CHECK(tcp_write(c, 10, 10) == 10 && flows(0) == 20);
+    CHECK(just_then(PIT_HZ / 2, 1) && flows(0) == 20);
+
+    begin("SYN 掉過：從一個封包開始，等 3 秒");
+    c = 0;
+    each_tick = late_answer;
+    CHECK(tcp_connect(HIM, 80, local, &c) == 0 && c->cwnd == c->mss && c->rto == 3 * PIT_HZ);
+    each_tick = 0;
 
     begin("FIN 沒有回音也重送");
     c = open_to();
@@ -791,6 +811,32 @@ static void test_later(void) {
     CHECK(next_is(TCP_ACK, iss + 1, irs + 52) && c->state == CLOSE_WAIT);
     CHECK(tcp_read(c, 0, 100, 0) == 50 && right(0, 0, 50) && tcp_read(c, 0, 1, 0) == 0);
 
+    begin("只掉一個，後面來了很多個：接在一起的算一段");
+    c = open_to();
+    for (uint32_t i = 1; i < 12; i++) from(HIM, 80, TCP_ACK, irs + 1 + i * 10, iss + 1, 10);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 10);
+    CHECK(tcp_read(c, 0, 1000, 0) == 120 && right(0, 0, 120));
+
+    begin("先到的那一段，整個蓋在後來的裡面");
+    c = open_to();
+    from(HIM, 80, TCP_ACK, irs + 11, iss + 1, 5);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 30);
+    CHECK(c->rcv_nxt == irs + 31 && tcp_read(c, 0, 1000, 0) == 30 && right(0, 0, 30));
+
+    begin("洞太多，記著的不能被後來的擠掉");
+    c = open_to();
+    for (uint32_t i = 1; i <= 6; i++) from(HIM, 80, TCP_ACK, irs + 1 + i * 20, iss + 1, 10);
+    for (uint32_t i = 0; i < 4; i++) {
+        from(HIM, 80, TCP_ACK, irs + 1 + (i ? i * 20 + 10 : 0), iss + 1, i ? 10 : 20);
+        CHECK(c->rcv_nxt == irs + 1 + i * 20 + 30);
+    }
+
+    begin("跳號的來了，剛好也有資料要送：還是要單獨回一個");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 3000) == 3000 && flows(0) == 1608);
+    from(HIM, 80, TCP_ACK, irs + 11, iss + 1 + 1608, 5);
+    CHECK(sent[nsent - 1].len == 0 && ntohl(sent[nsent - 1].h.ack) == irs + 1 && flows(1608) == 3000);
+
     begin("洞太多：記不下的不收，對方會再送");
     c = open_to();
     for (uint32_t i = 1; i <= 6; i++) from(HIM, 80, TCP_ACK, irs + 1 + i * 20, iss + 1, 10);
@@ -841,9 +887,12 @@ static void test_cwnd(void) {
     give(TCP_ACK, irs + 1, iss + 1 + 2000);
     CHECK(flows(5000) == 7000);
     CHECK(just_then(c->rto, 1) && flows(2000) == 3000 && c->ssthresh == 2500);
-    give(TCP_ACK, irs + 1, iss + 1 + 4000);       /* 他有 3000 到 4000：不要再送一次 */
-    CHECK(flows(4000) == 6000);
-    give(TCP_ACK, irs + 1, iss + 1 + 6000);
+    CHECK(just_then(c->rto, 1) && flows(2000) == 3000 && c->ssthresh == 2500);   /* 又逾時：還是同一次塞車，不再砍一半 */
+    give(TCP_ACK, irs + 1, iss + 1 + 3000);
+    CHECK(flows(3000) == 5000);
+    for (int i = 0; i < 4; i++) give(TCP_ACK, irs + 1, iss + 1 + 3000);
+    CHECK(quiet());                               /* 這些是他重複收到的回音，不是又掉了 */
+    give(TCP_ACK, irs + 1, iss + 1 + 6000);       /* 他有後面的：不要再送一次 */
     CHECK(c->cwnd == 3000 && flows(6000) == 8000);
     give(TCP_ACK, irs + 1, iss + 1 + 8000);
     CHECK(c->cwnd == 3333);                       /* 過了 ssthresh：一趟只加一個封包 */

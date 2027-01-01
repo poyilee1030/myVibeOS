@@ -174,9 +174,7 @@ static void watch(struct tcp *c) {
     if (c->state == CLOSED || c->state == FIN_WAIT_2 || c->state == TIME_WAIT) {
         return;                        /* 這些等的是別的 */
     }
-    if (c->snd_max == c->snd_una && all_sent(c)) {
-        c->timed = 0;
-    } else if (!c->timed) {
+    if (!c->timed && (c->snd_max != c->snd_una || !all_sent(c))) {
         arm(c, c->rto);
     }
 }
@@ -235,7 +233,6 @@ static void slow_down(struct tcp *c) {
     uint32_t half = (c->snd_max - c->snd_una) / 2;
     c->ssthresh = half > 2 * c->mss ? half : 2 * c->mss;
     c->recover = c->snd_max;
-    c->timing = 0;
 }
 
 /* 「沒有這條連線」。序號要用對方認得的，不然他不會理：他確認過第幾號，就用那一號；
@@ -494,7 +491,7 @@ static int process_ack(struct tcp *c, const struct seg *s) {
     return c->state != SYN_RCVD;       /* 還沒有人確認我們的 SYN：後面的先不看 */
 }
 
-/* 記下 from 到 to 先到了；和記過的碰在一起就併成一段。沒有格子回 0：不收，對方會再送 */
+/* 記下 from 到 to 先到了；和記過的碰在一起就併成一段，所以記著的幾段之間一定有洞。沒有格子回 0：不收，對方會再送 */
 static int keep(struct tcp *c, uint32_t from, uint32_t to) {
     int spare = -1;
     for (int i = 0; i < LATER; i++) {
@@ -503,7 +500,6 @@ static int keep(struct tcp *c, uint32_t from, uint32_t to) {
             if ((int32_t)(f - from) < 0) from = f;
             if ((int32_t)(t - to) > 0) to = t;
             c->later[i].from = c->later[i].to = 0;
-            i = -1;                    /* 變長了，可能又碰到前面看過的 */
         }
     }
     for (int i = 0; i < LATER; i++) {
@@ -533,7 +529,6 @@ static void take(struct tcp *c, uint32_t seq, const uint8_t *data, uint32_t len)
         if (f != t && (int32_t)(f - c->rcv_nxt) <= 0) {   /* 接上了 */
             if ((int32_t)(t - c->rcv_nxt) > 0) c->rcv_nxt = t;
             c->later[i].from = c->later[i].to = 0;
-            i = -1;
         }
     }
     wake_all(&c->changed);
