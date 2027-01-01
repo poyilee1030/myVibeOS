@@ -27,6 +27,7 @@ struct ip_hdr {
  * ip_reply 不會睡，給 netd 用：MAC 不在表裡就放棄 */
 int  ip_send(uint32_t dst, int proto, uint8_t *frame, uint32_t len);
 int  ip_reply(uint32_t dst, int proto, uint8_t *frame, uint32_t len);
+int  ip_ready(uint32_t dst, uint8_t mac[6]);            /* 只問下一站的 MAC，不送：之後就能一直用 ip_reply（Step 45）。會睡；回傳值和 ip_send 一樣 */
 void ip_input(const uint8_t *p, uint32_t len);          /* 線上收到的：Ethernet 標頭之後的部分 */
 int  ip_one_machine(uint32_t ip);                       /* 這個位址能代表一台機器嗎（不是 0、本機、多播、廣播）*/
 

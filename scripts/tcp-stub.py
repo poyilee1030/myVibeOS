@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tcp-stub.py — 測試用的 TCP 對手（Step 44）。
+"""tcp-stub.py — 測試用的 TCP 對手（Step 44、45）。
 
 真的網站不會故意出錯，也不會等我們先關。這支只聽 127.0.0.1，每個 port 固定一種脾氣。
 QEMU 的 user 網路把客機連到 10.0.2.2:PORT 的 TCP 接到這裡。
@@ -9,6 +9,12 @@ QEMU 的 user 網路把客機連到 10.0.2.2:PORT 的 TCP 接到這裡。
   10082  接了，過 0.3 秒丟 RST（SO_LINGER 0）。馬上丟的話，QEMU 還沒跟客機說「連上了」就知道斷了，客機看到的是拒絕
   10083  沒有人在聽
   10084  接了之後反過來連 127.0.0.1:10088（QEMU 用 hostfwd 轉給客機的 port 80），記下看到什麼，再關
+  10085  收到什麼就送回什麼，對方關了才關
+  10086  先發呆 3 秒，再慢慢讀；讀到的對不對照 10089 的辦法回答
+  10087  一連上就把 100000 bytes 塞過來，送完就關
+  10089  先收 4 bytes 的長度（低位在前），再收那麼多，回答一行：ok，或第幾個 byte 開始不對
+
+資料的第 i 個 byte 是 pattern(i)：錯開一個封包、少一個 byte 都看得出來（user/tcp.c 有一份一樣的）。
 
 用法：python3 scripts/tcp-stub.py 指令 參數…
       開好、跑那個指令、把它的結束碼原樣傳回去。不給指令就一直開著（Ctrl+C 結束），可以配 make run 手動玩。
@@ -24,6 +30,11 @@ import time
 from pathlib import Path
 
 WAIT, CLOSE, RESET, CALL_BACK, FORWARDED = 10080, 10081, 10082, 10084, 10088
+ECHO, SLOW, SOURCE, CHECK = 10085, 10086, 10087, 10089
+
+
+def pattern(n):
+    return bytes((i * 31 + (i >> 8) * 17 + (i >> 16)) & 255 for i in range(n))
 
 
 def until_closed(s):
@@ -46,6 +57,35 @@ def call_back():
         return f"could not connect: {type(e).__name__}"
 
 
+def echo(s):
+    n = 0
+    while got := s.recv(65536):
+        s.sendall(got)
+        n += len(got)
+    return f"echoed {n} bytes"
+
+
+def check(s, slow):
+    """收一份、核對、回答。slow：對方的 write 要等我們"""
+    if slow:
+        time.sleep(3)
+    head = b""
+    while len(head) < 4:
+        head += s.recv(4 - len(head)) or b"????"
+    size, data = struct.unpack("<I", head)[0], b""
+    while len(data) < size:
+        got = s.recv(20000 if slow else 65536)
+        if not got:
+            break
+        data += got
+        if slow:
+            time.sleep(0.02)
+    want = pattern(size)
+    answer = "ok" if data == want else f"wrong from byte {next((i for i, (a, b) in enumerate(zip(data, want)) if a != b), len(data))}"
+    s.sendall(answer.encode() + b"\n")
+    return f"{len(data)} bytes: {answer}"
+
+
 def talk(port, s):
     try:
         with s:
@@ -58,6 +98,13 @@ def talk(port, s):
                 return "reset"
             if port == CALL_BACK:
                 return "called back: " + call_back()
+            if port == ECHO:
+                return echo(s)
+            if port in (CHECK, SLOW):
+                return check(s, port == SLOW)
+            if port == SOURCE:
+                s.sendall(pattern(100000))
+                return "sent 100000 bytes"
             return "closed at once"
     except OSError as e:
         return f"{type(e).__name__}"
@@ -79,8 +126,10 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()
     listeners = []
-    for port in (WAIT, CLOSE, RESET, CALL_BACK):
+    for port in (WAIT, CLOSE, RESET, CALL_BACK, ECHO, SLOW, SOURCE, CHECK):
         s = socket.socket()
+        if port == SLOW:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)   # 主機這邊替它收著的越少，越早輪到客機等
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))

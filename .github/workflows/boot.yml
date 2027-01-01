@@ -142,6 +142,13 @@ jobs:
           python3 scripts/pcap-check.py build/tcp.pcap tcp
           python3 scripts/mem-check.py build/serial-tcp.log
 
+      # Step 45：收送資料。每一個 byte 都核對；線上沒有人送超過對方說的視窗
+      - name: Send and receive a stream of bytes over TCP
+        run: |
+          python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 150 -p build/tcp-data.pcap -k tests/tcp-data.keys -l build/serial-tcp-data.log tests/tcp-data.expect
+          python3 scripts/pcap-check.py build/tcp-data.pcap tcp-data
+          python3 scripts/mem-check.py build/serial-tcp-data.log
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect

@@ -480,6 +480,9 @@ tcp: before connect: read = -107; port 0 = -22; nobody listens on our port 9: co
 # 自己連自己：收一個就要回一個，靠佇列交給 netd。當場處理的話，送到一半就收到回答，狀態會亂掉
 tcp: connected to our own port: ESTABLISHED; read 0 bytes = 0, connect again = -106, to someone else = -106
 tcp: a child closed its copy: ESTABLISHED; we closed ours -> TIME_WAIT
+# Step 45：資料。寫進去的自己讀得到；子行程寫的比環大得多，要等我們讀。沒讀完就關：直接切斷，不留 TIME_WAIT
+tcp: to ourselves: wrote 6000, read 6000; kernel pointer: write = -14, read = -14
+tcp: a child wrote 50000, we read 50000; closed with 4 bytes unread: gone
 [test] TCP.ELF (pid 82) exited with code 0; frames and heap as before
 [test] PASS: tcp
 # Step 36：從這裡起有 swap；之前的測試（Step 24、34 的「不夠就 -12」）都在沒有 swap 的機器上
@@ -499,13 +502,13 @@ vm: a child wrote to 2 pages, exit code 7; not seen here, all given back
 # 堆疊與 heap 之間空 64 KB：以前只空一頁，9000 bytes 的陣列直接寫進 heap
 vm: a 9000-byte array on the stack, the heap as big as it gets: both intact
 # 80000 bytes 的陣列落在空隙裡、沒有終點的遞迴、break 之後的野指標：都不在答應過的範圍，只結束那個行程
-ring 3 fault in pid 86: Page Fault (#PF), killed
-vm: 80000 bytes of arrays: exit code -1
 ring 3 fault in pid 87: Page Fault (#PF), killed
-vm: recursion that never ends: exit code -1
+vm: 80000 bytes of arrays: exit code -1
 ring 3 fault in pid 88: Page Fault (#PF), killed
+vm: recursion that never ends: exit code -1
+ring 3 fault in pid 89: Page Fault (#PF), killed
 vm: a wild pointer past the break: exit code -1
-[test] VM.ELF (pid 84) exited with code 0; frames and heap as before
+[test] VM.ELF (pid 85) exited with code 0; frames and heap as before
 [test] PASS: vm
 # Step 35：mmap（user/mmap.c）。kernel 跑它的時候每讀一個磁區就讓別人先跑，等於讀硬碟會睡
 # 載入程式也是用到才讀：讀的磁區比整個檔案少一頁以上；.bss 有 75 頁，以前一個程式最多 64 頁
@@ -532,14 +535,14 @@ mmap: 4 more, then no room in the table; unlink a running program = -16; unlink 
 mmap: all the memory there is: no promise was broken, 100 pages less: 0
 # 執行中的程式檔不能寫；行程一結束，對到的檔案就放開，不用等 wait
 mmap: write to a running program = -16, to one that has ended = 4; unlink after the child that mapped it ended = 0
-[test] MMAP.ELF (pid 89) exited with code 0; frames and heap as before
+[test] MMAP.ELF (pid 90) exited with code 0; frames and heap as before
 [test] PASS: mmap
 # Step 36：記憶體夠的機器上，到這裡為止一頁都沒有搬過。真的搬的測試在 tests/swap.expect（8 MB 的機器）
 [test] swap: enough memory, nothing was moved
 [test] PASS: swap
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 104)
+init: started SHELL.ELF (pid 105)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -608,11 +611,11 @@ vibeOS> ps
   PID  STATE    CPU  NAME
     0  ready      -  kernel
    73  blocked    -  netd
-  104  running    0  SHELL.ELF
+  105  running    0  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 107
+my pid is 108
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -725,8 +728,8 @@ hi
 # 裡面那個 shell 印了提示字元才讀到檔尾、結束，所以外面 shell 的提示字元接在同一行
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> vibeOS> exit
-init: SHELL.ELF (pid 104) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 137)
+init: SHELL.ELF (pid 105) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 138)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

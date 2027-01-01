@@ -13,8 +13,9 @@ QEMU 的 filter-dump 站在網卡外面，把進出的每一個封包存成 pcap
 
   Step 33  每一個 UDP 檢查和都連同假的標頭重算；我們的 port 在 49152 以上。
   Step 44  每一條 TCP 連線照序號從頭走到尾：沒有跳號、沒有回答還沒送的、SYN 與 FIN 各佔一號；最後怎麼結束的。
+  Step 45  沒有人送超過對方說過放得下的地方；每一邊的視窗有沒有到過 0、之後有沒有再打開。
 
-用法：python3 scripts/pcap-check.py build/net.pcap [ping | dns | tcp]
+用法：python3 scripts/pcap-check.py build/net.pcap [ping | dns | tcp | tcp-data]
       加上 ping：檢查的是 tests/ping.keys 那一次開機，多看 shell 裡每個 ping 送了幾次、有沒有真的同時跑
       加上 dns：檢查的是 tests/dns.keys 那一次開機，多看每個名字問了幾次、重送有沒有換識別碼
 """
@@ -231,14 +232,15 @@ def behind(a, b):
 
 def tcp_flows(segments):
     """照序號走完每一條連線。回傳（錯誤, [{…}]）：who、port（對方的）、ours（我們的）、opened（誰先送 SYN）、fins（誰關的，照順序）、
-    end（refused 沒開成、reset、closed、open 還沒完）、again（[我們, 對方] 重送了幾段）、isn、data（[我們, 對方] 送了幾個 byte）"""
+    end（refused 沒開成、reset、closed、open 還沒完）、again（[我們, 對方] 重送了幾段）、isn、data（[我們, 對方] 送了幾個 byte）、
+    zero（[我們, 對方] 說過幾次「放不下一個滿的封包了」，之後又打開）、none（同上，但是剛好是 0）、segs（[我們, 對方] 送了幾個有資料的封包）"""
     bad, flows, live = [], [], {}
     for t, mine, who, ours, port, seq, ack, flags, window, data in segments:
         key, me = (who, ours, port), 0 if mine else 1
         f = live.get(key)
         if flags & SYN and not flags & ACK and (not f or f["end"] in ("closed", "refused", "reset")):
             f = live[key] = dict(who=who, port=port, ours=ours, opened=me, fins=[], end="open", again=[0, 0], isn=[None, None], next=[None, None],
-                                 acked=[None, None], data=[0, 0], t=t)
+                                 acked=[None, None], data=[0, 0], t=t, edge=[None, None], shut=[None, None], zero=[0, 0], none=[0, 0], segs=[0, 0])
             flows.append(f)
         name = f"{who}:{port} 與我們的 {ours}"
         if not f:
@@ -255,6 +257,11 @@ def tcp_flows(segments):
             f["end"] = "refused" if at is None else "reset"
             continue
         size = len(data) + bool(flags & SYN) + bool(flags & FIN)
+        if data:
+            f["segs"][me] += 1
+            over = behind(f["edge"][1 - me], (seq + len(data)) & 0xFFFFFFFF)
+            if over > 1:                                    # 視窗是 0 的時候可以送 1 個去問
+                bad.append(f"{name}：{'我們' if mine else '對方'}多送了 {over} bytes，超過對方放得下的")
         if f["next"][me] is None:
             if not flags & SYN:
                 bad.append(f"{name}：第一個封包不是 SYN")
@@ -273,11 +280,45 @@ def tcp_flows(segments):
             if f["next"][1 - me] is None or behind(ack, f["next"][1 - me]) < 0:
                 bad.append(f"{name}：{'我們' if mine else '對方'}確認了還沒有人送的東西")
             f["acked"][1 - me] = ack
+            edge = (ack + window) & 0xFFFFFFFF
+            if f["edge"][me] is not None and behind(f["edge"][me], edge) < 0 and mine and not flags & RST and not f["fins"]:
+                bad.append(f"{name}：我們把說過的視窗收回去了")
+            f["edge"][me] = edge
+            if f["shut"][me] is not None and f["shut"][me] < 1440 <= window:
+                f["zero"][me] += 1
+                f["none"][me] += f["shut"][me] == 0
+            if f["shut"][me] is None or window >= 1440 or window < f["shut"][me]:
+                f["shut"][me] = window
         elif f["isn"][me] != seq:
             bad.append(f"{name}：SYN 之後每一個封包都要帶 ACK")
         if len(f["fins"]) == 2 and f["acked"] == f["next"]:
             f["end"] = "closed"
     return bad, flows
+
+
+def check_data(flows):
+    """tests/tcp-data.keys（Step 45）"""
+    bad, by = [], {}
+    for f in flows:
+        by.setdefault(f["port"], []).append(f)
+    want = {10085: [100000] * 3 + [2000], 10089: [3004, 20004, 30004], 10086: [6000004], 10087: [0], 10082: [0]}
+    got = {port: sorted((f["data"][0] for f in fs), reverse=port == 10085) for port, fs in by.items()}
+    if got != want:
+        return [f"每個 port 我們送出的 bytes 應該是 {want}，實際 {got}"], ""
+    if by[10087][0]["data"][1] != 100000 or not by[10087][0]["zero"][0]:
+        bad.append("我們睡著不讀的時候，視窗應該小到放不下一個封包，之後再打開")
+    if not by[10086][0]["none"][1]:
+        bad.append("對方不讀的時候，他的視窗應該到 0，之後再打開")
+    again = [sum(f["again"][k] for f in flows) for k in (0, 1)]
+    if again[0]:
+        bad.append(f"沒有掉封包，我們卻重送了 {again[0]} 段")
+    small = [f for f in by[10089] if f["data"][0] == 3004][0]["segs"][0]
+    if small < 3000:
+        bad.append(f"一次寫 1 byte、不湊的話，應該有 3000 個以上的封包，實際 {small}")
+    full = [f for f in by[10089] if f["data"][0] == 20004][0]["segs"][0]
+    if full > 25:
+        bad.append(f"一次寫 20000 bytes 切得太碎：{full} 個封包")
+    return bad, f"；送了 {sum(f['data'][0] for f in flows)}、收了 {sum(f['data'][1] for f in flows)} bytes，都在對方的視窗裡；我們的視窗關過 {by[10087][0]['zero'][0]} 次、對方的 {by[10086][0]['none'][1]} 次"
 
 
 def check_open_close(flows):
@@ -373,7 +414,11 @@ def main():
         bad.append(f"我們應該回 10.0.2.77 三個 RST，實際 {fake}")
     more, flows = tcp_flows([s for s in segments if s[2] != "10.0.2.77"])
     bad += more
-    if "tcp" in sys.argv[2:]:
+    if "tcp-data" in sys.argv[2:]:
+        more, tcp = check_data(flows)
+        bad += more
+        ping += tcp
+    elif "tcp" in sys.argv[2:]:
         more, tcp = check_open_close(flows)
         bad += more
         ping += tcp

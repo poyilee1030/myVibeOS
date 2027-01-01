@@ -1,5 +1,5 @@
 /* =============================================================================
- * tcp.h — TCP：建立與結束一條連線（Step 44）
+ * tcp.h — TCP：建立與結束一條連線（Step 44）、收送資料（Step 45）
  * =============================================================================
  *  一條連線是兩邊各記的一份狀態。它比 fd 活得久：程式關掉之後還有 FIN 要送、要等，所以它不是 socket，
  *  socket 只是指著它；程式不要了之後的事由 netd 做完。
@@ -22,6 +22,7 @@ struct tcp_hdr {
 #define TCP_FIN  0x01
 #define TCP_SYN  0x02
 #define TCP_RST  0x04
+#define TCP_PSH  0x08                  /* 我手上的都送完了，不用等後面的 */
 #define TCP_ACK  0x10
 
 struct tcp;
@@ -29,7 +30,8 @@ struct connent;
 
 /* 給 socket.c，在 system call 裡呼叫。0 以上 = 成功，負數 = -errno */
 int  tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out);   /* 送 SYN、睡到連上或失敗 */
-int  tcp_read_end(struct tcp *c, uint32_t timeout);   /* 睡到對方說完（0）或出事；timeout 是幾個 tick，0 = 一直等。收資料是 Step 45 */
+int  tcp_read(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout);   /* 有多少拿多少；對方說完而且讀光了回 0。timeout 是幾個 tick，0 = 一直等 */
+int  tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len);   /* 抄進傳送環就返回；滿了就睡。對方不在了：-EPIPE，還有 SIGPIPE */
 void tcp_close(struct tcp *c);         /* 程式不要了。不會睡：reap 也會呼叫它 */
 int  tcp_port_used(uint16_t local);    /* 這個本機的 port 還有連線在用（包括等著消失的）*/
 
