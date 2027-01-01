@@ -36,7 +36,8 @@ static int unreachable;
 uint32_t pit_ticks(void) { return now; }
 void net_drop(uint32_t *counter) { (*counter)++; }
 void net_wake(void) { netd_timed = tcp_deadline(&netd_until); }
-void wake_all(struct wait_queue *q) { (void)q; woken = 1; }
+static struct wait_queue *sleeping;    /* 睡在哪一條上：叫別條的，叫不醒 */
+void wake_all(struct wait_queue *q) { woken |= q == sleeping; }
 
 static uint32_t add(uint32_t sum, const void *p, uint32_t len) {       /* 自己寫一份，不用 ip.c 的 */
     const uint8_t *b = p;
@@ -101,7 +102,7 @@ static void tick(void) {
 static void pass(uint32_t ticks) { while (ticks--) tick(); }
 
 int sleep_on_until(struct wait_queue *q, unsigned until) {
-    (void)q;
+    sleeping = q;
     for (int i = 0; i < 1000000; i++) {
         if ((int32_t)(now - until) >= 0) return -ETIMEDOUT;
         if (interrupt_at && now >= (uint32_t)interrupt_at) return interrupt_at = 0, -EINTR;
@@ -1102,6 +1103,8 @@ static void test_accept(void) {
     memcpy(his_options, (uint8_t[]){ 2, 4, 500 >> 8, 500 & 0xFF }, 4);
     knocks(6000);
     CHECK(used() == 1 && table[0].state == SYN_RCVD);
+    interrupt_at = (int)now + 5;
+    CHECK(tcp_accept(l, &c) == -EINTR);          /* 握手還沒做完的，不能領 */
     answers(6000);
     CHECK(quiet() && table[0].state == ESTABLISHED && table[0].held);
     from(HIM, 6000, TCP_ACK | TCP_PSH, irs + 1, iss + 1, 30);        /* 還沒有人領，他已經在說話了 */
