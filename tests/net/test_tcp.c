@@ -461,6 +461,16 @@ static int right(uint32_t at, uint32_t from, uint32_t len) {   /* user[at..] 是
 }
 static uint32_t told(void) { return ntohs(sent[nsent - 1].h.window); }
 
+static struct tcp *asleep;
+static int reused;
+static void fail_and_reuse(void) {     /* 有人在 read 裡睡著的時候，connect 失敗了，又有別人要連線 */
+    each_tick = 0;
+    asleep->state = CLOSED;
+    asleep->error = -ECONNREFUSED;
+    tcp_close(asleep);
+    reused = claim() == asleep;
+    wake_all(&asleep->changed);
+}
 static void other_reader(void) { tcp_read(&table[0], 1000, 6, 0); }      /* 同一個 fd，fork 出來的另一個行程 */
 
 static void test_read(void) {
@@ -497,6 +507,18 @@ static void test_read(void) {
     from(HIM, 80, TCP_ACK, irs + 11, iss + 1, 6);
     paging = other_reader;
     CHECK(tcp_read(c, 0, 100, 5) == -ETIMEDOUT);
+
+    begin("讀：睡著的時候，這一條沒連上，格子不能馬上給別人");
+    c = asleep = open_to();
+    each_tick = fail_and_reuse;
+    CHECK(tcp_read(c, 0, 1, 0) == -ECONNREFUSED && !reused && claim() == c);
+
+    begin("跳號而且不佔序號的，不回：自己連自己的時候，兩邊會一直回下去");
+    c = open_to();
+    give(TCP_ACK, irs + 5, iss + 1);
+    CHECK(quiet());
+    give(TCP_ACK, irs, iss + 1);                      /* 問「你還在嗎」的封包就是這樣，要回 */
+    CHECK(next_is(TCP_ACK, iss + 1, irs + 1));
 }
 
 static void test_our_window(void) {

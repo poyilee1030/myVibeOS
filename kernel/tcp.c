@@ -55,9 +55,10 @@ enum state { CLOSED, SYN_SENT, SYN_RCVD, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CL
 static const char *const state_name[] = { "CLOSED", "SYN_SENT", "SYN_RCVD", "ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2",
                                           "CLOSING", "TIME_WAIT", "CLOSE_WAIT", "LAST_ACK" };
 
-struct tcp {                           /* CLOSED 而且沒有 fd 指著它 = 空的格子 */
+struct tcp {                           /* CLOSED、沒有 fd 指著它、也沒有人睡在上面 = 空的格子 */
     enum state state;
     int      held;                     /* 1 = 還有 fd 指著它 */
+    int      asleep;                   /* 幾個行程睡在 read、write 裡：醒來還會看這一格 */
     int      opened;                   /* 1 = 連上過 */
     int      error;                    /* 為什麼變成 CLOSED：-errno */
     uint32_t peer;
@@ -224,7 +225,7 @@ static struct tcp *claim(void) {
     struct tcp *best = 0;
     for (int i = 0; i < TCP_MAX; i++) {
         struct tcp *c = &table[i];
-        if (c->state == CLOSED && !c->held) return c;
+        if (c->state == CLOSED && !c->held && !c->asleep) return c;
         if (c->state == TIME_WAIT && !c->held && (!best || (int32_t)(c->deadline - best->deadline) < 0)) best = c;
     }
     return best;
@@ -360,7 +361,9 @@ static void process(struct tcp *c, const struct seg *s) {
         if (c->state == TIME_WAIT && (s->flags & TCP_FIN)) {
             enter(c, TIME_WAIT);       /* 我們最後那個 ACK 掉了：再回一次，60 秒從頭算 */
         }
-        send_ack(c);
+        if (s->len || (int32_t)had > 0) {
+            send_ack(c);               /* 跳號、又不佔序號的不回：那是他的 ACK，不是要我們補什麼。自己連自己的時候回了，會一直回下去 */
+        }
         return;
     }
     if (s->flags & TCP_RST) {
@@ -471,6 +474,14 @@ int tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out) {
     return e;
 }
 
+/* 等這條連線有變化。timeout 0 = 沒有期限。睡著的時候 connect 可能失敗、把 held 放掉，所以另外記著有人在這裡 */
+static int doze(struct tcp *c, uint32_t timeout, uint32_t until) {
+    c->asleep++;
+    int e = timeout ? sleep_on_until(&c->changed, until) : sleep_on_intr(&c->changed);
+    c->asleep--;
+    return e;
+}
+
 /* 還沒連上（別的行程正在 connect）的時候，read 與 write 都等它 */
 static int connecting(const struct tcp *c) {
     return c->state == SYN_SENT || c->state == SYN_RCVD;
@@ -494,7 +505,7 @@ int tcp_read(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
         if (left == 0 || connecting(c)) {
             if (done || c->ended) break;              /* 準備頁的時候被別的行程讀走了；或是他說完了，而且讀光了：檔尾 */
             if (c->state == CLOSED) return c->error;
-            int e = timeout ? sleep_on_until(&c->changed, give_up) : sleep_on_intr(&c->changed);
+            int e = doze(c, timeout, give_up);
             if (e && c->rcv_nxt == c->rcv_read && c->state != CLOSED) return e;   /* 時間到的同一刻也可能剛好有東西來 */
             continue;
         }
@@ -525,7 +536,7 @@ int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len) {
         }
         uint32_t room = BUF - (c->snd_end - c->snd_una);
         if (room == 0 || connecting(c)) {
-            if (sleep_on_intr(&c->changed) != 0) return done ? (int)done : -EINTR;
+            if (doze(c, 0, 0) != 0) return done ? (int)done : -EINTR;
             continue;                  /* 醒來從頭看：可能是有空位，也可能是斷了 */
         }
         if (want > room) want = room;
@@ -545,7 +556,7 @@ void tcp_close(struct tcp *c) {
     uint32_t flags = irq_save();       /* pid 0 拆行程的時候中斷是開著的 */
     c->held = 0;
     if (c->state == SYN_SENT || c->state == CLOSED) {
-        die(c, 0);                     /* 對方還不知道有這條連線，或已經斷了：不用說再見 */
+        die(c, c->state == CLOSED ? c->error : 0);   /* 對方還不知道有這條連線，或已經斷了：不用說再見。為什麼斷的要留著，可能還有人在等 */
     } else if (c->rcv_nxt - (uint32_t)c->ended != c->rcv_read) {
         cut(c, 0);                     /* 對方送來的還沒讀完就不要了：好好說再見的話，他會以為我們都收到了 */
     } else {

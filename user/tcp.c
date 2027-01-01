@@ -271,7 +271,8 @@ static void outside(void) {
 static int ask(int port, int n, int piece) {       /* 送 n 個給 port，回傳它說的是不是 ok */
     int e, fd = call(HOST, port, 0, &e);
     char head[4] = { (char)n, (char)(n >> 8), (char)(n >> 16), (char)(n >> 24) }, answer[40];
-    int w = write(fd, head, 4) + send(fd, 0, n, piece, 0), r = 0, k;
+    int w = write(fd, head, 4), r = 0, k;
+    w += send(fd, 0, n, piece, 0);
     while (r < (int)sizeof answer - 1 && (k = read(fd, answer + r, (int)sizeof answer - 1 - r)) > 0) r += k;
     answer[r] = 0;
     close(fd);
