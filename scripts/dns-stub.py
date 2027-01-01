@@ -6,7 +6,7 @@ QEMU 的 user 網路會把客機送到 10.0.2.2:PORT 的 UDP 轉到這裡。
 
 用法：python3 scripts/dns-stub.py [-p PORT] 指令 參數…
       開好伺服器、跑那個指令、把它的結束碼原樣傳回去；指令結束，伺服器就跟著結束。
-      不給指令就一直開著（Ctrl+C 結束），可以配 make run 手動玩：shell 裡先打 echo 10.0.2.2 10053 > dns.txt
+      不給指令就一直開著（Ctrl+C 結束），可以配 make run-curses 手動玩：shell 裡先打 echo 10.0.2.2 10053 > dns.txt
 
 每收到一個問題就在 build/dns-stub.log 記一行：第幾次、識別碼、名字。
 """

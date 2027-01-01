@@ -11,7 +11,7 @@
           /talk     不是 HTTP                              /shut     什麼都不說就關
 
 用法：python3 scripts/http-stub.py 指令 參數…      開好、跑那個指令、把它的結束碼原樣傳回去。
-      不給指令就一直開著（Ctrl+C 結束），可以配 make run 手動玩：shell 裡打 get 10.0.2.2:8000/notes.txt
+      不給指令就一直開著（Ctrl+C 結束），可以配 make run-curses 手動玩：shell 裡打 get 10.0.2.2:8000/notes.txt
 """
 import argparse
 import functools
