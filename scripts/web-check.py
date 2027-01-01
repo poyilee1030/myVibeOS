@@ -9,8 +9,9 @@ HTTPD 會印出來，tests/httpd.keys 在等那一行。
           之後還進得來；走不出 /WWW；太長、亂寫、說到一半、一次擠一個字、不收的客人，都不會把伺服器弄倒
   第二段  關掉再開一次（port 還有 TIME_WAIT），連續 200 次；之後連線表與行程表都乾淨
 
-用法：python3 scripts/web-check.py [--bad] 指令 參數…    （指令裡要有 scripts/qemu-check.sh -f 18080:80）
+用法：python3 scripts/web-check.py [--bad | --only 哪一部分 | --show 路徑]… 指令 參數…    （指令裡要有 scripts/qemu-check.sh -f 18080:80）
       --bad：線會掉封包（在 scripts/bad-wire.py 底下），只做抓檔案的部分
+      --only files|together|silent|bad：只做第一段的那一部分。--show /路徑：用 curl -i 抓，印出開頭幾行。都配 tests/httpd-loss.keys
 結束碼：指令的，或 1 = 這一邊有不對的。看到什麼記在 build/web-check.log。
 """
 import re
@@ -200,12 +201,23 @@ def many(n=200):
     check("之後的行程：伺服器和正在回答的這一個", page.count("HTTPD.ELF") == 2 and "zombie" not in page, page)
 
 
-def guest(log_path, wire):
+def show(path, lines=14):
+    got = curl(path, "-i").decode(errors="replace").replace("\r", "").split("\n")
+    print(f"$ curl -i http://127.0.0.1:{PORT}{path}", *got[:lines], *["…"] * (len(got) > lines), "", sep="\n", flush=True)
+    check(f"看了 {path}", True)
+
+
+def guest(log_path, wire, only, shown):
     """同時在逛的這一邊"""
     try:
         if not until_open(log_path, b"httpd: waiting on port 80", 1):
             return
-        if wire:
+        if only or shown:
+            for part in only:
+                {"files": good_guests, "silent": silent_guests, "bad": bad_guests, "together": together}[part]()
+            for path in shown:
+                show(path)
+        elif wire:
             files()
             together()
         else:
@@ -213,7 +225,7 @@ def guest(log_path, wire):
             silent_guests()
             bad_guests()
         status("/DONE-1")
-        if wire or not until_open(log_path, b"httpd: waiting on port 80", 2):
+        if wire or only or shown or not until_open(log_path, b"httpd: waiting on port 80", 2):
             return
         many()
         status("/DONE-2")
@@ -224,14 +236,19 @@ def guest(log_path, wire):
 
 
 def main():
-    args = sys.argv[1:]
-    wire = args[:1] == ["--bad"]
-    args = args[wire:]
+    args, wire, only, shown = sys.argv[1:], False, [], []
+    while args[:1] and args[0].startswith("--"):
+        if args[0] == "--bad":
+            wire = True
+            args = args[1:]
+        else:
+            {"--only": only, "--show": shown}[args[0]].append(args[1])
+            args = args[2:]
     if not args:
         sys.exit(__doc__)
     log_path = Path(args[args.index("-l") + 1] if "-l" in args else "build/serial.log")
     log_path.unlink(missing_ok=True)
-    t = threading.Thread(target=guest, args=(log_path, wire))
+    t = threading.Thread(target=guest, args=(log_path, wire, only, shown))
     t.start()
     code = subprocess.call(args)
     over.set()
