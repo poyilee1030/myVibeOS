@@ -17,6 +17,7 @@ QEMU 的 user 網路從不掉封包，所以在網卡和它之間插一段自己
   10098  丟掉對方說「視窗打開了」的每一個封包，直到我們去問
   10099  送過 20 個封包之後，兩個方向都斷掉，再也不通
   10100  什麼都亂來：兩個方向各丟一成、重複一成、晚送一成（-s 是亂數種子）
+  我們的 port 80（Step 48，外面連進來的）：也是什麼都亂來
 
 用法：python3 scripts/bad-wire.py [-s 種子] 指令 參數…     （指令裡用 scripts/qemu-check.sh -n wire）
 接線的四個 port 放在環境變數 BAD_WIRE。做了什麼記在 build/bad-wire.log。
@@ -72,6 +73,8 @@ class Wire:
             return [0]
         a, b, flags, seq, window, n = t
         ours, port = (a, b) if out else (b, a)
+        if ours == 80:
+            return self.messy(out, t)
         if not NO_SYN <= port <= MESSY:
             return [0]
         if out and flags == SYN and self.flows.get((ours, port)) and self.flows[(ours, port)].packets > 1 and self.flows[(ours, port)].their_fin:
