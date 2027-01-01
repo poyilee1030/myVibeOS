@@ -208,12 +208,12 @@ static void dead(void) {
     sysinfo(&t1);
     int s = (int)((t1.ticks - t0.ticks) / t1.hz);
     show("tcp: the wire is cut: connect = ", e);
-    puts(s >= 5 && s <= 60 ? " after some seconds" : " at the WRONG time");
+    puts(s >= 9 && s <= 12 ? " after about 10 seconds" : " at the WRONG time");
     signal(SIGINT, on_signal);
     int pid = poke(), r = connect(fd, HOST, P_WAIT);
     wait(pid, 0);
     show("; a signal while waiting = ", r);
-    check(e == -ETIMEDOUT && s >= 5 && s <= 60 && r == -EINTR && count(0) == was);
+    check(e == -ETIMEDOUT && s >= 9 && s <= 12 && r == -EINTR && count(0) <= was && count(0) == count("TIME_WAIT"));   /* 表滿的時候，這兩條會各趕走一個 TIME_WAIT */
     close(fd);
 }
 
@@ -222,5 +222,6 @@ int main(int argc, char **argv) {
     if (argc == 1) ourselves();
     else if (same(argv[1], "out")) outside();
     else dead();
+    if (argc > 1) puts(bad ? "tcp: something is WRONG\n" : "tcp: all of it as it should be\n");
     return bad;
 }

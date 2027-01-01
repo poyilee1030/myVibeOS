@@ -289,7 +289,7 @@ int tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out) {
     *c = (struct tcp){ .state = SYN_SENT, .held = 1, .peer = ip, .peer_port = port, .local = local };
     c->snd_una = first_seq(c);
     c->snd_nxt = c->snd_una + 1;       /* SYN 佔一個序號 */
-    *out = c;                          /* 先登記、再送：回答可能比這一行還早到（Step 31 同一個坑）*/
+    *out = c;                          /* 先佔住這一格再送：問 MAC 會睡，那時別人也會來找空的 */
     uint8_t f[IP_SPACE + TCP_HLEN];
     fill(f, ip, local, port, TCP_SYN, c->snd_una, 0);
     int e = ip_send(ip, IP_TCP, f, TCP_HLEN);   /* 可能睡著（問 MAC）*/
