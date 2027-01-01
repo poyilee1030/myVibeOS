@@ -984,7 +984,7 @@ static void arrive(void) {             /* 到了的交給 tcp.c；讀的人有�
 
 static void test_bad_road(void) {
     for (uint32_t i = 0; i < 200000; i++) user[i] = pat(i);
-    int unlucky = 0;
+    int unlucky = 0, before = failed;
     for (uint32_t seed = 1; seed <= 400; seed++) {
         begin("線亂丟、重複、晚到：一個 byte 都不能錯");
         harm = seed % 4 * 5;
@@ -1012,7 +1012,7 @@ static void test_bad_road(void) {
         for (int i = 0; i < 200 * PIT_HZ && used(); i++) arrive(), tick();
         CHECK(used() == 0);
         for (int i = 0; i < ROAD; i++) free(road[i].p), road[i].p = 0;
-        if (failed) {
+        if (failed != before) {
             printf("     （種子 %u：讀到 %u，重送 %u 段）\n", seed, got, again);
             return;
         }
