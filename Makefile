@@ -250,7 +250,7 @@ user-test:
 tcp-test:
 	@mkdir -p build/host
 	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -include tests/net/fake.h -o build/host/test_tcp tests/net/test_tcp.c
-	build/host/test_tcp
+	timeout 60 build/host/test_tcp   # 有期限：測的東西壞了可能會停不下來
 
 clean:
 	rm -rf build

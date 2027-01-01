@@ -65,7 +65,7 @@ struct tcp {                           /* CLOSED 而且沒有 fd 指著它 = 空
     struct rings *r;                   /* 兩個環，從 heap 拿；不會再收送資料的時候是 0 */
     uint32_t snd_una, snd_nxt;         /* 對方確認到哪裡；下一個要送的序號 */
     uint32_t snd_end;                  /* 程式寫到哪裡；FIN 排在這裡 */
-    uint32_t snd_wnd, wl_seq, wl_ack;  /* 對方放得下多少（從 snd_una 算起），與說這句話的那個封包 */
+    uint32_t snd_wnd;                  /* 對方放得下多少，從 snd_una 算起 */
     uint32_t mss;                      /* 對方一個封包收得下多少 */
     uint32_t rcv_nxt;                  /* 下一個要收的序號 */
     uint32_t rcv_read;                 /* 程式讀到哪裡 */
@@ -285,12 +285,6 @@ static uint32_t their_mss(const struct seg *s) {
     return MSS_UNSAID;
 }
 
-static void heard_window(struct tcp *c, const struct seg *s) {
-    c->snd_wnd = s->window;
-    c->wl_seq = s->seq;
-    c->wl_ack = s->ack;
-}
-
 static void process_syn_sent(struct tcp *c, const struct seg *s) {
     int answers = (s->flags & TCP_ACK) && s->ack == c->snd_nxt;
     if ((s->flags & TCP_ACK) && !answers) {
@@ -300,7 +294,7 @@ static void process_syn_sent(struct tcp *c, const struct seg *s) {
     } else if (s->flags & TCP_SYN) {
         c->rcv_nxt = c->rcv_read = c->rcv_told = s->seq + 1;   /* SYN 佔一個序號 */
         c->mss = their_mss(s);
-        heard_window(c, s);
+        c->snd_wnd = s->window;
         if (answers) {
             c->snd_una = s->ack;
             enter(c, ESTABLISHED);
@@ -323,9 +317,8 @@ static int process_ack(struct tcp *c, const struct seg *s) {
         c->snd_una = s->ack;           /* 傳送環的這一段現在才空出來：在那之前都可能要重送 */
         wake_all(&c->changed);
     }
-    /* 視窗只聽比較新的封包說的：晚到的那個，說的是以前的事 */
-    if ((int32_t)(s->ack - c->snd_una) == 0 && ((int32_t)(s->seq - c->wl_seq) > 0 || (s->seq == c->wl_seq && (int32_t)(s->ack - c->wl_ack) >= 0))) {
-        heard_window(c, s);
+    if (s->ack == c->snd_una) {
+        c->snd_wnd = s->window;        /* 確認到更早的那些是晚到的，說的是以前的事：不聽 */
     }
     if (news && c->state == SYN_RCVD) {
         enter(c, ESTABLISHED);

@@ -562,16 +562,26 @@ static void test_write(void) {
 }
 
 static void test_old_window(void) {
-    begin("視窗只聽比較新的封包說的");
+    begin("晚到的封包說的視窗不算");
     struct tcp *c = open_to();
+    CHECK(tcp_write(c, 0, 500) == 500);
     his_window = 100;
-    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 5);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 501, 5);
     his_window = 5000;
-    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 2);      /* 比較早寄的，晚到 */
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 301, 2);    /* 資料比較早 */
     CHECK(c->snd_wnd == 100);
+    give(TCP_ACK, irs + 6, iss + 301);                /* 確認比較早 */
+    CHECK(c->snd_wnd == 100 && c->snd_una == iss + 501);
     his_window = 200;
-    give(TCP_ACK, irs + 6, iss + 1);
+    give(TCP_ACK, irs + 6, iss + 501);
     CHECK(c->snd_wnd == 200);
+
+    begin("寫的時候繞過環的結尾：還是一個封包");
+    c = open_to();
+    c->snd_una = c->snd_nxt = c->snd_end = 0xFFFFFFFF - 99;       /* 序號也剛好繞回 0 */
+    iss = c->snd_una - 1;
+    seen = nsent;
+    CHECK(tcp_write(c, 0, 500) == 500 && flows(0) == 500 && longest == 500);
 }
 
 static void test_last_words(void) {
