@@ -40,6 +40,7 @@ def check(what, ok, saw=""):
 def curl(path, *more, timeout=30):
     """線會掉封包的時候：SYN 掉過，要求又掉了，QEMU 那邊要等 6 秒才再送，而 HTTPD 只等 5 秒就關。
     什麼都沒說就被關掉的（curl 的 52），瀏覽器會自己再連一次，這裡也是，最多兩次"""
+    timeout = max(timeout, 60) if wire else timeout      # 連掉幾次的話，光等重送就要半分鐘
     for _ in range(3 if wire else 1):
         r = subprocess.run(["curl", "-sS", "--max-time", str(timeout), "--path-as-is", *more, f"http://127.0.0.1:{PORT}{path}"], capture_output=True)
         if r.returncode != 52:
