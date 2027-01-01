@@ -94,12 +94,13 @@ static void ourselves(void) {
      * 自己的 port 是 kernel 配的，從 49152 一個一個試，不對的都是「沒有人在聽」*/
     int port = 49152, e;
     while ((e = connect(fd, ME, port)) == -ECONNREFUSED) port++;
-    int again = connect(fd, ME, port), other = connect(fd, HOST, P_WAIT);
+    int none_wanted = read(fd, in, 0), again = connect(fd, ME, port), other = connect(fd, HOST, P_WAIT);
     puts("tcp: connected to our own port: ");
     puts(state_of(port));
-    show("; connect again = ", again);
+    show("; read 0 bytes = ", none_wanted);
+    show(", connect again = ", again);
     show(", to someone else = ", other);
-    check(e == 0 && same(state_of(port), "ESTABLISHED") && again == -EISCONN && other == -EISCONN);
+    check(e == 0 && same(state_of(port), "ESTABLISHED") && none_wanted == 0 && again == -EISCONN && other == -EISCONN);
 
     /* fork 之後兩邊是同一條：子行程關掉自己那一份，連線還在 */
     int pid = fork(), code = -1;
@@ -221,7 +222,11 @@ int main(int argc, char **argv) {
     touch_all();
     if (argc == 1) ourselves();
     else if (same(argv[1], "out")) outside();
-    else dead();
+    else if (same(argv[1], "dead")) dead();
+    else {
+        eputs("usage: tcp, tcp out or tcp dead\n");
+        return 1;
+    }
     if (argc > 1) puts(bad ? "tcp: something is WRONG\n" : "tcp: all of it as it should be\n");
     return bad;
 }

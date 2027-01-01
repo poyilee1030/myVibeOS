@@ -94,6 +94,9 @@ int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
         return -EINVAL;
     }
     if (s->kind == SOCK_TCP) {         /* 一條連線只有一個對方，不能換 */
+        if (!s->tcp && tcp_port_used(s->local)) {
+            s->local = new_local(SOCK_TCP);   /* 上一次沒連成，可是還沒完全結束：換一個 port */
+        }
         return s->tcp ? -EISCONN : tcp_connect(ip, (uint16_t)port, s->local, &s->tcp);
     }
     flush(s);                          /* 換人說話：上一個人送來的不要了 */
@@ -126,7 +129,7 @@ int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
 
 int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (s->kind == SOCK_TCP) {
-        return s->tcp ? tcp_read_end(s->tcp, s->timeout) : -ENOTCONN;
+        return !s->tcp ? -ENOTCONN : len == 0 ? 0 : tcp_read_end(s->tcp, s->timeout);
     }
     if (!s->peer) {
         return -ENOTCONN;

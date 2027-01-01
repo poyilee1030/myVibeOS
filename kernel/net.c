@@ -78,6 +78,7 @@ static void netd(void) {
     for (;;) {
         uint32_t until, flags = irq_save();
         for (;;) {
+            task_reap();               /* sleep_on 也會做，可是它在檢查之後：收掉的行程剛好有連線的話，新的期限就沒有人看到 */
             int timed = tcp_deadline(&until);   /* 每次睡之前重新問：剛剛那一輪可能改過 */
             if (e1000_rx_ready() || ip_loop_ready() || (timed && tick_due(until))) break;
             if (timed) sleep_on_until(&e1000_rxq, until); else sleep_on(&e1000_rxq);

@@ -271,17 +271,25 @@ void tcp_input(uint32_t src, const uint8_t *p, uint32_t len) {
 
 /* ------------------------------------------------------------------ 給 socket.c */
 
-/* 起始序號：時鐘每 4 微秒加一（這裡一個 tick 加 2500），再加上每一條都不同的一段。跟著時鐘走，同樣四個號碼的新連線
- *  不會用到舊連線用過的那一段；每一條不同，外面的人看了一條也猜不到下一條。這裡的攪拌只是示範，不是密碼學 */
+/* 起始序號（RFC 9293 3.4.1）：時鐘每 4 微秒加一（這裡一個 tick 加 2500），再加上由四個號碼與開機時抽的一個數字算出來的一段。
+ *  四個號碼一樣，後面那段就一樣，所以新的連線一定排在舊的後面；號碼不同就不同，看了一條也猜不到別條。
+ *  這裡的攪拌只是示範，不是密碼學 */
 static uint32_t first_seq(const struct tcp *c) {
     static uint32_t secret;
-    uint32_t lo, hi;
-    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-    secret = (secret ^ lo ^ c->peer ^ (uint32_t)c->peer_port << 16 ^ c->local) * 2654435761u;
-    return pit_ticks() * (1000000 / 4 / PIT_HZ) + (secret >> 8);
+    if (!secret) {                     /* 第一條連線的那一刻，開機以來的週期數：每次開機都不一樣 */
+        uint32_t hi;
+        __asm__ volatile ("rdtsc" : "=a"(secret), "=d"(hi));
+        secret |= 1;
+    }
+    uint32_t v = (secret ^ c->peer) * 2654435761u;
+    v = ((v ^ v >> 15) + ((uint32_t)c->peer_port << 16 | c->local)) * 2654435761u;
+    return pit_ticks() * (1000000 / 4 / PIT_HZ) + (v ^ v >> 16);
 }
 
 int tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out) {
+    if (find(ip, port, local)) {
+        return -EBUSY;                 /* 上一條還沒結束：四個號碼一樣的話，收到的封包分不出是誰的 */
+    }
     struct tcp *c = claim();
     if (!c) {
         return -ENOBUFS;
@@ -309,9 +317,9 @@ int tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out) {
 
 int tcp_read_end(struct tcp *c, uint32_t timeout) {
     uint32_t give_up = pit_ticks() + timeout;
-    while (c->state == ESTABLISHED) {
+    while (c->state == SYN_SENT || c->state == SYN_RCVD || c->state == ESTABLISHED) {   /* 還沒連上：別的行程正在 connect */
         int e = timeout ? sleep_on_until(&c->changed, give_up) : sleep_on_intr(&c->changed);
-        if (e && c->state == ESTABLISHED) return e;
+        if (e && c->state != CLOSED && c->state != CLOSE_WAIT) return e;
     }
     return c->state == CLOSED ? c->error : 0;
 }

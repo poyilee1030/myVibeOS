@@ -268,6 +268,31 @@ static void test_gone_already(void) {
     CHECK(tcp_connect(HIM, 80, local, &c) == 0 && c && tcp_read_end(c, 0) == -ECONNRESET);
 }
 
+static void test_read_early(void) {
+    begin("別的行程在還沒連上的時候就 read：要等，不能說結束了");
+    struct tcp *c = &table[0];
+    *c = (struct tcp){ .state = SYN_SENT, .held = 1, .peer = HIM, .peer_port = 80, .local = local };
+    CHECK(tcp_read_end(c, 20) == -ETIMEDOUT);
+    c->state = SYN_RCVD;
+    CHECK(tcp_read_end(c, 20) == -ETIMEDOUT);
+}
+
+static void half_way(void) {           /* 交錯到一半，按了 Ctrl+C */
+    if (seen == nsent) return;
+    iss = ntohl(sent[seen++].h.seq);
+    give(TCP_SYN, irs, 0);
+    seen = nsent;
+    interrupt_at = (int)now;
+}
+static void test_same_numbers(void) {
+    begin("同樣四個號碼的舊連線還沒結束：不能再開一條");
+    struct tcp *c = 0;
+    each_tick = half_way;
+    CHECK(tcp_connect(HIM, 80, local, &c) == -EINTR && used() == 1);
+    each_tick = 0;
+    CHECK(tcp_connect(HIM, 80, local, &c) == -EBUSY && c == 0 && used() == 1);
+}
+
 static void cross(void) {              /* 對方也正好來連我們：兩個 SYN 在路上交錯 */
     if (seen == nsent) return;
     iss = ntohl(sent[seen++].h.seq);
@@ -383,6 +408,13 @@ static void test_first_seq(void) {
         if (i) pass(100);
     }
     CHECK(a[0] != a[1] && a[1] != a[2] && a[0] - a[1] != a[1] - a[2] && a[0]);
+    for (int i = 0; i < 50; i++) {                /* 同樣四個號碼再連一次：一定要在上一次的後面 */
+        uint32_t was = iss;
+        pass(5);
+        memset(table, 0, sizeof table);
+        open_to();
+        CHECK(i == 0 || (int32_t)(iss - was) > 0);
+    }
 }
 
 int main(void) {
@@ -391,6 +423,8 @@ int main(void) {
     test_both_close();
     test_connect();
     test_gone_already();
+    test_read_early();
+    test_same_numbers();
     test_cross();
     test_reset();
     test_wrap();
