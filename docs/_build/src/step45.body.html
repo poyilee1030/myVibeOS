@@ -141,7 +141,7 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <figcaption>@@FIG:f-pick@@ — 送多少由三個人決定：自己、對方、線。</figcaption>
 </figure>
 <!--/gen:f-pick-->
-@@L path=kernel/tcp.c lines=144-165 hot=144,151,152,154,156 cap="output：把現在可以送的都送出去"@@
+@@L path=kernel/tcp.c lines=145-166 hot=145,152,153,155,157 cap="output：把現在可以送的都送出去"@@
 <p>FIN 只跟在最後一個 byte 後面。程式 <code>close</code> 的時候傳送環裡可能還有好幾千個 byte，所以 <code>close</code> 只立一個旗子，<code>output</code> 送到最後才輪到它。那時候程式可能早就結束了，由 netd 收到一個 ACK、送一段，慢慢送完。</p>
 <p>一個封包最多裝多少，由對方在 SYN 的選項裡說，叫 MSS。沒說就當 536。這個值是對方寫的，不能照單全收：寫 0 的話會永遠送不出去，所以太小的當成 64。</p>
 
@@ -263,7 +263,7 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <figcaption>@@FIG:f-silly@@ — 只空出一點點的時候，先不要講。</figcaption>
 </figure>
 <!--/gen:f-silly-->
-@@L path=kernel/tcp.c lines=108-113 hot=108,109,110,111,113 cap="window：說出去的界線，只往右，而且一次至少一個封包"@@
+@@L path=kernel/tcp.c lines=109-114 hot=109,110,111,112,114 cap="window：說出去的界線，只往右，而且一次至少一個封包"@@
 <p><code>rcv_told</code> 是跟對方說過的那條界線。空位不到一個封包，就照舊說原來的那條。規格把這種越切越碎的情形叫做糊塗視窗症候群，收的人和送的人都要避免，<code>output</code> 裡的 <code>flying ? 0 : room</code> 就是送的那一邊。</p>
 
 <h2 id="take">收下來：只收剛好接得上的</h2>
@@ -304,11 +304,11 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <figcaption>@@FIG:f-overlap@@ — 序號一減，就知道前面有幾個收過了。</figcaption>
 </figure>
 <!--/gen:f-overlap-->
-@@L path=kernel/tcp.c lines=337-345 hot=337,338,340,342 cap="take：抄進接收環"@@
-@@L path=kernel/tcp.c lines=379-390 hot=379,380,383,386,389 cap="process 的後半：資料，然後才是 FIN"@@
+@@L path=kernel/tcp.c lines=338-346 hot=338,339,341,343 cap="take：抄進接收環"@@
+@@L path=kernel/tcp.c lines=382-393 hot=382,383,386,389,392 cap="process 的後半：資料，然後才是 FIN"@@
 <p>兩個地方不能省。第一，<code>take</code> 收的上限是我們說過的界線，對方多送的不收，也不算收到。第二，資料有一截放不下的話，同一個封包裡的 FIN 也不能算，因為它排在那一截後面。要是先認了 FIN，程式會看到檔尾，以為全部收完了。</p>
 <p>ACK 那一邊很簡單，<code>snd_una</code> 往右移，叫醒等空位的人，再記下新的視窗：</p>
-@@L path=kernel/tcp.c lines=315-322 hot=315,317,321 cap="process_ack 的一段"@@
+@@L path=kernel/tcp.c lines=316-323 hot=316,318,322 cap="process_ack 的一段"@@
 <p>封包可能晚到，先送的後到。確認得比較早的那個，它說的視窗也是以前的，所以不聽。</p>
 
 <h2 id="page">read 與 write：會睡的先做完</h2>
@@ -355,10 +355,10 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <figcaption>@@FIG:f-page@@ — 會睡的事先做完，再看環。</figcaption>
 </figure>
 <!--/gen:f-page-->
-@@L path=kernel/tcp.c lines=480-511 hot=480,490,493,497,503,504,506 cap="tcp_read"@@
+@@L path=kernel/tcp.c lines=491-522 hot=491,501,504,508,514,515,517 cap="tcp_read"@@
 <p>開頭也看了一次環裡有幾個，那只是為了不要多準備用不到的頁。真正要抄幾個，是準備完之後再看一次才決定的。</p>
 <p>檔尾的條件是兩個：對方的 FIN 到了，而且環讀空了。少看一個，最後幾千個 byte 就不見了。</p>
-@@L path=kernel/tcp.c lines=514-542 hot=514,518,523,526,528,532,539 cap="tcp_write"@@
+@@L path=kernel/tcp.c lines=525-553 hot=525,529,534,537,539,543,550 cap="tcp_write"@@
 <p><code>write</code> 返回，只代表資料抄進了傳送環。對方有沒有收到、它的程式有沒有讀，都不知道。要確定的話，只能讓對方的程式回一句話。</p>
 <div class="ask"><p class="q"><code>write</code> 成功返回，是不是代表對方收到了？</p>
 <p><strong>不是，只代表 kernel 收下了。資料可能還在傳送緩衝區、在路上，或已經到了對方的 kernel、但程式還沒讀。之後連線斷掉的話，要到下一次 read 或 write 才知道，而且不知道對方到底收了多少。需要確定的協定，都要在應用層回一個確認，資料庫的 commit 就是這樣。</strong></p>
@@ -399,7 +399,7 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <figcaption>@@FIG:f-unread@@ — 對方送來的最後幾個 byte 沒有人讀，它應該要知道。</figcaption>
 </figure>
 <!--/gen:f-unread-->
-@@L path=kernel/tcp.c lines=544-557 hot=544,549,550,552,554 cap="tcp_close"@@
+@@L path=kernel/tcp.c lines=555-568 hot=555,560,561,563,565 cap="tcp_close"@@
 <p>關掉之後才到的資料也一樣：沒有人會讀了，回一個 RST。這件事在 Step 48 會再碰到。網頁伺服器還沒讀完要求就回答、關掉的話，送出去的是 RST，瀏覽器會把整頁丟掉。</p>
 
 <h2 id="pitfalls">常見錯誤</h2>
