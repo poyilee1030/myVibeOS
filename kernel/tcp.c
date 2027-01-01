@@ -345,7 +345,7 @@ static void timeout(struct tcp *c) {
         return;
     }
     if (c->snd_wnd) {                  /* 視窗是 0 的時候，沒有回音不是因為塞車 */
-        if (c->tries == 1) slow_down(c);
+        slow_down(c);                  /* 連續逾時不會越砍越小：路上的還是同樣那些 */
         c->cwnd = c->mss;
     }
     c->mending = c->dups = 0;
