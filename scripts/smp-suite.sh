@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # smp-suite.sh — 原本在一顆 CPU 上的測試，用好幾顆 CPU 再跑一次（Step 42）：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap
 #
-# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns swap；不給就全部）
+# 用法：scripts/smp-suite.sh 幾顆 [測試名…]      （signal files dirs ping dns tcp swap；不給就全部）
 #   打的字與期望都和一顆的時候同一份；只有 signal 的期望要放寬幾行（見下面）。
 set -euo pipefail
 N="$1"; shift
@@ -26,6 +26,12 @@ dns() {
   python3 scripts/pcap-check.py build/smp-dns.pcap dns
   python3 scripts/mem-check.py "build/serial-smp$N-dns.log"
 }
+tcp() {
+  python3 scripts/tcp-stub.py "$0" "$N" tcp-inside
+  python3 scripts/pcap-check.py build/smp-tcp.pcap tcp
+  python3 scripts/mem-check.py "build/serial-smp$N-tcp.log"
+}
+tcp-inside() { run tcp -t 240 -f 10088:80 -p build/smp-tcp.pcap -k tests/tcp.keys tests/tcp.expect; }
 dns-inside() { run dns -t 180 -p build/smp-dns.pcap -k tests/dns.keys tests/dns.expect; }
 
 # 三種行要放寬：ps 裡 shell 在哪一顆每次不同；留下的 loop 有自己的 CPU，是 running 不是 ready；
@@ -35,4 +41,4 @@ signal() {
   run signal -t 120 -k tests/signal.keys build/smp-signal.expect
 }
 
-for t in ${@:-signal files dirs ping dns swap}; do "$t"; done
+for t in ${@:-signal files dirs ping dns tcp swap}; do "$t"; done

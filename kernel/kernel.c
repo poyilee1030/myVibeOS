@@ -62,6 +62,7 @@
 #include "icmp.h"
 #include "ip.h"
 #include "socket.h"
+#include "tcp.h"
 #include "udp.h"
 #include "vm.h"
 #include "smp.h"
@@ -2864,8 +2865,8 @@ static int arp_selftest(void) {
 /* -----------------------------------------------------------------------------
  * Step 33：UDP。正常的收送由 SOCK.ELF（自己送給自己）與 tests/dns.*（和主機上的假 DNS）測，這裡塞壞的
  * --------------------------------------------------------------------------- */
-static uint32_t udp_test_sum(const uint8_t *udp, uint32_t len) {   /* 另外寫一次：不用 udp.c 的來驗 udp.c */
-    uint32_t sum = 0x0A00 + 0x0202 + 0x0A00 + 0x020F + 17 + len;    /* 10.0.2.2、10.0.2.15、協定、長度 */
+static uint32_t udp_test_sum(const uint8_t *udp, uint32_t len, uint32_t from, uint32_t proto) {   /* 另外寫一次：不用 udp.c 的來驗 udp.c */
+    uint32_t sum = 0x0A00 + 0x0200 + from + 0x0A00 + 0x020F + proto + len;    /* 10.0.2.from、10.0.2.15、協定、長度 */
     for (uint32_t i = 0; i < len; i += 2) sum += (uint32_t)udp[i] << 8 | (i + 1 < len ? udp[i + 1] : 0);
     while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
     return ~sum & 0xFFFF;
@@ -2898,7 +2899,7 @@ static int udp_selftest(void) {
         h->len = htons(i == 2 ? 14 : i == 3 ? 7 : 13); /* 2：說有 14，只到得了 13；3：比標頭還短 */
         for (int j = 0; j < 5; j++) f[IP_SPACE + UDP_HLEN + j] = (uint8_t)('a' + j);
         h->sum = 0;
-        if (i == 0 || i > 3) h->sum = htons((uint16_t)udp_test_sum((uint8_t *)h, 13));   /* 1：寄的人沒有算，也要收。2、3 也不算：只有長度的檢查擋得下它們 */
+        if (i == 0 || i > 3) h->sum = htons((uint16_t)udp_test_sum((uint8_t *)h, 13, 2, IP_UDP));   /* 1：寄的人沒有算，也要收。2、3 也不算：只有長度的檢查擋得下它們 */
         if (i == 4) f[IP_SPACE + UDP_HLEN] ^= 1;       /* 4：路上壞了一個位元 */
         uint32_t used = memory_left();
         udp_input(NET_GATEWAY, (uint8_t *)h, 13);
@@ -2913,6 +2914,43 @@ static int udp_selftest(void) {
     print_dec(b.nobody - a.nobody);
     vga_write(" for nobody\n");
     return sum[0] && sum[1] == 0xFFFF && took == 3 && b.bad_udp - a.bad_udp == 3 && b.nobody - a.nobody == 2 && memory_left() == left;
+}
+
+/* Step 44：TCP。10.0.2.77 寄給我們沒有人在用的 port 9。一條連線從頭到尾怎麼走，由 tests/net/test_tcp.c（主機上）
+ * 與 TCP.ELF 測；這裡只看「沒有人」與壞掉的封包，回的 RST 在線上對不對由 scripts/pcap-check.py 看 */
+static int tcp_selftest(void) {
+    static const uint8_t flags[] = { TCP_SYN, TCP_ACK, TCP_FIN | TCP_ACK, TCP_RST | TCP_ACK };
+    struct { struct tcp_hdr h; uint8_t body[4]; } m;
+    uint32_t left = memory_left(), sent[11];
+    struct net_stats a, b;
+    if (!e1000_present()) {
+        return 1;
+    }
+    net_get_stats(&a);
+    for (int i = 0; i < 10; i++) {
+        uint32_t len = i == 2 ? 23 : 20;       /* 2：FIN 前面還有 3 bytes；回的 RST 用他確認過的序號，和長度無關 */
+        m.h = (struct tcp_hdr){ .src_port = htons(7777), .dst_port = htons(9), .seq = htonl(1000), .ack = htonl(i ? 5000 : 0),
+                                .off = 5 << 4, .flags = flags[i < 4 ? i : 1] };
+        m.body[0] = m.body[1] = m.body[2] = m.body[3] = 'x';
+        if (i == 4) m.h.off = 4 << 4;          /* 標頭說自己只有 16 bytes */
+        if (i == 5) m.h.off = 6 << 4;          /* 說有 24，只到得了 20 */
+        if (i == 6) m.h.off = 0;
+        if (i == 7) len = 19;                  /* 連標頭都不完整 */
+        m.h.sum = htons((uint16_t)udp_test_sum((uint8_t *)&m, len, 77, IP_TCP));
+        if (i == 8) m.h.seq ^= 1;              /* 路上壞了一個位元 */
+        if (i == 9) m.h.sum = 0;               /* UDP 的 0 是「沒有算」，TCP 沒有這回事 */
+        sent[i] = packets_sent();
+        tcp_input(IP4(10, 0, 2, 77), (uint8_t *)&m, len);
+    }
+    sent[10] = packets_sent();
+    net_get_stats(&b);
+    int ok = sent[3] - sent[0] == 3 && sent[4] == sent[3];
+    vga_write("[test] tcp: 10.0.2.77 talks to a port nobody has: ");
+    vga_write(ok ? "SYN, ACK and FIN each get a RST, a RST gets nothing\n" : "WRONG answers\n");
+    vga_write("[test] tcp: dropped ");
+    print_dec(b.bad_tcp - a.bad_tcp);
+    vga_write(sent[10] == sent[4] ? " broken segments, answered none of them\n" : " broken segments, and ANSWERED some\n");
+    return ok && b.bad_tcp - a.bad_tcp == 6 && sent[10] == sent[4] && memory_left() == left;
 }
 
 /* -----------------------------------------------------------------------------
@@ -2987,7 +3025,7 @@ static int ip_selftest(void) {
         case 6: h->src = htonl(NET_IP); break;                  /* 從線上來，卻說是我們自己寄的 */
         case 7: h->frag = htons(0x2000); break;                 /* 後面還有 */
         case 8: h->frag = htons(3); break;                      /* 不是第一片 */
-        case 9: h->proto = 6; break;                            /* TCP */
+        case 9: h->proto = 89; break;                           /* OSPF：我們不會 */
         case 10: h->src = htonl(IP4(10, 0, 2, 88)); break;      /* 不知道他的 MAC：這一個不回，但是要問（下面）*/
         case 12: c->type = ICMP_REPLY; break;                   /* 沒有人問過的回答 */
         }
@@ -3165,6 +3203,8 @@ void kernel_main(void) {
     print_result("ip", ip_selftest());  /* Step 32：檢查和、回 ping、壞的封包 */
     print_result("udp", udp_selftest());   /* Step 33：假的標頭、0 送成 0xFFFF、壞的封包 */
     print_result("socket", !e1000_present() || run_checked("SOCK.ELF"));   /* Step 32：ring 3 用 socket 收送 */
+    int tcp_ok = tcp_selftest();
+    print_result("tcp", run_checked("TCP.ELF") && tcp_ok);   /* Step 44：不靠外面的部分；跟主機連線的在 tests/tcp.keys */
     swap_init();                        /* Step 36：之前的測試都在「沒有 swap」的機器上 */
     print_result("vm", run_checked("VM.ELF"));   /* Step 34：用到才配頁、會長的堆疊 */
     disk_set_probe(task_yield);         /* Step 35：每讀一次硬碟就讓出，等於「讀硬碟會睡」：該拿的鎖沒拿好、先算好再睡的，在這裡都會出事 */

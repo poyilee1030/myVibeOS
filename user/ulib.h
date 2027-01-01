@@ -61,6 +61,8 @@ static inline int tcsetpgrp(int pgid)                     { return syscall3(SYS_
 static inline int socket(int kind, int timeout)           { return syscall3(SYS_SOCKET, kind, timeout, 0); }
 static inline int connect(int fd, unsigned ip, int port)  { return syscall3(SYS_CONNECT, fd, (int)ip, port); }
 
+static inline int netstat(struct connent *list, int max)  { return syscall3(SYS_NETSTAT, (long)list, max, 0); }   /* Step 44 */
+
 /* Step 35：把檔案（或 fd = -1：一塊全是 0 的記憶體）變成一段位址，之後直接用指標讀寫。寫了不會回到檔案。
  *  回傳位址，或負的錯誤碼（使用者區在 0x80000000 以下，位址一定是正的）*/
 static inline int mmap(int fd, int len, int flags)        { return syscall3(SYS_MMAP, fd, len, flags); }

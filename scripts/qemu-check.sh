@@ -3,7 +3,7 @@
 # qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -25,6 +25,7 @@
 #     crowded = 網卡插在 00:1e，前面有 32 個別的功能，00:1f 也有東西（階段八補審：掃描的表不能太小）。
 #   -m MB：記憶體多大（預設 QEMU 自己的 128 MB；Step 35）。
 #   -c CPU：QEMU 的 -smp，例如 2（預設 1 顆；Step 40）。-M 機型：例如 pc,acpi=off（沒有 ACPI 的表）。
+#   -f 10088:80：主機連 127.0.0.1:10088 就是連客機的 port 80（QEMU 的 hostfwd；Step 44）。
 #   -p 檔：把網路線上的每個封包存成 pcap（Step 30：QEMU 的 filter-dump），給 scripts/pcap-check.py 或 Wireshark 看。
 #
 # 為什麼這樣接：
@@ -48,7 +49,8 @@ NIC="user"
 PCAP=""
 MEM=()
 SMP=()
-while getopts "t:k:l:rd:n:p:m:c:M:" opt; do
+FWD=""
+while getopts "t:k:l:rd:n:p:m:c:M:f:" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
@@ -60,11 +62,12 @@ while getopts "t:k:l:rd:n:p:m:c:M:" opt; do
     m) MEM=(-m "$OPTARG") ;;
     c) SMP+=(-smp "$OPTARG") ;;
     M) SMP+=(-M "$OPTARG") ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] <期望檔>" >&2; exit 2 ;;
+    f) FWD=",hostfwd=tcp:127.0.0.1:${OPTARG%%:*}-:${OPTARG##*:}" ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] <期望檔>" >&2; exit 2 ;;
   esac
 done
 case "$NIC" in
-  user) NET=(-netdev user,id=net0 -device e1000,netdev=net0) ;;
+  user) NET=(-netdev "user,id=net0$FWD" -device e1000,netdev=net0) ;;
   none) NET=(-nic none) ;;
   crowded)
     NET=(-netdev user,id=net0 -device e1000,netdev=net0,addr=0x1e -device pci-testdev,addr=0x1f)
@@ -128,6 +131,7 @@ feed() {
   sleep 1
   if [ -n "$KEYS" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
+      [ ! -e "$FIFO.done" ] || return 0       # QEMU 已經結束了：剩下的字不用打，也不用再等
       case "$line" in
         ''|'#'*) continue ;;
         sleep\ *) sleep "${line#sleep }" ;;

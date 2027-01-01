@@ -36,9 +36,11 @@ struct net_stats {                     /* 丟掉的封包，按原因分 */
     uint32_t too_short, not_ours, unknown_type, bad_arp;                    /* Ethernet、ARP */
     uint32_t bad_ip, not_our_ip, fragment, unknown_proto, no_mac;           /* IP（Step 32）*/
     uint32_t bad_icmp, other_icmp, bad_udp, nobody, queue_full, no_memory;  /* ICMP、UDP 與 socket */
+    uint32_t bad_tcp;                                                       /* TCP（Step 44）*/
 };
 
-void net_init(void);                   /* 有網卡就啟動 netd */
+void net_init(void);                   /* 啟動 netd。沒有網卡也要：送給自己的 TCP 由它拿（Step 44）*/
+void net_wake(void);                   /* 叫醒 netd：有新的期限、或有東西排進送給自己的那條佇列 */
 /* frame 的前 14 bytes 留給 Ethernet 標頭，這裡填；len 是整個封包的長度。0，或 -1 = 送不出去 */
 int  eth_send(const uint8_t dst[6], uint16_t type, uint8_t *frame, uint32_t len);
 void net_input(const uint8_t *frame, uint32_t len);   /* 收到一個封包（netd 呼叫；測試也直接塞）*/

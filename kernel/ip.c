@@ -12,14 +12,17 @@
  *
  * 【不做的】分片。送出去的都放得進一個封包；收到分片的就丟掉。
  *
- * 【送給自己】不經過網卡：填好標頭，直接交給接收的那一段。
+ * 【送給自己】不經過網卡：填好標頭，直接交給接收的那一段。TCP 不行（Step 44）：它收一個就要回一個，
+ *  回的又是送給自己，一層套一層，套在 4 KB 的 kernel 堆疊上。所以抄一份排進佇列，由 netd 從頭收起。
  * ========================================================================== */
 
 #include "ip.h"
 #include "arp.h"
+#include "heap.h"
 #include "icmp.h"
 #include "io.h"
 #include "syscall_nr.h"
+#include "tcp.h"
 #include "udp.h"
 
 uint32_t sum_add(uint32_t sum, const void *p, uint32_t len) {
@@ -37,6 +40,15 @@ uint16_t sum_end(uint32_t sum) {
     return (uint16_t)~sum;
 }
 
+uint32_t sum_pseudo(uint32_t src, uint32_t dst, int proto, uint32_t len) {
+    struct {
+        uint32_t src, dst;
+        uint8_t  zero, proto;
+        uint16_t len;
+    } __attribute__((packed)) h = { htonl(src), htonl(dst), 0, (uint8_t)proto, htons((uint16_t)len) };
+    return sum_add(0, &h, sizeof h);
+}
+
 int ip_one_machine(uint32_t ip) {
     uint32_t host = ip & ~NET_MASK;
     if ((ip & NET_MASK) == (NET_IP & NET_MASK) && (host == 0 || host == ~NET_MASK)) {
@@ -50,6 +62,52 @@ static uint32_t next_hop(uint32_t dst) {
 }
 
 static void receive(const uint8_t *p, uint32_t len, int from_wire);
+
+#define LOOP_MAX 32u
+
+static struct looped {
+    struct looped *next;
+    uint32_t len;
+    uint8_t  p[];
+} *loop_head, *loop_tail;
+static uint32_t loop_count;
+
+static int loop_put(const uint8_t *p, uint32_t len) {
+    uint32_t flags = irq_save();
+    struct looped *l = loop_count < LOOP_MAX ? kmalloc(sizeof *l + len) : 0;
+    if (l) {
+        for (uint32_t i = 0; i < len; i++) l->p[i] = p[i];
+        l->next = 0;
+        l->len = len;
+        if (loop_head) loop_tail->next = l; else loop_head = l;
+        loop_tail = l;
+        loop_count++;
+        net_wake();
+    }
+    irq_restore(flags);
+    return l ? 0 : -ENOBUFS;
+}
+
+int ip_loop_ready(void) {
+    return loop_head != 0;
+}
+
+void ip_loop_poll(void) {
+    for (;;) {
+        uint32_t flags = irq_save();
+        struct looped *l = loop_head;
+        if (l) {
+            loop_head = l->next;
+            loop_count--;
+        }
+        irq_restore(flags);
+        if (!l) {
+            return;
+        }
+        receive(l->p, l->len, 0);
+        kfree(l);
+    }
+}
 
 static int emit(uint32_t dst, const uint8_t *mac, int proto, uint8_t *frame, uint32_t len) {
     static uint16_t next_id;
@@ -67,6 +125,9 @@ static int emit(uint32_t dst, const uint8_t *mac, int proto, uint8_t *frame, uin
     h->dst     = htonl(dst);
     h->sum     = 0;                    /* 算之前要先清掉 */
     h->sum     = sum_end(sum_add(0, h, IP_HLEN));
+    if (dst == NET_IP && proto == IP_TCP) {
+        return loop_put((uint8_t *)h, IP_HLEN + len);
+    }
     if (dst == NET_IP) {
         receive((uint8_t *)h, IP_HLEN + len, 0);
         return 0;
@@ -110,6 +171,8 @@ static void receive(const uint8_t *p, uint32_t len, int from_wire) {
         icmp_input(src, p + hlen, total - hlen);   /* 用標頭寫的長度：短的封包後面有 Ethernet 補的 0 */
     } else if (h->proto == IP_UDP) {
         udp_input(src, p + hlen, total - hlen);
+    } else if (h->proto == IP_TCP) {
+        tcp_input(src, p + hlen, total - hlen);
     } else {
         net_drop(&net_drops.unknown_proto);
     }

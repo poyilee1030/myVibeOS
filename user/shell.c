@@ -237,6 +237,32 @@ static void cmd_ps(int argc, char **argv) {
     }
 }
 
+/* netstat（Step 44）：kernel 手上的 TCP 連線。程式關掉之後還在等的也看得到 */
+#define CONN_MAX 32
+static void cmd_netstat(int argc, char **argv) {
+    (void)argc; (void)argv;
+    static struct connent list[CONN_MAX];
+    int n = netstat(list, CONN_MAX);
+    if (n == 0) {
+        puts("no TCP connections\n");
+        return;
+    }
+    puts("  LOCAL  PEER                   STATE\n");
+    for (int i = 0; i < n; i++) {
+        int len = dec_len(list[i].peer_port) + 4;
+        for (int shift = 24; shift >= 0; shift -= 8) len += dec_len(list[i].peer >> shift & 255);
+        pad(dec_len(list[i].local), 7);
+        putd((int)list[i].local);
+        puts("  ");
+        putip(list[i].peer);
+        putc(':');
+        putd((int)list[i].peer_port);
+        pad(len, 23);
+        puts(list[i].state);
+        putc('\n');
+    }
+}
+
 /* file_name（Step 24）：指令的名字 → 磁碟上的路徑。最後一段沒有「.」就補上 .ELF；太長 -36。
  *  Step 38：名字裡沒有「/」就一律到根目錄找（前面補一個「/」），所以 cd 到哪裡都還有 cat。
  *  這是最簡單的 PATH：只有一個地方可以找。要跑目前這個目錄裡的，就打 ./名字 */
@@ -417,6 +443,7 @@ static const struct command commands[] = {
     { "mem",    "free frames and heap usage",      cmd_mem },
     { "sleep",  "wait N seconds, not reading keys", cmd_sleep },
     { "ps",     "list the tasks",                  cmd_ps },
+    { "netstat", "list the TCP connections",       cmd_netstat },
     { "kill",   "end a process (kill 12)",         cmd_kill },
     { "run",    "run a user program (run hello)",  cmd_run },
     { "ls",     "list a directory (ls docs)",      cmd_ls },

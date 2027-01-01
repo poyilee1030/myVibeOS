@@ -64,7 +64,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/syscall.o build/process.o \
               build/ata.o build/disk.o build/fat.o build/journal.o build/elf.o \
               build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o \
-              build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/socket.o build/vm.o build/swap.o \
+              build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/tcp.o build/socket.o build/vm.o build/swap.o \
               build/acpi.o build/apic.o build/smp.o build/ap_boot.o build/lock.o
 HEADERS     = $(wildcard kernel/*.h)
 
@@ -85,7 +85,7 @@ FS_FILES   = $(shell find fs)
 
 OS_IMG     = build/os.img
 
-.PHONY: all run run-again run-curses clean user-test
+.PHONY: all run run-again run-curses clean user-test tcp-test
 
 all: $(OS_IMG)
 
@@ -141,7 +141,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -201,7 +201,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
@@ -245,6 +245,12 @@ user-test:
 	$(HOST_USER) -o build/host/dns.o user/dns.c
 	$(HOSTCC) -std=gnu99 -O1 -Wall -Wextra -Ikernel -o build/host/test_user tests/user/test_user.c build/host/ping.o build/host/host.o build/host/dns.o
 	build/host/test_user
+
+# Step 44：在主機上跑 kernel/tcp.c，對手與時鐘都是假的（tests/net/test_tcp.c）：QEMU 太守規矩，很多路走不到
+tcp-test:
+	@mkdir -p build/host
+	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -include tests/net/fake.h -o build/host/test_tcp tests/net/test_tcp.c
+	build/host/test_tcp
 
 clean:
 	rm -rf build

@@ -3,6 +3,7 @@
  * =============================================================================
  *  一個 socket 是一種開檔物件，所以 fork、dup2、結束時自動關掉都沿用 file.c。只有 file.c 與收封包的那一邊用。
  *    connect 記住對方；write 一次就是一個封包；read 一次拿一個封包（放不下的部分不要了）。
+ *  Step 44：SOCK_TCP 是例外，connect 真的去敲門，連線本身在 tcp.c。
  * ========================================================================== */
 #ifndef SOCKET_H
 #define SOCKET_H
@@ -11,7 +12,7 @@
 
 struct socket;
 
-/* 前五個在 system call 裡（中斷關著）呼叫。回傳 0 以上 = 成功，負數 = -errno */
+/* 前五個都在 system call 裡（中斷關著）呼叫。回傳 0 以上 = 成功，負數 = -errno */
 int  sock_create(int kind, uint32_t timeout_ms, struct socket **out);
 int  sock_connect(struct socket *s, uint32_t ip, uint32_t port);
 int  sock_read(struct socket *s, uint32_t ubuf, uint32_t len);
