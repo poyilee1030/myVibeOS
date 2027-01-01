@@ -85,10 +85,10 @@ tests/net/test_tcp.c | 佇列滿了、還沒領就走了、同一個 port 又來
 <figcaption>@@FIG:f-door@@ — 虛線的還不能領。它一樣佔一個位子，因為它一樣用掉了記憶體。</figcaption>
 </figure>
 <!--/gen:f-door-->
-@@L path=kernel/tcp.c lines=657-677 hot=657,659,661,665,667,675 cap="welcome：有人送 SYN 來"@@
+@@L path=kernel/tcp.c lines=657-678 hot=657,659,662,666,668,676 cap="welcome：有人送 SYN 來"@@
 <p>這裡和 <code>tcp_connect</code> 很像，只是反過來。我們連別人的時候先送 SYN，狀態是 SYN_SENT。別人連我們，是先收到 SYN，回 SYN＋ACK，狀態是 SYN_RCVD。再收到一個 ACK，就是 ESTABLISHED，後面的路和以前完全一樣。</p>
 <p>程式要做的只剩下領：</p>
-@@L path=kernel/tcp.c lines=691-706 hot=691,696,699,703 cap="tcp_accept：領走最早來的"@@
+@@L path=kernel/tcp.c lines=692-707 hot=692,697,700,704 cap="tcp_accept：領走最早來的"@@
 <p>客人可能在排隊的時候就把話說完、也把他那一邊關了。這種一樣要領，他說的話還在接收環裡。已經被切斷的就不留了，沒有人知道他來過。</p>
 
 <h2 id="full">滿了不能說「沒有」</h2>
@@ -97,7 +97,7 @@ tests/net/test_tcp.c | 佇列滿了、還沒領就走了、同一個 port 又來
 @@C run=step48/rst@@
 @@O run=step48/rst lines=1-1 marks=1@@
 <ol class="marks">
-<li>只有兩個人拿到。其他四個拿到的是 56 個 byte 的錯誤訊息，要不要再試，看他自己。</li>
+<li>有的人拿到了（1888 或 11200 個 byte），有的沒有。56 個 byte 的那幾個是 <code>curl</code> 自己的錯誤訊息，要不要再試，看他自己。</li>
 </ol>
 <p>RST 的意思是「這裡沒有這種東西」，聽的人會馬上放棄。我們的意思其實是「等一下」，而 TCP 沒有這個詞。最接近的說法是什麼都不說：對方以為封包掉了，過一秒會再送一次。那時候多半就有位子了。</p>
 <div class="ask"><p class="q">listen 的第二個參數（backlog）是什麼？設太小或有人惡意灌 SYN 會怎樣？</p>
@@ -110,7 +110,7 @@ tests/net/test_tcp.c | 佇列滿了、還沒領就走了、同一個 port 又來
 @@C run=step48/one@@
 @@O run=step48/one lines=1-1 marks=1@@
 <ol class="marks">
-<li>第 4 位等了 15 秒。伺服器在前面三條上各等了 5 秒，才輪到他。</li>
+<li>第 4 位等了十幾秒。伺服器在前面三條上各等了 5 秒，才輪到他。</li>
 </ol>
 <p>所以一個人一個行程。這是最老的辦法，也最好懂：每個行程只有一位客人，程式從頭寫到尾，不用記「這一位說到哪裡了」。當掉了也只影響他一個。</p>
 <!--gen:f-fork-->
@@ -150,14 +150,14 @@ tests/net/test_tcp.c | 佇列滿了、還沒領就走了、同一個 port 又來
 <figcaption>@@FIG:f-fork@@ — 兩個 close 都不能少：一邊放掉客人，一邊放掉門。</figcaption>
 </figure>
 <!--/gen:f-fork-->
-@@L path=user/httpd.c lines=261-273 hot=261,262,265,266,267,271 cap="hand_over：fork 兩次"@@
-@@L path=user/httpd.c lines=288-294 hot=288,293,294 cap="main：等下一位"@@
+@@L path=user/httpd.c lines=262-274 hot=262,263,266,267,268,272 cap="hand_over：fork 兩次"@@
+@@L path=user/httpd.c lines=289-295 hot=289,294,295 cap="main：等下一位"@@
 <p>為什麼不 fork 一次就好？行程結束之後要有人 <code>wait</code>，不然會留下一個殭屍，佔著行程表的一格。<code>wait</code> 一次等一個，可是伺服器不能停下來等，不然又變成一次服務一個人。fork 兩次就把這件事交給了 pid 0。</p>
 <p>行程表只有 8 格，kernel 一定有人在用的有兩三格，所以一次大約服務得了 5 位。滿了的時候 <code>fork</code> 會失敗，等一下再試。這段時間新來的都在佇列裡，由 kernel 顧著。</p>
 <h3>先跑一次：忘了關</h3>
 <p>fork 會把 fd 也抄一份（Step 26）。父行程要是忘了關掉客人的那一個：</p>
 @@C run=step48/leak@@
-@@O run=step48/leak lines=1-6 marks=4,5@@
+@@O run=step48/leak lines=1-6 marks=4,6@@
 <ol class="marks">
 <li>前四位都好好的。標頭有說長度，他們數到了就走，沒有發現連線其實沒關。</li>
 <li>第五位起，沒有人理。一個行程只有 8 個 fd，已經用完了，<code>accept</code> 領不到人。</li>
@@ -213,14 +213,14 @@ tests/net/test_tcp.c | 佇列滿了、還沒領就走了、同一個 port 又來
 @@L path=user/httpd.c lines=79-104 hot=79,88,94,97,100 cap="file_path：網址 → 檔案的路徑"@@
 <p>這裡不去想「哪些不行」，而是想「哪些可以」：看得見的字、不太長、每一段都不是「.」開頭。看不見的字、解不開的 <code>%</code>、太長的，通通當作沒有這一頁。沒有想到的花樣，也會落在「不行」那一邊。</p>
 <p>找到檔案之後就很平常了，用的都是前面做好的東西：</p>
-@@L path=user/httpd.c lines=250-258 hot=250,253,255,256 cap="talk 的最後一段：送檔案"@@
+@@L path=user/httpd.c lines=251-259 hot=251,254,256,257 cap="talk 的最後一段：送檔案"@@
 <p>標頭裡的 <code>Content-Type</code> 很重要。瀏覽器不看檔名，只看這一行決定怎麼畫。說錯了的話，樣式表不會生效，網頁會變成一堆原始碼。</p>
 
 <h2 id="rude">不守規矩的客人</h2>
 <h3>先跑一次：主機那一邊看到的</h3>
 <p>測試裡的客人好的壞的都有。這是正常的那幾位：</p>
 @@C run=step48/boot@@
-@@O run=step48/boot lines=68-73 marks=69,70,72@@
+@@O run=step48/boot lines=67-72 marks=68,69,71@@
 <ol class="marks">
 <li>門開了。</li>
 <li>一位客人一行：要什麼、回答幾號、幾個 byte。</li>

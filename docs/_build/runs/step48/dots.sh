@@ -4,7 +4,7 @@
 python3 - <<'PY'
 p = 'user/httpd.c'
 s = open(p).read()
-old = "if (path[from] == '.') return 0;"
+old = "if (n > from && path[from] == '.') return 0;"
 assert s.count(old) == 1
 s = s.replace(old, '/* 實驗：不看 .. */')
 open(p, 'w').write(s)
