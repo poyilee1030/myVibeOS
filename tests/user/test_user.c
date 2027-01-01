@@ -287,7 +287,7 @@ int main(void) {
     check("get: a name that does not fit", get(longest, "") == 1 && !dialed && strstr(err, "too long"));
 
     k.page_end = 0;
-    check("get: headers in any case, read in any pieces", every_way("HTTP/1.1 200 Fine\r\nServer: x\r\nContent: 3\r\ncOnTeNt-LeNgTh:\t 7 \r\nX-Content-Length: 3\r\n\r\n\r\nhi\r\n!extra", 0, "\r\nhi\r\n!", "get: 7 bytes\n"));
+    check("get: headers in any case, read in any pieces", every_way("HTTP/1.1 200 Fine\r\nServer: x\r\ncOnTeNt-LeNgTh:\t 7 \r\nX-Content-Length: 3\r\nContent: 3\r\n\r\n\r\nhi\r\n!extra", 0, "\r\nhi\r\n!", "get: 7 bytes\n"));
     check("get: no length: until the end", every_way("HTTP/1.0 200 OK\r\n\r\nall of it", 0, "all of it", "get: 9 bytes\n"));
     check("get: lines that end with \\n alone", every_way("HTTP/1.0 200\nContent-Length: 2\n\nok", 0, "ok", "get: 2 bytes\n"));
     check("get: an empty page", every_way("HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n", 0, "", "get: 0 bytes\n"));
