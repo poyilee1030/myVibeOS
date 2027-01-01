@@ -22,6 +22,7 @@
 #   -r：不重新複製，接著開上一次的 build/disk.img（Step 23：測重開機之後寫進去的檔案還在）。
 #   -d 選項：加在 QEMU 的 -drive 後面，例如 throttling.iops-write=2（一秒只准寫 2 次，模擬很慢的硬碟）。
 #   -n 網卡：user（預設）= 一張 e1000 接 QEMU 內建的 user 網路；none = 沒有網卡（Step 29）；
+#     wire = 網卡和 user 網路中間插一條會掉封包的線，要在 scripts/bad-wire.py 底下跑（Step 46）；
 #     crowded = 網卡插在 00:1e，前面有 32 個別的功能，00:1f 也有東西（階段八補審：掃描的表不能太小）。
 #   -m MB：記憶體多大（預設 QEMU 自己的 128 MB；Step 35）。
 #   -c CPU：QEMU 的 -smp，例如 2（預設 1 顆；Step 40）。-M 機型：例如 pc,acpi=off（沒有 ACPI 的表）。
@@ -63,18 +64,23 @@ while getopts "t:k:l:rd:n:p:m:c:M:f:" opt; do
     c) SMP+=(-smp "$OPTARG") ;;
     M) SMP+=(-M "$OPTARG") ;;
     f) FWD=",hostfwd=tcp:127.0.0.1:${OPTARG%%:*}-:${OPTARG##*:}" ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] <期望檔>" >&2; exit 2 ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|wire|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] <期望檔>" >&2; exit 2 ;;
   esac
 done
 case "$NIC" in
   user) NET=(-netdev "user,id=net0$FWD" -device e1000,netdev=net0) ;;
   none) NET=(-nic none) ;;
+  wire)                                # 封包從 socket 出去變成 UDP，bad-wire.py 轉給另一個 socket，再經過 hub 到 user 網路
+    read -r near guest far net <<< "${BAD_WIRE:?要在 scripts/bad-wire.py 底下跑}"
+    NET=(-netdev "socket,id=net0,udp=127.0.0.1:$near,localaddr=127.0.0.1:$guest" -device e1000,netdev=net0
+         -netdev "socket,id=far0,udp=127.0.0.1:$far,localaddr=127.0.0.1:$net" -netdev "user,id=user0$FWD"
+         -netdev hubport,id=hub0,hubid=0,netdev=far0 -netdev hubport,id=hub1,hubid=0,netdev=user0) ;;
   crowded)
     NET=(-netdev user,id=net0 -device e1000,netdev=net0,addr=0x1e -device pci-testdev,addr=0x1f)
     for slot in 4 5 6 7; do
       for func in 0 1 2 3 4 5 6 7; do NET+=(-device "pci-testdev,addr=$slot.$func,multifunction=on"); done
     done ;;
-  *) echo "ERROR: -n 只能是 user、none 或 crowded" >&2; exit 2 ;;
+  *) echo "ERROR: -n 只能是 user、none、wire 或 crowded" >&2; exit 2 ;;
 esac
 if [ -n "$PCAP" ]; then
   [ "$NIC" != none ] || { echo "ERROR: 沒有網卡（-n none）就沒有封包可以存（-p）" >&2; exit 2; }

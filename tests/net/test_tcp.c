@@ -53,8 +53,13 @@ uint32_t sum_pseudo(uint32_t src, uint32_t dst, int proto, uint32_t len) {
     return add(0, h, 12);
 }
 
+static void lossy(const uint8_t *p, uint32_t len);
 int ip_reply(uint32_t dst, int proto, uint8_t *frame, uint32_t len) {
     uint8_t *p = frame + IP_SPACE;
+    if (dst == NET_IP) {
+        lossy(p, len);
+        return 0;
+    }
     CHECK(proto == IP_TCP && len >= TCP_HLEN && nsent < 4096);
     CHECK(sum_end(add(sum_pseudo(NET_IP, dst, IP_TCP, len), p, len)) == 0);
     sent[nsent].dst = dst;
@@ -318,11 +323,14 @@ static void half_way(void) {           /* 交錯到一半，按了 Ctrl+C */
 }
 static void test_same_numbers(void) {
     begin("同樣四個號碼的舊連線還沒結束：不能再開一條");
-    struct tcp *c = 0;
+    struct tcp *c = open_to();
+    tcp_close(c);
+    CHECK(tcp_connect(HIM, 80, local, &c) == -EBUSY && used() == 1);
+
+    begin("交錯到一半就不要了：切斷");
+    c = 0;
     each_tick = half_way;
-    CHECK(tcp_connect(HIM, 80, local, &c) == -EINTR && used() == 1);
-    each_tick = 0;
-    CHECK(tcp_connect(HIM, 80, local, &c) == -EBUSY && c == 0 && used() == 1);
+    CHECK(tcp_connect(HIM, 80, local, &c) == -EINTR && c == 0 && used() == 0 && next_is(TCP_RST | TCP_ACK, iss + 1, irs + 1));
 }
 
 static void cross(void) {              /* 對方也正好來連我們：兩個 SYN 在路上交錯 */
@@ -377,7 +385,7 @@ static void test_wrap(void) {
     begin("序號繞回 0");
     irs = 0xFFFFFFFF;                             /* 對方的 SYN 是最後一號，下一號就是 0 */
     struct tcp *c = open_to();
-    c->snd_una = c->snd_nxt = c->snd_end = iss = 0xFFFFFFFF;   /* 我們的 FIN 也是 */
+    c->snd_una = c->snd_nxt = c->snd_max = c->snd_end = iss = 0xFFFFFFFF;   /* 我們的 FIN 也是 */
     tcp_close(c);
     CHECK(next_is(TCP_FIN | TCP_ACK, iss, 0));
     give(TCP_ACK, 0, 0xFFFFFFFF);                 /* 舊的確認：0xFFFFFFFF 在 0 的前面，不是還沒送的 */
@@ -395,8 +403,9 @@ static void test_give_up(void) {
         if (stage == 1) give(TCP_FIN | TCP_ACK, irs + 1, iss + 1);
         tcp_close(c);
         if (stage == 2) give(TCP_ACK, irs + 1, iss + 2);      /* 確認了我們的 FIN，自己卻一直不關 */
+        pass((stage == 2 ? 59 : 62) * PIT_HZ);
         CHECK(used() == 1);
-        pass(61 * PIT_HZ);
+        pass(2 * PIT_HZ);
         CHECK(used() == 0);
         seen = nsent;
         local++;
@@ -487,7 +496,7 @@ static void test_read(void) {
     from(HIM, 80, TCP_ACK, irs + 14, iss + 1, 12);    /* 前 5 個收過了，後 7 個是新的 */
     from(HIM, 80, TCP_ACK, irs + 9, iss + 1, 10);     /* 整段都收過了 */
     CHECK(next_is(TCP_ACK, iss + 1, irs + 19) && next_is(TCP_ACK, iss + 1, irs + 26) && next_is(TCP_ACK, iss + 1, irs + 26));
-    from(HIM, 80, TCP_ACK, irs + 30, iss + 1, 10);    /* 跳號：中間少了 4 個 */
+    from(HIM, 80, TCP_ACK, irs + 9000, iss + 1, 10);  /* 超過視窗 */
     CHECK(next_is(TCP_ACK, iss + 1, irs + 26));
     CHECK(tcp_read(c, 0, 100, 0) == 17 && right(0, 8, 17));
     CHECK(tcp_read(c, BAD, 5, 0) == -EFAULT);
@@ -618,7 +627,7 @@ static void test_old_window(void) {
 
     begin("寫的時候繞過環的結尾：還是一個封包");
     c = open_to();
-    c->snd_una = c->snd_nxt = c->snd_end = 0xFFFFFFFF - 99;       /* 序號也剛好繞回 0 */
+    c->snd_una = c->snd_nxt = c->snd_max = c->snd_end = 0xFFFFFFFF - 99;       /* 序號也剛好繞回 0 */
     iss = c->snd_una - 1;
     seen = nsent;
     CHECK(tcp_write(c, 0, 500) == 500 && flows(0) == 500 && longest == 500);
@@ -686,6 +695,274 @@ static void test_options(void) {
     }
 }
 
+/* 過 ticks 個 tick，這中間應該剛好送出 n 段，而且就在最後一個 tick */
+static int just_then(uint32_t ticks, int n) {
+    int before = nsent;
+    pass(ticks - 1);
+    if (nsent != before) return printf("     （早了：送出了 %d 段）\n", nsent - before), 0;
+    tick();
+    if (nsent != before + n) return printf("     （送出了 %d 段）\n", nsent - before), 0;
+    return 1;
+}
+
+static void test_resend(void) {
+    begin("沒有回音：1、2、4、8、16 秒重送，63 秒放棄");
+    struct tcp *c = open_to();
+    CHECK(tcp_write(c, 0, 100) == 100 && flows(0) == 100);
+    for (uint32_t wait = PIT_HZ; wait <= 16 * PIT_HZ; wait *= 2) {
+        CHECK(just_then(wait, 1) && flows(0) == 100);
+    }
+    CHECK(just_then(32 * PIT_HZ, 1) && next_is(TCP_RST | TCP_ACK, iss + 101, irs + 1));
+    CHECK(tcp_read(c, 0, 1, 0) == -ETIMEDOUT && tcp_write(c, 0, 1) == -ETIMEDOUT);
+
+    begin("塞滿了在等的 write，放棄的時候也要醒");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 20000) == 8192 && tcp_write(c, 0, 1) == -ETIMEDOUT);
+
+    begin("SYN 沒有回音：再送 3 次，15 秒放棄");
+    c = 0;
+    uint32_t start = now;
+    CHECK(tcp_connect(HIM, 80, local, &c) == -ETIMEDOUT && now - start == 15 * PIT_HZ && nsent == 4 && used() == 0);
+    for (int i = 0; i < 4; i++) CHECK(sent[i].h.flags == TCP_SYN && sent[i].h.seq == sent[0].h.seq);
+
+    begin("有回音就從頭計時，不是從送出去的時候");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 200) == 200);
+    pass(PIT_HZ - 10);
+    CHECK(tcp_write(c, 200, 200) == 200);
+    give(TCP_ACK, irs + 1, iss + 201);
+    flows(0);
+    CHECK(just_then(c->rto, 1) && flows(200) == 400);
+    give(TCP_ACK, irs + 1, iss + 401);
+    pass(100 * PIT_HZ);
+    CHECK(quiet());                               /* 都到了：不再計時 */
+
+    begin("FIN 沒有回音也重送");
+    c = open_to();
+    tcp_close(c);
+    CHECK(next_is(TCP_FIN | TCP_ACK, iss + 1, irs + 1));
+    CHECK(just_then(PIT_HZ, 1) && next_is(TCP_FIN | TCP_ACK, iss + 1, irs + 1) && c->state == FIN_WAIT_1);
+}
+
+static uint32_t trip;
+static void round_trip(struct tcp *c, uint32_t at) {       /* 送一段，過 trip 個 tick 才有回音 */
+    CHECK(tcp_write(c, at, 10) == 10);
+    pass(trip);
+    give(TCP_ACK, irs + 1, iss + 1 + at + 10);
+    seen = nsent;
+}
+
+static void test_measure(void) {
+    begin("等多久：量出來的");
+    struct tcp *c = open_to();
+    CHECK(c->rto == RTO_MIN);
+    c->srtt = 0;                                  /* 當作握手沒有量到 */
+    c->rto = 5 * PIT_HZ;
+    trip = 2 * PIT_HZ - 1;
+    round_trip(c, 0);
+    CHECK(c->rto == 2 * PIT_HZ + 4 * PIT_HZ);     /* 第一次：平均 2 秒，變動 1 秒 */
+    for (uint32_t i = 1; i < 40; i++) round_trip(c, i * 10);
+    CHECK(c->rto >= 2 * PIT_HZ && c->rto < 2 * PIT_HZ + 20);       /* 一直都是 2 秒：就等 2 秒多一點 */
+    trip = 3 * PIT_HZ / 2;
+    for (uint32_t i = 40; i < 44; i++) round_trip(c, i * 10);
+    CHECK(c->rto > 2 * PIT_HZ + 20);              /* 忽快忽慢：等久一點 */
+    uint32_t rto = c->rto;
+
+    CHECK(tcp_write(c, 440, 10) == 10);           /* 重送過的不能量：分不出是回答哪一次 */
+    pass(rto + 1);
+    give(TCP_ACK, irs + 1, iss + 451);
+    CHECK(c->rto == 2 * rto && !c->timing);       /* 加倍之後，量到新的才改回來 */
+    seen = nsent;
+    trip = 10;
+    round_trip(c, 450);
+    CHECK(c->rto < 2 * rto);
+}
+
+static void test_later(void) {
+    begin("後面的先到：先放著，前面的到了一起算");
+    struct tcp *c = open_to();
+    from(HIM, 80, TCP_FIN | TCP_ACK, irs + 41, iss + 1, 10);       /* 最後一段和 FIN 最先到 */
+    from(HIM, 80, TCP_ACK, irs + 11, iss + 1, 10);
+    from(HIM, 80, TCP_ACK, irs + 26, iss + 1, 20);                 /* 和下一段重疊 */
+    from(HIM, 80, TCP_ACK, irs + 16, iss + 1, 20);
+    for (int i = 0; i < 4; i++) CHECK(next_is(TCP_ACK, iss + 1, irs + 1));
+    CHECK(c->state == ESTABLISHED && tcp_read(c, 0, 1, 1) == -ETIMEDOUT);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 12);
+    CHECK(next_is(TCP_ACK, iss + 1, irs + 52) && c->state == CLOSE_WAIT);
+    CHECK(tcp_read(c, 0, 100, 0) == 50 && right(0, 0, 50) && tcp_read(c, 0, 1, 0) == 0);
+
+    begin("洞太多：記不下的不收，對方會再送");
+    c = open_to();
+    for (uint32_t i = 1; i <= 6; i++) from(HIM, 80, TCP_ACK, irs + 1 + i * 20, iss + 1, 10);
+    for (uint32_t i = 0; i <= 6; i++) from(HIM, 80, TCP_ACK, irs + 1 + i * 20, iss + 1, 20);
+    CHECK(tcp_read(c, 0, 1000, 0) == 140 && right(0, 0, 140));
+
+    begin("先到的也不能超過視窗");
+    c = open_to();
+    from(HIM, 80, TCP_ACK, irs + 1 + 8000, iss + 1, 1000);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 1000);
+    for (uint32_t i = 1; i < 8; i++) from(HIM, 80, TCP_ACK, irs + 1 + i * 1000, iss + 1, 1000);
+    CHECK(ntohl(sent[nsent - 1].h.ack) == irs + 1 + 8192 && told() == 0);
+    CHECK(tcp_read(c, 0, 9000, 0) == 8192 && right(0, 0, 8192));
+}
+
+static void test_three_dups(void) {
+    begin("三個一樣的 ACK：不等逾時，只補那一段");
+    struct tcp *c = open_to();
+    his_window = 20000;
+    give(TCP_ACK, irs + 1, iss + 1);
+    c->mss = 1000;
+    c->cwnd = 8000;
+    CHECK(tcp_write(c, 0, 8000) == 8000 && flows(0) == 8000);
+    give(TCP_ACK, irs + 1, iss + 1);
+    give(TCP_ACK, irs + 1, iss + 1);
+    his_window = 19000;
+    give(TCP_ACK, irs + 1, iss + 1);              /* 視窗不一樣：他是來說視窗的，不算 */
+    CHECK(quiet());
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(seen + 1 == nsent && flows(0) == 1000 && c->cwnd == 4000);
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(quiet());                               /* 第四個：補過了 */
+    give(TCP_ACK, irs + 1, iss + 1 + 3000);       /* 還有一個洞在 3000 */
+    CHECK(seen + 1 == nsent && flows(3000) == 4000);
+    give(TCP_ACK, irs + 1, iss + 1 + 8000);
+    CHECK(quiet() && !c->mending && c->cwnd == 4000);
+}
+
+static void test_cwnd(void) {
+    begin("路上放多少：從 3 個開始，逾時就回到 1 個");
+    his_window = 60000;
+    memcpy(his_options, (uint8_t[]){ 2, 4, 3, 232 }, 4);           /* MSS 1000 */
+    his_options_len = 4;
+    struct tcp *c = open_to();
+    CHECK(tcp_write(c, 0, 8000) == 8000 && flows(0) == 3000);
+    give(TCP_ACK, irs + 1, iss + 1 + 1000);       /* 每個 ACK 多放一個：走一個，進兩個 */
+    CHECK(flows(3000) == 5000);
+    give(TCP_ACK, irs + 1, iss + 1 + 2000);
+    CHECK(flows(5000) == 7000);
+    CHECK(just_then(c->rto, 1) && flows(2000) == 3000 && c->ssthresh == 2500);
+    give(TCP_ACK, irs + 1, iss + 1 + 4000);       /* 他有 3000 到 4000：不要再送一次 */
+    CHECK(flows(4000) == 6000);
+    give(TCP_ACK, irs + 1, iss + 1 + 6000);
+    CHECK(c->cwnd == 3000 && flows(6000) == 8000);
+    give(TCP_ACK, irs + 1, iss + 1 + 8000);
+    CHECK(c->cwnd == 3333);                       /* 過了 ssthresh：一趟只加一個封包 */
+}
+
+static void test_probe(void) {
+    begin("視窗是 0：隔一陣子送 1 個 byte 去問，問多久都可以");
+    struct tcp *c = open_to();
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(tcp_write(c, 0, 1500) == 1500 && quiet());
+    for (int i = 0; i < 20; i++) {
+        int before = nsent;
+        for (int k = 0; k < 61 * PIT_HZ && nsent == before; k++) tick();
+        CHECK(nsent == before + 1 && flows(0) == 1);
+        give(TCP_ACK, irs + 1, iss + 1);
+    }
+    his_window = 8000;                            /* 打開了。那個 byte 他沒收，從頭送 */
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(flows(0) == 1500);
+    give(TCP_ACK, irs + 1, iss + 1 + 1500);
+
+    begin("程式不在了，就不會問一輩子");
+    c = open_to();
+    his_window = 0;
+    give(TCP_ACK, irs + 1, iss + 1);
+    CHECK(tcp_write(c, 0, 3000) == 3000);
+    tcp_close(c);
+    for (int k = 0; k < 130 * PIT_HZ; k++) {
+        int before = nsent;
+        tick();
+        if (nsent != before && used()) give(TCP_ACK, irs + 1, iss + 1);
+    }
+    CHECK(used() == 0);
+}
+
+/* ------------------------------------------------------------------ 自己連自己，中間的線亂來 */
+#define ROAD 64
+static struct { uint8_t *p; uint32_t len, due, order; } road[ROAD];
+static uint32_t dice = 1, harm;        /* harm：百分之幾出事 */
+static uint32_t sent_out, top, again, got;       /* 送到過第幾號；重送了幾段；讀到第幾個 */
+static uint32_t roll(uint32_t n) { return (dice = dice * 1103515245 + 12345) >> 16 & 0x7FFF ? (dice >> 16 & 0x7FFF) % n : 0; }
+
+static void lossy(const uint8_t *p, uint32_t len) {
+    const struct tcp_hdr *h = (const struct tcp_hdr *)p;
+    uint32_t n = len - (h->off >> 4) * 4u + !!(h->flags & TCP_FIN), seq = ntohl(h->seq);
+    if (n) {
+        if (top && (int32_t)(seq - top) < 0) again++;
+        if (!top || (int32_t)(seq + n - top) > 0) top = seq + n;
+    }
+    uint32_t x = roll(100), copies = x < harm ? 0 : x < 2 * harm ? 2 : 1, slow = x >= 2 * harm && x < 3 * harm ? 1 + roll(5) : 0;
+    for (int i = 0; i < ROAD && copies; i++) {
+        if (road[i].p) continue;
+        road[i].p = memcpy(malloc(len), p, len);
+        road[i].len = len;
+        road[i].due = now + 1 + slow;
+        road[i].order = ++sent_out;
+        copies--;
+    }
+}
+
+static void arrive(void) {             /* 到了的交給 tcp.c；讀的人有時候讀、有時候不讀 */
+    for (;;) {                         /* 該到的裡面，先送的先到 */
+        int k = -1;
+        for (int i = 0; i < ROAD; i++) {
+            if (road[i].p && (int32_t)(now - road[i].due) >= 0 && (k < 0 || road[i].due < road[k].due || (road[i].due == road[k].due && road[i].order < road[k].order))) k = i;
+        }
+        if (k < 0) break;
+        uint8_t *p = road[k].p;
+        road[k].p = 0;
+        tcp_input(NET_IP, p, road[k].len);
+        free(p);
+    }
+    struct tcp *c = &table[0];
+    if (c->held && c->state == ESTABLISHED && c->rcv_nxt != c->rcv_read && roll(4) == 0) {
+        int n = tcp_read(c, 200000, 1 + roll(5000), 0);
+        CHECK(n > 0 && right(200000, got, (uint32_t)n));
+        got += (uint32_t)n;
+    }
+}
+
+static void test_bad_road(void) {
+    for (uint32_t i = 0; i < 200000; i++) user[i] = pat(i);
+    int unlucky = 0;
+    for (uint32_t seed = 1; seed <= 400; seed++) {
+        begin("線亂丟、重複、晚到：一個 byte 都不能錯");
+        harm = seed % 4 * 5;
+        dice = seed;
+        secret = seed * 2 + 1;                    /* 起始序號也固定：同一個種子，每次都一樣 */
+        now = seed * 100000;
+        top = again = got = 0;
+        struct tcp *c = 0;
+        each_tick = arrive;
+        int e;
+        while ((e = tcp_connect(NET_IP, local, local, &c)) == -ETIMEDOUT) { }
+        CHECK(e == 0);
+        for (uint32_t at = 0; at < 100000 && c->state == ESTABLISHED; ) {
+            int n = 1 + (int)roll(9000), w = tcp_write(c, at, (uint32_t)n < 100000 - at ? (uint32_t)n : 100000 - at);
+            CHECK(w > 0 || w == -ETIMEDOUT);
+            if (w > 0) at += (uint32_t)w;
+        }
+        for (int i = 0; i < 100000 && (got < 100000 || c->snd_una != c->snd_end) && c->state == ESTABLISHED; i++) arrive(), tick();
+        if (c->error == -ETIMEDOUT) {
+            unlucky++;                            /* 連續 6 次都掉在路上：該放棄。讀到的還是要對 */
+        } else {
+            CHECK(got == 100000 && c->state == ESTABLISHED && (harm || again == 0));   /* 沒有掉，就一次都不能重送 */
+        }
+        tcp_close(c);
+        for (int i = 0; i < 200 * PIT_HZ && used(); i++) arrive(), tick();
+        CHECK(used() == 0);
+        for (int i = 0; i < ROAD; i++) free(road[i].p), road[i].p = 0;
+        if (failed) {
+            printf("     （種子 %u：讀到 %u，重送 %u 段）\n", seed, got, again);
+            return;
+        }
+    }
+    CHECK(unlucky <= 4);
+}
+
 int main(void) {
     test_we_close_first();
     test_they_close_first();
@@ -708,6 +985,13 @@ int main(void) {
     test_last_words();
     test_broken();
     test_options();
+    test_resend();
+    test_measure();
+    test_later();
+    test_three_dups();
+    test_cwnd();
+    test_probe();
+    test_bad_road();
     begin("最後");
     printf(failed ? "FAIL: %d 個地方不對\n" : "PASS: tcp.c 的每一條路都對\n", failed);
     return failed != 0;
