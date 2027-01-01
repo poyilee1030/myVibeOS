@@ -116,7 +116,7 @@ Makefile | <code>GET.ELF</code> | talk
 <figcaption>@@FIG:f-url@@ — 前三段用來連上，最後一段才是要說的話。</figcaption>
 </figure>
 <!--/gen:f-url-->
-@@L path=user/get.c lines=115-145 hot=115,125,129,135,136,138 cap="parse：拆網址，順便把要求寫好"@@
+@@L path=user/get.c lines=116-146 hot=116,126,130,136,137,139 cap="parse：拆網址，順便把要求寫好"@@
 <p>port 是一個一個數字乘上去的，所以要邊乘邊看有沒有超過。不看的話，4294967376 繞一圈會變成 80，看起來完全正常。</p>
 <p>拆的同時就把要求寫好，放在一個緩衝區裡，所以整個要求一次 <code>write</code> 就送出去，剛好一個封包。</p>
 <p><code>Host</code> 這一行很容易忘，因為少了它，自己的測試網站照樣會回答。換成一台機器上有好多個網站的地方，它就不知道你要哪一個了。</p>
@@ -128,7 +128,7 @@ Makefile | <code>GET.ELF</code> | talk
 @@O run=step47/oneread lines=1-5 marks=3,5@@
 <ol class="marks">
 <li>1600 個 byte 的檔案，對。這就是它危險的地方，平常都對。</li>
-<li>這個網站一次只送一個 byte。第一次 <code>read</code> 只拿到一個字母，就以為對方關了。</li>
+<li>這個網站一次只送一個 byte。第一次 <code>read</code> 只拿到一個字母，就說那不是網站。</li>
 </ol>
 <!--gen:f-split-->
 <figure class="fig" id="f-split">
@@ -262,8 +262,8 @@ Makefile | <code>GET.ELF</code> | talk
 </figure>
 <!--/gen:f-split-->
 <p>所以分成兩層。下面一層只管把 byte 一個一個交出來，用完了才去 <code>read</code>。上面一層只管這個 byte 是什麼意思：</p>
-@@L path=user/get.c lines=53-64 hot=53,54,55,57,63 cap="next：唯一呼叫 read 的地方"@@
-@@L path=user/get.c lines=67-78 hot=67,69,70,71,75 cap="next_line：讀一行標頭"@@
+@@L path=user/get.c lines=54-65 hot=54,55,56,58,64 cap="next：唯一呼叫 read 的地方"@@
+@@L path=user/get.c lines=68-79 hot=68,70,71,72,76 cap="next_line：讀一行標頭"@@
 <p>兩個上限都是為了不老實的對手。一行太長就只留前面，照樣讀過去；整份標頭超過 32 KB 就不讀了，不然對方可以一直送，永遠沒有空行。</p>
 <p>一次拿一個 byte 聽起來很慢，其實不會。<code>read</code> 還是一次要 4096 個，只有緩衝區用完了才會進 kernel。交出一個 byte 只是一次函式呼叫。標準函式庫的 <code>getchar</code> 也是這樣做的。</p>
 <p>測試把同一份回應用每一種大小切開，一次 1 個、2 個，一直到一次全給，結果都要一模一樣。這在主機上跑，一眨眼就好。</p>
@@ -281,11 +281,12 @@ Makefile | <code>GET.ELF</code> | talk
 <li>連上了，什麼都沒說就關了。</li>
 </ol>
 <p>連得上，不表示那裡就是網站。所以第一行要先認。要有 <code>HTTP/</code> 開頭，空一格之後要有三位數字，不對就不往下讀了：</p>
-@@L path=user/get.c lines=217-224 hot=217,218,221,222,223 cap="main 的一段：第一行"@@
+@@L path=user/get.c lines=221-228 hot=221,222,225,226,227 cap="main 的一段：第一行"@@
 <p>三位數字的第一位最重要。2 開頭是好，3 是搬走了，4 是你的要求有問題，5 是對方自己壞了。遇到沒見過的數字，看第一位就知道怎麼辦，所以以後加新的也不會壞。</p>
 <p>接下來的每一行都是「名字: 值」。我們只認得三個，其他的跳過：</p>
-@@L path=user/get.c lines=226-235 hot=226,229,230,231,234 cap="main 的一段：標頭，到空行為止"@@
+@@L path=user/get.c lines=230-240 hot=230,233,234,237,239 cap="main 的一段：標頭，到空行為止"@@
 <p>不認得的標頭跳過去，這是 HTTP 能用三十幾年的原因。新的功能寫成新的標頭，舊的程式看不懂也沒關係。但是有一種不能跳過。<code>Transfer-Encoding</code> 會改變內容的讀法，看不懂又當作沒看到，就會把每一段的長度也寫進檔案裡。</p>
+<p>發現讀不懂的時候先記著，等標頭看完、狀態也是 2 開頭，才算出錯。搬走了的那一種，內容本來就不讀，用什麼方法送都沒有關係，該說的是它搬去哪裡。</p>
 
 <h2 id="end">內容到哪裡為止</h2>
 <h3>先跑一次：少送的、被切斷的、搬走的</h3>
@@ -334,7 +335,7 @@ Makefile | <code>GET.ELF</code> | talk
 <figcaption>@@FIG:f-end@@ — 沒有說長度的話，「送完了」和「程式當掉、系統替它關了」看起來一樣。</figcaption>
 </figure>
 <!--/gen:f-end-->
-@@L path=user/get.c lines=166-197 hot=166,168,176,177,182 cap="body：把內容搬到標準輸出"@@
+@@L path=user/get.c lines=167-198 hot=167,169,177,178,183 cap="body：把內容搬到標準輸出"@@
 <p>狀態不是 200 的時候，對方還是會送內容過來，那是一頁給人看的說明。<code>get … &gt; page.htm</code> 要是把它存進去，檔案看起來好好的，打開才發現是「找不到」。所以這時候什麼都不寫到標準輸出，只在 fd 2 說原因。</p>
 <div class="ask"><p class="q">HTTP/1.0 送完就關。HTTP/1.1 可以在同一條連線上問好幾次，那怎麼知道一份回應到哪裡結束？</p>
 <p><strong>一定要在內容裡說清楚，不能靠關閉連線。兩種辦法：先算好長度，寫在 Content-Length；或是分段送（chunked），每一段前面寫這一段多長，最後送一個長度 0 的段。後者用在一邊產生一邊送、事先不知道總長的時候。兩個都弄錯的話，下一個回應就會從中間開始讀，這也是一種攻擊手法（request smuggling）的來源。</strong></p>

@@ -180,7 +180,7 @@ CHAPTERS = [
          title="TCP：掉封包也不壞", rev="de0b750", tools=TOOLS_SHIM),
     dict(key="step47", file="step47.html", num="47", badge="STEP 47", phase=PHASE12,
          label="Step 47", short="抓網頁",
-         title="在 shell 抓一個網頁", rev="1eedb83", tools=TOOLS_SHIM),
+         title="在 shell 抓一個網頁", rev="6af475f", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
