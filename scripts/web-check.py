@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 PORT = 18080
+wire = False
 WWW = Path("fs/WWW")
 BIG = Path("fs/NOTES.TXT").read_bytes() * 7        # tests/httpd.keys 在客機裡用 cat 做出來的 /WWW/BIG.TXT：比傳送環大
 bad = []
@@ -37,7 +38,13 @@ def check(what, ok, saw=""):
 
 
 def curl(path, *more, timeout=30):
-    r = subprocess.run(["curl", "-sS", "--max-time", str(timeout), "--path-as-is", *more, f"http://127.0.0.1:{PORT}{path}"], capture_output=True)
+    """線會掉封包的時候：SYN 掉過，要求又掉了，QEMU 那邊要等 6 秒才再送，而 HTTPD 只等 5 秒就關。
+    什麼都沒說就被關掉的（curl 的 52），瀏覽器會自己再連一次，這裡也是，最多兩次"""
+    for _ in range(3 if wire else 1):
+        r = subprocess.run(["curl", "-sS", "--max-time", str(timeout), "--path-as-is", *more, f"http://127.0.0.1:{PORT}{path}"], capture_output=True)
+        if r.returncode != 52:
+            break
+        log.write(f"     {path}：什麼都沒有就關了，再連一次\n")
     return r.stdout if r.returncode == 0 else b"curl: " + r.stderr
 
 
@@ -212,7 +219,7 @@ def show(path, lines=40):
     check(f"看了 {path}", True)
 
 
-def guest(log_path, wire, only, shown):
+def guest(log_path, only, shown):
     """同時在逛的這一邊"""
     try:
         if not until_open(log_path, b"httpd: waiting on port 80", 1):
@@ -241,7 +248,8 @@ def guest(log_path, wire, only, shown):
 
 
 def main():
-    args, wire, only, shown = sys.argv[1:], False, [], []
+    global wire
+    args, only, shown = sys.argv[1:], [], []
     while args[:1] and args[0].startswith("--"):
         if args[0] == "--bad":
             wire = True
@@ -253,7 +261,7 @@ def main():
         sys.exit(__doc__)
     log_path = Path(args[args.index("-l") + 1] if "-l" in args else "build/serial.log")
     log_path.unlink(missing_ok=True)
-    t = threading.Thread(target=guest, args=(log_path, wire, only, shown))
+    t = threading.Thread(target=guest, args=(log_path, only, shown))
     t.start()
     code = subprocess.call(args)
     over.set()
