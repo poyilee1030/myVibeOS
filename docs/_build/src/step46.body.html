@@ -39,13 +39,13 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <li>FIN 掉了，資料是都到了，連線關不乾淨。</li>
 <li>掉的是對方的封包就沒事，因為重送的是對方。</li>
 <li>第一段資料掉了，一個 byte 都沒有回來。</li>
-<li>前兩段有到，後面的全部沒有。</li>
+<li>這一個還是好的。它靠的不是時間，是後面會講的另一個辦法（@@S:dups@@）。</li>
 </ol>
 
 <h2 id="wait">等多久才算掉了</h2>
 <h3>先跑一次：線斷掉之後</h3>
 <p>沒有回音有兩種可能：掉了，或只是慢。等太短，慢的會白送一次；等太久，掉了要停很久。線斷掉的那條連線，最後幾個封包是這樣：</p>
-@@O run=step46/boot find="@0" n=9 marks="2|3|4|8|9"@@
+@@O run=step46/boot find="@0" n=9 marks="3|4|5|8|9"@@
 <ol class="marks">
 <li>最後一批送出去，對方再也沒有回音。</li>
 <li>一秒之後，從對方確認到的地方再送一次。</li>
@@ -86,11 +86,11 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <h2 id="dups">三個一樣的 ACK</h2>
 <h3>先跑一次：第三段掉了</h3>
 <p>等一秒在電腦裡是很久的事。其實對方已經給了線索。每收到一個跳號的封包，它都會回一個「我還在等第幾號」：</p>
-@@O run=step46/boot find="@9" n=22 marks="@dups"@@
+@@O run=step46/boot find="@9" n=22 marks="3|14|20|21|22"@@
 <ol class="marks">
 <li>第三段。這個封包在中間的線上不見了。</li>
 <li>後面的到了，對方說：我還在等 2921。</li>
-<li>第三次說一樣的話。</li>
+<li>說第三次了。</li>
 <li>馬上補第三段，從頭到尾不到一毫秒。</li>
 <li>對方一口氣確認到後面，因為後面的早就有了。</li>
 </ol>
@@ -109,7 +109,7 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <h3>先跑一次：對方放得下多少，就送多少</h3>
 <p>對方說放得下 65535 個，不表示中間的路走得下。封包多半不是壞掉，是路口的機器滿了，被丟掉的。一發現掉了就拚命重送，只會更塞。所以另外記一個數字 <code>cwnd</code>，路上最多放這麼多。不管它的話：</p>
 @@C run=step46/nocwnd@@
-@@O run=step46/nocwnd lines=1-2 marks=1@@
+@@O run=step46/nocwnd lines=1-1 marks=1@@
 <ol class="marks">
 <li>剛連上，還不知道路有多寬，就一次丟出 8000 個 byte。應該先送 3000 個試試看。</li>
 </ol>
@@ -147,9 +147,9 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <h3>先跑一次：退回去的時候，ACK 也跟著退</h3>
 <p>每個封包都要寫序號，不帶資料的 ACK 也要。很自然會填 <code>snd_nxt</code>，平常也是對的。重送的時候 <code>snd_nxt</code> 退回去了，就不對了：</p>
 @@C run=step46/ackseq@@
-@@O run=step46/ackseq lines=1-3 marks=1@@
+@@O run=step46/ackseq lines=1-1 marks=1@@
 <ol class="marks">
-<li>自己連自己，中間的線亂丟。有一條連線傳到一半，兩邊都停住，一分鐘之後逾時。</li>
+<li>自己連自己，中間的線亂丟，跑四百輪。對的做法只有四輪真的倒楣到要放棄，這樣改之後有七成傳到一半就停住。</li>
 </ol>
 <p>對方收到一個序號比較舊的封包，會當成是重複的，回一句「我在等第幾號」，就不看裡面的確認了。我們的確認一直沒有被聽到，就一直重送。兩邊都在說話，沒有人聽得到對方：</p>
 @@L path=kernel/tcp.c find="static uint32_t bare_seq(" to="^}" hot="return" cap="不帶資料的封包用哪一號"@@
