@@ -56,7 +56,7 @@ i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0 
 i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -c -o build/lock.o kernel/lock.c
 i686-elf-ld --no-warn-rwx-segments -T boot/stage2.ld -o build/stage2.elf build/stage2.o build/kernel.o build/vga.o build/serial.o build/idt.o build/isr.o build/isr_stubs.o build/pic.o build/irq.o build/pit.o build/keyboard.o build/print.o build/pmm.o build/paging.o build/heap.o build/init.o build/task.o build/switch.o build/gdt.o build/user_blob.o build/syscall.o build/process.o build/ata.o build/disk.o build/fat.o build/journal.o build/elf.o build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/tcp.o build/socket.o build/vm.o build/swap.o build/acpi.o build/apic.o build/smp.o build/ap_boot.o build/lock.o
 i686-elf-objcopy -O binary build/stage2.elf build/stage2.bin
-Built build/stage2.bin (145660 bytes payload, padded to 163840 = 320 sectors)
+Built build/stage2.bin (145852 bytes payload, padded to 163840 = 320 sectors)
 i686-elf-as -o build/crt0.o user/crt0.S
 i686-elf-gcc -std=gnu99 -ffreestanding -O2 -Wall -Wextra --param=min-pagesize=0  -Ikernel -fno-builtin -c -o build/user_hello.o user/hello.c
 i686-elf-ld --no-warn-rwx-segments -n -T user/elf.ld -o build/hello.elf build/crt0.o build/user_hello.o
@@ -164,7 +164,7 @@ mkfat: CRASH.ELF      1856 bytes  clusters 355 362 369 376
 mkfat: CALLS.ELF       980 bytes  clusters 383 390
 mkfat: TWO.ELF        2784 bytes  clusters 397 404 411 418 425 432
 mkfat: BUSY.ELF       3548 bytes  clusters 439 446 453 460 467 474 481
-mkfat: TCP.ELF        6068 bytes  clusters 488 495 502 6 13 20 27 34 41 48 55 62
+mkfat: TCP.ELF        6184 bytes  clusters 488 495 502 6 13 20 27 34 41 48 55 62 69
 mkfat: build/fs.img: 528 sectors, 503 clusters, data from sector 25
 cat build/boot.bin build/stage2.bin build/fs.img > build/os.img
 head -c $(( (4096 + 1) * 512 )) /dev/zero >> build/os.img   # Step 36：swap 區；Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
@@ -174,7 +174,7 @@ PASS: 23 行期望全部依序出現（tests/tcp.expect）
 [test] tcp: 10.0.2.77 talks to a port nobody has: SYN, ACK and FIN each get a RST, a RST gets nothing
 [test] tcp: dropped 6 broken segments, answered none of them
 tcp: before connect: read = -107; port 0 = -22; nobody listens on our port 9: connect = -111
-tcp: connected to our own port: ESTABLISHED; connect again = -106, to someone else = -106
+tcp: connected to our own port: ESTABLISHED; read 0 bytes = 0, connect again = -106, to someone else = -106
 tcp: a child closed its copy: ESTABLISHED; we closed ours -> TIME_WAIT
 [test] TCP.ELF (pid 82) exited with code 0; frames and heap as before
 [test] PASS: tcp
@@ -203,7 +203,7 @@ no TCP connections
    0.000 s -> ACK      序號 1，確認 1，視窗 0
    0.000 s -> FIN+ACK  序號 1，確認 1，視窗 0
    0.000 s <- ACK      序號 1，確認 2，視窗 65535
-   0.000 s <- FIN+ACK  序號 1，確認 2，視窗 65535
+   0.001 s <- FIN+ACK  序號 1，確認 2，視窗 65535
    0.001 s -> ACK      序號 2，確認 2，視窗 0
 10.0.2.15:49158 與 10.0.2.2:10081
    0.000 s -> SYN      序號 0
@@ -211,17 +211,17 @@ no TCP connections
    0.009 s -> ACK      序號 1，確認 1，視窗 0
    0.009 s <- FIN+ACK  序號 1，確認 1，視窗 65535
    0.009 s -> ACK      序號 1，確認 2，視窗 0
-   0.009 s -> FIN+ACK  序號 1，確認 2，視窗 0
+   0.010 s -> FIN+ACK  序號 1，確認 2，視窗 0
    0.010 s <- ACK      序號 2，確認 2，視窗 65535
 10.0.2.15:49159 與 10.0.2.2:10082
    0.000 s -> SYN      序號 0
    0.008 s <- SYN+ACK  序號 0，確認 1，視窗 65535
    0.008 s -> ACK      序號 1，確認 1，視窗 0
-   0.301 s <- RST+ACK  序號 1，確認 1，視窗 65535
+   0.300 s <- RST+ACK  序號 1，確認 1，視窗 65535
 10.0.2.15:49153 與 10.0.2.2:10083
    0.000 s -> SYN      序號 0
-   0.003 s <- RST+ACK  序號 0，確認 1，視窗 65535
-10.0.2.15:80 與 10.0.2.2:33864
+   0.007 s <- RST+ACK  序號 0，確認 1，視窗 65535
+10.0.2.15:80 與 10.0.2.2:33974
    0.000 s <- SYN      序號 0
    0.000 s -> RST+ACK  序號 0，確認 1，視窗 0
 10084 called back: connected, then got 0 bytes and the end

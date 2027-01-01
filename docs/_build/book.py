@@ -171,7 +171,7 @@ CHAPTERS = [
          title="拆開大鎖", rev="1131b3f", tools=TOOLS_SHIM),
     dict(key="step44", file="step44.html", num="44", badge="STEP 44", phase=PHASE12,
          label="Step 44", short="TCP 連線",
-         title="TCP：建立與結束一條連線", rev="75d49a3", tools=TOOLS_SHIM),
+         title="TCP：建立與結束一條連線", rev="9143f08", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

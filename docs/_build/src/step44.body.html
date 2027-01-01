@@ -202,8 +202,8 @@ Makefile | <code>TCP.ELF</code>、<code>make tcp-test</code> | state
 <!--/gen:f-wrap-->
 @@L path=kernel/tcp.c lines=218-236 hot=218,222,224,226,227,228,229 cap="process 的一段：對方確認到哪裡了"@@
 <p>「送出去的都被確認了」這一個條件就夠了。這一章我們只送 SYN 與 FIN，所以確認到最後一號，在 SYN_RCVD 代表他收到我的 SYN，在 FIN_WAIT_1 代表他收到我的 FIN。</p>
-<p>起點也不能每次都從 0 開始。同樣四個號碼的兩條連線前後腳開的話，前一條遲到的封包，序號剛好落在後一條在等的地方，就會被收下。所以起始序號跟著時鐘一直往前走，再加上每條都不同的一段，讓外面的人猜不到：</p>
-@@L path=kernel/tcp.c lines=274-282 hot=280,281 cap="起始序號"@@
+<p>起點也不能每次都從 0 開始。同樣四個號碼的兩條連線前後腳開的話，前一條遲到的封包，序號剛好落在後一條在等的地方，就會被收下。所以起始序號跟著時鐘一直往前走，再加上由四個號碼和一個開機時抽的數字算出來的一段。四個號碼一樣，那一段就一樣，新的一定排在舊的後面；號碼不同，外面的人就猜不到：</p>
+@@L path=kernel/tcp.c lines=274-287 hot=281,284,285,286 cap="起始序號"@@
 
 <h2 id="state">狀態：同一個封包，不同的意思</h2>
 <h3>先跑一次：在主機上演對手</h3>
@@ -372,7 +372,7 @@ Makefile | <code>TCP.ELF</code>、<code>make tcp-test</code> | state
 <figcaption>@@FIG:f-own@@ — 連線比 fd 活得久，所以是兩個東西。</figcaption>
 </figure>
 <!--/gen:f-own-->
-@@L path=kernel/tcp.c lines=319-329 hot=321,323,325,326 cap="tcp_close：只說一聲，不等"@@
+@@L path=kernel/tcp.c lines=327-337 hot=329,331,333,334 cap="tcp_close：只說一聲，不等"@@
 <p>Step 32 的 <code>sock_close</code> 當場就把 socket 還掉，因為行程結束的時候也會走到它，那裡不能睡。TCP 說再見要等對方，所以連線本身不能跟 socket 放在一起。<code>held</code> 是 0、狀態又是 CLOSED，這一格才算空的。</p>
 <!--gen:f-tw-->
 <figure class="fig" id="f-tw">
@@ -458,7 +458,7 @@ Makefile | <code>TCP.ELF</code>、<code>make tcp-test</code> | state
 <figcaption>@@FIG:f-netd@@ — 一個 thread 管三件事，因為一個 task 一次只能睡在一條佇列上。</figcaption>
 </figure>
 <!--/gen:f-netd-->
-@@L path=kernel/net.c lines=76-91 hot=80,81,82,85,86,87 cap="netd：三件事都看一遍，再睡"@@
+@@L path=kernel/net.c lines=76-92 hot=80,82,83,86,87,88 cap="netd：三件事都看一遍，再睡"@@
 @@L path=kernel/tcp.c lines=128-137 hot=131,134,135 cap="arm：只有比現在更早的期限，才需要叫醒它"@@
 <h3>再跑一次：送給自己，當場處理</h3>
 <p>我們還沒有 <code>listen</code>，可是自己可以連到自己的 port。這樣兩邊的 SYN 會在路上交錯，而兩邊其實是同一條連線。IP 那一層遇到自己的位址，本來是直接呼叫接收的那一段。TCP 也這樣做的話：</p>
