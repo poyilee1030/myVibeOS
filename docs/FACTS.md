@@ -538,7 +538,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 48（2027-01-01，替身工具鏈、QEMU 8.2.2、libslirp 4.7.0、主機的 curl）
 
-- payload 152956 bytes（Step 47 是 150460）。system call 多三個：35 bind、36 listen、37 accept。HTTPD.ELF 約 9 KB，根目錄 36 個檔案、2 個目錄，空的 cluster 約 147 個。
+- payload 152892 bytes（Step 47 是 150460）。system call 多三個：35 bind、36 listen、37 accept。HTTPD.ELF 約 9 KB，根目錄 36 個檔案、2 個目錄，空的 cluster 約 147 個。
 - QEMU 的 hostfwd：主機連 127.0.0.1:8080，客機看到的是 10.0.2.2 的同一個 port 號連過來。客機沒有人在聽的時候，主機那邊也會先連上，再馬上被關掉。
 - libslirp 在對方先關的時候，FIN 常常和我們的 FIN 在路上交錯，然後把它自己的 FIN 再送一次，上面帶著新的確認。
 - 客機送 RST 之前送出去的資料，libslirp 已經交給主機的程式了，所以「沒讀完就關」在這裡看不出後果；真的網路上，對方可能會丟掉。
