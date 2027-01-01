@@ -234,7 +234,7 @@ def tcp_flows(segments, lossy=False):
     """照序號走完每一條連線。回傳（錯誤, [{…}]）：who、port（對方的）、ours（我們的）、opened（誰先送 SYN）、fins（誰關的，照順序）、
     end（refused 沒開成、reset、closed、open 還沒完）、again（[我們, 對方] 重送了幾段）、isn、data（[我們, 對方] 送了幾個 byte）、
     zero（[我們, 對方] 說過幾次「放不下一個滿的封包了」，之後又打開）、none（同上，但是剛好是 0）、segs（[我們, 對方] 送了幾個有資料的封包）、
-    sent（我們的每一號送過幾次 {從起點算的序號: [(秒, 幾個 byte, 旗標), …]}）。
+    sent（我們的每一號送過幾次 {從起點算的序號: [(秒, 幾個 byte, 旗標), …]}）、asked（視窗是 0 的時候，我們哪幾秒送 1 個 byte 去問）。
     lossy：線會掉封包（Step 46）。錄的是網卡這一頭，所以對方送的會跳號、會晚到"""
     bad, flows, live = [], [], {}
     for t, mine, who, ours, port, seq, ack, flags, window, data in segments:
@@ -242,7 +242,7 @@ def tcp_flows(segments, lossy=False):
         f = live.get(key)
         if flags & SYN and not flags & ACK and (not f or f["end"] in ("closed", "refused", "reset")):
             f = live[key] = dict(who=who, port=port, ours=ours, opened=me, fins=[], end="open", again=[0, 0], isn=[None, None], next=[None, None],
-                                 acked=[None, None], data=[0, 0], t=t, edge=[None, None], shut=[None, None], zero=[0, 0], none=[0, 0], segs=[0, 0], sent={})
+                                 acked=[None, None], data=[0, 0], t=t, edge=[None, None], shut=[None, None], zero=[0, 0], none=[0, 0], segs=[0, 0], sent={}, asked=[])
             flows.append(f)
         name = f"{who}:{port} 與我們的 {ours}"
         if not f:
@@ -266,6 +266,8 @@ def tcp_flows(segments, lossy=False):
             over = behind(f["edge"][1 - me], (seq + len(data)) & 0xFFFFFFFF)
             if over > 1:                                    # 視窗是 0 的時候可以送 1 個去問
                 bad.append(f"{name}：{'我們' if mine else '對方'}多送了 {over} bytes，超過對方放得下的")
+            if over == 1 and mine:
+                f["asked"].append(t - f["t"])
         if f["next"][me] is None:
             if not flags & SYN:
                 bad.append(f"{name}：第一個封包不是 SYN")
@@ -355,7 +357,7 @@ def check_loss(flows):
     for port in (10093, 10094, 10096):
         if by[port][0]["again"][0]:
             bad.append(f"{port}：掉的是對方送的，我們卻重送了 {by[port][0]['again'][0]} 段")
-    asked = sorted(t for tries in by[10098][0]["sent"].values() for t, n, _ in tries if n == 1)
+    asked = by[10098][0]["asked"]
     wait = [round(b - a, 2) for a, b in zip(asked, asked[1:])]
     if not asked or min(wait, default=1) < 0.95:       # 關幾次要看對方讀多快，所以不數次數，看有沒有等夠久才問
         bad.append(f"10098：視窗是 0 的時候，應該每次等 1 秒以上、送 1 個 byte 去問，實際問 {len(asked)} 次，隔 {wait}")
