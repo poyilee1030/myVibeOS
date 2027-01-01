@@ -37,6 +37,7 @@ static const char *error_text(int e) {
     case -ECONNREFUSED: return ": nobody is listening there";
     case -ETIMEDOUT:    return ": no answer";
     case -EHOSTUNREACH: return ": no such machine";
+    case -EPIPE:
     case -ECONNRESET:   return ": the connection was cut";
     case -ENOBUFS:      return ": too many connections";
     case -EINTR:        return ": interrupted";
@@ -63,10 +64,10 @@ static int next(void) {
     return (unsigned char)buf[at++];
 }
 
-/* 讀一行標頭到 line，不含換行。規格是 \r\n，只有 \n 的也收。回 0：連線先結束了，或標頭太長 */
+/* 讀一行標頭到 line，不含換行。規格是 \r\n，只有 \n 的也收。回 0：連線先結束了，或標頭太長（left 用完了）*/
 static int next_line(int *left) {
     int n = 0, c;
-    while ((c = next()) >= 0 && --*left > 0) {
+    while (--*left > 0 && (c = next()) >= 0) {
         if (c == '\n') {
             if (n > 0 && line[n - 1] == '\r') n--;
             line[n] = 0;
@@ -205,14 +206,17 @@ int main(int argc, char **argv) {
     at = have = trouble = 0;
     int port, len = parse(url, &port);
     if (len < 0 || dial(url, port)) return 1;
+    signal(SIGPIPE, SIG_IGN);          /* 一連上就被切斷的話，write 會讓我們被結束，一個字都來不及說 */
     for (int done = 0, n; done < len; done += n) {
         n = write(fd, request + done, len - done);
         if (n < 0) return fail(url, error_text(n));
     }
+    signal(SIGPIPE, SIG_DFL);          /* 標準輸出的那一種照舊：get … | 讀夠就走的人，我們也跟著停 */
 
     int left = HEAD_MAX, size = -1, code, moved = 0;
+    const char *odd = 0;               /* 內容會讀不出來的原因：先看狀態，真的要讀內容的時候才算錯 */
     static char status[sizeof line], where[sizeof line];
-    if (!next_line(&left)) return fail(url, trouble ? error_text(trouble) : ": no answer, they just closed");
+    if (!next_line(&left)) return fail(url, trouble ? error_text(trouble) : have ? ": that is not a web server" : ": no answer, they just closed");
     /* HTTP/1.0 200 OK：版本、三位數字、給人看的說明（可以沒有）*/
     const char *s = line + 5;
     if (!starts(line, "http/")) return fail(url, ": that is not a web server");
@@ -222,14 +226,15 @@ int main(int argc, char **argv) {
     if (!code) return fail(url, ": that is not a web server");
     for (int i = 0; (status[i] = s[i]); i++) { }
     for (;;) {
-        if (!next_line(&left)) return fail(url, trouble ? error_text(trouble) : ": the connection ended in the middle of the headers");
+        if (!next_line(&left)) return fail(url, trouble ? error_text(trouble) : left <= 0 ? ": the headers never end" : ": the connection ended in the middle of the headers");
         if (!line[0]) break;           /* 空行：標頭到這裡為止 */
         const char *v;
         if ((v = header("content-length"))) {
-            size = number(v);
-            if (size < 0) return fail(url, ": a Content-Length that makes no sense");
+            int n = number(v);
+            if (n < 0 || (size >= 0 && n != size)) odd = ": a Content-Length that makes no sense";   /* 兩個不一樣的：不知道該信哪一個 */
+            size = n;
         } else if (header("transfer-encoding")) {
-            return fail(url, ": they send it in chunks, which we cannot read");
+            odd = ": they send it in chunks, which we cannot read";
         } else if ((v = header("location"))) {
             moved = 1;
             for (int i = 0; (where[i] = v[i]); i++) { }
@@ -247,5 +252,5 @@ int main(int argc, char **argv) {
         eputs("\n");
         return 1;
     }
-    return body(url, size);
+    return odd ? fail(url, odd) : body(url, size);
 }

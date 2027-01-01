@@ -7,7 +7,7 @@
   8001  故意出怪招的網站，路徑決定哪一招：
           /drip     整個回應一次送 1 個 byte，中間停一下   /lie      說有 1000 bytes，只送 600 就關
           /cut      送 600 bytes 之後丟 RST                /gone     301，說要去哪裡
-          /host     把收到的 Host 送回來                   /stall    送 100 bytes，之後不說話，也不關
+          /host     把收到的 Host 送回來                   /stall    送一行，之後不說話，也不關
           /talk     不是 HTTP                              /shut     什麼都不說就關
 
 用法：python3 scripts/http-stub.py 指令 參數…      開好、跑那個指令、把它的結束碼原樣傳回去。

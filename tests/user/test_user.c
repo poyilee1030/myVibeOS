@@ -31,10 +31,13 @@ static struct {
     int page_len, piece;               /* 有幾個 byte；一次 read 最多給幾個（0 = 都給）*/
     int page_end;                      /* 送完之後 read 回什麼：0 = 檔尾 */
     int refuse;                        /* connect 回什麼 */
+    int cut_early;                     /* TCP：一連上就被切斷，寫的時候才發現 */
     void (*answer)(unsigned char *msg, int *len);   /* DNS：把問題改成回答 */
 } k;
 static int tries, on_wire, kind, limit;
 static int out_writes, err_writes;
+static long pipe_action;                       /* SIGPIPE 現在怎麼辦；pipe_deaths：被它結束幾次 */
+static int pipe_deaths;
 static char out[4096], err[4096], asked[2048];
 static int asked_len, page_at, dialed;         /* 送給網站的；它送到哪裡了；連到哪個 port */
 static struct { unsigned at; int len; unsigned char data[600]; } mail[64];
@@ -48,6 +51,10 @@ static void deliver(unsigned after, const void *data, int len) {
 
 static int sock_write(const unsigned char *p, int len) {
     if (kind == SOCK_TCP) {
+        if (k.cut_early) {
+            pipe_deaths += pipe_action != SIG_IGN;    /* 沒有忽略的話，程式到這裡就沒了 */
+            return -EPIPE;
+        }
         int part = len > 20 ? 20 : len;               /* 一次收不完：write 可以只寫一部分 */
         memcpy(asked + asked_len, p, (size_t)part);
         asked_len += part;
@@ -109,6 +116,7 @@ int syscall3(int n, long a, long b, long c) {
     case SYS_OPEN:    return -ENOENT;                      /* 沒有 DNS.TXT */
     case SYS_CLOSE:   return 0;
     case SYS_GETPID:  return 7;
+    case SYS_SIGNAL:  if (a == SIGPIPE) pipe_action = b; return 0;
     case SYS_SLEEP:   k.now += (unsigned)a; return 0;
     case SYS_SOCKET:  kind = (int)a; limit = (int)b; return 5;
     case SYS_CONNECT: dialed = (int)c; return kind == SOCK_TCP ? k.refuse : 0;
@@ -136,6 +144,8 @@ static void reset(void) {
     k.echo_delay = 1;
     asked_len = page_at = dialed = 0;
     asked[0] = 0;
+    pipe_action = SIG_DFL;
+    pipe_deaths = 0;
     tries = on_wire = mails = taken = out_writes = err_writes = 0;
     out[0] = err[0] = 0;
 }
@@ -300,9 +310,19 @@ int main(void) {
     check("get: a length that makes no sense", every_way("HTTP/1.0 200 OK\r\nContent-Length: 99999999999\r\n\r\nx", 1, "", "no sense") && every_way("HTTP/1.0 200 OK\r\nContent-Length: -1\r\n\r\nx", 1, "", "no sense")
           && every_way("HTTP/1.0 200 OK\r\nContent-Length: 1x\r\n\r\nx", 1, "", "no sense"));
     check("get: it ends in the headers", every_way("HTTP/1.0 200 OK\r\nContent-Le", 1, "", "in the middle of the headers"));
+    check("get: chunks we do not have to read", every_way("HTTP/1.1 301 Moved\r\nTransfer-Encoding: chunked\r\nLocation: /y\r\n\r\n", 1, "", "301 Moved, it is now at /y\n")
+          && every_way("HTTP/1.1 404 No\r\nContent-Length: x\r\n\r\n", 1, "", "404 No\n"));
+    check("get: two lengths: wrong if they differ", every_way("HTTP/1.0 200 OK\r\nContent-Length: 9\r\nContent-Length: 2\r\n\r\nok1234567", 1, "", "no sense")
+          && every_way("HTTP/1.0 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok", 0, "ok", "get: 2 bytes\n"));
+    check("get: a few words, no line", every_way("hello", 1, "", "not a web server"));
     check("get: it ends before anything", every_way("", 1, "", "they just closed"));
     k.page_end = -ECONNRESET;
     check("get: cut in the body", every_way("HTTP/1.0 200 OK\r\n\r\nhalf", 1, "half", "the connection was cut"));
+    reset();
+    k.cut_early = 1;
+    check("get: cut before we could ask", get("10.0.2.2/", "") == 1 && !pipe_deaths && strstr(err, "the connection was cut"));
+    reset();
+    check("get: SIGPIPE is back before the body", get("10.0.2.2/", "HTTP/1.0 200 OK\r\n\r\nx") == 0 && pipe_action == SIG_DFL);
     reset();
     k.refuse = -ECONNREFUSED;
     check("get: nobody is listening", get("10.0.2.2:81/", "") == 1 && strstr(err, "nobody is listening"));
@@ -310,7 +330,7 @@ int main(void) {
     memset(endless, 'h', sizeof endless - 1);
     memcpy(endless, "HTTP/1.0 200 OK\r\n", 17);
     reset();
-    check("get: headers without an end", get("10.0.2.2/", endless) == 1 && page_at < 39000 && !out[0]);
+    check("get: headers without an end", get("10.0.2.2/", endless) == 1 && page_at < 39000 && !out[0] && strstr(err, "never end"));
     strcpy(endless + 900, "\r\nContent-Length: 3\r\n\r\nyes");
     reset();
     check("get: a header longer than we keep", get("10.0.2.2/", endless) == 0 && !strcmp(out, "yes"));
