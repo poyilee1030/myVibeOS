@@ -65,6 +65,14 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <p>myVibeOS：<code>user/tcp.c</code> 的 <code>receive</code> 就是一個讀到湊滿的迴圈。</p></div>
 
 <h2 id="rings">兩個環，六個序號</h2>
+<h3>先跑一次：一次寫 20000 個，線上是幾個封包</h3>
+@@O run=step45/boot lines=185-198 marks=189,191,195,197@@
+<ol class="marks">
+<li>程式先寫了 4 個 byte，告訴對方要核對哪一種。寫完就送，不等後面的。</li>
+<li>接著一次寫 20000 個。一個封包最多裝 1460 個。</li>
+<li>這一個只有 1176：kernel 一次從程式那裡抄 4096 個，這是第一份的尾巴。</li>
+<li>第二份又從 1460 開始。程式只寫了一次，對方收到十幾個封包。</li>
+</ol>
 <p>每條連線從 heap 拿兩個 8 KB 的環。寫的那個放「程式寫了、對方還沒確認」的，讀的那個放「收到了、程式還沒讀」的。全部的狀態就是六個序號：</p>
 <!--gen:f-rings-->
 <figure class="fig" id="f-rings">
@@ -148,7 +156,7 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <li>我們還是一直送，它每收一個就丟一個、再說一次。丟掉的那些我們以為送到了，永遠不會再送。</li>
 </ol>
 <p>照規矩來的時候，同一個地方是這樣：</p>
-@@O run=step45/boot lines=199-205 marks=201,202,203,204@@
+@@O run=step45/boot lines=213-219 marks=215,216,217,218@@
 <ol class="marks">
 <li>它只剩 1256 個 byte 的位置，我們就剛好送 1256 個。</li>
 <li>滿了。我們停下來，環很快也塞滿，<code>write</code> 睡著。</li>
@@ -156,7 +164,7 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <li>馬上繼續送。一個 byte 都沒有白送。</li>
 </ol>
 <p>反過來，我們晚了才讀，每個 ACK 裡的視窗就越來越小：</p>
-@@O run=step45/boot lines=185-198 marks=188,191,197,198@@
+@@O run=step45/boot lines=199-212 marks=202,205,211,212@@
 <ol class="marks">
 <li>我們說：放得下 8192。</li>
 <li>收到 1440，程式還沒讀，剩 6752。</li>
@@ -204,7 +212,7 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 @@C run=step45/noupdate@@
 @@O run=step45/noupdate lines=1-12 marks=4,8,9,10@@
 <ol class="marks">
-<li>下一個測試是我們晚讀，就卡在那裡，30 秒也沒有做完。</li>
+<li>下一個測試是我們晚讀，就卡在那裡，十幾秒也沒有做完。</li>
 <li>我們說剩 992。之後程式把環讀空了，可是沒有人告訴對方。</li>
 <li>將近五秒，是對方自己等不下去，塞了剩下的 992 個進來試試看。</li>
 <li>這時候我們有封包要回，新的視窗才跟著出去。過一會兒又滿，又等五秒。</li>
@@ -258,7 +266,13 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <p><code>rcv_told</code> 是跟對方說過的那條界線。空位不到一個封包，就照舊說原來的那條。規格把這種越切越碎的情形叫做糊塗視窗症候群，收的人和送的人都要避免，<code>output</code> 裡的 <code>flying ? 0 : room</code> 就是送的那一邊。</p>
 
 <h2 id="take">收下來：只收剛好接得上的</h2>
-<p>對方沒聽到我們的 ACK，就會再送一次，而且這次可能多帶一些新的。所以收到的一段資料，前面可能有一截已經收過：</p>
+<h3>先跑一次：收過的那一截，又抄一次</h3>
+<p>對方沒聽到我們的 ACK，就會再送一次，而且這次可能多帶一些新的。所以收到的一段資料，前面可能有一截已經收過。QEMU 的線不會掉封包，碰不到這種事，所以在主機上演。第 1 到 10 個收過了，再寄一段從第 6 個開始的，忘了跳過前面：</p>
+@@C run=step45/overlap@@
+@@O run=step45/overlap lines=1-1 marks=1@@
+<ol class="marks">
+<li>個數是對的，內容錯了。只比長度的測試抓不到，所以這一章的測試每個 byte 都核對。</li>
+</ol>
 <!--gen:f-overlap-->
 <figure class="fig" id="f-overlap">
 <svg viewBox="0 0 900 300" role="img" aria-label="收到的資料和已經收過的比，有四種：剛好接上，收；前半收過了，只收後半；全部收過了，不收；中間有洞，不收。四種都回 ACK">
@@ -297,7 +311,13 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 <p>封包可能晚到，先送的後到。確認得比較早的那個，它說的視窗也是以前的，所以不聽。</p>
 
 <h2 id="page">read 與 write：會睡的先做完</h2>
-<p>程式給的緩衝區可能還沒有實體頁，要準備一個，那可能要讀硬碟，會睡。睡著的時候，同一個 fd 的另一個行程可能先把資料讀走：</p>
+<h3>先跑一次：用睡著之前看到的數字</h3>
+<p>程式給的緩衝區可能還沒有實體頁，要準備一個，那可能要讀硬碟，會睡。睡著的時候，同一個 fd 的另一個行程可能先把資料讀走。把兩個步驟對調，先看有幾個、再準備頁：</p>
+@@C run=step45/stale@@
+@@O run=step45/stale lines=1-1 marks=1@@
+<ol class="marks">
+<li>只剩 4 個，卻抄出了 10 個。</li>
+</ol>
 <!--gen:f-page-->
 <figure class="fig" id="f-page">
 <svg viewBox="0 0 900 270" role="img" aria-label="先算好有 10 個，再準備頁；睡著的時候另一個行程讀走 6 個；醒來照 10 個抄，就抄到還沒收的。對的順序是先準備頁，再看有幾個">
@@ -345,6 +365,12 @@ tests/net/test_tcp.c | 視窗、重疊、MSS、沒讀完就關 | take
 
 <h2 id="cut">沒讀完就關</h2>
 <p>對方送來的還沒讀完，程式就 <code>close</code> 了，要怎麼說再見？</p>
+<h3>先跑一次：還有 4 個沒讀</h3>
+@@O run=step45/boot lines=174-175 marks=174,175@@
+<ol class="marks">
+<li>這是自己連自己，寫進去的自己讀得到。</li>
+<li>再寫 4 個，不讀就關。連線馬上不見了，沒有留下 TIME_WAIT。</li>
+</ol>
 <!--gen:f-unread-->
 <figure class="fig" id="f-unread">
 <svg viewBox="0 0 900 250" role="img" aria-label="close 的時候接收環還有沒讀的資料，送 RST；都讀完了，把傳送環的送完再送 FIN">

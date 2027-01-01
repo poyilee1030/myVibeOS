@@ -30,7 +30,7 @@ python3 - <<'PY'
 p = 'kernel/tcp.c'
 s = open(p).read()
 for old, new in (('    if (edge - c->rcv_told >= MSS) {', '    if (c->peer != NET_IP || edge - c->rcv_told >= MSS) {   /* 實驗：空出幾個就說幾個 */'),
-                 ('c->rcv_read + BUF - c->rcv_told >= BUF / 2)', '(c->peer == NET_IP ? BUF / 2 : 1))')):
+                 ('c->rcv_read + BUF - c->rcv_told >= BUF / 2)', 'c->rcv_read + BUF - c->rcv_told >= (c->peer == NET_IP ? BUF / 2 : 1))')):
     assert s.count(old) == 1
     s = s.replace(old, new)
 open(p, 'w').write(s)

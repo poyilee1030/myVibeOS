@@ -236,6 +236,8 @@ cd ../myvibeos-step45</pre></div>
 python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 150 -p build/tcp-data.pcap -k tests/tcp-data.keys tests/tcp-data.expect
 tr -d '\r' &lt; build/serial.log | sed -n '/^tcp: to ourselves/,/^tcp: a child wrote/p'
 tr -d '\r' &lt; build/serial.log | sed -n '/^vibeOS&gt; tcp data/,/^tcp: all/p'
+python3 scripts/tcp-trace.py build/tcp-data.pcap 10089 &gt; build/check.txt
+awk '/^10/ { n++ } n == 2' build/check.txt | head -14
 python3 scripts/tcp-trace.py build/tcp-data.pcap 10087 &gt; build/late.txt
 sed -n '1,14p' build/late.txt
 python3 scripts/tcp-trace.py build/tcp-data.pcap 10086 &gt; build/slow.txt
@@ -249,7 +251,7 @@ tcp: we read late: 100000, then the end: 0, CLOSE_WAIT  <span class="mk">④</sp
 tcp: two connections at once, different bytes: 2 of 2 right
 tcp: they reset: read = -104, a child wrote: exit code 141, SIGPIPE ignored: write = -32  <span class="mk">⑤</span>
 tcp: read into a 64 KB buffer = 2000, frames taken: 1
-tcp: all of it as it should be</pre></div><p class="outnote">節錄：只列出第 176–184 行，完整輸出共 206 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+tcp: all of it as it should be</pre></div><p class="outnote">節錄：只列出第 176–184 行，完整輸出共 220 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
 <ol class="marks">
 <li><b>①</b>一邊送 100 KB，一邊收它原樣送回來的。</li>
 <li><b>②</b>同樣的內容，一次寫 1 個、20000 個、1461 個 byte，對方收到的都一樣。1461 剛好比一個封包多 1。</li>
@@ -292,6 +294,27 @@ tcp: all of it as it should be</pre></div><p class="outnote">節錄：只列出�
 <p>myVibeOS：<code>user/tcp.c</code> 的 <code>receive</code> 就是一個讀到湊滿的迴圈。</p></div>
 
 <h2 id="rings"><span class="no">45.2</span>兩個環，六個序號</h2>
+<h3>先跑一次：一次寫 20000 個，線上是幾個封包</h3>
+<div class="outblock" data-run="step45/boot" data-lines="185-198"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:49156 與 10.0.2.2:10089
+   0.000 s -&gt; SYN      序號 0
+   0.003 s &lt;- SYN+ACK  序號 0，確認 1，視窗 65535
+   0.003 s -&gt; ACK      序號 1，確認 1，視窗 8192
+   0.003 s -&gt; ACK      序號 1，4 bytes，確認 1，視窗 8192  <span class="mk">①</span>
+   0.003 s &lt;- ACK      序號 1，確認 5，視窗 65535
+   0.003 s -&gt; ACK      序號 5，1460 bytes，確認 1，視窗 8192  <span class="mk">②</span>
+   0.003 s &lt;- ACK      序號 1，確認 1465，視窗 65535
+   0.003 s -&gt; ACK      序號 1465，1460 bytes，確認 1，視窗 8192
+   0.003 s &lt;- ACK      序號 1，確認 2925，視窗 65535
+   0.003 s -&gt; ACK      序號 2925，1176 bytes，確認 1，視窗 8192  <span class="mk">③</span>
+   0.003 s &lt;- ACK      序號 1，確認 4101，視窗 65535
+   0.003 s -&gt; ACK      序號 4101，1460 bytes，確認 1，視窗 8192  <span class="mk">④</span>
+   0.003 s &lt;- ACK      序號 1，確認 5561，視窗 65535</pre></div><p class="outnote">節錄：只列出第 185–198 行，完整輸出共 220 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>程式先寫了 4 個 byte，告訴對方要核對哪一種。寫完就送，不等後面的。</li>
+<li><b>②</b>接著一次寫 20000 個。一個封包最多裝 1460 個。</li>
+<li><b>③</b>這一個只有 1176：kernel 一次從程式那裡抄 4096 個，這是第一份的尾巴。</li>
+<li><b>④</b>第二份又從 1460 開始。程式只寫了一次，對方收到十幾個封包。</li>
+</ol>
 <p>每條連線從 heap 拿兩個 8 KB 的環。寫的那個放「程式寫了、對方還沒確認」的，讀的那個放「收到了、程式還沒讀」的。全部的狀態就是六個序號：</p>
 <!--gen:f-rings-->
 <figure class="fig" id="f-rings">
@@ -401,13 +424,13 @@ tcp: 1 byte at a time: ok, 20000 at once: ok, 1461 at a time: ok  <span class="m
 <li><b>③</b>我們還是一直送，它每收一個就丟一個、再說一次。丟掉的那些我們以為送到了，永遠不會再送。</li>
 </ol>
 <p>照規矩來的時候，同一個地方是這樣：</p>
-<div class="outblock" data-run="step45/boot" data-lines="199-205"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">4417-   0.088 s -&gt; ACK      序號 2939309，696 bytes，確認 1，視窗 8192
-4418-   0.088 s &lt;- ACK      序號 1，確認 2940005，視窗 1256
-4419-   0.088 s -&gt; ACK      序號 2940005，1256 bytes，確認 1，視窗 8192  <span class="mk">①</span>
-4420:   0.088 s &lt;- ACK      序號 1，確認 2941261，視窗 0  <span class="mk">②</span>
-4421-   8.661 s &lt;- ACK      序號 1，確認 2941261，視窗 65535  <span class="mk">③</span>
-4422-   8.662 s -&gt; ACK      序號 2941261，1460 bytes，確認 1，視窗 8192  <span class="mk">④</span>
-4423-   8.662 s &lt;- ACK      序號 1，確認 2942721，視窗 65535</pre></div><p class="outnote">節錄：只列出第 199–205 行，完整輸出共 206 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+<div class="outblock" data-run="step45/boot" data-lines="213-219"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">4417-   0.075 s -&gt; ACK      序號 2939309，696 bytes，確認 1，視窗 8192
+4418-   0.075 s &lt;- ACK      序號 1，確認 2940005，視窗 1256
+4419-   0.075 s -&gt; ACK      序號 2940005，1256 bytes，確認 1，視窗 8192  <span class="mk">①</span>
+4420:   0.075 s &lt;- ACK      序號 1，確認 2941261，視窗 0  <span class="mk">②</span>
+4421-   8.597 s &lt;- ACK      序號 1，確認 2941261，視窗 65535  <span class="mk">③</span>
+4422-   8.597 s -&gt; ACK      序號 2941261，1460 bytes，確認 1，視窗 8192  <span class="mk">④</span>
+4423-   8.597 s &lt;- ACK      序號 1，確認 2942721，視窗 65535</pre></div><p class="outnote">節錄：只列出第 213–219 行，完整輸出共 220 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
 <ol class="marks">
 <li><b>①</b>它只剩 1256 個 byte 的位置，我們就剛好送 1256 個。</li>
 <li><b>②</b>滿了。我們停下來，環很快也塞滿，<code>write</code> 睡著。</li>
@@ -415,10 +438,10 @@ tcp: 1 byte at a time: ok, 20000 at once: ok, 1461 at a time: ok  <span class="m
 <li><b>④</b>馬上繼續送。一個 byte 都沒有白送。</li>
 </ol>
 <p>反過來，我們晚了才讀，每個 ACK 裡的視窗就越來越小：</p>
-<div class="outblock" data-run="step45/boot" data-lines="185-198"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:49159 與 10.0.2.2:10087
+<div class="outblock" data-run="step45/boot" data-lines="199-212"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:49159 與 10.0.2.2:10087
    0.000 s -&gt; SYN      序號 0
-   0.007 s &lt;- SYN+ACK  序號 0，確認 1，視窗 65535
-   0.007 s -&gt; ACK      序號 1，確認 1，視窗 8192  <span class="mk">①</span>
+   0.001 s &lt;- SYN+ACK  序號 0，確認 1，視窗 65535
+   0.001 s -&gt; ACK      序號 1，確認 1，視窗 8192  <span class="mk">①</span>
    0.008 s &lt;- ACK      序號 1，1440 bytes，確認 1，視窗 65535
    0.008 s &lt;- ACK      序號 1441，1440 bytes，確認 1，視窗 65535
    0.009 s -&gt; ACK      序號 1，確認 1441，視窗 6752  <span class="mk">②</span>
@@ -428,7 +451,7 @@ tcp: 1 byte at a time: ok, 20000 at once: ok, 1461 at a time: ok  <span class="m
    0.009 s &lt;- ACK      序號 5761，1440 bytes，確認 1，視窗 65535
    0.009 s -&gt; ACK      序號 1，確認 4321，視窗 3872
    0.009 s -&gt; ACK      序號 1，確認 5761，視窗 2432  <span class="mk">③</span>
-   0.009 s -&gt; ACK      序號 1，確認 7201，視窗 992  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 185–198 行，完整輸出共 206 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+   0.009 s -&gt; ACK      序號 1，確認 7201，視窗 992  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 199–212 行，完整輸出共 220 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
 <ol class="marks">
 <li><b>①</b>我們說：放得下 8192。</li>
 <li><b>②</b>收到 1440，程式還沒讀，剩 6752。</li>
@@ -502,7 +525,7 @@ tcp: they read slowly: ok, we waited for them  <span class="mk">①</span>
    4.848 s &lt;- ACK      序號 8193，1440 bytes，確認 1，視窗 65535
    4.848 s &lt;- ACK      序號 9633，1440 bytes，確認 1，視窗 65535</pre></div>
 <ol class="marks">
-<li><b>①</b>下一個測試是我們晚讀，就卡在那裡，30 秒也沒有做完。</li>
+<li><b>①</b>下一個測試是我們晚讀，就卡在那裡，十幾秒也沒有做完。</li>
 <li><b>②</b>我們說剩 992。之後程式把環讀空了，可是沒有人告訴對方。</li>
 <li><b>③</b>將近五秒，是對方自己等不下去，塞了剩下的 992 個進來試試看。</li>
 <li><b>④</b>這時候我們有封包要回，新的視窗才跟著出去。過一會兒又滿，又等五秒。</li>
@@ -594,7 +617,21 @@ Traceback (most recent call last):  <span class="mk">②</span></pre></div><p cl
 <p><code>rcv_told</code> 是跟對方說過的那條界線。空位不到一個封包，就照舊說原來的那條。規格把這種越切越碎的情形叫做糊塗視窗症候群，收的人和送的人都要避免，<code>output</code> 裡的 <code>flying ? 0 : room</code> 就是送的那一邊。</p>
 
 <h2 id="take"><span class="no">45.5</span>收下來：只收剛好接得上的</h2>
-<p>對方沒聽到我們的 ACK，就會再送一次，而且這次可能多帶一些新的。所以收到的一段資料，前面可能有一截已經收過：</p>
+<h3>先跑一次：收過的那一截，又抄一次</h3>
+<p>對方沒聽到我們的 ACK，就會再送一次，而且這次可能多帶一些新的。所以收到的一段資料，前面可能有一截已經收過。QEMU 的線不會掉封包，碰不到這種事，所以在主機上演。第 1 到 10 個收過了，再寄一段從第 6 個開始的，忘了跳過前面：</p>
+<div class="cmdblock" data-run="step45/overlap"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/tcp.c'
+s = open(p).read()
+old = 'take(c, s-&gt;data + had, len)'
+assert s.count(old) == 1
+open(p, 'w').write(s.replace(old, 'take(c, s-&gt;data, len)'))   # 實驗：沒有跳過收過的那一截
+PY
+make tcp-test 2&gt;&amp;1 | grep FAIL
+git checkout -q kernel/</pre></div>
+<div class="outblock" data-run="step45/overlap" data-lines="1-1"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">FAIL 讀：不管封包怎麼分：tcp_read(c, 0, 100, 0) == 17 &amp;&amp; right(0, 8, 17)（第 473 行）  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 1 行，完整輸出共 2 行（存檔 docs/_build/runs/step45/overlap.txt）。</p>
+<ol class="marks">
+<li><b>①</b>個數是對的，內容錯了。只比長度的測試抓不到，所以這一章的測試每個 byte 都核對。</li>
+</ol>
 <!--gen:f-overlap-->
 <figure class="fig" id="f-overlap">
 <svg viewBox="0 0 900 300" role="img" aria-label="收到的資料和已經收過的比，有四種：剛好接上，收；前半收過了，只收後半；全部收過了，不收；中間有洞，不收。四種都回 ACK">
@@ -633,7 +670,21 @@ Traceback (most recent call last):  <span class="mk">②</span></pre></div><p cl
 <p>封包可能晚到，先送的後到。確認得比較早的那個，它說的視窗也是以前的，所以不聽。</p>
 
 <h2 id="page"><span class="no">45.6</span>read 與 write：會睡的先做完</h2>
-<p>程式給的緩衝區可能還沒有實體頁，要準備一個，那可能要讀硬碟，會睡。睡著的時候，同一個 fd 的另一個行程可能先把資料讀走：</p>
+<h3>先跑一次：用睡著之前看到的數字</h3>
+<p>程式給的緩衝區可能還沒有實體頁，要準備一個，那可能要讀硬碟，會睡。睡著的時候，同一個 fd 的另一個行程可能先把資料讀走。把兩個步驟對調，先看有幾個、再準備頁：</p>
+<div class="cmdblock" data-run="step45/stale"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 - &lt;&lt;'PY'
+p = 'kernel/tcp.c'
+s = open(p).read()
+old = 'uint32_t left = c-&gt;rcv_nxt - (uint32_t)c-&gt;ended - c-&gt;rcv_read;'
+assert s.count(old) == 1
+open(p, 'w').write(s.replace(old, 'uint32_t left = have;'))   # 實驗：用準備頁之前看到的
+PY
+make tcp-test 2&gt;&amp;1 | grep FAIL
+git checkout -q kernel/</pre></div>
+<div class="outblock" data-run="step45/stale" data-lines="1-1"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>只剩 4 個，卻抄出了 10 個。</li>
+</ol>
 <!--gen:f-page-->
 <figure class="fig" id="f-page">
 <svg viewBox="0 0 900 270" role="img" aria-label="先算好有 10 個，再準備頁；睡著的時候另一個行程讀走 6 個；醒來照 10 個抄，就抄到還沒收的。對的順序是先準備頁，再看有幾個">
@@ -681,6 +732,13 @@ Traceback (most recent call last):  <span class="mk">②</span></pre></div><p cl
 
 <h2 id="cut"><span class="no">45.7</span>沒讀完就關</h2>
 <p>對方送來的還沒讀完，程式就 <code>close</code> 了，要怎麼說再見？</p>
+<h3>先跑一次：還有 4 個沒讀</h3>
+<div class="outblock" data-run="step45/boot" data-lines="174-175"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">tcp: to ourselves: wrote 6000, read 6000; kernel pointer: write = -14, read = -14  <span class="mk">①</span>
+tcp: a child wrote 50000, we read 50000; closed with 4 bytes unread: gone  <span class="mk">②</span></pre></div><p class="outnote">節錄：只列出第 174–175 行，完整輸出共 220 行（存檔 docs/_build/runs/step45/boot.txt）。</p>
+<ol class="marks">
+<li><b>①</b>這是自己連自己，寫進去的自己讀得到。</li>
+<li><b>②</b>再寫 4 個，不讀就關。連線馬上不見了，沒有留下 TIME_WAIT。</li>
+</ol>
 <!--gen:f-unread-->
 <figure class="fig" id="f-unread">
 <svg viewBox="0 0 900 250" role="img" aria-label="close 的時候接收環還有沒讀的資料，送 RST；都讀完了，把傳送環的送完再送 FIN">
