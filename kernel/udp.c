@@ -15,14 +15,9 @@
 #include "socket.h"
 #include "syscall_nr.h"
 
-/* 假的標頭加上 UDP（標頭與內容）的總和 */
+/* 假的標頭加上 UDP（標頭與內容）的總和。假的標頭 TCP 也要，所以放在 ip.c（Step 44）*/
 static uint32_t sum_with_pseudo(uint32_t src, uint32_t dst, const void *udp, uint32_t len) {
-    struct {
-        uint32_t src, dst;
-        uint8_t  zero, proto;
-        uint16_t len;
-    } __attribute__((packed)) pseudo = { htonl(src), htonl(dst), 0, IP_UDP, htons((uint16_t)len) };
-    return sum_add(sum_add(0, &pseudo, sizeof pseudo), udp, len);
+    return sum_add(sum_pseudo(src, dst, IP_UDP, len), udp, len);
 }
 
 int udp_send(uint32_t dst, uint16_t src_port, uint16_t dst_port, uint8_t *frame, uint32_t len) {

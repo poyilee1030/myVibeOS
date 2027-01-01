@@ -1,0 +1,542 @@
+<!--LEDE-->
+<p>UDP 送出去就不管了。要讓瀏覽器跟我們說話，得會 <strong class="k">TCP</strong>。這一章先不送資料，只做頭和尾：怎麼讓兩台機器都確定「我們連上了」，又怎麼好好說再見。線上什麼都沒有，一條連線其實是兩邊各自記著的一份狀態，這一章就是在做那一份。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>程式 <code>connect</code> 真的去敲對方的門，連上才返回；沒有人聽、沒有人理、中途被切斷，各有自己的錯誤碼；<code>close</code> 之後連線還會自己把再見說完，說完了一點記憶體都不留。</dd>
+<dt>誰和誰互動</dt><dd>程式：<code>connect</code> → <code>sock_connect</code> → <code>tcp_connect</code>，送 SYN、睡著。netd：<code>tcp_input</code> → <code>find</code> → <code>process</code>，改狀態、叫醒它。時間到了也是 netd 做：<code>tcp_expire</code>。主機上：<code>tcp-stub.py</code> 當對手，<code>tcp-trace.py</code> 把線上的封包印出來。</dd>
+<dt>這一章不講</dt><dd>收送資料（Step 45）；掉了要重送（Step 46）；讓別人連進來（Step 48）。現在 SYN 掉了就是等 10 秒放棄。</dd>
+<!--FILES-->
+kernel/tcp.h | 新檔：標頭的格式、給別人用的函式 | life
+kernel/tcp.c | 新檔：連線表、狀態、時間 | state
+kernel/ip.c | 協定 6 交給 TCP；送給自己的先排隊；假的標頭搬到這裡 | netd
+kernel/ip.h | 宣告 | netd
+kernel/net.c | netd 多等兩件事；沒有網卡也有 netd | netd
+kernel/net.h | <code>net_wake</code>、壞掉的 TCP 數幾個 | netd
+kernel/udp.c | 假的標頭改用共用的 | life
+kernel/socket.c | <code>SOCK_TCP</code>：轉給 tcp.c | own
+kernel/socket.h | 註解 | own
+kernel/syscall.c | <code>netstat</code> | own
+kernel/syscall_nr.h | 新的 system call 與四個錯誤碼 | own
+kernel/kernel.c | 開機測試：給沒有人的 port、壞掉的封包 | refuse
+user/tcp.c | 新檔：<code>TCP.ELF</code>，跟自己、跟主機、線斷了 | life
+user/shell.c | <code>netstat</code> 指令 | own
+user/ulib.h | <code>netstat</code> | own
+scripts/tcp-stub.py | 新檔：主機上的對手，一個 port 一種脾氣 | life
+scripts/tcp-trace.py | 新檔：把錄到的連線一條一條印出來 | life
+scripts/pcap-check.py | 照序號走完每一條連線 | seq
+scripts/test_pcap_check.py | 協定 6 現在是對的了，換一個 | seq
+scripts/qemu-check.sh | <code>-f</code>：主機連得進客機；QEMU 一結束就停 | refuse
+scripts/smp-suite.sh | 兩顆 CPU 也跑一次 | netd
+tests/tcp.keys | 新檔 | life
+tests/tcp.expect | 新檔 | life
+tests/net/test_tcp.c | 新檔：主機上跑 tcp.c，對手與時鐘都是假的 | state
+tests/net/fake.h | 新檔：同上 | state
+Makefile | <code>TCP.ELF</code>、<code>make tcp-test</code> | state
+<!--BODY-->
+<h2 id="life">一條連線的一生</h2>
+<h3>先跑一次：看線上的封包</h3>
+<p>主機上跑一支小程式，每個 port 一種脾氣。<code>tcp out</code> 跟它們一個一個連：</p>
+@@C run=step44/boot@@
+@@O run=step44/boot lines=181-190 marks=182,184,185,186,188@@
+<ol class="marks">
+<li>沒有人在聽的 port，馬上回 −111。沒有這台機器的話，ARP 就問不到，回 −113。</li>
+<li>我們先關。關完了還有三條連線留著，狀態是 TIME_WAIT。</li>
+<li>對方先關。<code>read</code> 拿到 0，等我們也關了才消失。</li>
+<li>對方不是好好關，是直接切掉：−104。</li>
+<li>開關一百次，什麼都沒留下。</li>
+</ol>
+<p>第一種「我們先關」在線上長這樣。<code>-&gt;</code> 是我們送的，序號從各自的起點算起：</p>
+@@O run=step44/boot lines=200-207 marks=201,202,203,204,207@@
+<ol class="marks">
+<li>SYN：「我要跟你說話，我從這一號開始算。」</li>
+<li>對方說好，也說了自己從哪裡開始，同時確認我的。</li>
+<li>我確認他的。到這裡兩邊都算連上了。</li>
+<li>FIN：「我說完了。」</li>
+<li>對方也說完了，我確認。七個封包，沒有一個 byte 的內容。</li>
+</ol>
+<!--gen:f-life-->
+<figure class="fig" id="f-life">
+<svg viewBox="0 0 900 440" role="img" aria-label="一條連線的七個封包。SYN、SYN 加 ACK、ACK 之後兩邊都是 ESTABLISHED；我們送 FIN，對方確認，對方也送 FIN，我們確認，最後我們這一邊留在 TIME_WAIT">
+<defs><marker id="f-life-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="200" y="12" width="120" height="34" rx="6"/>
+<text class="s-lbl" x="260" y="33.5" text-anchor="middle">myVibeOS</text>
+<rect class="s-box r-dev" x="580" y="12" width="120" height="34" rx="6"/>
+<text class="s-lbl" x="640" y="33.5" text-anchor="middle">10.0.2.2</text>
+<line class="axis" x1="260" y1="56" x2="260" y2="368"/>
+<line class="axis" x1="640" y1="56" x2="640" y2="368"/>
+<line x1="264" y1="70" x2="636" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="69" text-anchor="middle">SYN，序號 0</text>
+<text class="s-key" x="248" y="82" text-anchor="end">SYN_SENT</text>
+<line x1="636" y1="114" x2="264" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="113" text-anchor="middle">SYN+ACK，序號 0，確認 1</text>
+<text class="s-key" x="652" y="126">收到了，還不確定你知道</text>
+<line x1="264" y1="158" x2="636" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="157" text-anchor="middle">ACK，確認 1</text>
+<text class="s-key" x="248" y="170" text-anchor="end">ESTABLISHED</text>
+<text class="s-key" x="652" y="170">ESTABLISHED</text>
+<line x1="264" y1="202" x2="636" y2="216" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="201" text-anchor="middle">FIN+ACK，序號 1</text>
+<text class="s-key" x="248" y="214" text-anchor="end">FIN_WAIT_1</text>
+<line x1="636" y1="246" x2="264" y2="260" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="245" text-anchor="middle">ACK，確認 2</text>
+<text class="s-key" x="248" y="258" text-anchor="end">FIN_WAIT_2</text>
+<text class="s-key" x="652" y="258">CLOSE_WAIT</text>
+<line x1="636" y1="290" x2="264" y2="304" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="289" text-anchor="middle">FIN+ACK，序號 1</text>
+<text class="s-key" x="652" y="302">LAST_ACK</text>
+<line x1="264" y1="334" x2="636" y2="348" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-life-ar)"/>
+<text class="s-mono" x="450" y="333" text-anchor="middle">ACK，確認 2</text>
+<text class="s-key" x="248" y="346" text-anchor="end">TIME_WAIT</text>
+<text class="s-key" x="652" y="346">沒了</text>
+<text class="s-sm" x="20" y="394">上面三個封包：打招呼。下面四個：兩個方向各說一次「我說完了」，各得到一次確認。</text>
+<text class="s-sm" x="20" y="414">中間本來是資料。這一章還不送資料，所以 SYN 之後馬上就是 FIN。</text>
+<text class="s-sm" x="20" y="434">先關的那一邊最後留著一筆 TIME_WAIT，60 秒之後才消失。</text>
+</svg>
+<figcaption>@@FIG:f-life@@ — 上面實跑的那七個封包。左右兩邊的字是那一刻各自記著的狀態。</figcaption>
+</figure>
+<!--/gen:f-life-->
+<p>開頭那三個封包叫三次握手。為什麼是三個，不是兩個？因為有四件事要讓兩邊都知道：</p>
+<!--gen:f-know-->
+<figure class="fig" id="f-know">
+<svg viewBox="0 0 900 250" role="img" aria-label="三個封包之後，兩邊各知道什麼。第一個之後對方知道我的起始序號；第二個之後我知道對方的，也知道對方知道我的；第三個之後對方才知道我知道他的">
+<defs><marker id="f-know-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">每一個封包到了之後，誰多知道了什麼</text>
+<text class="s-sm" x="390" y="52" text-anchor="middle">我們這一邊</text>
+<text class="s-sm" x="720" y="52" text-anchor="middle">對方那一邊</text>
+<rect class="s-box r-asm" x="20" y="64" width="150" height="38" rx="6"/>
+<text class="s-key" x="95" y="87.5" text-anchor="middle">SYN</text>
+<rect class="s-box" x="230" y="64" width="320" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="390" y="87.5" text-anchor="middle">—</text>
+<rect class="s-box r-dev" x="570" y="64" width="300" height="38" rx="6"/>
+<text class="s-lbl" x="720" y="87.5" text-anchor="middle">你從第幾號開始</text>
+<rect class="s-box r-asm" x="20" y="110" width="150" height="38" rx="6"/>
+<text class="s-key" x="95" y="133.5" text-anchor="middle">SYN+ACK</text>
+<rect class="s-box r-c" x="230" y="110" width="320" height="38" rx="6"/>
+<text class="s-lbl" x="390" y="133.5" text-anchor="middle">你從第幾號開始；你知道我的了</text>
+<rect class="s-box" x="570" y="110" width="300" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="720" y="133.5" text-anchor="middle">—</text>
+<rect class="s-box r-asm" x="20" y="156" width="150" height="38" rx="6"/>
+<text class="s-key" x="95" y="179.5" text-anchor="middle">ACK</text>
+<rect class="s-box" x="230" y="156" width="320" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="390" y="179.5" text-anchor="middle">—</text>
+<rect class="s-box r-dev" x="570" y="156" width="300" height="38" rx="6"/>
+<text class="s-lbl" x="720" y="179.5" text-anchor="middle">你知道我的了</text>
+<text class="s-sm" x="20" y="226">兩個封包不夠：對方送出 SYN+ACK 之後，不知道它有沒有到。少了第三個，對方可能對著一條不存在的連線說話。</text>
+</svg>
+<figcaption>@@FIG:f-know@@ — 四件事要知道，兩邊各兩件。SYN+ACK 一次講了兩件，所以三個封包剛好。</figcaption>
+</figure>
+<!--/gen:f-know-->
+<div class="ask"><p class="q">三次握手為什麼不能只有兩次？</p>
+<p><strong>兩邊都要知道對方的起始序號，還要知道對方已經知道自己的。兩次的話，後回答的那一邊不知道自己的回答有沒有到。更實際的例子是遲到的 SYN：上一次連線的 SYN 在路上耽擱了很久才到，伺服器要是看到 SYN 就當成連上了，會對著一個早就不想連的人留著一條連線。有第三個封包，對方會說「我沒有要連」，伺服器就放掉。</strong></p>
+<p>myVibeOS：這種遲到的封包，<code>process</code> 在 SYN_SENT 的第一個判斷就擋下來，回一個 RST（@@S:refuse@@）。</p></div>
+
+<h2 id="seq">SYN 與 FIN 也有號碼</h2>
+<h3>先跑一次：收到 FIN，不算一號</h3>
+<p>TCP 的每一個 byte 都有編號，對方收到之後說「第幾號之前的我都有了」。SYN 與 FIN 沒有內容，可是它們也要被確認，所以也各佔一號。很容易漏掉這個加一。把它拿掉看看：</p>
+@@C run=step44/finplus@@
+@@O run=step44/finplus lines=1-10 marks=5,6,8,9,10@@
+<ol class="marks">
+<li>對方說它說完了，這個 FIN 是第 1 號。</li>
+<li>我們的回答還是「我在等第 1 號」。這句話的意思是：沒收到。</li>
+<li>所以它馬上又送一次。</li>
+<li>過了一秒多，再送一次。</li>
+<li>這時候我們早就把這條連線忘了，只能說沒有這回事。一次正常的結束，變成被切斷。</li>
+</ol>
+<!--gen:f-seq-->
+<figure class="fig" id="f-seq">
+<svg viewBox="0 0 900 200" role="img" aria-label="序號尺：SYN 是第 0 號，FIN 是第 1 號，之後下一個要收的是第 2 號。有資料的話排在 SYN 與 FIN 中間，一個 byte 一號">
+<defs><marker id="f-seq-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">我們這一個方向的序號（從起始序號算起）</text>
+<rect class="s-box r-asm" x="20" y="44" width="110" height="50" rx="6"/>
+<text class="s-mono" x="75" y="66" text-anchor="middle">0</text>
+<text class="s-sm" x="75" y="83" text-anchor="middle">SYN</text>
+<rect class="s-box r-asm" x="134" y="44" width="110" height="50" rx="6"/>
+<text class="s-mono" x="189" y="66" text-anchor="middle">1</text>
+<text class="s-sm" x="189" y="83" text-anchor="middle">FIN</text>
+<rect class="s-box" x="248" y="44" width="110" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-mono" x="303" y="66" text-anchor="middle">2</text>
+<text class="s-sm" x="303" y="83" text-anchor="middle">下一個</text>
+<text class="s-lbl" x="400" y="66">確認 2 的意思是：2 之前的我都收到了。</text>
+<text class="s-sm" x="400" y="88">所以 FIN 有沒有到，也看得出來。</text>
+<rect class="s-box r-asm" x="20" y="124" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="75" y="148.5" text-anchor="middle">SYN</text>
+<rect class="s-box r-dev" x="134" y="124" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="169" y="148.5" text-anchor="middle">資料</text>
+<rect class="s-box r-dev" x="208" y="124" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="243" y="148.5" text-anchor="middle">資料</text>
+<rect class="s-box r-dev" x="282" y="124" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="317" y="148.5" text-anchor="middle">資料</text>
+<rect class="s-box r-dev" x="356" y="124" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="391" y="148.5" text-anchor="middle">資料</text>
+<rect class="s-box r-dev" x="430" y="124" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="465" y="148.5" text-anchor="middle">資料</text>
+<rect class="s-box r-dev" x="504" y="124" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="539" y="148.5" text-anchor="middle">…</text>
+<rect class="s-box r-asm" x="578" y="124" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="633" y="148.5" text-anchor="middle">FIN</text>
+<text class="s-sm" x="20" y="188">下一章有了資料，一個 byte 一號，排在 SYN 與 FIN 中間。FIN 有自己的號碼，才知道它是最後一個。</text>
+</svg>
+<figcaption>@@FIG:f-seq@@ — SYN 與 FIN 沒有內容，卻各佔一號：有號碼的東西才能被確認。</figcaption>
+</figure>
+<!--/gen:f-seq-->
+<p>序號是 32 位元，數到頂會繞回 0，所以不能直接比大小。做法和 Step 31 比時間一樣，先相減再看正負：</p>
+<!--gen:f-wrap-->
+<figure class="fig" id="f-wrap">
+<svg viewBox="0 0 900 210" role="img" aria-label="比較兩個序號。直接比大小，繞回 0 之後會反過來；先相減、再看結果是正是負，就不受繞回的影響">
+<defs><marker id="f-wrap-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">序號是 32 位元，數到頂會回到 0</text>
+<rect class="s-box r-asm" x="20" y="44" width="150" height="44" rx="6"/>
+<text class="s-mono" x="95" y="70.5" text-anchor="middle">0xFFFFFFFF</text>
+<line x1="170" y1="66" x2="218" y2="66" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wrap-ar)"/>
+<rect class="s-box r-asm" x="220" y="44" width="110" height="44" rx="6"/>
+<text class="s-mono" x="275" y="70.5" text-anchor="middle">0</text>
+<text class="s-lbl" x="350" y="72">0 是後面那一號</text>
+<rect class="s-box r-bios" x="20" y="112" width="400" height="40" rx="6"/>
+<text class="s-lbl" x="220" y="136.5" text-anchor="middle">0 &gt; 0xFFFFFFFF？不是。以為 0 比較早</text>
+<rect class="s-box r-dev" x="440" y="112" width="430" height="40" rx="6"/>
+<text class="s-lbl" x="655" y="136.5" text-anchor="middle">0 − 0xFFFFFFFF = 1，是正的。0 比較晚</text>
+<text class="s-sm" x="20" y="178">相減的結果當成有號數：正的就是在後面，負的就是在前面。只要兩個差不到 2 GB 就不會錯。</text>
+<text class="s-sm" x="20" y="198">起始序號跟著時鐘走，所以隨時可能靠近頂端，不是送了 4 GB 才會碰到。</text>
+</svg>
+<figcaption>@@FIG:f-wrap@@ — Step 31 的 tick_due 是同一個做法。</figcaption>
+</figure>
+<!--/gen:f-wrap-->
+@@L path=kernel/tcp.c lines=218-236 hot=218,222,224,226,227,228,229 cap="process 的一段：對方確認到哪裡了"@@
+<p>「送出去的都被確認了」這一個條件就夠了。這一章我們只送 SYN 與 FIN，所以確認到最後一號，在 SYN_RCVD 代表他收到我的 SYN，在 FIN_WAIT_1 代表他收到我的 FIN。</p>
+<p>起點也不能每次都從 0 開始。同樣四個號碼的兩條連線前後腳開的話，前一條遲到的封包，序號剛好落在後一條在等的地方，就會被收下。所以起始序號跟著時鐘一直往前走，再加上由四個號碼和一個開機時抽的數字算出來的一段。四個號碼一樣，那一段就一樣，新的一定排在舊的後面；號碼不同，外面的人就猜不到：</p>
+@@L path=kernel/tcp.c lines=274-287 hot=281,284,285,286 cap="起始序號"@@
+
+<h2 id="state">狀態：同一個封包，不同的意思</h2>
+<h3>先跑一次：在主機上演對手</h3>
+<p>QEMU 是一個很守規矩的對手，很多狀況它不會給你：兩邊同時關、最後一個 ACK 掉了、回答裡的號碼是上一條連線的。所以 <code>tcp.c</code> 另外拿到主機上編譯，對方送什麼由測試一個一個寫，時間也是假的，等 60 秒不用真的等：</p>
+@@C run=step44/host@@
+@@O run=step44/host lines=3-3 marks=3@@
+<ol class="marks">
+<li>十幾種情形，不到一秒跑完。開了 sanitizer，多讀一個 byte 也會被抓到。</li>
+</ol>
+<!--gen:f-state-->
+<figure class="fig" id="f-state">
+<svg viewBox="0 0 900 420" role="img" aria-label="狀態圖。CLOSED 送 SYN 變成 SYN_SENT，收到 SYN 加 ACK 變成 ESTABLISHED。我們先關走 FIN_WAIT_1、FIN_WAIT_2、TIME_WAIT；對方先關走 CLOSE_WAIT、LAST_ACK；兩邊同時關經過 CLOSING">
+<defs><marker id="f-state-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="375" y="14" width="150" height="38" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="450" y="37.5" text-anchor="middle">CLOSED</text>
+<rect class="s-box r-c" x="375" y="82" width="150" height="38" rx="6"/>
+<text class="s-key" x="450" y="105.5" text-anchor="middle">SYN_SENT</text>
+<rect class="s-box r-dev" x="375" y="150" width="150" height="38" rx="6"/>
+<text class="s-key" x="450" y="173.5" text-anchor="middle">ESTABLISHED</text>
+<line x1="450" y1="52" x2="450" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="460" y="71">connect：送 SYN</text>
+<line x1="450" y1="120" x2="450" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="460" y="139">收到 SYN+ACK</text>
+<rect class="s-box r-c" x="130" y="226" width="150" height="38" rx="6"/>
+<text class="s-key" x="205" y="249.5" text-anchor="middle">FIN_WAIT_1</text>
+<rect class="s-box r-c" x="130" y="300" width="150" height="38" rx="6"/>
+<text class="s-key" x="205" y="323.5" text-anchor="middle">FIN_WAIT_2</text>
+<rect class="s-box r-bios" x="375" y="300" width="150" height="38" rx="6"/>
+<text class="s-key" x="450" y="323.5" text-anchor="middle">CLOSING</text>
+<rect class="s-box r-bios" x="375" y="370" width="150" height="38" rx="6"/>
+<text class="s-key" x="450" y="393.5" text-anchor="middle">TIME_WAIT</text>
+<rect class="s-box r-c" x="640" y="226" width="150" height="38" rx="6"/>
+<text class="s-key" x="715" y="249.5" text-anchor="middle">CLOSE_WAIT</text>
+<rect class="s-box r-c" x="640" y="300" width="150" height="38" rx="6"/>
+<text class="s-key" x="715" y="323.5" text-anchor="middle">LAST_ACK</text>
+<path d="M375,169 L205,169 L205,224" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="214" y="162">我先關：送 FIN</text>
+<path d="M525,169 L715,169 L715,224" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="540" y="162">他先關：收到 FIN</text>
+<line x1="205" y1="264" x2="205" y2="298" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="214" y="286">收到 ACK</text>
+<path d="M280,245 L450,245 L450,298" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="290" y="238">先收到他的 FIN</text>
+<path d="M205,338 L205,389 L373,389" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="214" y="382">收到 FIN</text>
+<line x1="450" y1="338" x2="450" y2="368" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="460" y="358">收到 ACK</text>
+<line x1="715" y1="264" x2="715" y2="298" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="724" y="286">我也關：送 FIN</text>
+<path d="M790,319 L850,319 L850,33 L527,33" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="640" y="356">收到 ACK 就沒了</text>
+<path d="M375,395 L60,395 L60,33 L373,33" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-state-ar)"/>
+<text class="s-sm" x="70" y="27">60 秒之後</text>
+</svg>
+<figcaption>@@FIG:f-state@@ — 每一個箭頭不是程式做了一件事，就是收到一個封包。同一個封包，在不同狀態有不同的意思。</figcaption>
+</figure>
+<!--/gen:f-state-->
+<p>圖看起來很多格，其實只有兩條路：我先關走左邊，他先關走右邊。中間的 CLOSING 是兩邊剛好同時關，在路上交錯。</p>
+@@L path=kernel/tcp.c lines=237-251 hot=237,242,244,245,246,249 cap="process 的最後一段：收到 FIN"@@
+<p>順序很重要。先看序號對不對，再看 RST，再看 ACK，最後才看 FIN。序號不對的封包，除了告訴對方「我在等第幾號」，什麼都不能做：</p>
+@@L path=kernel/tcp.c lines=198-213 hot=198,202,203,205,209,210 cap="序號不對的，與 RST"@@
+<p>第 202 行是 TIME_WAIT 唯一要做的事。我們最後那個 ACK 掉了的話，對方會再送一次 FIN，這時要再回答一次，然後 60 秒從頭算起。</p>
+<div class="ask"><p class="q">TIME_WAIT 是什麼？伺服器上有幾萬個 TIME_WAIT，是不是壞了？</p>
+<p><strong>先關的那一邊在關完之後留著的一筆紀錄，要留兩倍的封包最長壽命。兩個理由：最後那個 ACK 可能掉了，要有人再回一次；這條連線遲到的封包，不能被下一條同樣四個號碼的連線收下。很多 TIME_WAIT 表示這一邊一直主動關短的連線，通常不是壞掉。真正的限制是同一個對方的 port 用完了。比較好的解法是讓連線重複使用，或讓客戶端先關。</strong></p>
+<p>myVibeOS：連線表只有 16 格，滿了就丟掉最老的 TIME_WAIT（@@S:own@@）。</p></div>
+
+<h2 id="refuse">RST：沒有這條連線</h2>
+<h3>先跑一次：收到 RST，也回一個 RST</h3>
+<p>收到一個封包，卻找不到它屬於哪條連線，要回 RST 告訴對方。有一個例外，收到的本身就是 RST 就不能回。把這個例外拿掉：</p>
+@@C run=step44/norst@@
+@@O run=step44/norst lines=1-3 marks=1,3@@
+<ol class="marks">
+<li>開機測試假裝 10.0.2.77 寄來四個封包，第四個是 RST，這次我們也回了。</li>
+<li>十幾秒，兩邊各送了三百多萬個。QEMU 的網路收到 RST 也會回一個 RST，只要我們也回，就永遠停不下來。</li>
+</ol>
+<p>這不是想像出來的例子，是真的碰到一個會回的對手。所以規則要寫在自己這一邊，不能指望對方先停。</p>
+<!--gen:f-refuse-->
+<figure class="fig" id="f-refuse">
+<svg viewBox="0 0 900 250" role="img" aria-label="收到不屬於任何連線的封包。是 RST 就不理；帶 ACK 的，用它確認過的號碼當序號回 RST；沒帶 ACK 的，序號用 0，並且確認它送的">
+<defs><marker id="f-refuse-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="92" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="105" y="117" text-anchor="middle">沒有這條連線</text>
+<text class="s-sm" x="105" y="134" text-anchor="middle">find 找不到</text>
+<rect class="s-box r-asm" x="260" y="14" width="280" height="50" rx="6"/>
+<text class="s-lbl" x="400" y="43.5" text-anchor="middle">收到 RST</text>
+<line x1="190" y1="120" x2="258" y2="39" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refuse-ar)"/>
+<rect class="s-box" x="590" y="14" width="290" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="735" y="43.5" text-anchor="middle">什麼都不回</text>
+<line x1="540" y1="39" x2="588" y2="39" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refuse-ar)"/>
+<rect class="s-box r-asm" x="260" y="92" width="280" height="50" rx="6"/>
+<text class="s-lbl" x="400" y="121.5" text-anchor="middle">收到的有 ACK（確認 5000）</text>
+<line x1="190" y1="120" x2="258" y2="117" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refuse-ar)"/>
+<rect class="s-box r-dev" x="590" y="92" width="290" height="50" rx="6"/>
+<text class="s-lbl" x="735" y="114" text-anchor="middle">RST，序號 5000</text>
+<text class="s-sm" x="735" y="131" text-anchor="middle">他自己說過 5000，認得</text>
+<line x1="540" y1="117" x2="588" y2="117" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refuse-ar)"/>
+<rect class="s-box r-asm" x="260" y="170" width="280" height="50" rx="6"/>
+<text class="s-lbl" x="400" y="199.5" text-anchor="middle">收到的沒有 ACK（SYN，序號 1000）</text>
+<line x1="190" y1="120" x2="258" y2="195" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refuse-ar)"/>
+<rect class="s-box r-dev" x="590" y="170" width="290" height="50" rx="6"/>
+<text class="s-lbl" x="735" y="192" text-anchor="middle">RST+ACK，序號 0，確認 1001</text>
+<text class="s-sm" x="735" y="209" text-anchor="middle">他認得的是自己送的那一號</text>
+<line x1="540" y1="195" x2="588" y2="195" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refuse-ar)"/>
+</svg>
+<figcaption>@@FIG:f-refuse@@ — RST 誰都寄得出來，所以收的人會看序號。用他認得的號碼，他才會信。</figcaption>
+</figure>
+<!--/gen:f-refuse-->
+@@L path=kernel/tcp.c lines=85-98 hot=89,92,93,95 cap="refuse：回一個 RST"@@
+<p>反過來，收到 RST 也不能馬上相信，因為誰都寄得出來。正在連的時候，它要確認了我們的 SYN 才算；連上之後，它的序號要剛好是下一個該收的。猜不中的就不理。</p>
+<p>最後看主機連進來的樣子。QEMU 的 <code>hostfwd</code> 把主機的一個 port 接到我們的 port 80，而現在還沒有人在聽：</p>
+@@O run=step44/boot lines=224-227 marks=225,226,227@@
+<ol class="marks">
+<li>這次 SYN 是對方送的。</li>
+<li>沒有這條連線，它也沒有帶 ACK，所以序號是 0，確認它送的那一號。</li>
+<li>主機上的程式看到的卻不是「連不上」，是「連上了，然後馬上結束」。因為 QEMU 先替我們接起來，才來問我們。</li>
+</ol>
+
+<h2 id="own">連線比 fd 活得久</h2>
+<h3>先跑一次：TIME_WAIT 一定要等滿</h3>
+<p>我們先關的連線都會留下一格，要 60 秒才還。表只有 16 格，如果堅持等滿：</p>
+@@C run=step44/nospace@@
+@@O run=step44/nospace lines=1-1 marks=1@@
+<ol class="marks">
+<li>一百次只成功十幾次，之後就沒有空格了。一分鐘之內，這台機器不能再連任何人。</li>
+</ol>
+<p>所以滿的時候丟掉最老的那一個 TIME_WAIT。這樣做少了一點保護，換來的是還能用。都在說話的連線就不能丟，那時 <code>connect</code> 回 −105。</p>
+<!--gen:f-own-->
+<figure class="fig" id="f-own">
+<svg viewBox="0 0 900 270" role="img" aria-label="close 之前：fd 指到開檔物件，再指到 socket，再指到連線表的一格。close 之後前三個都還回去了，連線表那一格還在，狀態是 TIME_WAIT，由 netd 看著時間">
+<defs><marker id="f-own-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="34">close 之前</text>
+<rect class="s-box" x="20" y="46" width="140" height="50" rx="6"/>
+<text class="s-key" x="90" y="68" text-anchor="middle">fd 3</text>
+<text class="s-sm" x="90" y="85" text-anchor="middle">行程的表</text>
+<line x1="160" y1="71" x2="188" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-own-ar)"/>
+<rect class="s-box r-c" x="190" y="46" width="140" height="50" rx="6"/>
+<text class="s-key" x="260" y="68" text-anchor="middle">struct file</text>
+<text class="s-sm" x="260" y="85" text-anchor="middle">heap</text>
+<line x1="330" y1="71" x2="358" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-own-ar)"/>
+<rect class="s-box r-c" x="360" y="46" width="140" height="50" rx="6"/>
+<text class="s-key" x="430" y="68" text-anchor="middle">struct socket</text>
+<text class="s-sm" x="430" y="85" text-anchor="middle">heap</text>
+<line x1="500" y1="71" x2="528" y2="71" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-own-ar)"/>
+<rect class="s-box r-dev" x="530" y="46" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="620" y="68" text-anchor="middle">連線表的一格</text>
+<text class="s-sm" x="620" y="85" text-anchor="middle">ESTABLISHED</text>
+<text class="s-head" x="20" y="138">close 之後</text>
+<rect class="s-box" x="20" y="150" width="140" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="90" y="172" text-anchor="middle">fd 3</text>
+<text class="s-sm" x="90" y="189" text-anchor="middle">還回去了</text>
+<rect class="s-box" x="190" y="150" width="140" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="260" y="172" text-anchor="middle">struct file</text>
+<text class="s-sm" x="260" y="189" text-anchor="middle">還回去了</text>
+<rect class="s-box" x="360" y="150" width="140" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="430" y="172" text-anchor="middle">struct socket</text>
+<text class="s-sm" x="430" y="189" text-anchor="middle">還回去了</text>
+<rect class="s-box r-bios" x="530" y="150" width="180" height="50" rx="6"/>
+<text class="s-lbl" x="620" y="172" text-anchor="middle">連線表的一格</text>
+<text class="s-sm" x="620" y="189" text-anchor="middle">TIME_WAIT</text>
+<rect class="s-box r-c" x="760" y="150" width="110" height="50" rx="6"/>
+<text class="s-key" x="815" y="172" text-anchor="middle">netd</text>
+<text class="s-sm" x="815" y="189" text-anchor="middle">看時間</text>
+<line x1="758" y1="175" x2="712" y2="175" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-own-ar)"/>
+<text class="s-sm" x="20" y="250">close 在 reap 裡也會被呼叫，那裡不能睡，所以它不能等對方說再見。它只送一個 FIN、寫下「程式不要了」。</text>
+</svg>
+<figcaption>@@FIG:f-own@@ — 連線比 fd 活得久，所以是兩個東西。</figcaption>
+</figure>
+<!--/gen:f-own-->
+@@L path=kernel/tcp.c lines=327-337 hot=329,331,333,334 cap="tcp_close：只說一聲，不等"@@
+<p>Step 32 的 <code>sock_close</code> 當場就把 socket 還掉，因為行程結束的時候也會走到它，那裡不能睡。TCP 說再見要等對方，所以連線本身不能跟 socket 放在一起。<code>held</code> 是 0、狀態又是 CLOSED，這一格才算空的。</p>
+<!--gen:f-tw-->
+<figure class="fig" id="f-tw">
+<svg viewBox="0 0 900 262" role="img" aria-label="為什麼要留 60 秒。最後一個 ACK 掉了，對方會再送一次 FIN。我們還記得這條連線，就能再回一次 ACK；忘掉的話只能回 RST，對方以為出錯了">
+<defs><marker id="f-tw-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="200" y="12" width="120" height="34" rx="6"/>
+<text class="s-lbl" x="260" y="33.5" text-anchor="middle">myVibeOS</text>
+<rect class="s-box r-dev" x="580" y="12" width="120" height="34" rx="6"/>
+<text class="s-lbl" x="640" y="33.5" text-anchor="middle">對方</text>
+<line class="axis" x1="260" y1="56" x2="260" y2="236"/>
+<line class="axis" x1="640" y1="56" x2="640" y2="236"/>
+<line x1="636" y1="70" x2="264" y2="84" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tw-ar)"/>
+<text class="s-mono" x="450" y="69" text-anchor="middle">FIN</text>
+<text class="s-key" x="652" y="82">LAST_ACK</text>
+<text class="s-key" x="248" y="126" text-anchor="end">TIME_WAIT</text>
+<line x1="636" y1="158" x2="264" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tw-ar)"/>
+<text class="s-mono" x="450" y="157" text-anchor="middle">FIN，再送一次</text>
+<text class="s-key" x="652" y="170">等不到，再問</text>
+<line x1="264" y1="202" x2="636" y2="216" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-tw-ar)"/>
+<text class="s-mono" x="450" y="201" text-anchor="middle">ACK</text>
+<text class="s-key" x="248" y="214" text-anchor="end">還記得，再回一次</text>
+<text class="s-key" x="652" y="214">沒了</text>
+<line x1="264" y1="114" x2="440" y2="121" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-lbl" x="450" y="126">✕ ACK 掉在路上</text>
+<text class="s-sm" x="20" y="256">另一個理由：這條連線遲到的封包可能還在路上。四個號碼太快重用的話，新的連線會收到舊的封包。</text>
+</svg>
+<figcaption>@@FIG:f-tw@@ — 先關的人留下來，因為只有他不知道最後那個 ACK 到了沒有。</figcaption>
+</figure>
+<!--/gen:f-tw-->
+<p>多了一個 system call <code>netstat</code>，和 <code>ps</code> 一樣是抄一份快照。程式早就結束了，它留下來的連線還看得到：</p>
+@@O run=step44/boot lines=193-199 marks=194,196,199@@
+<ol class="marks">
+<li>把網路線拔掉再連，10 秒之後放棄；等的時候按 Ctrl+C 也打斷得了。</li>
+<li>在那之後等一分鐘。</li>
+<li>TIME_WAIT 一個一個到期，表空了。</li>
+</ol>
+<div class="ask"><p class="q">程式 <code>close</code> 之後馬上結束，還沒送完的東西會不會不見？</p>
+<p><strong>不會。<code>close</code> 只是把 fd 還掉，連線由 kernel 接手，繼續把 FIN 送完、等確認。程式甚至可以已經不在了。會不見的是另一種情形：連線還有沒讀的資料就關掉，多數系統會送 RST；或是設了 SO_LINGER 0，要求直接切斷。</strong></p>
+<p>myVibeOS：<code>tcp_close</code> 之後那一格歸 netd 管。</p></div>
+
+<h2 id="netd">netd 要等三件事</h2>
+<h3>先跑一次：新的期限沒有叫醒它</h3>
+<p>以前 netd 只等封包。現在還要看時間：SYN 等多久要放棄、TIME_WAIT 什麼時候到期。它睡之前會問最早的期限是哪一個，睡到那時候。可是期限常常是 system call 新設的，那時它已經睡了。不叫醒它的話：</p>
+@@C run=step44/nowake@@
+@@O run=step44/nowake lines=1-5 marks=1,2,5@@
+<ol class="marks">
+<li>線斷了，所以不會有封包來叫醒 netd。</li>
+<li>本來 10 秒就要放棄。等了快一分鐘，什麼都沒印，最後是按 Ctrl+C 出來的。</li>
+<li>開機測試留下的那一筆 TIME_WAIT 早就過了 60 秒，也還在，因為 netd 根本不知道有它。</li>
+</ol>
+<p>平常不容易發現，因為只要有別的封包進來，netd 醒來就會順便看一眼時間。</p>
+<!--gen:f-netd-->
+<figure class="fig" id="f-netd">
+<svg viewBox="0 0 900 260" role="img" aria-label="netd 等三件事：網卡有封包、送給自己的佇列有東西、有期限到了。三件都睡在同一條佇列上，任何一件都叫得醒它，醒來把三件都看一遍">
+<defs><marker id="f-netd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="14" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="135" y="36" text-anchor="middle">網卡的中斷</text>
+<text class="s-sm" x="135" y="53" text-anchor="middle">封包到了</text>
+<line x1="250" y1="39" x2="348" y2="103" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-netd-ar)"/>
+<line x1="560" y1="103" x2="648" y2="39" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-netd-ar)"/>
+<rect class="s-box r-c" x="650" y="14" width="220" height="50" rx="6"/>
+<text class="s-key" x="760" y="43.5" text-anchor="middle">e1000_poll</text>
+<rect class="s-box r-asm" x="20" y="78" width="230" height="50" rx="6"/>
+<text class="s-key" x="135" y="100" text-anchor="middle">loop_put</text>
+<text class="s-sm" x="135" y="117" text-anchor="middle">送給自己的</text>
+<line x1="250" y1="103" x2="348" y2="103" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-netd-ar)"/>
+<line x1="560" y1="103" x2="648" y2="103" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-netd-ar)"/>
+<rect class="s-box r-c" x="650" y="78" width="220" height="50" rx="6"/>
+<text class="s-key" x="760" y="107.5" text-anchor="middle">ip_loop_poll</text>
+<rect class="s-box r-bios" x="20" y="142" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="135" y="164" text-anchor="middle">PIT，或 arm</text>
+<text class="s-sm" x="135" y="181" text-anchor="middle">期限到了；新的期限更早</text>
+<line x1="250" y1="167" x2="348" y2="103" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-netd-ar)"/>
+<line x1="560" y1="103" x2="648" y2="167" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-netd-ar)"/>
+<rect class="s-box r-c" x="650" y="142" width="220" height="50" rx="6"/>
+<text class="s-key" x="760" y="171.5" text-anchor="middle">tcp_expire</text>
+<rect class="s-box r-c" x="350" y="74" width="210" height="58" rx="6"/>
+<text class="s-lbl" x="455" y="100" text-anchor="middle">netd 睡在 e1000_rxq</text>
+<text class="s-sm" x="455" y="117" text-anchor="middle">最多睡到最早的期限</text>
+<text class="s-sm" x="20" y="226">睡之前問一次 tcp_deadline，睡著之後就不會再問了。所以 system call 設了更早的期限時，</text>
+<text class="s-sm" x="20" y="246">要自己把它叫醒，讓它重新問。</text>
+</svg>
+<figcaption>@@FIG:f-netd@@ — 一個 thread 管三件事，因為一個 task 一次只能睡在一條佇列上。</figcaption>
+</figure>
+<!--/gen:f-netd-->
+@@L path=kernel/net.c lines=76-92 hot=80,82,83,86,87,88 cap="netd：三件事都看一遍，再睡"@@
+@@L path=kernel/tcp.c lines=128-137 hot=131,134,135 cap="arm：只有比現在更早的期限，才需要叫醒它"@@
+<h3>再跑一次：送給自己，當場處理</h3>
+<p>我們還沒有 <code>listen</code>，可是自己可以連到自己的 port。這樣兩邊的 SYN 會在路上交錯，而兩邊其實是同一條連線。IP 那一層遇到自己的位址，本來是直接呼叫接收的那一段。TCP 也這樣做的話：</p>
+@@C run=step44/noloop@@
+@@O run=step44/noloop lines=1-5 marks=2,3,5@@
+<ol class="marks">
+<li>打招呼的時候還沒事。</li>
+<li>關的時候停在 LAST_ACK，那是「對方先關」才會到的狀態：FIN 剛送出去，自己馬上收到，就以為是別人要關。</li>
+<li>測試抓到了。</li>
+</ol>
+<!--gen:f-loop-->
+<figure class="fig" id="f-loop">
+<svg viewBox="0 0 900 250" role="img" aria-label="送給自己。上面：當場交給接收，tcp_close 送 FIN 的那一行還沒返回，自己的 FIN 已經進來改了狀態。下面：抄一份放進佇列，tcp_close 做完了，netd 才拿">
+<defs><marker id="f-loop-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="24">當場處理</text>
+<rect class="s-box r-bios" x="20" y="36" width="160" height="46" rx="6"/>
+<text class="s-key" x="100" y="56" text-anchor="middle">tcp_close</text>
+<text class="s-sm" x="100" y="73" text-anchor="middle">送 FIN</text>
+<line x1="180" y1="59" x2="208" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-bios" x="210" y="36" width="160" height="46" rx="6"/>
+<text class="s-key" x="290" y="56" text-anchor="middle">tcp_input</text>
+<text class="s-sm" x="290" y="73" text-anchor="middle">收到 FIN</text>
+<line x1="370" y1="59" x2="398" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-bios" x="400" y="36" width="160" height="46" rx="6"/>
+<text class="s-key" x="480" y="56" text-anchor="middle">tcp_input</text>
+<text class="s-sm" x="480" y="73" text-anchor="middle">收到 ACK</text>
+<line x1="560" y1="59" x2="588" y2="59" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-bios" x="590" y="36" width="280" height="46" rx="6"/>
+<text class="s-lbl" x="730" y="56" text-anchor="middle">返回，接著寫狀態</text>
+<text class="s-sm" x="730" y="73" text-anchor="middle">看到 CLOSE_WAIT，以為是對方先關</text>
+<text class="s-head" x="20" y="128">排進佇列</text>
+<rect class="s-box r-c" x="20" y="140" width="160" height="46" rx="6"/>
+<text class="s-key" x="100" y="160" text-anchor="middle">tcp_close</text>
+<text class="s-sm" x="100" y="177" text-anchor="middle">送 FIN、寫狀態</text>
+<line x1="180" y1="163" x2="208" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-asm" x="210" y="140" width="160" height="46" rx="6"/>
+<text class="s-key" x="290" y="160" text-anchor="middle">loop_head</text>
+<text class="s-sm" x="290" y="177" text-anchor="middle">抄一份</text>
+<line x1="370" y1="163" x2="398" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-c" x="400" y="140" width="160" height="46" rx="6"/>
+<text class="s-key" x="480" y="160" text-anchor="middle">netd</text>
+<text class="s-sm" x="480" y="177" text-anchor="middle">一次拿一個</text>
+<line x1="560" y1="163" x2="588" y2="163" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-loop-ar)"/>
+<rect class="s-box r-c" x="590" y="140" width="280" height="46" rx="6"/>
+<text class="s-key" x="730" y="160" text-anchor="middle">tcp_input</text>
+<text class="s-sm" x="730" y="177" text-anchor="middle">狀態已經是 FIN_WAIT_1</text>
+<text class="s-sm" x="20" y="216">網卡本來就是這樣：送出去的東西，回答一定是之後由 netd 拿進來。自己跟自己說話，也要裝成這樣。</text>
+<text class="s-sm" x="20" y="236">ping 與 UDP 沒事，因為它們收到之後不會再改寄的人的狀態。</text>
+</svg>
+<figcaption>@@FIG:f-loop@@ — 同一件事做到一半，不要讓它的回答插進來。</figcaption>
+</figure>
+<!--/gen:f-loop-->
+<p>改成抄一份排進佇列，叫醒 netd，由它一次拿一個。除了狀態不會亂，也不用擔心堆疊：當場處理的話，每一個回答都多套一層，而 kernel 的堆疊只有 4 KB。</p>
+<div class="ask"><p class="q">在中斷或鎖裡面呼叫別人給的函式，要注意什麼？</p>
+<p><strong>它可能反過來呼叫你。你的事做到一半，資料還不一致，它卻已經看到了，或是又拿同一把鎖。常見的做法有三個：先把自己的狀態改完，再通知別人；把通知排進佇列，由另一個執行緒處理；或是複製一份需要的資料，放掉鎖再呼叫。</strong></p>
+<p>myVibeOS：送給自己的 TCP 用的是第二個。叫醒睡著的人（<code>wake_all</code>）沒有這個問題，因為它只是改成可以跑，不會當場跑。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>SYN 或 FIN 忘了加一</h3><dl><dt>症狀</dt><dd>對方一直重送同一個 FIN，最後變成 RST</dd><dt>後果</dt><dd>之後每一個確認都差一號</dd><dt>正解</dt><dd>收的和送的兩邊都要加（@@S:seq@@）</dd></dl></div>
+<div class="pit"><h3>序號直接用 &lt; 比</h3><dl><dt>症狀</dt><dd>平常都對，偶爾有一條連線卡住</dd><dt>後果</dt><dd>繞回 0 之後，新的看起來比舊的還早</dd><dt>正解</dt><dd>先相減，再看正負（@@S:seq@@）</dd></dl></div>
+<div class="pit"><h3>只照 port 找連線</h3><dl><dt>症狀</dt><dd>連到兩台機器的同一個 port，兩邊的封包混在一起</dd><dt>後果</dt><dd>別人寄來的東西也改得了你的狀態</dd><dt>正解</dt><dd>兩邊的位址與 port，四個都要對（@@S:refuse@@）</dd></dl></div>
+<div class="pit"><h3>相信標頭說的長度</h3><dl><dt>症狀</dt><dd>讀到封包外面</dd><dt>後果</dt><dd>標頭長度是對方寫的，可以寫 60，實際只有 20 bytes</dd><dt>正解</dt><dd>至少 20，而且不能超過真的收到的（<code>tcp_input</code> 的第一件事）</dd></dl></div>
+<div class="pit"><h3>設了期限，沒有叫醒看時間的人</h3><dl><dt>症狀</dt><dd>有別的流量時正常，安靜的時候永遠等下去</dd><dt>後果</dt><dd>很難重現，因為一去看它就好了</dd><dt>正解</dt><dd>新的期限比較早，就叫醒它（@@S:netd@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>連線是兩邊各記的一份狀態。三個封包讓兩邊都知道對方的起點，也知道對方知道（@@S:life@@）。</li>
+<li>SYN 與 FIN 各佔一號，所以能被確認，也排得出先後（@@S:seq@@）。</li>
+<li>兩個方向分開關。先關的那一邊要留在 TIME_WAIT（@@S:state@@）。</li>
+<li>沒有這條連線就回 RST，收到 RST 不回；收到的 RST 也要看號碼才能信（@@S:refuse@@）。</li>
+<li>fd 還掉之後，連線歸 netd 管（@@S:own@@、@@S:netd@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：不能送資料，所以告訴對方的視窗是 0。封包掉了不會重送，SYN 或 FIN 掉了就是等到放棄。還不能讓別人連進來。起始序號的攪拌只是示範，不是密碼學等級。同時最多 16 條連線。</p>
+<p>下一章在 SYN 與 FIN 中間放進真正的資料：一條不分段的 byte 流，和 pipe 用起來一樣，只是另一端在別台機器上。</p>
+
+<details class="quiz"><summary>自我測驗 1：我們在 FIN_WAIT_1，收到一個封包，同時帶著對我們 FIN 的確認，和對方自己的 FIN。會經過哪些狀態？</summary><p>先處理確認，變成 FIN_WAIT_2；同一個封包再處理 FIN，變成 TIME_WAIT，回一個 ACK。這樣一條連線只要三個封包就關完了。順序反過來先看 FIN 的話，會走到 CLOSING。</p></details>
+<details class="quiz"><summary>自我測驗 2：對方當機重開，用同樣的 port 再送一個 SYN 過來。我們這一邊還是 ESTABLISHED，會怎樣？</summary><p>序號多半對不上，我們回一個 ACK，說「我在等第幾號」。對方沒有這條連線，就回 RST，而且用的是我們確認過的號碼，所以我們會信。舊的那條就這樣清掉了。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 <code>connect</code> 看的是 <code>opened</code>，不是「狀態是不是 ESTABLISHED」？</summary><p>程式醒來之前，netd 可能已經又處理了好幾個封包。對方接了馬上關，醒來時狀態已經是 CLOSE_WAIT；接了馬上切斷，已經是 CLOSED。這些都是連上過的，<code>connect</code> 要成功，由後面的 <code>read</code> 去說發生了什麼事。</p></details>
+<details class="quiz"><summary>自我測驗 4：對方一直不關，我們的 FIN_WAIT_2 會怎樣？</summary><p>規格說可以一直等。可是程式已經不要了，沒有人會再看這條連線，一格永遠被佔著。所以和多數系統一樣，等 60 秒就放掉。</p></details>

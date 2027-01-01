@@ -9,6 +9,7 @@
 
 #define IP_HLEN  20u
 #define IP_ICMP  1
+#define IP_TCP   6                     /* Step 44 */
 #define IP_UDP   17                    /* Step 33 */
 #define IP_MTU   1500u                 /* Ethernet 一次最多裝這麼多；不切片，所以這就是一個 IP 封包的上限 */
 #define IP_SPACE (ETH_HLEN + IP_HLEN)  /* 送出去的緩衝區，前面要空下來的 bytes */
@@ -32,5 +33,10 @@ int  ip_one_machine(uint32_t ip);                       /* 這個位址能代表
 /* 檢查和：sum_add 可以分段加（除了最後一段，長度都要是偶數），sum_end 收尾，結果直接放進欄位，不用 htons */
 uint32_t sum_add(uint32_t sum, const void *p, uint32_t len);
 uint16_t sum_end(uint32_t sum);
+uint32_t sum_pseudo(uint32_t src, uint32_t dst, int proto, uint32_t len);   /* UDP 與 TCP 一起算的假標頭：兩邊的位址、協定、長度 */
+
+/* 送給自己的 TCP 先排在這裡，由 netd 拿（Step 44）*/
+int  ip_loop_ready(void);
+void ip_loop_poll(void);
 
 #endif /* IP_H */

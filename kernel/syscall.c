@@ -18,6 +18,7 @@
 #include "idt.h"
 #include "isr.h"
 #include "task.h"
+#include "tcp.h"
 #include "uaccess.h"
 #include "pmm.h"
 #include "file.h"
@@ -349,6 +350,27 @@ static int32_t sys_sleep(struct regs *r) {
 static int32_t sys_socket(struct regs *r)  { return file_socket(task_current(), (int)r->ebx, r->ecx); }
 static int32_t sys_connect(struct regs *r) { return file_connect(task_current(), (int)r->ebx, r->ecx, r->edx); }
 
+/* 和 ps 一樣：先確定整段放得下。逐格抄：抄的時候可能睡著，那一格已經在自己的堆疊上了 */
+static int32_t sys_netstat(struct regs *r) {
+    uint32_t ubuf = r->ebx, max = r->ecx, n = 0;
+    if ((int32_t)max < 0) {
+        return -EINVAL;
+    }
+    if (max > TCP_MAX) {
+        max = TCP_MAX;
+    }
+    if (!user_range_ok(ubuf, max * sizeof(struct connent), 1)) {
+        return -EFAULT;
+    }
+    struct connent e;
+    for (uint32_t i = 0; i < TCP_MAX && n < max; i++) {
+        if (tcp_list(i, &e) && copy_to_user(ubuf + n++ * sizeof e, &e, sizeof e) != 0) {
+            return -EFAULT;
+        }
+    }
+    return (int32_t)n;
+}
+
 /* Step 28：signal 與 process group，實作在 signal.c */
 static int32_t sys_kill(struct regs *r)      { return signal_kill(r->ebx, (int)r->ecx); }
 static int32_t sys_signal(struct regs *r)    { return signal_set((int)r->ebx, r->ecx, r->edx); }
@@ -405,6 +427,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_TCSETPGRP] = sys_tcsetpgrp,
     [SYS_SOCKET] = sys_socket,
     [SYS_CONNECT] = sys_connect,
+    [SYS_NETSTAT] = sys_netstat,
     [SYS_MMAP]   = sys_mmap,
     [SYS_MUNMAP] = sys_munmap,
 };

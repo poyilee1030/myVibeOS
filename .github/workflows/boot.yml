@@ -84,6 +84,10 @@ jobs:
       - name: Test ping, host and the resolver against a fake kernel
         run: make user-test
 
+      # Step 44：在 QEMU 裡走不到的路（不對的序號、同時關、最後一個 ACK 掉了）
+      - name: Test TCP against a scripted peer
+        run: make tcp-test
+
       - name: Boot in QEMU (headless) and check serial output
         run: |
           if [ -f tests/boot.keys ]; then
@@ -130,6 +134,13 @@ jobs:
           python3 scripts/dns-stub.py scripts/qemu-check.sh -t 150 -p build/dns.pcap -k tests/dns.keys -l build/serial-dns.log tests/dns.expect
           python3 scripts/pcap-check.py build/dns.pcap dns
           python3 scripts/mem-check.py build/serial-dns.log
+
+      # Step 44：TCP。主機上跑一個假的對手，每個 port 一種脾氣；也從主機連進來一次（hostfwd）
+      - name: Open and close TCP connections
+        run: |
+          python3 scripts/tcp-stub.py scripts/qemu-check.sh -t 200 -f 10088:80 -p build/tcp.pcap -k tests/tcp.keys -l build/serial-tcp.log tests/tcp.expect
+          python3 scripts/pcap-check.py build/tcp.pcap tcp
+          python3 scripts/mem-check.py build/serial-tcp.log
 
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card

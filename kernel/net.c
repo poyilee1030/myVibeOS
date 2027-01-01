@@ -5,6 +5,9 @@
  * 【netd】一個 kernel thread。沒有封包就睡在網卡的接收佇列上，IRQ 叫醒它，它把環裡的全部處理完再睡。
  *  不在中斷裡處理：那時中斷關著，做越久，漏掉的時鐘與按鍵越多。
  *
+ * 【不只等封包】Step 44 起 netd 還要替 TCP 看時間，也要拿「送給自己」的封包，三件事都睡在同一條佇列上：
+ *  哪一件來了都叫得醒它，醒來把三件都看一遍。
+ *
  * 【誰和誰同時動】netd 開著中斷跑，隨時可能被換走；system call 關著中斷跑。兩邊都會碰的東西
  *  （ARP 表、之後的 socket）一律在 irq_save 裡改。
  *
@@ -18,6 +21,7 @@
 #include "ip.h"
 #include "print.h"
 #include "task.h"
+#include "tcp.h"
 #include "vga.h"
 
 static const uint8_t everyone[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
@@ -72,13 +76,24 @@ void net_input(const uint8_t *frame, uint32_t len) {
 
 static void netd(void) {
     for (;;) {
-        uint32_t flags = irq_save();
-        while (!e1000_rx_ready()) {
-            sleep_on(&e1000_rxq);
+        uint32_t until, flags = irq_save();
+        for (;;) {
+            task_reap();               /* sleep_on 也會做，可是它在檢查之後：收掉的行程剛好有連線的話，新的期限就沒有人看到 */
+            int timed = tcp_deadline(&until);   /* 每次睡之前重新問：剛剛那一輪可能改過 */
+            if (e1000_rx_ready() || ip_loop_ready() || (timed && tick_due(until))) break;
+            if (timed) sleep_on_until(&e1000_rxq, until); else sleep_on(&e1000_rxq);
         }
         irq_restore(flags);
         e1000_poll(net_input);
+        ip_loop_poll();
+        tcp_expire();
     }
+}
+
+void net_wake(void) {
+    uint32_t flags = irq_save();
+    wake_all(&e1000_rxq);
+    irq_restore(flags);
 }
 
 void net_print_ip(uint32_t ip) {
@@ -96,12 +111,12 @@ void net_print_mac(const uint8_t mac[6]) {
 }
 
 void net_init(void) {
-    if (!e1000_present()) {
-        return;
-    }
     struct task *t = task_create("netd", netd);
     if (!t) {
         vga_write("net: no memory for netd\n");
+        return;
+    }
+    if (!e1000_present()) {
         return;
     }
     vga_write("net: ");

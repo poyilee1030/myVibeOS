@@ -12,8 +12,9 @@ QEMU 的 filter-dump 站在網卡外面，把進出的每一個封包存成 pcap
            10.0.2.2 與 .3 的每一問都剛好有一答，識別碼、序號、內容一模一樣。
 
   Step 33  每一個 UDP 檢查和都連同假的標頭重算；我們的 port 在 49152 以上。
+  Step 44  每一條 TCP 連線照序號從頭走到尾：沒有跳號、沒有回答還沒送的、SYN 與 FIN 各佔一號；最後怎麼結束的。
 
-用法：python3 scripts/pcap-check.py build/net.pcap [ping | dns]
+用法：python3 scripts/pcap-check.py build/net.pcap [ping | dns | tcp]
       加上 ping：檢查的是 tests/ping.keys 那一次開機，多看 shell 裡每個 ping 送了幾次、有沒有真的同時跑
       加上 dns：檢查的是 tests/dns.keys 那一次開機，多看每個名字問了幾次、重送有沒有換識別碼
 """
@@ -145,8 +146,8 @@ def ip_packets(pkts):
             bad.append(f"第 {i} 個：送給 {dst} 的封包不對：MAC {p[:6].hex(':')}，IP 標頭 {h.hex(' ', 2)}")
         elif not mine and dst != OUR_IP:
             bad.append(f"第 {i} 個：有人送給 {dst}")
-        elif mine and h[9] not in (1, 17):
-            bad.append(f"第 {i} 個：我們送給 {dst} 的封包，協定是 {h[9]}，kernel 只會 ICMP 與 UDP")
+        elif mine and h[9] not in (1, 6, 17):
+            bad.append(f"第 {i} 個：我們送給 {dst} 的封包，協定是 {h[9]}，kernel 只會 ICMP、TCP 與 UDP")
         else:
             out.append((t, mine, dst if mine else src, h[9], p[34:14 + total]))
     return bad, out
@@ -203,6 +204,102 @@ def check_udp(pkts):
     return bad, sent
 
 
+SYN, FIN, RST, ACK = 2, 1, 4, 16
+
+
+def tcp_segments(pkts):
+    """回傳（錯誤, [(時間, 是不是我們送的, 對方, 我們的 port, 對方的 port, 序號, 確認號, 旗標, 視窗, 內容), …]）"""
+    bad, out = [], []
+    for t, mine, who, proto, d in ip_packets(pkts)[1]:
+        if proto != 6:
+            continue
+        src, dst = (OUR_IP, who) if mine else (who, OUR_IP)
+        fake = bytes(int(x) for x in (src + "." + dst).split(".")) + bytes([0, 6]) + struct.pack(">H", len(d))
+        if len(d) < 20 or not 20 <= (d[12] >> 4) * 4 <= len(d) or checksum(fake + d) != 0:
+            bad.append(f"和 {who} 之間有一個 TCP 封包不對：{d[:20].hex(' ', 2)}")
+            continue
+        sport, dport, seq, ack, _, flags, window = struct.unpack(">HHIIBBH", d[:16])
+        out.append((t, mine, who, *((sport, dport) if mine else (dport, sport)), seq, ack, flags, window, d[(d[12] >> 4) * 4:]))
+    return bad, out
+
+
+def behind(a, b):
+    """序號 a 在 b 之前幾個（負的 = 之後）：32 位元會繞回來，所以相減再看正負"""
+    d = (b - a) & 0xFFFFFFFF
+    return d - (1 << 32) if d >> 31 else d
+
+
+def tcp_flows(segments):
+    """照序號走完每一條連線。回傳（錯誤, [{…}]）：who、port（對方的）、ours（我們的）、opened（誰先送 SYN）、fins（誰關的，照順序）、
+    end（refused 沒開成、reset、closed、open 還沒完）、again（[我們, 對方] 重送了幾段）、isn、data（[我們, 對方] 送了幾個 byte）"""
+    bad, flows, live = [], [], {}
+    for t, mine, who, ours, port, seq, ack, flags, window, data in segments:
+        key, me = (who, ours, port), 0 if mine else 1
+        f = live.get(key)
+        if flags & SYN and not flags & ACK and (not f or f["end"] in ("closed", "refused", "reset")):
+            f = live[key] = dict(who=who, port=port, ours=ours, opened=me, fins=[], end="open", again=[0, 0], isn=[None, None], next=[None, None],
+                                 acked=[None, None], data=[0, 0], t=t)
+            flows.append(f)
+        name = f"{who}:{port} 與我們的 {ours}"
+        if not f:
+            bad.append(f"{name}：沒有 SYN 就有封包（旗標 {flags:#x}）")
+            continue
+        if f["end"] in ("refused", "reset"):
+            if not flags & RST:
+                bad.append(f"{name}：RST 之後還有封包（旗標 {flags:#x}）")
+            continue
+        if flags & RST:
+            at, peer = f["next"][me], f["next"][1 - me]
+            if at is None and (seq != 0 or ack != peer) or at is not None and seq != at:
+                bad.append(f"{name}：{'我們' if mine else '對方'}的 RST 序號不對，收的人不會理它")
+            f["end"] = "refused" if at is None else "reset"
+            continue
+        size = len(data) + bool(flags & SYN) + bool(flags & FIN)
+        if f["next"][me] is None:
+            if not flags & SYN:
+                bad.append(f"{name}：第一個封包不是 SYN")
+            f["isn"][me] = f["next"][me] = seq
+        late = behind(seq, f["next"][me])
+        if late < 0:
+            bad.append(f"{name}：{'我們' if mine else '對方'}跳過了 {-late} 號（序號 {seq - f['isn'][me] & 0xFFFFFFFF}）")
+        elif late > 0 and size:
+            f["again"][me] += 1
+        fresh = max(0, size - late)
+        f["next"][me] = (f["next"][me] + fresh) & 0xFFFFFFFF
+        if flags & FIN and fresh:
+            f["fins"].append(me)
+        f["data"][me] += max(0, fresh - bool(flags & SYN) - bool(flags & FIN))
+        if flags & ACK:
+            if f["next"][1 - me] is None or behind(ack, f["next"][1 - me]) < 0:
+                bad.append(f"{name}：{'我們' if mine else '對方'}確認了還沒有人送的東西")
+            f["acked"][1 - me] = ack
+        elif f["isn"][me] != seq:
+            bad.append(f"{name}：SYN 之後每一個封包都要帶 ACK")
+        if len(f["fins"]) == 2 and f["acked"] == f["next"]:
+            f["end"] = "closed"
+    return bad, flows
+
+
+def check_open_close(flows):
+    """tests/tcp.keys（Step 44）：每個 port 各有幾條、誰先關的"""
+    ends = {}
+    for f in flows:
+        key = (f["port"] if f["opened"] == 0 else "in", f["end"], f["fins"][0] if f["fins"] else None)
+        ends[key] = ends.get(key, 0) + 1
+    want = {(10080, "closed", 0): 103, (10081, "closed", 1): 101, (10082, "reset", None): 1, (10083, "refused", None): 1,
+            (10084, "closed", 1): 1, ("in", "refused", None): 1}
+    unanswered = ends.pop((10080, "open", None), 0)         # 線拔掉之後的：filter-dump 可能錄得到我們送的 SYN
+    bad = [] if ends == want else [f"每一種連線的數量應該是 {want}，實際 {ends}"]
+    if unanswered > 2:
+        bad.append(f"有 {unanswered} 條連線沒有人回答，應該只有線斷掉之後的兩條")
+    if any(f["data"] != [0, 0] for f in flows):
+        bad.append("這一步還不收送資料，線上卻有")
+    isns = [f["isn"][0] for f in flows if f["opened"] == 0]
+    if len(set(isns)) != len(isns) or 0 in isns:
+        bad.append("起始序號應該每一條都不一樣，也不從 0 開始")
+    return bad, f"；{len(flows)} 條 TCP 連線照序號走完，我們先關 {want[10080, 'closed', 0]} 條、對方先關 {want[10081, 'closed', 1] + 1} 條"
+
+
 def check_names(sent):
     """tests/dns.keys：每個名字問了幾次、重送時 port 與內容（連識別碼）一不一樣、隔多久"""
     asks, bad = {}, []
@@ -257,7 +354,7 @@ def main():
         return 1
     bad, used = check_rounds(pkts)
     shell = "ping" in sys.argv[2:]
-    more, arp = check_arp(pkts[used:], 2 if shell else 1)
+    more, arp = check_arp(pkts[used:], 2 if shell or "tcp" in sys.argv[2:] else 1)
     bad += more
     more, ping, runs = check_ping(pkts[used:])
     bad += more
@@ -267,6 +364,21 @@ def main():
         more, names = check_names(sent)
         bad += more
         ping += names
+    more, segments = tcp_segments(pkts[used:])
+    bad += more
+    # 開機測試假裝 10.0.2.77 寄來三個給沒有人的 port：SYN、ACK、帶 3 bytes 的 FIN。回的 RST 要用對方認得的序號
+    #（QEMU 收到我們的 RST 還會再回一個 RST。我們不回，所以停得下來）
+    fake = [s for s in segments if s[1] and s[2] == "10.0.2.77"]
+    if [(s[1], s[3], s[4], *s[5:8]) for s in fake] != [(True, 9, 7777, 0, 1001, RST | ACK), (True, 9, 7777, 5000, 0, RST), (True, 9, 7777, 5000, 0, RST)]:
+        bad.append(f"我們應該回 10.0.2.77 三個 RST，實際 {fake}")
+    more, flows = tcp_flows([s for s in segments if s[2] != "10.0.2.77"])
+    bad += more
+    if "tcp" in sys.argv[2:]:
+        more, tcp = check_open_close(flows)
+        bad += more
+        ping += tcp
+    elif flows:
+        bad.append(f"沒有人用 TCP，線上卻有 {len(flows)} 條連線")
     if shell and sent:
         bad.append(f"沒有人查名字，線上卻有 {len(sent)} 個 UDP 封包：打錯的位址拿去問 DNS 了")
     if shell and not bad:

@@ -19,6 +19,7 @@
 #include "paging.h"
 #include "pit.h"
 #include "syscall_nr.h"
+#include "tcp.h"
 #include "uaccess.h"
 #include "udp.h"
 #include "wait.h"
@@ -41,6 +42,7 @@ struct socket {
     struct packet *head, *tail;
     uint32_t queued;
     struct wait_queue readers;
+    struct tcp *tcp;                   /* SOCK_TCP（Step 44）：連上的那一條；0 = 還沒 connect，或沒連成 */
 };
 
 static struct socket *all;
@@ -64,17 +66,17 @@ static void flush(struct socket *s) {
 
 /* 給一個沒有人在用的本機號碼。輪流發，剛還回來的不會馬上再用：遲到的回應不會跑到下一個程式手上 */
 static uint16_t new_local(int kind) {
-    static uint16_t last[2];
-    uint32_t first = kind == SOCK_UDP ? FIRST_PORT : 1;
-    uint16_t *l = &last[kind == SOCK_UDP];
+    static uint16_t last[SOCK_TCP + 1];
+    uint32_t first = kind == SOCK_PING ? 1 : FIRST_PORT;
+    uint16_t *l = &last[kind];
     do {
         *l = *l < first || *l == 0xFFFF ? (uint16_t)first : (uint16_t)(*l + 1);
-    } while (find(kind, *l));          /* 8 個行程、一個最多 8 個 fd：一定有空的 */
+    } while (find(kind, *l) || (kind == SOCK_TCP && tcp_port_used(*l)));   /* 8 個行程、一個最多 8 個 fd、表有 16 格：一定有空的 */
     return *l;
 }
 
 int sock_create(int kind, uint32_t timeout_ms, struct socket **out) {
-    if ((kind != SOCK_PING && kind != SOCK_UDP) || (int32_t)timeout_ms < 0) {
+    if (kind < SOCK_PING || kind > SOCK_TCP || (int32_t)timeout_ms < 0) {
         return -EINVAL;
     }
     struct socket *s = kmalloc(sizeof *s);
@@ -88,8 +90,14 @@ int sock_create(int kind, uint32_t timeout_ms, struct socket **out) {
 }
 
 int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
-    if (!ip_one_machine(ip) || port > 0xFFFF || (s->kind == SOCK_UDP && port == 0)) {
+    if (!ip_one_machine(ip) || port > 0xFFFF || (s->kind != SOCK_PING && port == 0)) {
         return -EINVAL;
+    }
+    if (s->kind == SOCK_TCP) {         /* 一條連線只有一個對方，不能換 */
+        if (!s->tcp && tcp_port_used(s->local)) {
+            s->local = new_local(SOCK_TCP);   /* 上一次沒連成，可是還沒完全結束：換一個 port */
+        }
+        return s->tcp ? -EISCONN : tcp_connect(ip, (uint16_t)port, s->local, &s->tcp);
     }
     flush(s);                          /* 換人說話：上一個人送來的不要了 */
     s->peer = ip;
@@ -98,6 +106,9 @@ int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
 }
 
 int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
+    if (s->kind == SOCK_TCP) {
+        return s->tcp ? -ENOSYS : -ENOTCONN;   /* 收送資料是 Step 45 */
+    }
     if (!s->peer) {
         return -ENOTCONN;
     }
@@ -117,6 +128,9 @@ int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
 }
 
 int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
+    if (s->kind == SOCK_TCP) {
+        return !s->tcp ? -ENOTCONN : len == 0 ? 0 : tcp_read_end(s->tcp, s->timeout);
+    }
     if (!s->peer) {
         return -ENOTCONN;
     }
@@ -154,6 +168,7 @@ void sock_close(struct socket *s) {
         link = &(*link)->next;
     }
     *link = s->next;
+    if (s->tcp) tcp_close(s->tcp);     /* 只是說「我不要了」：連線還要好好結束，那是 netd 的事 */
     flush(s);
     kfree(s);                          /* 沒有 fd 指著它了，也就不可能有人睡在上面 */
 }

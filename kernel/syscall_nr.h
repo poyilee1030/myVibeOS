@@ -45,7 +45,8 @@
 #define SYS_RMDIR   31    /* rmdir(path)             刪掉一個空的目錄，回傳 0（Step 38）*/
 #define SYS_CHDIR   32    /* chdir(path)             換目前的目錄，回傳 0（Step 38）*/
 #define SYS_GETCWD  33    /* getcwd(buf, len)        目前的目錄叫什麼："/DOCS/DEEP"，回傳幾個字（Step 38）*/
-#define SYS_COUNT   34
+#define SYS_NETSTAT 34    /* netstat(list, max)      TCP 連線的快照，回傳抄了幾個（Step 44）*/
+#define SYS_COUNT   35
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -69,6 +70,7 @@
 /* socket 的種類（Step 32）。timeout 是 read 最多等幾毫秒，0 = 一直等。位址是平常的數字：10.0.2.2 就是 0x0A000202 */
 #define SOCK_PING   1     /* 收送 ICMP echo：程式寫 8 bytes 標頭與內容，kernel 填識別碼與檢查和；port 用不到 */
 #define SOCK_UDP    2     /* UDP：一次 write 一個封包，最多 1472 bytes；port 是對方的，自己的由 kernel 配（Step 33）*/
+#define SOCK_TCP    3     /* TCP：connect 真的去連，連上才返回；close 好好說再見（Step 44）*/
 
 #define EPERM       1     /* 不准：pid 0 與 kernel thread 不收 signal（Step 28）*/
 #define ENOENT      2     /* 沒有這個檔案（Step 19）*/
@@ -96,9 +98,12 @@
 #define ENOTEMPTY   39    /* 目錄裡還有東西，不能刪（Step 38）*/
 #define ENOTSOCK    88    /* 這個 fd 不是 socket（Step 32）*/
 #define EMSGSIZE    90    /* 一個封包放不下（Step 32）*/
-#define ENOBUFS     105   /* 網卡忙，沒送出去（Step 32）*/
+#define ECONNRESET  104   /* 對方把連線切掉了（Step 44）*/
+#define ENOBUFS     105   /* 網卡忙，沒送出去（Step 32）；連線表滿了（Step 44）*/
+#define EISCONN     106   /* 已經連上了（Step 44）*/
 #define ENOTCONN    107   /* 還沒 connect，不知道要跟誰說話（Step 32）*/
 #define ETIMEDOUT   110   /* 等到期限還沒等到（Step 31）*/
+#define ECONNREFUSED 111  /* 那個 port 沒有人在聽（Step 44）*/
 #define EHOSTUNREACH 113  /* 問不到那個位址在哪裡（Step 31）*/
 
 #define NAME_MAX    12    /* 8.3 檔名最多 12 個字（"ABCDEFGH.TXT"），不含結尾的 0（Step 19）*/
@@ -139,6 +144,12 @@ struct psent {
     int cpu;                        /* 正在第幾顆 CPU 上跑；沒在跑是 -1（Step 42）*/
     char state[12];                 /* "running"、"ready"、"blocked"、"zombie"…… */
     char name[16];
+};
+
+struct connent {                    /* 一條 TCP 連線（Step 44）*/
+    unsigned int local;             /* 我們的 port */
+    unsigned int peer, peer_port;   /* 對方的位址與 port */
+    char state[16];                 /* "ESTABLISHED"、"TIME_WAIT"…… */
 };
 
 #endif /* SYSCALL_NR_H */

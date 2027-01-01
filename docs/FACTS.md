@@ -506,3 +506,12 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - `-smp 2 -n none` 開到 shell 約 14 秒（多了拆鎖前後的比較），`-smp 4` 約 25 秒。
 - swap 那一組（`-m 8 -smp 2`）單獨跑約 105 秒；主機上虛擬 CPU 比核心多一倍時會超過 300 秒。
 - 兩顆 CPU 同時對同一個變數做 `++`，各一百萬次，剩 1136043；`lock addl` 是 2000000（tests 的 mmap.c 踩到過）。
+
+## Step 44（2027-01-01，替身工具鏈、QEMU 8.2.2、libslirp 4.7.0）
+
+- payload 145852 bytes（Step 43 是 139900）。根目錄 34 個檔案（多了 TCP.ELF，5.8 KB），空的 cluster 205 個（開機測試寫過檔案之後）。
+- libslirp 實測：連到沒人聽的 port，3 ms 內回 RST+ACK（序號 0、確認我們的 SYN）；它說的視窗是 65535；關的時候 ACK 與 FIN+ACK 是兩個封包；沒有得到確認的 FIN 馬上再送一次，之後約 1.1 秒再送。
+- 收到 RST 也會回 RST（不屬於任何連線的）：兩邊都回的話 14.6 秒來回 340–360 萬次。
+- `hostfwd`：主機的程式 `connect` 一定成功，我們回 RST 之後它讀到檔尾（不是 ECONNRESET）。
+- monitor 的 `set_link net0 off`：送出去的封包不見，網卡的描述符照樣做完，所以驅動不會卡住。
+- 主機端的程式 `accept` 之後馬上用 SO_LINGER 0 關掉：客機看到的是 -111，不是 -104。

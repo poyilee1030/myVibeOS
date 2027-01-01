@@ -1,6 +1,6 @@
 # 交接文件（寫作用，不進教材）
 
-**現在在做什麼**：階段十二到十五（Step 44–59，選修：TCP、執行緒、圖形畫面、在系統裡寫程式）2027-01-01 排進 ROADMAP，還沒開工；階段八到十一（Step 29–43，選修：網路、虛擬記憶體進階、檔案系統進階、多核心）2026-12-30 排進 ROADMAP；階段八（Step 29–33，網路）2026-12-30 開工，同一天全部完成，階段九（Step 34–36，虛擬記憶體進階）2026-12-30 開工，同一天全部完成（`KERNEL_SECTORS` 已調到 256，硬碟多了 2 MB 的 swap 區）；階段十（Step 37–39，檔案系統進階）2026-12-30 開工，Step 37–39 都完成；階段十一（Step 40–43，多核心）2026-12-31 開工，同一天全部完成（`KERNEL_SECTORS` 調到 320）；階段七（Step 24–28，選修）從 2026-12-22 開始，2026-12-22 全部完成；階段六（Step 18–23，選修：shell 進 ring 3、ATA 硬碟、可寫的 FAT12）2026-12-20 全部完成；階段五（Step 13–17）已完成；前 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
+**現在在做什麼**：階段十二到十五（Step 44–59，選修：TCP、執行緒、圖形畫面、在系統裡寫程式）2027-01-01 排進 ROADMAP；階段十二（Step 44–48，TCP）同一天開工，Step 44 完成；階段八到十一（Step 29–43，選修：網路、虛擬記憶體進階、檔案系統進階、多核心）2026-12-30 排進 ROADMAP；階段八（Step 29–33，網路）2026-12-30 開工，同一天全部完成，階段九（Step 34–36，虛擬記憶體進階）2026-12-30 開工，同一天全部完成（`KERNEL_SECTORS` 已調到 256，硬碟多了 2 MB 的 swap 區）；階段十（Step 37–39，檔案系統進階）2026-12-30 開工，Step 37–39 都完成；階段十一（Step 40–43，多核心）2026-12-31 開工，同一天全部完成（`KERNEL_SECTORS` 調到 320）；階段七（Step 24–28，選修）從 2026-12-22 開始，2026-12-22 全部完成；階段六（Step 18–23，選修：shell 進 ring 3、ATA 硬碟、可寫的 FAT12）2026-12-20 全部完成；階段五（Step 13–17）已完成；前 15 章已寫完；2026-12-20 起 Step 1–7 照 Step 8 之後的密度補圖（產生器 tools/svg_stepNN.py，共用 tools/svgkit.py，圖寫進原稿的 <!--gen:id--> 標記之間）。
 **下一步**：每個新 step 照 incremental-html-textbook 加一章（見下方「新章 checklist」）。
 
 ## 使用者的決定（2026-11-18）
@@ -64,6 +64,7 @@
 | Step 41 | 完成 | 中文約 3060 字；8 張 SVG（產生器 tools/svg_step41.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 42 | 完成 | 中文約 3680 字；9 張 SVG（產生器 tools/svg_step42.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 43 | 完成 | 中文約 4300 字；9 張 SVG（產生器 tools/svg_step43.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
+| Step 44 | 完成 | 中文約 3700 字；10 張 SVG（產生器 tools/svg_step44.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 

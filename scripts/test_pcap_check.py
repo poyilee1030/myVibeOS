@@ -64,7 +64,7 @@ def main():
         ("10.0.2.3 沒有回答，只有它自己的一個問題", replaced(asks_us), 1),
         ("10.0.2.3 的回答裡是別人的 MAC", replaced(p[:6] + OURS[:5] + b"\x99" + p[12:22] + OURS[:5] + b"\x99" + p[28:]), 1),
         ("10.0.2.3 的回答是寄給別人的", replaced(p[:38] + bytes([10, 0, 2, 16]) + p[42:]), 1),
-        ("我們多送了一個協定是 6 的 IP 封包", pkts[:ping] + [(pkts[ping][0], with_protocol(pkts[ping][1], 6))] + pkts[ping:], 1),
+        ("我們多送了一個協定是 89 的 IP 封包", pkts[:ping] + [(pkts[ping][0], with_protocol(pkts[ping][1], 89))] + pkts[ping:], 1),
         ("別的機器正常地問我們是誰", pkts[:dns + 1] + [(t, asks_us)] + pkts[dns + 1:], 0),
     ]
     wrong = 0
