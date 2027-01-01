@@ -172,11 +172,13 @@ CHAPTERS = [
     dict(key="step44", file="step44.html", num="44", badge="STEP 44", phase=PHASE12,
          label="Step 44", short="TCP 連線",
          title="TCP：建立與結束一條連線", rev="e2f43f0", tools=TOOLS_SHIM),
+    dict(key="step45", file="step45.html", num="45", badge="STEP 45", phase=PHASE12,
+         label="Step 45", short="收送資料",
+         title="TCP：收送資料", rev="d62d297", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 45", "Step 45", "TCP：收送資料"),
     ("STEP 46", "Step 46", "TCP：掉封包也不壞"),
     ("STEP 47", "Step 47", "在 shell 抓一個網頁"),
     ("STEP 48", "Step 48", "讓瀏覽器打開 myVibeOS 的網頁"),

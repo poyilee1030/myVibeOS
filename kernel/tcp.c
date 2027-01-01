@@ -1,5 +1,5 @@
 /* =============================================================================
- * tcp.c — TCP：連線的狀態（Step 44）
+ * tcp.c — TCP：連線的狀態（Step 44）與資料（Step 45）
  * =============================================================================
  *
  * 【連線在哪裡】線上什麼都沒有，只有兩邊各記的一份：對方是誰、我送到第幾號、對方送到第幾號、現在是什麼狀態。
@@ -13,45 +13,73 @@
  * 【TIME_WAIT】先關的那一邊還要等 60 秒。最後一個 ACK 掉了的話，對方會再送一次 FIN，要有人回答；
  *  這條連線遲到的封包，也不能被下一條用同樣四個號碼的連線收下。
  *
+ * 【兩個環】每條連線一個傳送環、一個接收環（Step 45）。一個 byte 在環裡的位置就是它的序號除以環的大小的餘數，
+ *  所以不用另外記位置，記序號就好。這是程式與封包之間唯一的接點：程式一次寫多少、封包一次裝多少，互不相干。
+ *      傳送環  snd_una ……送出去、還沒確認…… snd_nxt ……還沒送…… snd_end      寫的人往右推 snd_end
+ *      接收環  rcv_read ……收到、還沒讀…… rcv_nxt ……還放得下（視窗）……        讀的人往右推 rcv_read
+ *
  * 【誰和誰同時動】表由大鎖保護。system call 關著中斷跑；netd 開著中斷跑，所以它進來的每一條路自己關。
- *  會睡的只有 tcp_connect（問 MAC、等回答）與 tcp_read_end；睡著的時候程式還拿著 fd，那一格不會被別人拿走。
+ *  會睡的只有 connect（問 MAC、等回答）、read 與 write；睡著的時候程式還拿著 fd，那一格不會被別人拿走。
  *
  * 【時間】每一條連線最多在等一個期限。到期的事由 netd 做；期限是 system call 設的時候，netd 可能已經睡了，
  *  而且睡得比新的期限久，所以要叫醒它（arm）。
  *
- * 【這一步還沒有】收送資料（Step 45）：沒有地方放，所以告訴對方的視窗是 0。也不重送（Step 46）：
- *  SYN 或 FIN 掉了，就等到放棄為止。
+ * 【這一步還沒有】重送（Step 46）：封包掉了，就等到放棄為止。跳號的封包不收。
  * ========================================================================== */
 
 #include "tcp.h"
+#include "heap.h"
 #include "io.h"
 #include "ip.h"
 #include "net.h"
+#include "paging.h"
 #include "pit.h"
+#include "signal.h"
 #include "syscall_nr.h"
+#include "task.h"
+#include "uaccess.h"
 #include "wait.h"
 
-#define GIVE_UP   (10 * PIT_HZ)        /* 送了 SYN 或 FIN，等這麼久沒有回音就算了 */
+#define GIVE_UP   (10 * PIT_HZ)        /* 送了 SYN，或程式已經關掉了，這麼久沒有收到任何東西就算了 */
 #define TIME_WAIT_TICKS (60 * PIT_HZ)  /* 兩倍的封包最長壽命。規格取 2 分鐘，我們取 30 秒 */
 #define FIN_WAIT_2_TICKS (60 * PIT_HZ) /* 我們關了、對方一直不關：不能永遠佔著一格 */
+
+#define BUF       8192u                /* 每個環多大。2 的次方：位置用 & 取餘數，序號繞回 0 也接得上 */
+#define MSS       (IP_MTU - IP_HLEN - TCP_HLEN)        /* 1460：一個封包最多裝幾個 byte 的資料 */
+#define MSS_UNSAID 536u                /* 對方沒說的話，照規格當成 536 */
+#define MSS_MIN   64u                  /* 說得比這個還小的不信：標頭都比資料大了 */
+#define CHUNK     4096u                /* write、read 一次準備多少使用者的記憶體 */
 
 enum state { CLOSED, SYN_SENT, SYN_RCVD, ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSING, TIME_WAIT, CLOSE_WAIT, LAST_ACK };
 
 static const char *const state_name[] = { "CLOSED", "SYN_SENT", "SYN_RCVD", "ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2",
                                           "CLOSING", "TIME_WAIT", "CLOSE_WAIT", "LAST_ACK" };
 
-struct tcp {                           /* CLOSED 而且沒有 fd 指著它 = 空的格子 */
+struct tcp {                           /* CLOSED、沒有 fd 指著它、也沒有人睡在上面 = 空的格子 */
     enum state state;
     int      held;                     /* 1 = 還有 fd 指著它 */
+    int      asleep;                   /* 幾個行程睡在 read、write 裡：醒來還會看這一格 */
     int      opened;                   /* 1 = 連上過 */
     int      error;                    /* 為什麼變成 CLOSED：-errno */
     uint32_t peer;
     uint16_t peer_port, local;
+    struct rings *r;                   /* 兩個環，從 heap 拿；不會再收送資料的時候是 0 */
     uint32_t snd_una, snd_nxt;         /* 對方確認到哪裡；下一個要送的序號 */
+    uint32_t snd_end;                  /* 程式寫到哪裡；FIN 排在這裡 */
+    uint32_t snd_wnd;                  /* 對方放得下多少，從 snd_una 算起 */
+    uint32_t mss;                      /* 對方一個封包收得下多少 */
     uint32_t rcv_nxt;                  /* 下一個要收的序號 */
+    uint32_t rcv_read;                 /* 程式讀到哪裡 */
+    uint32_t rcv_told;                 /* 跟對方說過，可以送到這一號之前 */
+    int      fin;                      /* 1 = 程式關了：資料送完就送 FIN */
+    int      ended;                    /* 1 = 對方的 FIN 收到了：接收環讀完就是檔尾 */
     int      timed;                    /* 1 = 在等 deadline 這個 tick */
     uint32_t deadline;
     struct wait_queue changed;         /* 狀態變了就叫醒睡在這裡的人 */
+};
+
+struct rings {
+    uint8_t snd[BUF], rcv[BUF];
 };
 
 static struct tcp table[TCP_MAX];
@@ -60,26 +88,82 @@ struct seg {                           /* 收到的一段，已經換成自己�
     uint32_t src, seq, ack, len;       /* len：佔幾個序號（SYN 與 FIN 也算）*/
     uint16_t src_port, dst_port;
     uint8_t  flags;
+    uint32_t window;
+    const uint8_t *data;               /* SYN 不帶資料，所以 data 的第一個 byte 就是 seq 那一號 */
+    const uint8_t *options;
+    uint32_t options_len;
 };
 
 /* ------------------------------------------------------------------ 送 */
 
-/* f 的前 IP_SPACE bytes 之後填一個 TCP 標頭。沒有內容的封包都是這樣 */
-static void fill(uint8_t *f, uint32_t dst, uint16_t local, uint16_t port, uint8_t flags, uint32_t seq, uint32_t ack) {
+/* f 的前 IP_SPACE bytes 之後是 TCP 標頭，再來 len bytes（選項與資料）已經放好了 */
+static void fill(uint8_t *f, uint32_t dst, uint16_t local, uint16_t port, uint8_t flags, uint32_t seq, uint32_t ack, uint32_t window, uint32_t opts, uint32_t len) {
     struct tcp_hdr *h = (struct tcp_hdr *)(f + IP_SPACE);
     *h = (struct tcp_hdr){ .src_port = htons(local), .dst_port = htons(port), .seq = htonl(seq), .ack = htonl(ack),
-                           .off = TCP_HLEN / 4 << 4, .flags = flags };   /* window 0：還沒有地方放資料 */
-    h->sum = sum_end(sum_add(sum_pseudo(NET_IP, dst, IP_TCP, TCP_HLEN), h, TCP_HLEN));
+                           .off = (uint8_t)((TCP_HLEN + opts) / 4 << 4), .flags = flags, .window = htons((uint16_t)window) };
+    h->sum = sum_end(sum_add(sum_pseudo(NET_IP, dst, IP_TCP, TCP_HLEN + len), h, TCP_HLEN + len));
 }
 
-static void send(const struct tcp *c, uint8_t flags, uint32_t seq) {
-    uint8_t f[IP_SPACE + TCP_HLEN];
-    fill(f, c->peer, c->local, c->peer_port, flags, seq, c->rcv_nxt);
-    ip_reply(c->peer, IP_TCP, f, TCP_HLEN);   /* 不會睡。送不出去就當成掉在路上 */
+/* 這一刻可以跟對方說的視窗：接收環還空著多少。只多空出一點點的時候照舊，不說：
+ *  一說，對方就送一個很小的封包來填，之後每個封包都那麼小。說出去的不能收回來，所以只會往右 */
+static uint32_t window(struct tcp *c) {
+    uint32_t edge = c->rcv_read + BUF;
+    if (edge - c->rcv_told >= MSS) {
+        c->rcv_told = edge;
+    }
+    return c->rcv_told - c->rcv_nxt;
 }
 
-static void send_ack(const struct tcp *c) {
-    send(c, TCP_ACK, c->snd_nxt);
+/* 送一段：從 seq 起 len bytes，從傳送環抄。不會睡；送不出去就當成掉在路上 */
+static void send(struct tcp *c, uint8_t flags, uint32_t seq, uint32_t len) {
+    static uint8_t f[IP_SPACE + TCP_HLEN + MSS];   /* 大家輪流用：呼叫的人都關著中斷、拿著大鎖，送完才放 */
+    uint8_t *p = f + IP_SPACE + TCP_HLEN;
+    uint32_t opts = 0;
+    if (flags & TCP_SYN) {             /* 只有 SYN 可以說：我一個封包收得下多少 */
+        p[0] = 2;
+        p[1] = 4;
+        p[2] = MSS >> 8;
+        p[3] = MSS & 0xFF;
+        opts = len = 4;
+    } else {
+        for (uint32_t i = 0; i < len; i++) p[i] = c->r->snd[(seq + i) & (BUF - 1)];
+    }
+    fill(f, c->peer, c->local, c->peer_port, flags, seq, flags & TCP_ACK ? c->rcv_nxt : 0, c->ended ? 0 : window(c), opts, len);
+    ip_reply(c->peer, IP_TCP, f, TCP_HLEN + len);
+}
+
+static void send_ack(struct tcp *c) {
+    send(c, TCP_ACK, c->snd_nxt, 0);
+}
+
+static int fin_sent(const struct tcp *c) {
+    return c->snd_nxt == c->snd_end + 1;
+}
+
+/* 把現在可以送的都送出去：還沒送的、對方放得下的、一個封包裝得下的，三個取最小。最後輪到 FIN。
+ *  回傳有沒有送出東西：有的話 ACK 已經帶在上面，不用另外送 */
+static int output(struct tcp *c) {
+    int sent = 0;
+    if (c->state != ESTABLISHED && c->state != CLOSE_WAIT && c->state != FIN_WAIT_1 && c->state != CLOSING && c->state != LAST_ACK) {
+        return 0;
+    }
+    while (!fin_sent(c)) {
+        uint32_t flying = c->snd_nxt - c->snd_una, left = c->snd_end - c->snd_nxt;
+        uint32_t room = c->snd_wnd > flying ? c->snd_wnd - flying : 0;
+        uint32_t n = left < c->mss ? left : c->mss;
+        if (n > room) {
+            n = flying ? 0 : room;     /* 只剩一點點空位：等路上的都到了再說，不要把資料切得很碎 */
+        }
+        int fin = c->fin && n == left;
+        if (n == 0 && !fin) {
+            break;
+        }
+        uint32_t seq = c->snd_nxt;
+        c->snd_nxt += n + (uint32_t)fin;
+        send(c, (uint8_t)(TCP_ACK | (n && n == left ? TCP_PSH : 0) | (fin ? TCP_FIN : 0)), seq, n);
+        sent = 1;
+    }
+    return sent;
 }
 
 /* 「沒有這條連線」。序號要用對方認得的，不然他不會理：他確認過第幾號，就用那一號；
@@ -90,9 +174,9 @@ static void refuse(const struct seg *s) {
         return;                        /* 兩邊互相說「沒有」就停不下來了 */
     }
     if (s->flags & TCP_ACK) {
-        fill(f, s->src, s->dst_port, s->src_port, TCP_RST, s->ack, 0);
+        fill(f, s->src, s->dst_port, s->src_port, TCP_RST, s->ack, 0, 0, 0, 0);
     } else {
-        fill(f, s->src, s->dst_port, s->src_port, TCP_RST | TCP_ACK, 0, s->seq + s->len);
+        fill(f, s->src, s->dst_port, s->src_port, TCP_RST | TCP_ACK, 0, s->seq + s->len, 0, 0, 0);
     }
     ip_reply(s->src, IP_TCP, f, TCP_HLEN);
 }
@@ -141,7 +225,7 @@ static struct tcp *claim(void) {
     struct tcp *best = 0;
     for (int i = 0; i < TCP_MAX; i++) {
         struct tcp *c = &table[i];
-        if (c->state == CLOSED && !c->held) return c;
+        if (c->state == CLOSED && !c->held && !c->asleep) return c;
         if (c->state == TIME_WAIT && !c->held && (!best || (int32_t)(c->deadline - best->deadline) < 0)) best = c;
     }
     return best;
@@ -151,10 +235,21 @@ static void enter(struct tcp *c, enum state s) {
     c->state = s;
     c->opened |= s == ESTABLISHED;
     c->timed = 0;
+    if (s == TIME_WAIT || (s == CLOSED && !c->held)) {   /* 不會再有資料了。還有 fd 的話，收到的可能還沒讀 */
+        kfree(c->r);
+        c->r = 0;
+    }
     if (s == TIME_WAIT) arm(c, TIME_WAIT_TICKS);
     if (s == FIN_WAIT_2) arm(c, FIN_WAIT_2_TICKS);
     if (s == FIN_WAIT_1 || s == CLOSING || s == LAST_ACK || s == SYN_RCVD) arm(c, GIVE_UP);
     wake_all(&c->changed);
+}
+
+/* 我們要切掉：說一聲，就當作沒有這條連線了 */
+static void die(struct tcp *c, int error);
+static void cut(struct tcp *c, int error) {
+    send(c, TCP_RST | TCP_ACK, c->snd_nxt, 0);
+    die(c, error);
 }
 
 static void die(struct tcp *c, int error) {
@@ -174,35 +269,101 @@ void tcp_expire(void) {
 
 /* ------------------------------------------------------------------ 收 */
 
-/* 照 RFC 9293 3.10.7 的順序：序號 → RST → SYN → ACK → FIN */
+/* 對方在 SYN 裡說一個封包收得下多少（MSS，種類 2）。選項一個接一個：0 結束、1 墊空格，其他的第二個 byte 是長度 */
+static uint32_t their_mss(const struct seg *s) {
+    const uint8_t *o = s->options;
+    for (uint32_t i = 0; i < s->options_len && o[i] != 0; ) {
+        uint32_t left = s->options_len - i, size = o[i] == 1 ? 1 : left < 2 ? 0 : o[i + 1];
+        if (size == 0 || size > left || (size == 1 && o[i] != 1)) {
+            break;                     /* 長度是亂寫的：後面的都不能信 */
+        }
+        if (o[i] == 2 && size == 4) {
+            uint32_t mss = (uint32_t)o[i + 2] << 8 | o[i + 3];
+            return mss < MSS_MIN ? MSS_MIN : mss > MSS ? MSS : mss;
+        }
+        i += size;
+    }
+    return MSS_UNSAID;
+}
+
+static void process_syn_sent(struct tcp *c, const struct seg *s) {
+    int answers = (s->flags & TCP_ACK) && s->ack == c->snd_nxt;
+    if ((s->flags & TCP_ACK) && !answers) {
+        refuse(s);                     /* 回答的不是我們的 SYN：上一條連線遲到的 */
+    } else if (s->flags & TCP_RST) {
+        if (answers) die(c, -ECONNREFUSED);   /* 沒有確認我們的 SYN 就不算：誰都能寄一個來 */
+    } else if (s->flags & TCP_SYN) {
+        c->rcv_nxt = c->rcv_read = c->rcv_told = s->seq + 1;   /* SYN 佔一個序號 */
+        c->mss = their_mss(s);
+        c->snd_wnd = s->window;
+        if (answers) {
+            c->snd_una = s->ack;
+            enter(c, ESTABLISHED);
+            send_ack(c);
+        } else {                       /* 兩邊同時打招呼，在路上交錯（自己連自己就是這樣）*/
+            enter(c, SYN_RCVD);
+            send(c, TCP_SYN | TCP_ACK, c->snd_una, 0);
+        }
+    }
+}
+
+/* 對方確認到 s->ack 了，也說了現在的視窗。回 0：不用再看這個封包 */
+static int process_ack(struct tcp *c, const struct seg *s) {
+    if ((int32_t)(s->ack - c->snd_nxt) > 0) {   /* 確認了還沒送的 */
+        if (c->state == SYN_RCVD) refuse(s); else send_ack(c);
+        return 0;
+    }
+    int news = (int32_t)(s->ack - c->snd_una) > 0;
+    if (news) {
+        c->snd_una = s->ack;           /* 傳送環的這一段現在才空出來：在那之前都可能要重送 */
+        wake_all(&c->changed);
+    }
+    if (s->ack == c->snd_una) {
+        c->snd_wnd = s->window;        /* 確認到更早的那些是晚到的，說的是以前的事：不聽 */
+    }
+    if (news && c->state == SYN_RCVD) {
+        enter(c, ESTABLISHED);
+    } else if (news && fin_sent(c) && c->snd_una == c->snd_nxt) {   /* 送出去的都到了，最後一個是 FIN */
+        switch (c->state) {
+        case FIN_WAIT_1: enter(c, FIN_WAIT_2); break;
+        case CLOSING:    enter(c, TIME_WAIT); break;
+        case LAST_ACK:   die(c, 0); return 0;
+        default:         break;
+        }
+    }
+    return c->state != SYN_RCVD;       /* 還沒有人確認我們的 SYN：後面的先不看 */
+}
+
+/* 收下資料：從 rcv_nxt 起的，說過放得下的那麼多。回傳收了幾個 */
+static uint32_t take(struct tcp *c, const uint8_t *data, uint32_t len) {
+    uint32_t room = c->rcv_told - c->rcv_nxt, n = len < room ? len : room;
+    for (uint32_t i = 0; i < n; i++) {
+        c->r->rcv[(c->rcv_nxt + i) & (BUF - 1)] = data[i];
+    }
+    c->rcv_nxt += n;
+    if (n) wake_all(&c->changed);
+    return n;
+}
+
+/* 照 RFC 9293 3.10.7 的順序：序號 → RST → SYN → ACK → 資料 → FIN */
 static void process(struct tcp *c, const struct seg *s) {
     if (c->state == SYN_SENT) {
-        int answers = (s->flags & TCP_ACK) && s->ack == c->snd_nxt;
-        if ((s->flags & TCP_ACK) && !answers) {
-            refuse(s);                 /* 回答的不是我們的 SYN：上一條連線遲到的 */
-        } else if (s->flags & TCP_RST) {
-            if (answers) die(c, -ECONNREFUSED);   /* 沒有確認我們的 SYN 就不算：誰都能寄一個來 */
-        } else if (s->flags & TCP_SYN) {
-            c->rcv_nxt = s->seq + 1;   /* SYN 佔一個序號 */
-            if (answers) {
-                c->snd_una = s->ack;
-                enter(c, ESTABLISHED);
-                send_ack(c);
-            } else {                   /* 兩邊同時打招呼，在路上交錯（自己連自己就是這樣）*/
-                enter(c, SYN_RCVD);
-                send(c, TCP_SYN | TCP_ACK, c->snd_una);
-            }
-        }
+        process_syn_sent(c, s);
         return;
     }
-    if (s->seq != c->rcv_nxt) {        /* 重複的、或跳號的：告訴他我們等的是第幾號 */
+    uint32_t had = c->rcv_nxt - s->seq;            /* 前面有幾號已經收過了 */
+    if ((int32_t)had < 0 || (had > 0 && had >= s->len) || (had && (s->flags & TCP_SYN))) {
+        /* 跳號的，或整段都收過了：告訴他我們等的是第幾號 */
         if (s->flags & TCP_RST) {
+            if ((int32_t)had < 0 && s->seq - c->rcv_nxt < BUF) send_ack(c);   /* 在視窗裡、可是不是剛好那一號：真的是他的話，會再送一個對的來 */
             return;
         }
         if (c->state == TIME_WAIT && (s->flags & TCP_FIN)) {
             enter(c, TIME_WAIT);       /* 我們最後那個 ACK 掉了：再回一次，60 秒從頭算 */
         }
-        send_ack(c);
+        if (s->len || (int32_t)had > 0) {
+            send_ack(c);               /* 跳號、又不佔序號的不回：那是他的 ACK，不是要我們補什麼。自己連自己的時候回了，會一直回下去 */
+        }
         return;
     }
     if (s->flags & TCP_RST) {
@@ -215,38 +376,33 @@ static void process(struct tcp *c, const struct seg *s) {
         if (s->flags & TCP_SYN) send_ack(c);
         return;
     }
-    if ((int32_t)(s->ack - c->snd_nxt) > 0) {   /* 確認了還沒送的 */
-        if (c->state == SYN_RCVD) refuse(s); else send_ack(c);
+    if (!process_ack(c, s)) {
         return;
     }
-    if ((int32_t)(s->ack - c->snd_una) > 0) {
-        c->snd_una = s->ack;
-        if (c->snd_una == c->snd_nxt) {          /* 送出去的都到了，最後一個是 SYN 或 FIN */
-            switch (c->state) {
-            case SYN_RCVD:   enter(c, ESTABLISHED); break;
-            case FIN_WAIT_1: enter(c, FIN_WAIT_2); break;
-            case CLOSING:    enter(c, TIME_WAIT); break;
-            case LAST_ACK:   die(c, 0); return;
-            default:         break;
-            }
+    int fin = (s->flags & TCP_FIN) != 0;
+    uint32_t len = s->len - (uint32_t)fin - had;   /* 還沒收過的資料有幾個 byte */
+    if (len && !c->ended) {
+        if (!c->held) {
+            cut(c, 0);                 /* 程式早就關了，沒有人會來讀 */
+            return;
         }
+        fin &= take(c, s->data + had, len) == len;   /* 放不下的那一截不算收到，排在它後面的 FIN 也是 */
     }
-    if (c->state == SYN_RCVD) {
-        return;                        /* 還沒有人確認我們的 SYN */
-    }
-    if (s->len > ((s->flags & TCP_FIN) != 0)) {
-        send_ack(c);                   /* 有資料：說過視窗是 0 了。不收，FIN 排在它後面，也不能先收 */
-        return;
-    }
-    if (s->flags & TCP_FIN) {
+    if (fin && !c->ended) {
         c->rcv_nxt++;                  /* FIN 也佔一個序號 */
+        c->ended = 1;
         switch (c->state) {
         case ESTABLISHED: enter(c, CLOSE_WAIT); break;
         case FIN_WAIT_1:  enter(c, CLOSING); break;      /* 我們的 FIN 還沒有人確認，他的先到了 */
         case FIN_WAIT_2:  enter(c, TIME_WAIT); break;
         default:          break;
         }
-        send_ack(c);
+    }
+    if (!output(c) && s->len) {
+        send_ack(c);                   /* 佔了序號的都要回：馬上回，不等也不湊 */
+    }
+    if (!c->held && c->timed && c->state != TIME_WAIT && c->state != FIN_WAIT_2) {
+        arm(c, GIVE_UP);               /* 對方還在：從現在重新等 */
     }
 }
 
@@ -258,6 +414,7 @@ void tcp_input(uint32_t src, const uint8_t *p, uint32_t len) {
         return;
     }
     struct seg s = { .src = src, .seq = ntohl(h->seq), .ack = ntohl(h->ack), .src_port = ntohs(h->src_port), .dst_port = ntohs(h->dst_port),
+                     .window = ntohs(h->window), .data = p + hlen, .options = p + TCP_HLEN, .options_len = hlen - TCP_HLEN,
                      .flags = h->flags, .len = len - hlen + ((h->flags & TCP_SYN) != 0) + ((h->flags & TCP_FIN) != 0) };
     uint32_t flags = irq_save();
     struct tcp *c = find(src, s.src_port, s.dst_port);
@@ -290,19 +447,21 @@ int tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out) {
     if (find(ip, port, local)) {
         return -EBUSY;                 /* 上一條還沒結束：四個號碼一樣的話，收到的封包分不出是誰的 */
     }
-    struct tcp *c = claim();
+    struct rings *r = kmalloc(sizeof *r);
+    struct tcp *c = r ? claim() : 0;
     if (!c) {
-        return -ENOBUFS;
+        kfree(r);
+        return r ? -ENOBUFS : -ENOMEM;
     }
-    *c = (struct tcp){ .state = SYN_SENT, .held = 1, .peer = ip, .peer_port = port, .local = local };
+    *c = (struct tcp){ .state = SYN_SENT, .held = 1, .peer = ip, .peer_port = port, .local = local, .r = r, .mss = MSS_UNSAID };
     c->snd_una = first_seq(c);
-    c->snd_nxt = c->snd_una + 1;       /* SYN 佔一個序號 */
+    c->snd_nxt = c->snd_end = c->snd_una + 1;   /* SYN 佔一個序號 */
     *out = c;                          /* 先佔住這一格再送：問 MAC 會睡，那時別人也會來找空的 */
-    uint8_t f[IP_SPACE + TCP_HLEN];
-    fill(f, ip, local, port, TCP_SYN, c->snd_una, 0);
-    int e = ip_send(ip, IP_TCP, f, TCP_HLEN);   /* 可能睡著（問 MAC）*/
+    uint8_t mac[6];
+    int e = ip_ready(ip, mac);         /* 可能睡著（問 MAC）。之後每一段都用不會睡的方法送 */
     if (e == 0) {
-        if (c->state == SYN_SENT) arm(c, GIVE_UP);
+        send(c, TCP_SYN, c->snd_una, 0);
+        arm(c, GIVE_UP);
         while (!c->opened && c->state != CLOSED && e == 0) {
             e = sleep_on_intr(&c->changed);
         }
@@ -315,23 +474,95 @@ int tcp_connect(uint32_t ip, uint16_t port, uint16_t local, struct tcp **out) {
     return e;
 }
 
-int tcp_read_end(struct tcp *c, uint32_t timeout) {
-    uint32_t give_up = pit_ticks() + timeout;
-    while (c->state == SYN_SENT || c->state == SYN_RCVD || c->state == ESTABLISHED) {   /* 還沒連上：別的行程正在 connect */
-        int e = timeout ? sleep_on_until(&c->changed, give_up) : sleep_on_intr(&c->changed);
-        if (e && c->state != CLOSED && c->state != CLOSE_WAIT) return e;
+/* 等這條連線有變化。timeout 0 = 沒有期限。睡著的時候 connect 可能失敗、把 held 放掉，所以另外記著有人在這裡 */
+static int doze(struct tcp *c, uint32_t timeout, uint32_t until) {
+    c->asleep++;
+    int e = timeout ? sleep_on_until(&c->changed, until) : sleep_on_intr(&c->changed);
+    c->asleep--;
+    return e;
+}
+
+/* 還沒連上（別的行程正在 connect）的時候，read 與 write 都等它 */
+static int connecting(const struct tcp *c) {
+    return c->state == SYN_SENT || c->state == SYN_RCVD;
+}
+
+/* 和 pipe 一樣（Step 27、35）：使用者的頁先準備好，再看環，中間就沒有會睡的事。有多少拿多少，空的才等 */
+int tcp_read(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
+    uint32_t done = 0, give_up = pit_ticks() + timeout;
+    while (done < len) {
+        uint32_t want = len - done < CHUNK ? len - done : CHUNK, have = c->rcv_nxt - (uint32_t)c->ended - c->rcv_read;
+        if (have == 0 && done) {
+            break;                     /* 拿光了 */
+        }
+        if (have && have < want) {
+            want = have;               /* 後面的頁放不到東西，不用準備 */
+        }
+        if (user_pages_in(ubuf + done, want, 1) != 0) {
+            return done ? (int)done : -EFAULT;
+        }
+        uint32_t left = c->rcv_nxt - (uint32_t)c->ended - c->rcv_read;
+        if (left == 0 || connecting(c)) {
+            if (done || c->ended) break;              /* 準備頁的時候被別的行程讀走了；或是他說完了，而且讀光了：檔尾 */
+            if (c->state == CLOSED) return c->error;
+            int e = doze(c, timeout, give_up);
+            if (e && c->rcv_nxt == c->rcv_read && c->state != CLOSED) return e;   /* 時間到的同一刻也可能剛好有東西來 */
+            continue;
+        }
+        uint32_t at = c->rcv_read & (BUF - 1), n = left < want ? left : want;
+        if (n > BUF - at) n = BUF - at;               /* 繞過環的結尾時分兩次 */
+        copy_to_user(ubuf + done, c->r->rcv + at, n);  /* 剛準備好：不會失敗、不會睡 */
+        c->rcv_read += n;
+        done += n;
+        if (!c->ended && c->state != CLOSED && c->rcv_read + BUF - c->rcv_told >= BUF / 2) {
+            send_ack(c);               /* 空出了一半以上：對方可能正在等，主動說一聲 */
+        }
     }
-    return c->state == CLOSED ? c->error : 0;
+    return (int)done;
+}
+
+/* 抄進傳送環就返回，不等對方收到。滿了才睡 */
+int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len) {
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t want = len - done < CHUNK ? len - done : CHUNK;
+        if (user_pages_in(ubuf + done, want, 0) != 0) {
+            return done ? (int)done : -EFAULT;
+        }
+        if (!connecting(c) && c->state != ESTABLISHED && c->state != CLOSE_WAIT) {   /* 斷了。對方說完了（CLOSE_WAIT）還是可以寫 */
+            if (c->error == -ETIMEDOUT) return done ? (int)done : -ETIMEDOUT;
+            signal_send(task_current(), SIGPIPE);
+            return done ? (int)done : -EPIPE;
+        }
+        uint32_t room = BUF - (c->snd_end - c->snd_una);
+        if (room == 0 || connecting(c)) {
+            if (doze(c, 0, 0) != 0) return done ? (int)done : -EINTR;
+            continue;                  /* 醒來從頭看：可能是有空位，也可能是斷了 */
+        }
+        if (want > room) want = room;
+        while (want) {                 /* 繞過環的結尾時分兩次抄；抄完才送，不要因為這樣多切一個小封包 */
+            uint32_t at = c->snd_end & (BUF - 1), n = want < BUF - at ? want : BUF - at;
+            copy_from_user(c->r->snd + at, ubuf + done, n);
+            c->snd_end += n;
+            done += n;
+            want -= n;
+        }
+        output(c);
+    }
+    return (int)done;
 }
 
 void tcp_close(struct tcp *c) {
     uint32_t flags = irq_save();       /* pid 0 拆行程的時候中斷是開著的 */
     c->held = 0;
-    if (c->state == SYN_SENT) {
-        die(c, 0);                     /* 對方還不知道有這條連線：不用說再見 */
-    } else if (c->state == SYN_RCVD || c->state == ESTABLISHED || c->state == CLOSE_WAIT) {
-        send(c, TCP_FIN | TCP_ACK, c->snd_nxt++);
+    if (c->state == SYN_SENT || c->state == CLOSED) {
+        die(c, c->state == CLOSED ? c->error : 0);   /* 對方還不知道有這條連線，或已經斷了：不用說再見。為什麼斷的要留著，可能還有人在等 */
+    } else if (c->rcv_nxt - (uint32_t)c->ended != c->rcv_read) {
+        cut(c, 0);                     /* 對方送來的還沒讀完就不要了：好好說再見的話，他會以為我們都收到了 */
+    } else {
+        c->fin = 1;                    /* 寫進來的還沒送完也沒關係：FIN 排在最後面 */
         enter(c, c->state == CLOSE_WAIT ? LAST_ACK : FIN_WAIT_1);
+        output(c);
     }
     irq_restore(flags);
 }

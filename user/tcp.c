@@ -1,8 +1,9 @@
 /* =============================================================================
- * tcp.c — TCP 的規則（Step 44）
+ * tcp.c — TCP 的規則（Step 44、45）
  * =============================================================================
  *  tcp        只跟自己說話，不靠外面：kernel 的開機測試跑它（run_checked，結束碼 0 = 全部正確）
  *  tcp out    跟主機上的 scripts/tcp-stub.py 說話：每個 port 一種脾氣（tests/tcp.keys）
+ *  tcp data   也是跟它說話，送資料（tests/tcp-data.keys）
  *  tcp dead   線斷了（QEMU monitor 的 set_link net0 off）：沒有人回答
  * ========================================================================== */
 #include "ulib.h"
@@ -15,7 +16,12 @@
 #define P_RESET 10082                  /* 接了，過一下丟 RST */
 #define P_NONE  10083                  /* 沒有人在聽 */
 #define P_BACK  10084                  /* 反過來連我們的 port 80 */
+#define P_ECHO  10085                  /* 送什麼回什麼 */
+#define P_SLOW  10086                  /* 先發呆 3 秒，再慢慢讀 */
+#define P_SRC   10087                  /* 一連上就塞 100000 bytes 過來，送完就關 */
+#define P_CHECK 10089                  /* 核對收到的，回答 ok 或哪裡不對 */
 #define LIST    32
+#define BIG     100000
 
 static char in[16];
 static int bad;
@@ -80,6 +86,43 @@ static int poke(void) {                /* 100 ms 之後有人對我們按 Ctrl+C
     return pid;
 }
 
+/* 第 i 個 byte 該是什麼：錯開一個封包、少一個 byte 都看得出來（scripts/tcp-stub.py 有一份一樣的）*/
+static char pattern(unsigned i) { return (char)(i * 31 + (i >> 8) * 17 + (i >> 16)); }
+
+static char data[20000];
+
+static void fill(unsigned from, int n, int twist) {
+    for (int i = 0; i < n; i++) data[i] = (char)(pattern(from + (unsigned)i) ^ twist);
+}
+
+/* 送出第 from 個起的 n 個，一次 piece 個。回傳送了幾個 */
+static int send(int fd, unsigned from, int n, int piece, int twist) {
+    int done = 0;
+    while (done < n) {
+        int want = n - done < piece ? n - done : piece;
+        fill(from + (unsigned)done, want, twist);
+        int w = write(fd, data, want);
+        if (w > 0) done += w;
+        if (w != want) break;
+    }
+    return done;
+}
+
+/* 收到檔尾或湊滿 n 個，一邊核對。回傳收了幾個；有一個不對就回 -1 */
+static int receive(int fd, int n, int twist) {
+    static char got[3000];             /* 和封包的大小故意不一樣 */
+    int done = 0;
+    while (done < n) {
+        int want = n - done < (int)sizeof got ? n - done : (int)sizeof got, r = read(fd, got, want);
+        if (r <= 0) break;
+        for (int i = 0; i < r; i++) {
+            if (got[i] != (char)(pattern((unsigned)(done + i)) ^ twist)) return -1;
+        }
+        done += r;
+    }
+    return done;
+}
+
 /* ---------------------------------------------------------------- 不靠外面 */
 
 static void ourselves(void) {
@@ -112,6 +155,30 @@ static void ourselves(void) {
     puts("; we closed ours");
     then(port, "TIME_WAIT");
     check(code == 0);
+}
+
+/* 自己連自己的資料：寫進去的自己讀得到，和 pipe 一樣，只是多繞了一圈 TCP */
+static void talk_to_ourselves(void) {
+    int fd = socket(SOCK_TCP, 1000), port = 49152;
+    while (connect(fd, ME, port) == -ECONNREFUSED) port++;
+    int w = send(fd, 0, 6000, 6000, 0), r = receive(fd, 6000, 0), bad_w = write(fd, (char *)0x100000, 10), bad_r = read(fd, (char *)0x100000, 10);
+    show("tcp: to ourselves: wrote ", w);
+    show(", read ", r);
+    show("; kernel pointer: write = ", bad_w);
+    show(", read = ", bad_r);
+    check(w == 6000 && r == 6000 && bad_w == -EFAULT && bad_r == -EFAULT);
+
+    int pid = fork(), code = -1;       /* 比環大很多：寫的人一定要等讀的人 */
+    if (pid == 0) exit(send(fd, 0, 50000, 7777, 0) != 50000);
+    r = receive(fd, 50000, 0);
+    wait(pid, &code);
+    show("tcp: a child wrote 50000, we read ", r);
+    write(fd, "left", 4);              /* 沒有讀完就關：直接切斷，不留 TIME_WAIT */
+    sleep(20);
+    close(fd);
+    puts("; closed with 4 bytes unread: ");
+    puts(state_of(port));
+    check(code == 0 && r == 50000 && same(state_of(port), "gone"));
 }
 
 /* ---------------------------------------------------------------- scripts/tcp-stub.py */
@@ -201,6 +268,110 @@ static void outside(void) {
     check(good == 100 && count(0) == 16 && count("TIME_WAIT") == 16);
 }
 
+static int ask(int port, int n, int piece) {       /* 送 n 個給 port，回傳它說的是不是 ok */
+    int e, fd = call(HOST, port, 0, &e);
+    char head[4] = { (char)n, (char)(n >> 8), (char)(n >> 16), (char)(n >> 24) }, answer[40];
+    int w = write(fd, head, 4), r = 0, k;
+    w += send(fd, 0, n, piece, 0);
+    while (r < (int)sizeof answer - 1 && (k = read(fd, answer + r, (int)sizeof answer - 1 - r)) > 0) r += k;
+    answer[r] = 0;
+    close(fd);
+    if (e || w != n + 4 || !same(answer, "ok\n")) {
+        show("[wrote ", w);
+        puts(", they say: ");
+        puts(r ? answer : "nothing\n");
+        return 0;
+    }
+    return 1;
+}
+
+static int echo(int twist) {           /* 一邊寫一邊讀：都等著寫的話，兩邊都塞滿就動不了了 */
+    int e, fd = call(HOST, P_ECHO, 0, &e), pid = fork(), code = -1;
+    if (pid == 0) exit(send(fd, 0, BIG, 5000, twist) != BIG);
+    int r = receive(fd, BIG, twist);
+    wait(pid, &code);
+    close(fd);
+    return e == 0 && code == 0 ? r : -2;
+}
+
+static void stream(void) {
+    struct sysinfo t0, t1;
+    int e, n = echo(0);
+    show("tcp: 100000 bytes there and back: ", n);
+    check(n == BIG);
+
+    int one = ask(P_CHECK, 3000, 1), big = ask(P_CHECK, 20000, 20000), odd = ask(P_CHECK, 30000, 1461);
+    puts(one ? "tcp: 1 byte at a time: ok" : "tcp: 1 byte at a time: WRONG");
+    puts(big ? ", 20000 at once: ok" : ", 20000 at once: WRONG");
+    puts(odd ? ", 1461 at a time: ok" : ", 1461 at a time: WRONG");
+    check(one && big && odd);
+
+    sysinfo(&t0);
+    int slow = ask(P_SLOW, 6000000, 20000);
+    sysinfo(&t1);
+    puts(slow ? "tcp: they read slowly: ok" : "tcp: they read slowly: WRONG");
+    puts(t1.ticks - t0.ticks >= 300 ? ", we waited for them" : ", and we did NOT wait");
+    check(slow && t1.ticks - t0.ticks >= 300);
+
+    int fd = call(HOST, P_SRC, 0, &e);
+    sleep(1500);                       /* 我們不讀：視窗到 0，對方要停下來等（pcap-check 看線上）*/
+    n = receive(fd, 2 * BIG, 0);
+    int end = read(fd, in, 1);
+    puts("tcp: we read late: ");
+    putd(n);
+    show(", then the end: ", end);
+    puts(", ");
+    puts(state_of(P_SRC));
+    check(n == BIG && end == 0 && same(state_of(P_SRC), "CLOSE_WAIT"));
+    close(fd);
+
+    int kids[2], sum = 0;
+    for (int k = 0; k < 2; k++) {
+        kids[k] = fork();
+        if (kids[k] == 0) exit(echo(k + 1) == BIG);
+    }
+    for (int k = 0; k < 2; k++) {
+        int code = 0;
+        wait(kids[k], &code);
+        sum += code;
+    }
+    show("tcp: two connections at once, different bytes: ", sum);
+    puts(" of 2 right");
+    check(sum == 2);
+
+    /* 對方切斷之後再寫：預設是結束，和沒有人讀的 pipe 一樣 */
+    fd = call(HOST, P_RESET, 0, &e);
+    int r = read(fd, in, 1), pid = fork(), code = 0;
+    if (pid == 0) {
+        write(fd, "x", 1);
+        exit(0);
+    }
+    wait(pid, &code);
+    signal(SIGPIPE, SIG_IGN);
+    int w = write(fd, "x", 1);
+    signal(SIGPIPE, SIG_DFL);
+    show("tcp: they reset: read = ", r);
+    show(", a child wrote: exit code ", code);
+    show(", SIGPIPE ignored: write = ", w);
+    check(r == -ECONNRESET && code == 128 + SIGPIPE && w == -EPIPE);
+    close(fd);
+
+    /* 緩衝區給 64 KB、來了 2000 個：只有放得到東西的頁才配（Step 34）*/
+    fd = call(HOST, P_ECHO, 0, &e);
+    sbrk(-sbrk(0) & 4095);
+    char *p = (char *)sbrk(65536);
+    static struct sysinfo was, now;
+    send(fd, 0, 2000, 2000, 0);
+    sleep(300);
+    sysinfo(&was);
+    n = read(fd, p, 65536);
+    sysinfo(&now);
+    show("tcp: read into a 64 KB buffer = ", n);
+    show(", frames taken: ", (int)(was.free_frames - now.free_frames));
+    check(n == 2000 && was.free_frames - now.free_frames == 1);
+    close(fd);
+}
+
 static void dead(void) {
     struct sysinfo t0, t1;
     int e, was = count(0);
@@ -220,11 +391,15 @@ static void dead(void) {
 
 int main(int argc, char **argv) {
     touch_all();
-    if (argc == 1) ourselves();
+    if (argc == 1) {
+        ourselves();
+        talk_to_ourselves();
+    }
     else if (same(argv[1], "out")) outside();
+    else if (same(argv[1], "data")) stream();
     else if (same(argv[1], "dead")) dead();
     else {
-        eputs("usage: tcp, tcp out or tcp dead\n");
+        eputs("usage: tcp, tcp out, tcp data or tcp dead\n");
         return 1;
     }
     if (argc > 1) puts(bad ? "tcp: something is WRONG\n" : "tcp: all of it as it should be\n");

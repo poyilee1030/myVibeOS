@@ -107,7 +107,7 @@ int sock_connect(struct socket *s, uint32_t ip, uint32_t port) {
 
 int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (s->kind == SOCK_TCP) {
-        return s->tcp ? -ENOSYS : -ENOTCONN;   /* 收送資料是 Step 45 */
+        return s->tcp ? tcp_write(s->tcp, ubuf, len) : -ENOTCONN;   /* 一串 byte，不是一個封包：多長都可以 */
     }
     if (!s->peer) {
         return -ENOTCONN;
@@ -129,7 +129,7 @@ int sock_write(struct socket *s, uint32_t ubuf, uint32_t len) {
 
 int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
     if (s->kind == SOCK_TCP) {
-        return !s->tcp ? -ENOTCONN : len == 0 ? 0 : tcp_read_end(s->tcp, s->timeout);
+        return s->tcp ? tcp_read(s->tcp, ubuf, len, s->timeout) : -ENOTCONN;
     }
     if (!s->peer) {
         return -ENOTCONN;

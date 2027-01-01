@@ -136,9 +136,13 @@ static int emit(uint32_t dst, const uint8_t *mac, int proto, uint8_t *frame, uin
     return eth_send(mac, ETH_IP, frame, IP_SPACE + len) == 0 ? 0 : -ENOBUFS;
 }
 
+int ip_ready(uint32_t dst, uint8_t mac[6]) {
+    return dst == NET_IP ? 0 : arp_resolve(next_hop(dst), mac);
+}
+
 int ip_send(uint32_t dst, int proto, uint8_t *frame, uint32_t len) {
     uint8_t mac[6];
-    int e = dst == NET_IP ? 0 : arp_resolve(next_hop(dst), mac);
+    int e = ip_ready(dst, mac);
     return e ? e : emit(dst, mac, proto, frame, len);
 }
 
