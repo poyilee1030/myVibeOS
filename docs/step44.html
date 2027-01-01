@@ -278,8 +278,8 @@ tcp: all of it as it should be</pre></div><p class="outnote">節錄：只列出�
    0.000 s -&gt; ACK      序號 1，確認 1，視窗 0  <span class="mk">③</span>
    0.000 s -&gt; FIN+ACK  序號 1，確認 1，視窗 0  <span class="mk">④</span>
    0.000 s &lt;- ACK      序號 1，確認 2，視窗 65535
-   0.001 s &lt;- FIN+ACK  序號 1，確認 2，視窗 65535
-   0.001 s -&gt; ACK      序號 2，確認 2，視窗 0  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 200–207 行，完整輸出共 228 行（存檔 docs/_build/runs/step44/boot.txt）。</p>
+   0.000 s &lt;- FIN+ACK  序號 1，確認 2，視窗 65535
+   0.000 s -&gt; ACK      序號 2，確認 2，視窗 0  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 200–207 行，完整輸出共 228 行（存檔 docs/_build/runs/step44/boot.txt）。</p>
 <ol class="marks">
 <li><b>①</b>SYN：「我要跟你說話，我從這一號開始算。」</li>
 <li><b>②</b>對方說好，也說了自己從哪裡開始，同時確認我的。</li>
@@ -384,14 +384,14 @@ python3 scripts/tcp-trace.py build/x.pcap 10081 1
 git checkout -q kernel/</pre></div>
 <div class="outblock" data-run="step44/finplus" data-lines="1-10"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:49158 與 10.0.2.2:10081
    0.000 s -&gt; SYN      序號 0
-   0.009 s &lt;- SYN+ACK  序號 0，確認 1，視窗 65535
-   0.009 s -&gt; ACK      序號 1，確認 1，視窗 0
-   0.009 s &lt;- FIN+ACK  序號 1，確認 1，視窗 65535  <span class="mk">①</span>
-   0.009 s -&gt; ACK      序號 1，確認 1，視窗 0  <span class="mk">②</span>
-   0.010 s -&gt; FIN+ACK  序號 1，確認 1，視窗 0
-   0.010 s &lt;- FIN+ACK  序號 1，確認 2，視窗 65535  <span class="mk">③</span>
-   1.149 s &lt;- FIN+ACK  序號 1，確認 2，視窗 65535  <span class="mk">④</span>
-   1.149 s -&gt; RST      序號 2  <span class="mk">⑤</span></pre></div>
+   0.007 s &lt;- SYN+ACK  序號 0，確認 1，視窗 65535
+   0.007 s -&gt; ACK      序號 1，確認 1，視窗 0
+   0.007 s &lt;- FIN+ACK  序號 1，確認 1，視窗 65535  <span class="mk">①</span>
+   0.007 s -&gt; ACK      序號 1，確認 1，視窗 0  <span class="mk">②</span>
+   0.007 s -&gt; FIN+ACK  序號 1，確認 1，視窗 0
+   0.008 s &lt;- FIN+ACK  序號 1，確認 2，視窗 65535  <span class="mk">③</span>
+   1.167 s &lt;- FIN+ACK  序號 1，確認 2，視窗 65535  <span class="mk">④</span>
+   1.167 s -&gt; RST      序號 2  <span class="mk">⑤</span></pre></div>
 <ol class="marks">
 <li><b>①</b>對方說它說完了，這個 FIN 是第 1 號。</li>
 <li><b>②</b>我們的回答還是「我在等第 1 號」。這句話的意思是：沒收到。</li>
@@ -554,7 +554,7 @@ PY
 git checkout -q kernel/</pre></div>
 <div class="outblock" data-run="step44/norst" data-lines="1-3"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">[test] tcp: 10.0.2.77 talks to a port nobody has: WRONG answers  <span class="mk">①</span>
 [test] tcp: dropped 6 broken segments, answered none of them
-10.0.2.77: 3437660 RST from us, 3437660 from QEMU, in 14.6 seconds  <span class="mk">②</span></pre></div>
+10.0.2.77: 3517185 RST from us, 3517185 from QEMU, in 14.6 seconds  <span class="mk">②</span></pre></div>
 <ol class="marks">
 <li><b>①</b>開機測試假裝 10.0.2.77 寄來四個封包，第四個是 RST，這次我們也回了。</li>
 <li><b>②</b>十幾秒，兩邊各送了三百多萬個。QEMU 的網路收到 RST 也會回一個 RST，只要我們也回，就永遠停不下來。</li>
@@ -594,7 +594,7 @@ git checkout -q kernel/</pre></div>
 <figure class="listing" data-src="kernel/tcp.c" data-rev="e2f43f0" data-lines="85-98"><figcaption>kernel/tcp.c@e2f43f0:85–98 — refuse：回一個 RST</figcaption><pre><span class="ln" data-n="85"><span class="t-cmt">/* 「沒有這條連線」。序號要用對方認得的，不然他不會理：他確認過第幾號，就用那一號；</span></span><span class="ln" data-n="86"><span class="t-cmt"> *  他什麼都沒確認（第一個 SYN），就用 0，改成確認他送的 */</span></span><span class="ln" data-n="87"><span class="t-kw">static</span> <span class="t-kw">void</span> refuse(<span class="t-kw">const</span> <span class="t-kw">struct</span> seg *s) {</span><span class="ln" data-n="88">    <span class="t-kw">uint8_t</span> f[IP_SPACE + TCP_HLEN];</span><span class="ln hot" data-n="89">    <span class="t-kw">if</span> (s-&gt;flags &amp; TCP_RST) {</span><span class="ln" data-n="90">        <span class="t-kw">return</span>;                        <span class="t-cmt">/* 兩邊互相說「沒有」就停不下來了 */</span></span><span class="ln" data-n="91">    }</span><span class="ln hot" data-n="92">    <span class="t-kw">if</span> (s-&gt;flags &amp; TCP_ACK) {</span><span class="ln hot" data-n="93">        fill(f, s-&gt;src, s-&gt;dst_port, s-&gt;src_port, TCP_RST, s-&gt;ack, <span class="t-num">0</span>);</span><span class="ln" data-n="94">    } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="95">        fill(f, s-&gt;src, s-&gt;dst_port, s-&gt;src_port, TCP_RST | TCP_ACK, <span class="t-num">0</span>, s-&gt;seq + s-&gt;len);</span><span class="ln" data-n="96">    }</span><span class="ln" data-n="97">    ip_reply(s-&gt;src, IP_TCP, f, TCP_HLEN);</span><span class="ln" data-n="98">}</span></pre></figure>
 <p>反過來，收到 RST 也不能馬上相信，因為誰都寄得出來。正在連的時候，它要確認了我們的 SYN 才算；連上之後，它的序號要剛好是下一個該收的。猜不中的就不理。</p>
 <p>最後看主機連進來的樣子。QEMU 的 <code>hostfwd</code> 把主機的一個 port 接到我們的 port 80，而現在還沒有人在聽：</p>
-<div class="outblock" data-run="step44/boot" data-lines="224-227"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:80 與 10.0.2.2:33974
+<div class="outblock" data-run="step44/boot" data-lines="224-227"><div class="tag">實際輸出（2027-01-01）</div><pre class="out">10.0.2.15:80 與 10.0.2.2:38458
    0.000 s &lt;- SYN      序號 0  <span class="mk">①</span>
    0.000 s -&gt; RST+ACK  序號 0，確認 1，視窗 0  <span class="mk">②</span>
 10084 called back: connected, then got 0 bytes and the end  <span class="mk">③</span></pre></div><p class="outnote">節錄：只列出第 224–227 行，完整輸出共 228 行（存檔 docs/_build/runs/step44/boot.txt）。</p>
