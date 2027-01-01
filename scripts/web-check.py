@@ -201,7 +201,7 @@ def many(n=200):
     check("之後的行程：伺服器和正在回答的這一個", page.count("HTTPD.ELF") == 2 and "zombie" not in page, page)
 
 
-def show(path, lines=14):
+def show(path, lines=40):
     got = curl(path, "-i").decode(errors="replace").replace("\r", "").split("\n")
     print(f"$ curl -i http://127.0.0.1:{PORT}{path}", *got[:lines], *["…"] * (len(got) > lines), "", sep="\n", flush=True)
     check(f"看了 {path}", True)

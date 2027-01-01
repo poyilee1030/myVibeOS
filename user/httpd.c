@@ -126,7 +126,7 @@ static const char *type_of(const char *path) {         /* 瀏覽器照這個決�
 /* ------------------------------------------------------------------ 當場算的那一頁 */
 
 static void row(const char *name, int v, const char *unit) {
-    add("<tr><th>");
+    add("\n<tr><th>");
     add(name);
     add("<td>");
     addn(v);
@@ -140,25 +140,25 @@ static void status_page(void) {
     sysinfo(&s);
     add("<!doctype html><html lang=\"zh-Hant\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"
         "<title>現在的 myVibeOS</title><link rel=\"icon\" href=\"data:,\"><link rel=\"stylesheet\" href=\"/STYLE.CSS\">"
-        "<h1>這台機器現在的樣子</h1><p>這一頁不是檔案，是剛剛算出來的。重新整理，數字就會變。</p><table>");
+        "\n<h1>這台機器現在的樣子</h1><p>這一頁不是檔案，是剛剛算出來的。重新整理，數字就會變。</p><table>");
     row("開機到現在", (int)(s.ticks / s.hz), " 秒");
     row("空的記憶體", (int)(s.free_frames * 4), " KB");
     row("從硬碟讀過", (int)s.disk_reads, " 個磁區");
     row("CPU", (int)s.cpus, " 顆");
-    add("</table><h2>正在跑的</h2><table><tr><th>PID<th>狀態<th>名字");
+    add("</table>\n<h2>正在跑的</h2><table><tr><th>PID<th>狀態<th>名字");
     int n = ps(task, 16);
     for (int i = 0; i < n; i++) {
-        add("<tr><td>");
+        add("\n<tr><td>");
         addn((int)task[i].pid);
         add("<td>");
         add(task[i].state);
         add("<td>");
         add(task[i].name);
     }
-    add("</table><h2>TCP 連線</h2><table><tr><th>這裡的 port<th>對方<th>狀態");
+    add("</table>\n<h2>TCP 連線</h2><table><tr><th>這裡的 port<th>對方<th>狀態");
     n = netstat(conn, 20);
     for (int i = 0; i < n; i++) {
-        add("<tr><td>");
+        add("\n<tr><td>");
         addn((int)conn[i].local);
         add("<td>");
         for (int shift = 24; shift >= 0 && conn[i].peer; shift -= 8) {
@@ -169,7 +169,7 @@ static void status_page(void) {
         add("<td>");
         add(conn[i].state);
     }
-    add("</table><p><a href=\"/\">回首頁</a></p></html>\n");
+    add("</table>\n<p><a href=\"/\">回首頁</a></p></html>\n");
 }
 
 /* ------------------------------------------------------------------ 回答 */
