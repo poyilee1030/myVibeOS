@@ -1,0 +1,130 @@
+<!--LEDE-->
+<p>TCP 做好了，可是它只會搬 byte，不知道搬的是什麼。這一章寫第一個真的用得到它的程式：在 shell 打一個網址，把網頁抓回來。kernel 一行都沒有改。需要的只有一份約定，兩邊都照著說話，它叫 <strong class="k">HTTP</strong>，而且全是看得懂的文字。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>get http://10.0.2.2:8000/notes.txt</code> 把內容寫到標準輸出，所以可以存檔、可以接管線；沒有拿到完整的一份，就會說，結束碼也不是 0。</dd>
+<dt>誰和誰互動</dt><dd><code>parse</code> 拆網址、寫好要求；<code>dial</code> 查名字、連線；<code>next_line</code> 一行一行讀標頭；<code>body</code> 把內容搬到 fd 1。底下的 <code>next</code> 是唯一呼叫 <code>read</code> 的地方。</dd>
+<dt>這一章不講</dt><dd>https（要加密）、自動跟著轉址走、HTTP/1.1 的 chunked 與重複使用連線。</dd>
+<!--FILES-->
+user/get.c | 新檔：<code>GET.ELF</code> | url
+scripts/http-stub.py | 新檔：測試用的網站，一個正常、一個故意出怪招 | talk
+scripts/http-check.py | 新檔：抓下來的檔案和原檔比 | talk
+scripts/tcp-trace.py | <code>-d</code>：把資料當文字印出來 | talk
+scripts/pcap-check.py | 每個要求一個封包、每條連線都有關 | talk
+scripts/qemu-check.sh | <code>enter</code>：一次打一整行 | talk
+scripts/smp-suite.sh | 兩顆 CPU 也跑一次 | talk
+tests/get.keys | 新檔 | talk
+tests/get.expect | 新檔 | talk
+tests/user/test_user.c | 同一份回應，每次給幾個 byte 都要讀得一樣 | split
+Makefile | <code>GET.ELF</code> | talk
+<!--BODY-->
+<h2 id="talk">HTTP 是約好格式的文字</h2>
+<h3>先跑一次：看兩邊說了什麼</h3>
+<p>主機上跑一個真的網站，用 Python 內建的伺服器。抓一個檔案存起來，再把線上的內容印出來：</p>
+@@C run=step47/boot@@
+@@O run=step47/boot find="與 10.0.2.2:8000" to="04 then the root" marks="GET /notes|Host: gateway|#5|HTTP/1.0 200|Content-Length|01 how a file"@@
+<ol class="marks">
+<li>要什麼、用哪一版的話說。</li>
+<li>找的是哪一個網站。</li>
+<li>空行：我說完了。到這裡為止，一個封包就裝完。</li>
+<li>對方先說結果。200 是好，404 是沒有這一頁。</li>
+<li>後面的內容有 1600 個 byte。</li>
+<li>又一個空行之後，全都是檔案的內容，一個字都沒有改。</li>
+</ol>
+<p>兩邊的格式一樣：第一行說重點，接著幾行「名字: 值」，一個空行，再來是內容。換行是 <code>\r\n</code> 兩個字，這是打字機時代留下來的。很多程式只送 <code>\n</code> 也會動，但是有些伺服器不收，所以送的時候照規矩，收的時候兩種都認。</p>
+<!--gen:f-layers-->
+<!--/gen:f-layers-->
+<div class="ask"><p class="q">在瀏覽器輸入網址、按下 Enter，到看見網頁，中間發生了什麼？</p>
+<p><strong>拆網址；用 DNS 把名字查成 IP；跟那個 IP 的 port 做三次握手（https 的話再做 TLS 握手）；送出 HTTP 要求；伺服器回狀態、標頭、內容；瀏覽器邊收邊解析 HTML，遇到圖片、CSS、JavaScript 再各自去要；最後排版、畫出來。往下還可以講：IP 怎麼決定下一站、ARP 怎麼找到 MAC、封包怎麼從網卡出去。</strong></p>
+<p>myVibeOS：除了 TLS 與畫網頁，每一層都是自己寫的。</p></div>
+
+<h2 id="url">一個網址，四個人分</h2>
+<h3>先跑一次：不能用的網址</h3>
+@@O run=step47/boot find="> get 10.0.2.2:8002" to="https needs" marks="nobody is|no such name|https needs"@@
+<ol class="marks">
+<li>位址是對的，port 上沒有人。這是 TCP 說的。</li>
+<li>名字查不到。這是 DNS 說的。</li>
+<li>這個自己就知道不行，連都不用連。</li>
+</ol>
+<!--gen:f-url-->
+<!--/gen:f-url-->
+@@L path=user/get.c find="static int parse(" to="^}" hot="*port = PORT|*port < 65536|len = add(len, \"/\")|*s != '#' && len|\r\nHost:" cap="parse：拆網址，順便把要求寫好"@@
+<p>port 是一個一個數字乘上去的，所以要邊乘邊看有沒有超過。不看的話，4294967376 繞一圈會變成 80，看起來完全正常。</p>
+<p><code>Host</code> 這一行很容易忘，因為少了它，自己的測試網站照樣會回答。換成一台機器上有好多個網站的地方，它就不知道你要哪一個了。</p>
+
+<h2 id="split">空行可能切在中間</h2>
+<h3>先跑一次：以為一次 read 就讀完了</h3>
+<p>回應很短，一次 <code>read</code> 通常就全部拿到了。照這樣寫的程式：</p>
+@@C run=step47/oneread@@
+@@O run=step47/oneread lines=1-5 marks=3,5@@
+<ol class="marks">
+<li>1600 個 byte 的檔案，對。這就是它危險的地方，平常都對。</li>
+<li>這個網站一次只送一個 byte。第一次 <code>read</code> 只拿到一個字母，就以為對方關了。</li>
+</ol>
+<!--gen:f-split-->
+<!--/gen:f-split-->
+<p>所以分成兩層。下面一層只管把 byte 一個一個交出來，用完了才去 <code>read</code>。上面一層只管這個 byte 是什麼意思：</p>
+@@L path=user/get.c find="static int next(void) {" to="^}" hot="at == have|int n = read|trouble = n|return (unsigned char)buf" cap="next：唯一呼叫 read 的地方"@@
+@@L path=user/get.c find="static int next_line(" to="^}" hot="--*left > 0|c == '\n'|== '\r'|sizeof line - 1" cap="next_line：讀一行標頭"@@
+<p>兩個上限都是為了不老實的對手。一行太長就只留前面，照樣讀過去；整份標頭超過 32 KB 就不讀了，不然對方可以一直送，永遠沒有空行。</p>
+<p>測試把同一份回應用每一種大小切開，一次 1 個、2 個，一直到一次全給，結果都要一模一樣。這在主機上跑，一眨眼就好。</p>
+
+<h2 id="end">內容到哪裡為止</h2>
+<h3>先跑一次：少送的、被切斷的、搬走的</h3>
+@@O run=step47/boot find="> get 10.0.2.2:8001/lie" to="exited with code 1" marks="600 of 1000|was cut|301 Moved|exited with code 1"@@
+<ol class="marks">
+<li>說有 1000 個，只來了 600 個就關了。</li>
+<li>送到一半，連線被切斷。</li>
+<li>搬走了。說要去哪裡，不自己跟過去。</li>
+<li>都沒有拿到完整的東西，所以結束碼是 1。腳本要靠這個知道。</li>
+</ol>
+<p>第一種如果不核對，就是另一個樣子：</p>
+@@C run=step47/nocheck@@
+@@O run=step47/nocheck lines=1-4 marks=2,4@@
+<ol class="marks">
+<li>看起來一切正常。</li>
+<li>存下來的檔案少了 400 個 byte，沒有人知道。</li>
+</ol>
+<!--gen:f-end-->
+<!--/gen:f-end-->
+@@L path=user/get.c find="static int body(" to="^}" hot="while (size < 0|n = size - got|emit(buf + at|if (trouble)|got < size) {" cap="body：把內容搬到標準輸出"@@
+<p>狀態不是 200 的時候，對方還是會送內容過來，那是一頁給人看的說明。<code>get … &gt; page.htm</code> 要是把它存進去，檔案看起來好好的，打開才發現是「找不到」。所以這時候什麼都不寫到標準輸出，只在 fd 2 說原因。</p>
+<div class="ask"><p class="q">HTTP/1.0 送完就關。HTTP/1.1 可以在同一條連線上問好幾次，那怎麼知道一份回應到哪裡結束？</p>
+<p><strong>一定要在內容裡說清楚，不能靠關閉連線。兩種辦法：先算好長度，寫在 Content-Length；或是分段送（chunked），每一段前面寫這一段多長，最後送一個長度 0 的段。後者用在一邊產生一邊送、事先不知道總長的時候。兩個都弄錯的話，下一個回應就會從中間開始讀，這也是一種攻擊手法（request smuggling）的來源。</strong></p>
+<p>myVibeOS：只說 HTTP/1.0，所以照規矩對方不會分段送。真的送了就老實說不會，不把長度也當成內容。</p></div>
+
+<h2 id="stop">抓到一半不要了</h2>
+<h3>先跑一次：按 Ctrl+C</h3>
+@@O run=step47/boot find="> get 10.0.2.2:8001/stall" to="9166" marks="^stalled|9166"@@
+<ol class="marks">
+<li>對方送了一行就不說話了，也不關。這時按 Ctrl+C。</li>
+<li>程式馬上就停了。它的連線還在表裡，狀態是 TIME_WAIT，表示 kernel 已經替它好好說過再見。</li>
+</ol>
+<p><code>get</code> 裡面沒有一行程式處理這件事。Ctrl+C 是 signal（Step 28），行程結束的時候 kernel 把它的 fd 都關掉（Step 19），socket 關掉就會送 FIN（Step 44）。每一層各做自己的，合起來剛好。</p>
+<p>對方一直不說話、也沒有人按 Ctrl+C 呢？開 socket 的時候給了 30 秒的期限，<code>read</code> 等那麼久會自己回來。</p>
+<div class="ask"><p class="q">寫一個網路客戶端，逾時要設在哪幾個地方？</p>
+<p><strong>至少三個：連線要多久（對方的機器可能不在）、兩次收到資料之間要多久（對方可能卡住）、整件事總共要多久（對方可以每 29 秒送一個 byte，永遠不逾時）。很多程式庫預設只有前兩個，或一個都沒有，所以正式的系統常常是因為沒有設第三個而整排卡住。</strong></p>
+<p>myVibeOS：連線 15 秒（Step 46 的 SYN 重送），兩次資料之間 30 秒。沒有第三個，靠坐在螢幕前面的人按 Ctrl+C。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>在 read 回來的那一塊裡找空行</h3><dl><dt>症狀</dt><dd>偶爾有一頁抓不到，再試一次又好了</dd><dt>後果</dt><dd>切點剛好落在 <code>\r\n\r\n</code> 中間</dd><dt>正解</dt><dd>把讀取和解析分開，一次處理一個 byte（@@S:split@@）</dd></dl></div>
+<div class="pit"><h3>連線結束就當作拿到了</h3><dl><dt>症狀</dt><dd>檔案短了，沒有任何錯誤</dd><dt>後果</dt><dd>用到它的地方才出事，離原因很遠</dd><dt>正解</dt><dd>有 Content-Length 就核對，少了要說（@@S:end@@）</dd></dl></div>
+<div class="pit"><h3>沒有送 Host</h3><dl><dt>症狀</dt><dd>自己的網站好好的，別人的回 400 或給錯網站</dd><dt>後果</dt><dd>很難想到是少了一行字</dd><dt>正解</dt><dd>每個要求都送，port 不是 80 也要寫上去（@@S:url@@）</dd></dl></div>
+<div class="pit"><h3>把對方寫的字直接印到畫面上</h3><dl><dt>症狀</dt><dd>畫面亂掉，或出現假的訊息</dd><dt>後果</dt><dd>對方可以用控制字元移動游標</dd><dt>正解</dt><dd>錯誤訊息裡引用對方的話，只留看得見的字（<code>show</code>）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>HTTP 是約好格式的文字：一行重點、幾行標頭、一個空行、內容（@@S:talk@@）。</li>
+<li>網址的每一段交給不同的一層（@@S:url@@）。</li>
+<li>TCP 不分段，邊界自己找，而且可能切在任何地方（@@S:split@@）。</li>
+<li>有說長度就要核對，不完整就不能當作成功（@@S:end@@）。</li>
+<li>停下來、關連線不用自己做，kernel 每一層都準備好了（@@S:stop@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：現在多數的網站只給 https，所以抓不到，會看到它說搬去 https 的網址。shell 一行最多 64 個字，長的網址打不下。沒有整體的期限。標準輸出是畫面的話，圖片之類的檔案會印出一堆怪字。</p>
+<p>下一章反過來，讓別人來抓我們的。打開主機上的瀏覽器，看見 myVibeOS 自己送出去的網頁。</p>
+
+<details class="quiz"><summary>自我測驗 1：有 Content-Length 的時候，為什麼數到了就停，不等對方關？</summary><p>因為已經拿到要的了。等它關的話，遇到一個不急著關的伺服器，就要白白等到逾時。這也讓我們變成先關的那一邊，TIME_WAIT 留在我們這裡（Step 44）。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>get … | wc</code>，如果 <code>wc</code> 換成一個讀一行就結束的程式，<code>get</code> 會怎樣？</summary><p>它下一次寫的時候，pipe 沒有人讀了，收到 SIGPIPE 就結束（Step 28）。kernel 關掉它的 socket，接收環裡還有沒讀的資料，所以送出去的是 RST，不是 FIN（Step 45）。對方馬上就知道不用再送了。</p></details>
+<details class="quiz"><summary>自我測驗 3：標頭的名字為什麼不分大小寫，路徑卻要分？</summary><p>標頭的名字是 HTTP 自己定的，規格說大小寫一樣。路徑是給對方的程式看的，HTTP 不知道它是什麼意思，只能原樣交過去。對方如果是 Linux 上的檔案，大小寫就是兩個不同的檔。</p></details>
+<details class="quiz"><summary>自我測驗 4：對方送 <code>Content-Length: 5</code>，可是送了 9 個 byte。多的四個去哪裡了？</summary><p>我們只讀 5 個就關了。多的還在接收環裡，所以關的時候是 RST。HTTP/1.1 的話就麻煩了，那四個 byte 會被當成下一個回應的開頭。</p></details>
