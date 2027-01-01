@@ -1,0 +1,52 @@
+# tests/get.expect — Step 47：在 shell 抓網頁。搭配 tests/get.keys，在 scripts/dns-stub.py 與 scripts/http-stub.py 底下跑
+init: started SHELL.ELF (pid 
+vibeOS> mem
+# 真的網站。網址可以省略 http://，名字用 DNS 查
+vibeOS> run get http://10.0.2.2:8000/empty
+get: 0 bytes
+get exited with code 0
+vibeOS> get http://gateway.test:8000/notes.txt > n.txt
+get: 1600 bytes
+# 剛好三個滿的封包。這兩個檔案由 scripts/http-check.py 跟原檔比
+vibeOS> get 10.0.2.2:8000/mss > m.txt
+get: 4380 bytes
+vibeOS> get 10.0.2.2:8000/big | wc
+2000 4000 100000
+# 沒有這一頁：說明不會混進檔案裡
+vibeOS> get 10.0.2.2:8000/none > x.txt
+get: 10.0.2.2:8000/none: 404 File not found
+vibeOS> wc x.txt
+0 0 0 x.txt
+# 一次只來 1 個 byte
+vibeOS> get 10.0.2.2:8001/drip
+one
+two
+six
+get: 12 bytes
+vibeOS> get gateway.test:8001/host
+Host: gateway.test:8001
+vibeOS> get 10.0.2.2:8001/lie > x.txt
+get: 10.0.2.2:8001/lie: the connection ended after 600 of 1000 bytes
+vibeOS> get 10.0.2.2:8001/cut > x.txt
+get: 10.0.2.2:8001/cut: the connection was cut
+vibeOS> run get 10.0.2.2:8001/gone
+get: 10.0.2.2:8001/gone: 301 Moved Permanently, it is now at http://10.0.2.2:8000/notes.txt
+get exited with code 1
+vibeOS> get 10.0.2.2:8001/talk
+get: 10.0.2.2:8001/talk: that is not a web server
+vibeOS> get 10.0.2.2:8001/shut
+get: 10.0.2.2:8001/shut: no answer, they just closed
+# 抓到一半按 Ctrl+C：程式停了，連線由 kernel 關掉，不是 ESTABLISHED
+vibeOS> get 10.0.2.2:8001/stall
+stalled
+vibeOS> netstat
+  LOCAL  PEER                   STATE
+49166  10.0.2.2:8001          TIME_WAIT
+vibeOS> get 10.0.2.2:8002
+get: 10.0.2.2:8002: nobody is listening there
+vibeOS> get nosuch.test
+get: nosuch.test: no such name
+vibeOS> get https://10.0.2.2
+get: https://10.0.2.2: https needs encryption, which we do not have
+vibeOS> mem
+ free frames (126 MB), 

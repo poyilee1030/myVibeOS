@@ -81,6 +81,17 @@ static int count(const char *state) {
     return found;
 }
 
+/* 關了的連線都關完（只剩 TIME_WAIT）：在那之前它們還拿著兩個環，量記憶體會多出來。FIN 也會掉，可能要等好幾次重送 */
+static int settled(void) {
+    for (int i = 0; i < 1300; i++) {
+        int n = netstat(list, LIST), open = 0;
+        for (int k = 0; k < n; k++) open += !same(list[k].state, "TIME_WAIT");
+        if (!open) return 1;
+        sleep(100);
+    }
+    return 0;
+}
+
 static void on_signal(int sig) { (void)sig; }
 
 static int poke(void) {                /* 100 ms 之後有人對我們按 Ctrl+C */
@@ -444,6 +455,10 @@ static void lossy(void) {
     check(got[0] == -ETIMEDOUT && got[1] == -ETIMEDOUT && got[2] >= 62 && got[2] <= 70);
     close(cut[0]);
     close(cut[1]);
+    if (!settled()) {
+        puts("tcp: something never closed");
+        check(0);
+    }
 }
 
 static void dead(void) {
