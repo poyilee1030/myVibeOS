@@ -190,7 +190,10 @@ def many(n=200):
     good = sum(curl(p) == w for p, w in (want[i % len(want)] for i in range(n)))
     check(f"連續 {n} 次", good == n, good)
     time.sleep(1)
-    page = curl("/STATUS").decode()
+    for _ in range(10):                            # fork 兩次的中間那個，有時候剛結束、還沒有人收
+        page = curl("/STATUS").decode()
+        if "zombie" not in page:
+            break
     states = re.findall(r"<td>80<td>[^<]*<td>([A-Z_0-9]+)", page)
     check("之後的連線：聽的一條、自己一條，其他都在 TIME_WAIT", states.count("LISTEN") == 1 and states.count("ESTABLISHED") == 1
           and states.count("TIME_WAIT") == len(states) - 2, states)
