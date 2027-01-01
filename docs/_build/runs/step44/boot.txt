@@ -164,13 +164,13 @@ mkfat: CRASH.ELF      1856 bytes  clusters 355 362 369 376
 mkfat: CALLS.ELF       980 bytes  clusters 383 390
 mkfat: TWO.ELF        2784 bytes  clusters 397 404 411 418 425 432
 mkfat: BUSY.ELF       3548 bytes  clusters 439 446 453 460 467 474 481
-mkfat: TCP.ELF        5908 bytes  clusters 488 495 502 6 13 20 27 34 41 48 55 62
+mkfat: TCP.ELF        6068 bytes  clusters 488 495 502 6 13 20 27 34 41 48 55 62
 mkfat: build/fs.img: 528 sectors, 503 clusters, data from sector 25
 cat build/boot.bin build/stage2.bin build/fs.img > build/os.img
 head -c $(( (4096 + 1) * 512 )) /dev/zero >> build/os.img   # Step 36：swap 區；Step 22：最後一個磁區給 ata 的寫入測試（scripts/disk-check.py 檢查）
 Built build/os.img (2532352 bytes total)
 rm build/user_hello.o build/user_heap.o build/user_swap.o build/user_wfile.o build/user_two.o build/user_sock.o build/user_args.o build/user_fork.o build/user_tcp.o build/user_counter.o build/user_crash.o build/user_shell.o build/user_append.o build/user_ping.o build/user_vm.o build/user_echoline.o build/user_files.o build/user_signal.o build/user_loop.o build/user_calls.o build/user_dirs.o build/user_mmap.o build/user_busy.o build/user_host.o build/user_cat.o build/user_wc.o build/user_spawn.o build/user_pipe.o
-PASS: 21 行期望全部依序出現（tests/tcp.expect）
+PASS: 23 行期望全部依序出現（tests/tcp.expect）
 [test] tcp: 10.0.2.77 talks to a port nobody has: SYN, ACK and FIN each get a RST, a RST gets nothing
 [test] tcp: dropped 6 broken segments, answered none of them
 tcp: before connect: read = -107; port 0 = -22; nobody listens on our port 9: connect = -111
@@ -187,10 +187,12 @@ tcp: they reset:       connect = 0, read = -104 -> gone
 tcp: they called us back on port 80: read = 0
 tcp: 100 times, they close first: 100 good; connections left: 0
 tcp: 100 times, we close first: 100 good; connections left: 16, in TIME_WAIT: 16
+tcp: all of it as it should be
 vibeOS> netstat
   LOCAL  PEER                   STATE
 vibeOS> tcp dead
-tcp: the wire is cut: connect = -110 after some seconds; a signal while waiting = -4  <-- WRONG
+tcp: the wire is cut: connect = -110 after about 10 seconds; a signal while waiting = -4
+tcp: all of it as it should be
 vibeOS> sleep 60
 sleep: 60 s without reading the keyboard; 0 scancodes dropped
 vibeOS> netstat
@@ -199,27 +201,27 @@ no TCP connections
    0.000 s -> SYN      序號 0
    0.000 s <- SYN+ACK  序號 0，確認 1，視窗 65535
    0.000 s -> ACK      序號 1，確認 1，視窗 0
-   0.001 s -> FIN+ACK  序號 1，確認 1，視窗 0
-   0.001 s <- ACK      序號 1，確認 2，視窗 65535
-   0.001 s <- FIN+ACK  序號 1，確認 2，視窗 65535
+   0.000 s -> FIN+ACK  序號 1，確認 1，視窗 0
+   0.000 s <- ACK      序號 1，確認 2，視窗 65535
+   0.000 s <- FIN+ACK  序號 1，確認 2，視窗 65535
    0.001 s -> ACK      序號 2，確認 2，視窗 0
 10.0.2.15:49158 與 10.0.2.2:10081
    0.000 s -> SYN      序號 0
-   0.008 s <- SYN+ACK  序號 0，確認 1，視窗 65535
-   0.008 s -> ACK      序號 1，確認 1，視窗 0
-   0.008 s <- FIN+ACK  序號 1，確認 1，視窗 65535
-   0.008 s -> ACK      序號 1，確認 2，視窗 0
+   0.009 s <- SYN+ACK  序號 0，確認 1，視窗 65535
+   0.009 s -> ACK      序號 1，確認 1，視窗 0
+   0.009 s <- FIN+ACK  序號 1，確認 1，視窗 65535
+   0.009 s -> ACK      序號 1，確認 2，視窗 0
    0.009 s -> FIN+ACK  序號 1，確認 2，視窗 0
-   0.009 s <- ACK      序號 2，確認 2，視窗 65535
+   0.010 s <- ACK      序號 2，確認 2，視窗 65535
 10.0.2.15:49159 與 10.0.2.2:10082
    0.000 s -> SYN      序號 0
-   0.007 s <- SYN+ACK  序號 0，確認 1，視窗 65535
-   0.007 s -> ACK      序號 1，確認 1，視窗 0
+   0.008 s <- SYN+ACK  序號 0，確認 1，視窗 65535
+   0.008 s -> ACK      序號 1，確認 1，視窗 0
    0.301 s <- RST+ACK  序號 1，確認 1，視窗 65535
 10.0.2.15:49153 與 10.0.2.2:10083
    0.000 s -> SYN      序號 0
    0.003 s <- RST+ACK  序號 0，確認 1，視窗 65535
-10.0.2.15:80 與 10.0.2.2:48736
+10.0.2.15:80 與 10.0.2.2:33864
    0.000 s <- SYN      序號 0
    0.000 s -> RST+ACK  序號 0，確認 1，視窗 0
 10084 called back: connected, then got 0 bytes and the end
