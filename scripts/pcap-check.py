@@ -230,17 +230,19 @@ def behind(a, b):
     return d - (1 << 32) if d >> 31 else d
 
 
-def tcp_flows(segments):
+def tcp_flows(segments, lossy=False):
     """照序號走完每一條連線。回傳（錯誤, [{…}]）：who、port（對方的）、ours（我們的）、opened（誰先送 SYN）、fins（誰關的，照順序）、
     end（refused 沒開成、reset、closed、open 還沒完）、again（[我們, 對方] 重送了幾段）、isn、data（[我們, 對方] 送了幾個 byte）、
-    zero（[我們, 對方] 說過幾次「放不下一個滿的封包了」，之後又打開）、none（同上，但是剛好是 0）、segs（[我們, 對方] 送了幾個有資料的封包）"""
+    zero（[我們, 對方] 說過幾次「放不下一個滿的封包了」，之後又打開）、none（同上，但是剛好是 0）、segs（[我們, 對方] 送了幾個有資料的封包）、
+    sent（我們的每一號送過幾次 {從起點算的序號: [(秒, 幾個 byte, 旗標), …]}）。
+    lossy：線會掉封包（Step 46）。錄的是網卡這一頭，所以對方送的會跳號、會晚到"""
     bad, flows, live = [], [], {}
     for t, mine, who, ours, port, seq, ack, flags, window, data in segments:
         key, me = (who, ours, port), 0 if mine else 1
         f = live.get(key)
         if flags & SYN and not flags & ACK and (not f or f["end"] in ("closed", "refused", "reset")):
             f = live[key] = dict(who=who, port=port, ours=ours, opened=me, fins=[], end="open", again=[0, 0], isn=[None, None], next=[None, None],
-                                 acked=[None, None], data=[0, 0], t=t, edge=[None, None], shut=[None, None], zero=[0, 0], none=[0, 0], segs=[0, 0])
+                                 acked=[None, None], data=[0, 0], t=t, edge=[None, None], shut=[None, None], zero=[0, 0], none=[0, 0], segs=[0, 0], sent={})
             flows.append(f)
         name = f"{who}:{port} 與我們的 {ours}"
         if not f:
@@ -250,6 +252,8 @@ def tcp_flows(segments):
             if not flags & RST:
                 bad.append(f"{name}：RST 之後還有封包（旗標 {flags:#x}）")
             continue
+        if flags & RST and lossy and not mine and len(f["fins"]) == 2:
+            continue                                        # 兩邊都關了，對方已經忘了這一條：我們遲到的封包它不認得
         if flags & RST:
             at, peer = f["next"][me], f["next"][1 - me]
             if at is None and (seq != 0 or ack != peer) or at is not None and seq != at:
@@ -267,7 +271,12 @@ def tcp_flows(segments):
                 bad.append(f"{name}：第一個封包不是 SYN")
             f["isn"][me] = f["next"][me] = seq
         late = behind(seq, f["next"][me])
-        if late < 0:
+        if mine and size:
+            f["sent"].setdefault((seq - f["isn"][0]) & 0xFFFFFFFF, []).append((t - f["t"], len(data), flags & (SYN | FIN)))
+        if late < 0 and lossy and not mine:
+            f["next"][me] = seq                             # 前面的在線上掉了
+            late = 0
+        elif late < 0:
             bad.append(f"{name}：{'我們' if mine else '對方'}跳過了 {-late} 號（序號 {seq - f['isn'][me] & 0xFFFFFFFF}）")
         elif late > 0 and size:
             f["again"][me] += 1
@@ -279,8 +288,10 @@ def tcp_flows(segments):
         if flags & ACK:
             if f["next"][1 - me] is None or behind(ack, f["next"][1 - me]) < 0:
                 bad.append(f"{name}：{'我們' if mine else '對方'}確認了還沒有人送的東西")
-            f["acked"][1 - me] = ack
             edge = (ack + window) & 0xFFFFFFFF
+            if lossy and not mine and f["edge"][me] is not None and behind(f["edge"][me], edge) < 0:
+                continue                                    # 晚到的：說的是以前的事
+            f["acked"][1 - me] = ack
             if f["edge"][me] is not None and behind(f["edge"][me], edge) < 0 and mine and not flags & RST and not f["fins"]:
                 bad.append(f"{name}：我們把說過的視窗收回去了")
             f["edge"][me] = edge
@@ -319,6 +330,43 @@ def check_data(flows):
     if full > 25:
         bad.append(f"一次寫 20000 bytes 切得太碎：{full} 個封包")
     return bad, f"；送了 {sum(f['data'][0] for f in flows)}、收了 {sum(f['data'][1] for f in flows)} bytes，都在對方的視窗裡；我們的視窗關過 {by[10087][0]['zero'][0]} 次、對方的 {by[10086][0]['none'][1]} 次"
+
+
+def check_loss(flows):
+    """tests/tcp-loss.keys（Step 46）：該重送的有重送、隔多久；斷掉的那條隔的時間一次比一次久"""
+    bad, by = [], {}
+    for f in flows:
+        by.setdefault(f["port"], []).append(f)
+    def gaps(port, key):
+        """key 說的那一種封包，每兩次之間隔幾秒"""
+        for at, tries in by[port][0]["sent"].items():
+            if key(at, *tries[0][1:]) and len(tries) > 1:
+                return [round(b[0] - a[0], 2) for a, b in zip(tries, tries[1:])]
+        return []
+    for port, what, key in ((10090, "SYN", lambda at, n, fl: fl & SYN), (10091, "SYN", lambda at, n, fl: fl & SYN),
+                            (10092, "FIN", lambda at, n, fl: fl & FIN), (10095, "第一段", lambda at, n, fl: at == 1)):
+        g = gaps(port, key)
+        if not g or not 0.95 <= g[0] <= 1.5 or (len(g) != 1 and port != 10091):   # 掉的是 SYN+ACK 的話，QEMU 那邊自己等 6 秒才再送，不理我們的 SYN
+            bad.append(f"{port}：{what}掉了，應該 1 秒之後再送一次，實際隔 {g}")
+    g = gaps(10097, lambda at, n, fl: n > 0)
+    if len(g) != 1 or g[0] > 0.5:
+        bad.append(f"10097：第 3 段掉了，應該不用等到 1 秒就補，實際隔 {g}")
+    for port in (10093, 10094, 10096):
+        if by[port][0]["again"][0]:
+            bad.append(f"{port}：掉的是對方送的，我們卻重送了 {by[port][0]['again'][0]} 段")
+    asked = [n for tries in by[10098][0]["sent"].values() for _, n, _ in tries if n == 1]
+    if not 1 <= len(asked) <= 6:
+        bad.append(f"10098：視窗是 0 的時候，應該送 1 個 byte 去問幾次，實際 {len(asked)} 次")
+    dying = gaps(10099, lambda at, n, fl: n > 0)
+    if len(dying) != 5 or dying[0] < 0.95 or any(not 1.9 < b / a < 2.1 for a, b in zip(dying, dying[1:])):
+        bad.append(f"10099：線斷了之後應該重送 5 次，每次隔兩倍久，實際隔 {dying}")
+    messy = [f["again"][0] for f in by[10100]]
+    if len(messy) != 2 or 0 in messy:
+        bad.append(f"10100：兩條亂來的連線，每一條都應該重送過，實際 {messy}")
+    came = [(f["next"][1] - f["isn"][1] - 2) & 0xFFFFFFFF for f in by[10100]]      # 對方送到第幾號：不算 SYN 與 FIN
+    if any(f["data"][0] != 100000 for f in by[10100]) or any(n != 100000 for n in came):
+        bad.append(f"10100：來回應該各 100000 bytes，實際 {[f['data'][0] for f in by[10100]]} 與 {came}")
+    return bad, f"；線斷了之後隔 {'、'.join(map(str, dying))} 秒重送；亂來的兩條各重送 {'、'.join(map(str, messy))} 段；視窗關著的時候問了 {len(asked)} 次"
 
 
 def check_open_close(flows):
@@ -412,9 +460,13 @@ def main():
     fake = [s for s in segments if s[1] and s[2] == "10.0.2.77"]
     if [(s[1], s[3], s[4], *s[5:8]) for s in fake] != [(True, 9, 7777, 0, 1001, RST | ACK), (True, 9, 7777, 5000, 0, RST), (True, 9, 7777, 5000, 0, RST)]:
         bad.append(f"我們應該回 10.0.2.77 三個 RST，實際 {fake}")
-    more, flows = tcp_flows([s for s in segments if s[2] != "10.0.2.77"])
+    more, flows = tcp_flows([s for s in segments if s[2] != "10.0.2.77"], "tcp-loss" in sys.argv[2:])
     bad += more
-    if "tcp-data" in sys.argv[2:]:
+    if "tcp-loss" in sys.argv[2:]:
+        more, tcp = check_loss(flows)
+        bad += more
+        ping += tcp
+    elif "tcp-data" in sys.argv[2:]:
         more, tcp = check_data(flows)
         bad += more
         ping += tcp
