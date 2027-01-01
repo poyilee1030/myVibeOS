@@ -21,7 +21,7 @@ Makefile | <code>GET.ELF</code> | talk
 <h3>先跑一次：看兩邊說了什麼</h3>
 <p>主機上跑一個真的網站，用 Python 內建的伺服器。抓一個檔案存起來，再把線上的內容印出來：</p>
 @@C run=step47/boot@@
-@@O run=step47/boot find="與 10.0.2.2:8000" to="04 then the root" marks="GET /notes|Host: gateway|#5|HTTP/1.0 200|Content-Length|01 how a file"@@
+@@O run=step47/boot lines=226-251 marks=231,232,235,239,243,248@@
 <ol class="marks">
 <li>要什麼、用哪一版的話說。</li>
 <li>找的是哪一個網站。</li>
@@ -32,6 +32,37 @@ Makefile | <code>GET.ELF</code> | talk
 </ol>
 <p>兩邊的格式一樣：第一行說重點，接著幾行「名字: 值」，一個空行，再來是內容。換行是 <code>\r\n</code> 兩個字，這是打字機時代留下來的。很多程式只送 <code>\n</code> 也會動，但是有些伺服器不收，所以送的時候照規矩，收的時候兩種都認。</p>
 <!--gen:f-layers-->
+<figure class="fig" id="f-layers">
+<svg viewBox="0 0 900 300" role="img" aria-label="一個 get 走過的每一層：shell、get、DNS、TCP、IP 與 ARP、網卡，各是哪一章做的">
+<defs><marker id="f-layers-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">打完 get http://gateway.test:8000/notes.txt &gt; n.txt 之後</text>
+<rect class="s-box" x="20" y="42" width="120" height="34" rx="6"/>
+<text class="s-key" x="80" y="63.5" text-anchor="middle">shell</text>
+<text class="s-lbl" x="160" y="64">把 fd 1 接到 N.TXT，fork、exec</text>
+<text class="s-sm" x="560" y="64">Step 24、27</text>
+<rect class="s-box r-asm" x="20" y="82" width="120" height="34" rx="6"/>
+<text class="s-key" x="80" y="103.5" text-anchor="middle">get</text>
+<text class="s-lbl" x="160" y="104">拆網址、送要求、找空行</text>
+<text class="s-sm" x="560" y="104">這一章</text>
+<rect class="s-box" x="20" y="122" width="120" height="34" rx="6"/>
+<text class="s-key" x="80" y="143.5" text-anchor="middle">DNS</text>
+<text class="s-lbl" x="160" y="144">gateway.test → 10.0.2.2（UDP）</text>
+<text class="s-sm" x="560" y="144">Step 33</text>
+<rect class="s-box r-c" x="20" y="162" width="120" height="34" rx="6"/>
+<text class="s-key" x="80" y="183.5" text-anchor="middle">TCP</text>
+<text class="s-lbl" x="160" y="184">三次握手、byte 流、重送</text>
+<text class="s-sm" x="560" y="184">Step 44 到 46</text>
+<rect class="s-box r-c" x="20" y="202" width="120" height="34" rx="6"/>
+<text class="s-key" x="80" y="223.5" text-anchor="middle">IP、ARP</text>
+<text class="s-lbl" x="160" y="224">下一站是誰、它的 MAC</text>
+<text class="s-sm" x="560" y="224">Step 30、31</text>
+<rect class="s-box r-dev" x="20" y="242" width="120" height="34" rx="6"/>
+<text class="s-key" x="80" y="263.5" text-anchor="middle">e1000</text>
+<text class="s-lbl" x="160" y="264">描述符環、中斷</text>
+<text class="s-sm" x="560" y="264">Step 29、30</text>
+</svg>
+<figcaption>@@FIG:f-layers@@ — 上面兩層在 ring 3，這一章沒有改到 kernel。</figcaption>
+</figure>
 <!--/gen:f-layers-->
 <div class="ask"><p class="q">在瀏覽器輸入網址、按下 Enter，到看見網頁，中間發生了什麼？</p>
 <p><strong>拆網址；用 DNS 把名字查成 IP；跟那個 IP 的 port 做三次握手（https 的話再做 TLS 握手）；送出 HTTP 要求；伺服器回狀態、標頭、內容；瀏覽器邊收邊解析 HTML，遇到圖片、CSS、JavaScript 再各自去要；最後排版、畫出來。往下還可以講：IP 怎麼決定下一站、ARP 怎麼找到 MAC、封包怎麼從網卡出去。</strong></p>
@@ -39,16 +70,55 @@ Makefile | <code>GET.ELF</code> | talk
 
 <h2 id="url">一個網址，四個人分</h2>
 <h3>先跑一次：不能用的網址</h3>
-@@O run=step47/boot find="> get 10.0.2.2:8002" to="https needs" marks="nobody is|no such name|https needs"@@
+@@O run=step47/boot lines=218-223 marks=219,221,223@@
 <ol class="marks">
 <li>位址是對的，port 上沒有人。這是 TCP 說的。</li>
 <li>名字查不到。這是 DNS 說的。</li>
 <li>這個自己就知道不行，連都不用連。</li>
 </ol>
 <!--gen:f-url-->
+<figure class="fig" id="f-url">
+<svg viewBox="0 0 900 270" role="img" aria-label="網址 http://gateway.test:8000/notes.txt 分成四段。http 決定說什麼話，gateway.test 交給 DNS 查成位址，8000 交給 TCP，/notes.txt 寫在要求裡">
+<defs><marker id="f-url-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一個網址，每一段交給不同的人</text>
+<rect class="s-box" x="20" y="46" width="120" height="42" rx="6"/>
+<text class="s-key" x="80" y="71.5" text-anchor="middle">http://</text>
+<line x1="80" y1="90" x2="80" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-url-ar)"/>
+<text class="s-lbl" x="80" y="136" text-anchor="middle">說什麼話</text>
+<text class="s-sm" x="80" y="156" text-anchor="middle">get 自己</text>
+<text class="s-sm" x="80" y="176" text-anchor="middle">不是 http 就不會</text>
+<rect class="s-box r-dev" x="146" y="46" width="240" height="42" rx="6"/>
+<text class="s-key" x="266" y="71.5" text-anchor="middle">gateway.test</text>
+<line x1="266" y1="90" x2="266" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-url-ar)"/>
+<text class="s-lbl" x="266" y="136" text-anchor="middle">哪一台機器</text>
+<text class="s-sm" x="266" y="156" text-anchor="middle">DNS（Step 33）</text>
+<text class="s-sm" x="266" y="176" text-anchor="middle">→ 10.0.2.2</text>
+<rect class="s-box r-c" x="392" y="46" width="110" height="42" rx="6"/>
+<text class="s-key" x="447" y="71.5" text-anchor="middle">:8000</text>
+<line x1="447" y1="90" x2="447" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-url-ar)"/>
+<text class="s-lbl" x="447" y="136" text-anchor="middle">哪一個 port</text>
+<text class="s-sm" x="447" y="156" text-anchor="middle">TCP（Step 44）</text>
+<text class="s-sm" x="447" y="176" text-anchor="middle">沒寫就是 80</text>
+<rect class="s-box r-asm" x="508" y="46" width="200" height="42" rx="6"/>
+<text class="s-key" x="608" y="71.5" text-anchor="middle">/notes.txt</text>
+<line x1="608" y1="90" x2="608" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-url-ar)"/>
+<text class="s-lbl" x="608" y="136" text-anchor="middle">要哪一頁</text>
+<text class="s-sm" x="608" y="156" text-anchor="middle">對方的程式</text>
+<text class="s-sm" x="608" y="176" text-anchor="middle">沒寫就是 /</text>
+<rect class="s-box" x="724" y="46" width="150" height="42" rx="6" stroke-dasharray="5 4"/>
+<text class="s-key" x="799" y="71.5" text-anchor="middle">#part</text>
+<text class="s-lbl" x="799" y="136" text-anchor="middle">頁裡的哪一段</text>
+<text class="s-sm" x="799" y="156" text-anchor="middle">不送出去</text>
+<text class="s-sm" x="20" y="216">名字還要再用一次：連線是連到位址的，對方看不到你打的是什麼名字，所以要求裡有一行 Host。</text>
+<text class="s-sm" x="20" y="236">一台機器上可以有很多個網站，它就靠這一行決定給哪一個。</text>
+<text class="s-sm" x="20" y="256">最後一段是給瀏覽器捲到某個地方用的，和對方無關。</text>
+</svg>
+<figcaption>@@FIG:f-url@@ — 前三段用來連上，最後一段才是要說的話。</figcaption>
+</figure>
 <!--/gen:f-url-->
-@@L path=user/get.c find="static int parse(" to="^}" hot="*port = PORT|*port < 65536|len = add(len, \"/\")|*s != '#' && len|\r\nHost:" cap="parse：拆網址，順便把要求寫好"@@
+@@L path=user/get.c lines=115-145 hot=115,125,129,135,136,138 cap="parse：拆網址，順便把要求寫好"@@
 <p>port 是一個一個數字乘上去的，所以要邊乘邊看有沒有超過。不看的話，4294967376 繞一圈會變成 80，看起來完全正常。</p>
+<p>拆的同時就把要求寫好，放在一個緩衝區裡，所以整個要求一次 <code>write</code> 就送出去，剛好一個封包。</p>
 <p><code>Host</code> 這一行很容易忘，因為少了它，自己的測試網站照樣會回答。換成一台機器上有好多個網站的地方，它就不知道你要哪一個了。</p>
 
 <h2 id="split">空行可能切在中間</h2>
@@ -61,16 +131,165 @@ Makefile | <code>GET.ELF</code> | talk
 <li>這個網站一次只送一個 byte。第一次 <code>read</code> 只拿到一個字母，就以為對方關了。</li>
 </ol>
 <!--gen:f-split-->
+<figure class="fig" id="f-split">
+<svg viewBox="0 0 900 280" role="img" aria-label="同一份回應，三次 read 的切法：整份一次、切在兩個換行中間、切在標頭名字中間。get 一次只拿一個 byte，所以三種都讀得一樣">
+<defs><marker id="f-split-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">同一份回應，read 可能切在任何地方</text>
+<text class="s-key" x="20" y="70">一次全到</text>
+<rect class="s-box" x="190" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="203.5" y="69" text-anchor="middle">2</text>
+<rect class="s-box" x="220" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="233.5" y="69" text-anchor="middle">0</text>
+<rect class="s-box" x="250" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="263.5" y="69" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="280" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="293.5" y="69" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="310" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="323.5" y="69" text-anchor="middle">\n</text>
+<rect class="s-box" x="340" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="353.5" y="69" text-anchor="middle">L</text>
+<rect class="s-box" x="370" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="383.5" y="69" text-anchor="middle">e</text>
+<rect class="s-box" x="400" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="413.5" y="69" text-anchor="middle">n</text>
+<rect class="s-box" x="430" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="443.5" y="69" text-anchor="middle">:</text>
+<rect class="s-box" x="460" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="473.5" y="69" text-anchor="middle">5</text>
+<rect class="s-box r-asm" x="490" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="503.5" y="69" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="520" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="533.5" y="69" text-anchor="middle">\n</text>
+<rect class="s-box r-asm" x="550" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="563.5" y="69" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="580" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="593.5" y="69" text-anchor="middle">\n</text>
+<rect class="s-box r-dev" x="610" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="623.5" y="69" text-anchor="middle">h</text>
+<rect class="s-box r-dev" x="640" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="653.5" y="69" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="670" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="683.5" y="69" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="700" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="713.5" y="69" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="730" y="48" width="27" height="32" rx="3"/>
+<text class="s-mono" x="743.5" y="69" text-anchor="middle">o</text>
+<text class="s-key" x="20" y="128">切在空行中間</text>
+<rect class="s-box" x="190" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="203.5" y="127" text-anchor="middle">2</text>
+<rect class="s-box" x="220" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="233.5" y="127" text-anchor="middle">0</text>
+<rect class="s-box" x="250" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="263.5" y="127" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="280" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="293.5" y="127" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="310" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="323.5" y="127" text-anchor="middle">\n</text>
+<rect class="s-box" x="340" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="353.5" y="127" text-anchor="middle">L</text>
+<rect class="s-box" x="370" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="383.5" y="127" text-anchor="middle">e</text>
+<rect class="s-box" x="400" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="413.5" y="127" text-anchor="middle">n</text>
+<rect class="s-box" x="430" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="443.5" y="127" text-anchor="middle">:</text>
+<rect class="s-box" x="460" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="473.5" y="127" text-anchor="middle">5</text>
+<rect class="s-box r-asm" x="490" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="503.5" y="127" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="520" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="533.5" y="127" text-anchor="middle">\n</text>
+<line x1="556" y1="100" x2="556" y2="146" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-asm" x="564" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="577.5" y="127" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="594" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="607.5" y="127" text-anchor="middle">\n</text>
+<rect class="s-box r-dev" x="624" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="637.5" y="127" text-anchor="middle">h</text>
+<rect class="s-box r-dev" x="654" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="667.5" y="127" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="684" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="697.5" y="127" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="714" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="727.5" y="127" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="744" y="106" width="27" height="32" rx="3"/>
+<text class="s-mono" x="757.5" y="127" text-anchor="middle">o</text>
+<text class="s-key" x="20" y="186">切在名字中間</text>
+<rect class="s-box" x="190" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="203.5" y="185" text-anchor="middle">2</text>
+<rect class="s-box" x="220" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="233.5" y="185" text-anchor="middle">0</text>
+<rect class="s-box" x="250" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="263.5" y="185" text-anchor="middle">0</text>
+<rect class="s-box r-asm" x="280" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="293.5" y="185" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="310" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="323.5" y="185" text-anchor="middle">\n</text>
+<rect class="s-box" x="340" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="353.5" y="185" text-anchor="middle">L</text>
+<rect class="s-box" x="370" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="383.5" y="185" text-anchor="middle">e</text>
+<line x1="406" y1="158" x2="406" y2="204" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box" x="414" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="427.5" y="185" text-anchor="middle">n</text>
+<rect class="s-box" x="444" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="457.5" y="185" text-anchor="middle">:</text>
+<rect class="s-box" x="474" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="487.5" y="185" text-anchor="middle">5</text>
+<rect class="s-box r-asm" x="504" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="517.5" y="185" text-anchor="middle">\r</text>
+<rect class="s-box r-asm" x="534" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="547.5" y="185" text-anchor="middle">\n</text>
+<rect class="s-box r-asm" x="564" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="577.5" y="185" text-anchor="middle">\r</text>
+<line x1="600" y1="158" x2="600" y2="204" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<rect class="s-box r-asm" x="608" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="621.5" y="185" text-anchor="middle">\n</text>
+<rect class="s-box r-dev" x="638" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="651.5" y="185" text-anchor="middle">h</text>
+<rect class="s-box r-dev" x="668" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="681.5" y="185" text-anchor="middle">e</text>
+<rect class="s-box r-dev" x="698" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="711.5" y="185" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="728" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="741.5" y="185" text-anchor="middle">l</text>
+<rect class="s-box r-dev" x="758" y="164" width="27" height="32" rx="3"/>
+<text class="s-mono" x="771.5" y="185" text-anchor="middle">o</text>
+<text class="s-sm" x="20" y="236">藍綠色是換行，連續兩個就是標頭的結尾。綠色是內容。虛線是兩次 read 的交界。</text>
+<text class="s-sm" x="20" y="256">在收到的那一塊裡找「空行」，第二種就找不到了。一次處理一個 byte，交界在哪裡都沒有關係。</text>
+</svg>
+<figcaption>@@FIG:f-split@@ — 把「從哪裡來」和「是什麼意思」分開。</figcaption>
+</figure>
 <!--/gen:f-split-->
 <p>所以分成兩層。下面一層只管把 byte 一個一個交出來，用完了才去 <code>read</code>。上面一層只管這個 byte 是什麼意思：</p>
-@@L path=user/get.c find="static int next(void) {" to="^}" hot="at == have|int n = read|trouble = n|return (unsigned char)buf" cap="next：唯一呼叫 read 的地方"@@
-@@L path=user/get.c find="static int next_line(" to="^}" hot="--*left > 0|c == '\n'|== '\r'|sizeof line - 1" cap="next_line：讀一行標頭"@@
+@@L path=user/get.c lines=53-64 hot=53,54,55,57,63 cap="next：唯一呼叫 read 的地方"@@
+@@L path=user/get.c lines=67-78 hot=67,69,70,71,75 cap="next_line：讀一行標頭"@@
 <p>兩個上限都是為了不老實的對手。一行太長就只留前面，照樣讀過去；整份標頭超過 32 KB 就不讀了，不然對方可以一直送，永遠沒有空行。</p>
+<p>一次拿一個 byte 聽起來很慢，其實不會。<code>read</code> 還是一次要 1460 個，只有緩衝區用完了才會進 kernel。交出一個 byte 只是一次函式呼叫。標準函式庫的 <code>getchar</code> 也是這樣做的。</p>
 <p>測試把同一份回應用每一種大小切開，一次 1 個、2 個，一直到一次全給，結果都要一模一樣。這在主機上跑，一眨眼就好。</p>
+
+<h2 id="head">先看第一行，再看標頭</h2>
+<h3>先跑一次：不是網站，和沒有這一頁</h3>
+@@O run=step47/boot lines=187-190 marks=188,190@@
+<ol class="marks">
+<li>網站是好的，只是沒有這一頁。數字是給程式看的，後面的字是給人看的。</li>
+<li>存檔的那個檔案是空的。對方其實送了一頁「找不到」的說明，我們沒有寫進去。</li>
+</ol>
+@@O run=step47/boot lines=206-209 marks=207,209@@
+<ol class="marks">
+<li>連上了，對方說的卻不是 HTTP。這一個是郵件伺服器的開場白。</li>
+<li>連上了，什麼都沒說就關了。</li>
+</ol>
+<p>連得上，不表示那裡就是網站。所以第一行要先認。要有 <code>HTTP/</code> 開頭，空一格之後要有三位數字，不對就不往下讀了：</p>
+@@L path=user/get.c lines=217-224 hot=217,218,221,222,223 cap="main 的一段：第一行"@@
+<p>三位數字的第一位最重要。2 開頭是好，3 是搬走了，4 是你的要求有問題，5 是對方自己壞了。遇到沒見過的數字，看第一位就知道怎麼辦，所以以後加新的也不會壞。</p>
+<p>接下來的每一行都是「名字: 值」。我們只認得三個，其他的跳過：</p>
+@@L path=user/get.c lines=226-235 hot=226,229,230,231,234 cap="main 的一段：標頭，到空行為止"@@
+<p>不認得的標頭跳過去，這是 HTTP 能用三十幾年的原因。新的功能寫成新的標頭，舊的程式看不懂也沒關係。但是有一種不能跳過。<code>Transfer-Encoding</code> 會改變內容的讀法，看不懂又當作沒看到，就會把每一段的長度也寫進檔案裡。</p>
 
 <h2 id="end">內容到哪裡為止</h2>
 <h3>先跑一次：少送的、被切斷的、搬走的</h3>
-@@O run=step47/boot find="> get 10.0.2.2:8001/lie" to="exited with code 1" marks="600 of 1000|was cut|301 Moved|exited with code 1"@@
+@@O run=step47/boot lines=199-205 marks=200,202,204,205@@
 <ol class="marks">
 <li>說有 1000 個，只來了 600 個就關了。</li>
 <li>送到一半，連線被切斷。</li>
@@ -85,8 +304,37 @@ Makefile | <code>GET.ELF</code> | talk
 <li>存下來的檔案少了 400 個 byte，沒有人知道。</li>
 </ol>
 <!--gen:f-end-->
+<figure class="fig" id="f-end">
+<svg viewBox="0 0 900 250" role="img" aria-label="內容到哪裡結束：有 Content-Length 就數到那麼多；沒有就讀到檔尾。檔尾先到而數量不夠，或連線被切斷，都不算拿到">
+<defs><marker id="f-end-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box" x="20" y="92" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="95" y="113" text-anchor="middle">空行之後</text>
+<text class="s-sm" x="95" y="130" text-anchor="middle">全是內容</text>
+<line x1="170" y1="110" x2="228" y2="62" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-end-ar)"/>
+<line x1="170" y1="122" x2="228" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-end-ar)"/>
+<rect class="s-box r-asm" x="230" y="38" width="230" height="48" rx="6"/>
+<text class="s-lbl" x="345" y="59" text-anchor="middle">有說幾個 byte</text>
+<text class="s-sm" x="345" y="76" text-anchor="middle">Content-Length</text>
+<rect class="s-box r-dev" x="230" y="154" width="230" height="48" rx="6"/>
+<text class="s-lbl" x="345" y="175" text-anchor="middle">沒有說</text>
+<text class="s-sm" x="345" y="192" text-anchor="middle">對方關了才知道</text>
+<line x1="460" y1="54" x2="538" y2="38" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-end-ar)"/>
+<line x1="460" y1="70" x2="538" y2="94" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-end-ar)"/>
+<rect class="s-box r-c" x="540" y="14" width="330" height="44" rx="6"/>
+<text class="s-lbl" x="705" y="40.5" text-anchor="middle">數到了：好了，不用等它關</text>
+<rect class="s-box r-bios" x="540" y="72" width="330" height="44" rx="6"/>
+<text class="s-lbl" x="705" y="98.5" text-anchor="middle">還沒數到就結束：少了，要說</text>
+<line x1="460" y1="170" x2="538" y2="156" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-end-ar)"/>
+<line x1="460" y1="186" x2="538" y2="212" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-end-ar)"/>
+<rect class="s-box r-c" x="540" y="132" width="330" height="44" rx="6"/>
+<text class="s-lbl" x="705" y="158.5" text-anchor="middle">檔尾：只能相信它送完了</text>
+<rect class="s-box r-bios" x="540" y="190" width="330" height="44" rx="6"/>
+<text class="s-lbl" x="705" y="216.5" text-anchor="middle">被切斷（RST）：一定沒有送完</text>
+</svg>
+<figcaption>@@FIG:f-end@@ — 沒有說長度的話，「送完了」和「程式當掉、系統替它關了」看起來一樣。</figcaption>
+</figure>
 <!--/gen:f-end-->
-@@L path=user/get.c find="static int body(" to="^}" hot="while (size < 0|n = size - got|emit(buf + at|if (trouble)|got < size) {" cap="body：把內容搬到標準輸出"@@
+@@L path=user/get.c lines=166-197 hot=166,168,176,177,182 cap="body：把內容搬到標準輸出"@@
 <p>狀態不是 200 的時候，對方還是會送內容過來，那是一頁給人看的說明。<code>get … &gt; page.htm</code> 要是把它存進去，檔案看起來好好的，打開才發現是「找不到」。所以這時候什麼都不寫到標準輸出，只在 fd 2 說原因。</p>
 <div class="ask"><p class="q">HTTP/1.0 送完就關。HTTP/1.1 可以在同一條連線上問好幾次，那怎麼知道一份回應到哪裡結束？</p>
 <p><strong>一定要在內容裡說清楚，不能靠關閉連線。兩種辦法：先算好長度，寫在 Content-Length；或是分段送（chunked），每一段前面寫這一段多長，最後送一個長度 0 的段。後者用在一邊產生一邊送、事先不知道總長的時候。兩個都弄錯的話，下一個回應就會從中間開始讀，這也是一種攻擊手法（request smuggling）的來源。</strong></p>
@@ -94,16 +342,26 @@ Makefile | <code>GET.ELF</code> | talk
 
 <h2 id="stop">抓到一半不要了</h2>
 <h3>先跑一次：按 Ctrl+C</h3>
-@@O run=step47/boot find="> get 10.0.2.2:8001/stall" to="9166" marks="^stalled|9166"@@
+@@O run=step47/boot lines=210-217 marks=211,217@@
 <ol class="marks">
 <li>對方送了一行就不說話了，也不關。這時按 Ctrl+C。</li>
 <li>程式馬上就停了。它的連線還在表裡，狀態是 TIME_WAIT，表示 kernel 已經替它好好說過再見。</li>
 </ol>
 <p><code>get</code> 裡面沒有一行程式處理這件事。Ctrl+C 是 signal（Step 28），行程結束的時候 kernel 把它的 fd 都關掉（Step 19），socket 關掉就會送 FIN（Step 44）。每一層各做自己的，合起來剛好。</p>
+<p>這也是為什麼一開始就把 socket 做成 fd。如果它是另外一種東西，行程結束、fork、<code>&gt;</code>、pipe，每一個地方都要再替它想一次。</p>
 <p>對方一直不說話、也沒有人按 Ctrl+C 呢？開 socket 的時候給了 30 秒的期限，<code>read</code> 等那麼久會自己回來。</p>
 <div class="ask"><p class="q">寫一個網路客戶端，逾時要設在哪幾個地方？</p>
 <p><strong>至少三個：連線要多久（對方的機器可能不在）、兩次收到資料之間要多久（對方可能卡住）、整件事總共要多久（對方可以每 29 秒送一個 byte，永遠不逾時）。很多程式庫預設只有前兩個，或一個都沒有，所以正式的系統常常是因為沒有設第三個而整排卡住。</strong></p>
 <p>myVibeOS：連線 15 秒（Step 46 的 SYN 重送），兩次資料之間 30 秒。沒有第三個，靠坐在螢幕前面的人按 Ctrl+C。</p></div>
+
+<h2 id="try">自己試試看</h2>
+<p>測試用的網站都在 <code>http-stub.py</code> 裡。不過真的玩的時候，不需要它。在 repo 裡開兩個終端機，一個當網站，一個開機：</p>
+<pre class="plain">python3 -m http.server 8000 --bind 127.0.0.1     # 第一個終端機：把目前的目錄變成網站
+make run                                         # 第二個：開機，然後在 shell 裡打
+get 10.0.2.2:8000/Makefile | wc
+get 10.0.2.2:8000/ &gt; index.htm</pre>
+<p>10.0.2.2 是 QEMU 給主機的位址，從客機連過去，就是主機上的 127.0.0.1。所以網站只聽 127.0.0.1 也連得到，區域網路上的別人卻連不進來。</p>
+<p>主機上得了網路的話，也可以抓外面的，例如 <code>get http://example.com/</code>。名字由 QEMU 內建的 DNS 去問，不用設定。這一項要看主機的網路，所以不在自動測試裡。</p>
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
@@ -118,6 +376,7 @@ Makefile | <code>GET.ELF</code> | talk
 <li>HTTP 是約好格式的文字：一行重點、幾行標頭、一個空行、內容（@@S:talk@@）。</li>
 <li>網址的每一段交給不同的一層（@@S:url@@）。</li>
 <li>TCP 不分段，邊界自己找，而且可能切在任何地方（@@S:split@@）。</li>
+<li>第一行的數字決定怎麼辦；不認得的標頭可以跳過，會改變讀法的不行（@@S:head@@）。</li>
 <li>有說長度就要核對，不完整就不能當作成功（@@S:end@@）。</li>
 <li>停下來、關連線不用自己做，kernel 每一層都準備好了（@@S:stop@@）。</li>
 </ul>
