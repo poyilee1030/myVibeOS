@@ -577,6 +577,10 @@ static void process(struct tcp *c, const struct seg *s) {
         if (s->flags & TCP_RST) {
             return;
         }
+        if (had && (s->flags & (TCP_SYN | TCP_ACK)) == TCP_ACK) {   /* 內容收過了，上面的確認可能是新的（Step 48）：不看的話，我們會白白重送 */
+            if (!process_ack(c, s)) return;
+            output(c, 0);
+        }
         if (c->state == TIME_WAIT && (s->flags & TCP_FIN)) {
             enter(c, TIME_WAIT);       /* 我們最後那個 ACK 掉了：再回一次，60 秒從頭算 */
         }

@@ -1272,6 +1272,29 @@ static void sip(void) {                /* 每 3 秒才收 1000 個 */
         give(TCP_ACK, irs + 1, table[0].snd_una + 1000);
     }
 }
+static void test_dup_still_says(void) {
+    begin("收過的 FIN 又來一次，上面的確認是新的");      /* 兩邊幾乎同時關：他的 FIN 先送了，看到我們的才再送一次 */
+    struct tcp *c = open_to();
+    tcp_close(c);
+    CHECK(next_is(TCP_FIN | TCP_ACK, iss + 1, irs + 1));
+    give(TCP_FIN | TCP_ACK, irs + 1, iss + 1);
+    CHECK(next_is(TCP_ACK, iss + 2, irs + 2) && c->state == CLOSING);
+    give(TCP_FIN | TCP_ACK, irs + 1, iss + 2);
+    CHECK(next_is(TCP_ACK, iss + 2, irs + 2) && c->state == TIME_WAIT);
+    pass(3 * PIT_HZ);
+    CHECK(quiet());                              /* 他確認過了，不用再送一次 FIN */
+
+    begin("收過的資料又來一次，上面的確認是新的");
+    c = open_to();
+    CHECK(tcp_write(c, 0, 8192, 0) == 8192);
+    seen = nsent;
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 10);
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1 + 1460, 10);
+    CHECK(c->snd_una == iss + 1 + 1460 && c->timed);
+    give(TCP_RST, irs + 1, iss + 2000);          /* 收過的那一號的 RST 還是不聽 */
+    CHECK(c->state == ESTABLISHED);
+}
+
 static void test_write_deadline(void) {
     begin("對方一直不收：write 有期限");
     struct tcp *c = open_to();
@@ -1327,6 +1350,7 @@ int main(void) {
     test_lost_answer();
     test_not_a_syn();
     test_same_port_again();
+    test_dup_still_says();
     test_write_deadline();
     test_bad_road();
     begin("最後");
