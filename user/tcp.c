@@ -590,8 +590,9 @@ int main(int argc, char **argv) {
     else if (same(argv[1], "loss")) lossy();
     else if (same(argv[1], "dead")) dead();
     else if (same(argv[1], "serve")) serve();
+    else if (same(argv[1], "settle")) bad |= !settled();      /* 等連線都關完：tests/httpd-loss.keys */
     else {
-        eputs("usage: tcp, tcp out, tcp data, tcp loss, tcp dead or tcp serve\n");
+        eputs("usage: tcp, tcp out, tcp data, tcp loss, tcp dead, tcp serve or tcp settle\n");
         return 1;
     }
     if (argc > 1) puts(bad ? "tcp: something is WRONG\n" : "tcp: all of it as it should be\n");
