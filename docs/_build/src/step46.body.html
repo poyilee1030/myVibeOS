@@ -115,7 +115,7 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 </figure>
 <!--/gen:f-rto-->
 <p>一秒是下限。線路慢的話，要用量的：送出一段，記下時間，等它的確認回來。平均值每次往新的靠八分之一，再另外記「每次差多少」，等的時間是平均加上四倍的變動。變動大的線，就多等一點：</p>
-@@L path=kernel/tcp.c lines=386-398 hot=386,388,392,393,396,397 cap="measure：等多久是量出來的（RFC 6298）"@@
+@@L path=kernel/tcp.c lines=386-403 hot=386,387,388,394,398,399 cap="settle 與 measure：等多久是量出來的（RFC 6298）"@@
 <!--gen:f-karn-->
 <figure class="fig" id="f-karn">
 <svg viewBox="0 0 900 250" role="img" aria-label="送一次，逾時，又送一次，然後回音來了。不知道是回答第一次還是第二次：從第一次算是 1.2 秒，從第二次算是 0.2 秒">
@@ -226,9 +226,9 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <ol class="marks">
 <li>最後一段、第二段、第三段先到，第一段最後才到。應該一次讀到 50 個。</li>
 </ol>
-@@L path=kernel/tcp.c lines=515-535 hot=515,516,517,521,523,526,530 cap="take：放在它該在的位置"@@
+@@L path=kernel/tcp.c lines=527-547 hot=527,528,529,533,535,538,542 cap="take：放在它該在的位置"@@
 <p>FIN 也會先到。它的號碼先記下來，等前面的都到齊，<code>rcv_nxt</code> 剛好走到那一號，才算對方說完了。</p>
-@@L path=kernel/tcp.c lines=495-512 hot=495,499,500,508,509 cap="keep：記下先到的是哪一段"@@
+@@L path=kernel/tcp.c lines=507-524 hot=507,511,512,520,521 cap="keep：記下先到的是哪一段"@@
 
 <h2 id="dups">三個一樣的 ACK</h2>
 <h3>先跑一次：第三段掉了</h3>
@@ -283,7 +283,7 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <ol class="marks">
 <li>資料是對的，可是等了一秒以上，測試說不合格。</li>
 </ol>
-@@L path=kernel/tcp.c lines=467-475 hot=467,469,470,473 cap="process_ack 的一段：一樣的 ACK"@@
+@@L path=kernel/tcp.c lines=475-483 hot=475,477,478,481 cap="process_ack 的一段：一樣的 ACK"@@
 <p>條件有四個，少一個都會誤判。沒有帶資料、視窗也沒有變，才是「同一句話」，不然他可能是來說別的。路上要真的有東西在等。而且不能是上一次補洞留下來的回音。</p>
 
 <h2 id="cwnd">路也會塞</h2>
@@ -334,7 +334,7 @@ tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
 <figcaption>@@FIG:f-cwnd@@ — 視窗怕對方塞，這個怕路塞；兩個取比較小的。</figcaption>
 </figure>
 <!--/gen:f-cwnd-->
-@@L path=kernel/tcp.c lines=456-466 hot=456,457,461,462,463 cap="process_ack 的一段：有進展的時候"@@
+@@L path=kernel/tcp.c lines=464-474 hot=464,465,469,470,471 cap="process_ack 的一段：有進展的時候"@@
 <p>規格要求一定要做這件事，不是為了自己，是為了同一條路上的別人。要老實說的是，我們的環只有 8 KB，<code>cwnd</code> 長到 8 KB 就沒有用了，平常幾乎感覺不到它。看得到的只有開頭：先送三段，收到回音才多送。</p>
 <div class="ask"><p class="q">慢啟動明明是指數成長，為什麼叫「慢」？</p>
 <p><strong>是跟更早的做法比：以前一連上就把對方的視窗塞滿，路口的機器立刻爆掉。慢啟動從幾個封包開始，每收到一個確認就多放一個，所以一趟來回大約加倍。到了門檻（上次掉封包時的一半）就改成一趟只加一個。逾時的話回到一個重新開始；只是收到三個重複的 ACK，表示後面的還過得去，砍一半就好。</strong></p>
