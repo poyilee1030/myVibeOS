@@ -165,6 +165,15 @@ jobs:
           python3 scripts/fsck.py build/disk.img
           python3 scripts/mem-check.py build/serial-get.log
 
+      # Step 48：當伺服器。主機這一邊用 curl 當客人；線會掉封包的時候再來一次
+      - name: Serve web pages
+        run: |
+          python3 scripts/web-check.py scripts/qemu-check.sh -t 200 -f 18080:80 -p build/httpd.pcap -k tests/httpd.keys -l build/serial-httpd.log tests/httpd.expect
+          python3 scripts/pcap-check.py build/httpd.pcap httpd
+          python3 scripts/mem-check.py build/serial-httpd.log
+          python3 scripts/web-check.py --bad python3 scripts/bad-wire.py scripts/qemu-check.sh -t 150 -n wire -f 18080:80 -k tests/httpd-loss.keys -l build/serial-httpd-loss.log tests/httpd-loss.expect
+          python3 scripts/mem-check.py build/serial-httpd-loss.log
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
