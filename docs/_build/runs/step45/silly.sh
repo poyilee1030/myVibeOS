@@ -9,9 +9,9 @@ import sys
 sys.path.insert(0, 'scripts')
 from importlib import import_module
 m = import_module('pcap-check')
-s = [x for x in m.tcp_segments(m.packets('build/x.pcap'))[1] if x[4] == 10087 and not x[1] and x[9]]
-n = [len(x[9]) for x in s]
-print(len(n), 'packets for', sum(n), 'bytes, smallest', min(n), ', typical', sorted(n)[len(n) // 2])
+s = [x for x in m.tcp_segments(m.packets('build/x.pcap'))[1] if x[4] == 10087]
+theirs = [len(x[9]) for x in s if not x[1] and x[9]]
+print('they sent', len(theirs), 'packets of data, typical', sorted(theirs)[len(theirs) // 2], 'bytes; we answered with', sum(x[1] for x in s), 'packets')
 PY
 SH
 python3 - <<'PY'
