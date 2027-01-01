@@ -1,0 +1,181 @@
+<!--LEDE-->
+<p>到目前為止，封包都會到，因為 QEMU 的網路從來不掉東西。真的網路會：掉了、重複了、後面的先到。這一章先做一條<strong class="k">會出事的線</strong>，再讓 TCP 在上面一個 byte 都不差。最難的地方在於，沒有人會告訴你封包掉了。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>線路丟掉一成的封包，程式讀到的還是完整的；整條線斷了，<code>write</code> 會在一分鐘左右回 −110，不會永遠卡著。</dd>
+<dt>誰和誰互動</dt><dd>netd 收到 ACK：<code>process_ack</code> 看有沒有進展、是不是一直在說同一句話。時間到：<code>tcp_expire</code> → <code>timeout</code>，退回去重送。收到跳號的：<code>take</code> 先放好，<code>keep</code> 記下是哪一段。主機上：<code>bad-wire.py</code> 在中間動手腳。</dd>
+<dt>這一章不講</dt><dd>告訴對方「我有哪幾段」的 SACK 選項、比較新的壅塞控制（CUBIC、BBR）。</dd>
+<!--FILES-->
+kernel/tcp.c | 逾時、重送、先到的、壅塞視窗、視窗探測 | wait
+scripts/bad-wire.py | 新檔：一條會掉封包的線 | wire
+scripts/qemu-check.sh | <code>-n wire</code>：把那條線接上 | wire
+scripts/tcp-stub.py | 十一個新的 port，各配一種壞法 | wire
+scripts/pcap-check.py | 該重送的有沒有重送、隔多久 | wait
+user/tcp.c | <code>tcp loss</code> | wire
+scripts/smp-suite.sh | 兩顆 CPU 也跑一次 | wire
+tests/tcp-loss.keys | 新檔 | wire
+tests/tcp-loss.expect | 新檔 | wire
+tests/net/test_tcp.c | 自己連自己，中間亂丟四百輪 | bare
+<!--BODY-->
+<h2 id="wire">先做一條壞的線</h2>
+<h3>先跑一次：在壞的線上傳資料</h3>
+<p>網卡和 QEMU 的網路中間插一支小程式，每個封包都要經過它。它對每個 port 有一種壞法，每條連線只丟最要緊的那一個：</p>
+@@C run=step46/boot@@
+@@O run=step46/boot find="vibeOS> tcp loss" to="all of it" marks="lost the first SYN:|our third packet|nobody told us|doubled and late|the wire died"@@
+<ol class="marks">
+<li>第一個 SYN 不見了，還是連得上。下面幾行是 SYN+ACK、FIN、資料，各丟一次。</li>
+<li>這一個不用等一秒，後面會講為什麼。</li>
+<li>對方說「有空位了」的那個封包不見了，我們自己去問。</li>
+<li>兩個方向各丟一成、重複一成、晚到一成，來回十萬個 byte 都對。</li>
+<li>線真的斷了。一分鐘之後放棄，程式拿到 −110。</li>
+</ol>
+<!--gen:f-wire-->
+<!--/gen:f-wire-->
+<h3>再跑一次：一次都不重送</h3>
+<p>同一條線，把重送拿掉，就知道上一章的做法有多脆弱。每條連線只丟了一個封包：</p>
+@@C run=step46/never@@
+@@O run=step46/never find="vibeOS> tcp loss" to="our third packet" marks="lost the first SYN:|our first FIN|their first FIN|our first data|third packet"@@
+<ol class="marks">
+<li>SYN 掉了就連不上。</li>
+<li>FIN 掉了，資料是都到了，連線關不乾淨。</li>
+<li>掉的是對方的封包就沒事，因為重送的是對方。</li>
+<li>第一段資料掉了，一個 byte 都沒有回來。</li>
+<li>前兩段有到，後面的全部沒有。</li>
+</ol>
+
+<h2 id="wait">等多久才算掉了</h2>
+<h3>先跑一次：線斷掉之後</h3>
+<p>沒有回音有兩種可能：掉了，或只是慢。等太短，慢的會白送一次；等太久，掉了要停很久。線斷掉的那條連線，最後幾個封包是這樣：</p>
+@@O run=step46/boot find="@0" n=9 marks="2|3|4|8|9"@@
+<ol class="marks">
+<li>最後一批送出去，對方再也沒有回音。</li>
+<li>一秒之後，從對方確認到的地方再送一次。</li>
+<li>再等兩秒。</li>
+<li>第五次重送，已經隔了十六秒。</li>
+<li>又等三十二秒，還是沒有。放棄，說一聲 RST，雖然對方多半聽不到。</li>
+</ol>
+<!--gen:f-rto-->
+<!--/gen:f-rto-->
+<p>一秒是下限。線路慢的話，要用量的：送出一段，記下時間，等它的確認回來。平均值每次往新的靠八分之一，再另外記「每次差多少」，等的時間是平均加上四倍的變動。變動大的線，就多等一點：</p>
+@@L path=kernel/tcp.c find="static void measure(" to="^}" hot="c->srtt == 0|off = mean|c->rttvar += off|uint32_t rto =|c->rto = rto" cap="measure：等多久是量出來的（RFC 6298）"@@
+<!--gen:f-karn-->
+<!--/gen:f-karn-->
+<p>時間到了，從對方確認到的地方重送。傳送環裡還留著那一份，所以只要把 <code>snd_nxt</code> 退回去：</p>
+<!--gen:f-back-->
+<!--/gen:f-back-->
+@@L path=kernel/tcp.c find="static void timeout(" to="^}" hot="++c->tries|c->rto = c->rto|c->timing = 0|c->cwnd = c->mss|c->snd_nxt = c->snd_una|output(c, 1)" cap="timeout：等太久沒有回音"@@
+<p>計時器也有規矩。有進展就從頭計時，新送一段不能把時間往後推。不然程式一直寫，第一段掉了也永遠不會逾時。</p>
+<div class="ask"><p class="q">TCP 的重送時間怎麼決定？為什麼重送過的封包不能拿來量？</p>
+<p><strong>用量到的來回時間：平均值加四倍的變動，有一個下限（規格是一秒，Linux 是 200 毫秒），每逾時一次就加倍。重送過的那一段收到確認時，分不出確認的是第一次還是第二次，用錯的那一個去算，平均值會偏掉，這叫 Karn 演算法。有了時間戳記選項就分得出來，可以照樣量。</strong></p>
+<p>myVibeOS：<code>timing</code> 在重送的時候歸零，等下一段新的資料再量。</p></div>
+
+<h2 id="later">後面的先到</h2>
+<h3>先跑一次：跳號的都丟掉</h3>
+<p>掉了第二段，第三、四段還是會到。上一章遇到跳號的直接丟，對方就得全部重送。這次先留著：</p>
+<!--gen:f-later-->
+<!--/gen:f-later-->
+<p>這段程式拿掉，在主機上的測試會這樣：</p>
+@@C run=step46/nolater@@
+@@O run=step46/nolater lines=1-2 marks=1@@
+<ol class="marks">
+<li>最後一段、第二段、第三段先到，第一段最後才到。應該一次讀到 50 個。</li>
+</ol>
+@@L path=kernel/tcp.c find="static void take(" to="^}" hot="uint32_t ahead|keep(c, seq|c->r->rcv[|if (ahead) {|c->rcv_nxt += n|c->rcv_nxt = t" cap="take：放在它該在的位置"@@
+<p>FIN 也會先到。它的號碼先記下來，等前面的都到齊，<code>rcv_nxt</code> 剛好走到那一號，才算對方說完了。</p>
+@@L path=kernel/tcp.c find="static int keep(" to="^}" hot="(int32_t)(from - t) <= 0|from = f|if (spare < 0) return 0|c->later[spare].from = from" cap="keep：記下先到的是哪一段"@@
+
+<h2 id="dups">三個一樣的 ACK</h2>
+<h3>先跑一次：第三段掉了</h3>
+<p>等一秒在電腦裡是很久的事。其實對方已經給了線索。每收到一個跳號的封包，它都會回一個「我還在等第幾號」：</p>
+@@O run=step46/boot find="@9" n=22 marks="@dups"@@
+<ol class="marks">
+<li>第三段。這個封包在中間的線上不見了。</li>
+<li>後面的到了，對方說：我還在等 2921。</li>
+<li>第三次說一樣的話。</li>
+<li>馬上補第三段，從頭到尾不到一毫秒。</li>
+<li>對方一口氣確認到後面，因為後面的早就有了。</li>
+</ol>
+<!--gen:f-dups-->
+<!--/gen:f-dups-->
+<p>不看這個線索，只靠逾時的話：</p>
+@@C run=step46/nofast@@
+@@O run=step46/nofast lines=1-1 marks=1@@
+<ol class="marks">
+<li>資料是對的，可是等了一秒以上，測試說不合格。</li>
+</ol>
+@@L path=kernel/tcp.c find="    } else if (s->ack == c->snd_una && s->len == 0" to="^    }" hot="s->window == c->snd_wnd|++c->dups == 3|slow_down|resend_first" cap="process_ack 的一段：一樣的 ACK"@@
+<p>條件有四個，少一個都會誤判。沒有帶資料、視窗也沒有變，才是「同一句話」，不然他可能是來說別的。路上要真的有東西在等。而且不能是上一次補洞留下來的回音。</p>
+
+<h2 id="cwnd">路也會塞</h2>
+<h3>先跑一次：對方放得下多少，就送多少</h3>
+<p>對方說放得下 65535 個，不表示中間的路走得下。封包多半不是壞掉，是路口的機器滿了，被丟掉的。一發現掉了就拚命重送，只會更塞。所以另外記一個數字 <code>cwnd</code>，路上最多放這麼多。不管它的話：</p>
+@@C run=step46/nocwnd@@
+@@O run=step46/nocwnd lines=1-2 marks=1@@
+<ol class="marks">
+<li>剛連上，還不知道路有多寬，就一次丟出 8000 個 byte。應該先送 3000 個試試看。</li>
+</ol>
+<!--gen:f-cwnd-->
+<!--/gen:f-cwnd-->
+@@L path=kernel/tcp.c find="        if (c->state != SYN_RCVD) {" to="        wake_all(&c->changed);" hot="c->mending && (int32_t)|c->cwnd = c->ssthresh|c->cwnd < BUF|c->cwnd +=" cap="process_ack 的一段：有進展的時候"@@
+<p>規格要求一定要做這件事，不是為了自己，是為了同一條路上的別人。要老實說的是，我們的環只有 8 KB，<code>cwnd</code> 長到 8 KB 就沒有用了，平常幾乎感覺不到它。看得到的只有開頭：先送三段，收到回音才多送。</p>
+<div class="ask"><p class="q">慢啟動明明是指數成長，為什麼叫「慢」？</p>
+<p><strong>是跟更早的做法比：以前一連上就把對方的視窗塞滿，路口的機器立刻爆掉。慢啟動從幾個封包開始，每收到一個確認就多放一個，所以一趟來回大約加倍。到了門檻（上次掉封包時的一半）就改成一趟只加一個。逾時的話回到一個重新開始；只是收到三個重複的 ACK，表示後面的還過得去，砍一半就好。</strong></p>
+<p>myVibeOS：<code>slow_down</code> 算新的門檻，<code>timeout</code> 與 <code>process_ack</code> 各自決定要退多少。</p></div>
+
+<h2 id="probe">沒有人會重送一個 ACK</h2>
+<h3>先跑一次：視窗打開了，沒有人告訴我們</h3>
+<p>資料掉了有人重送，純粹的 ACK 掉了沒有。平常沒關係，下一個 ACK 會把話補上。只有一種情形會出事：對方的視窗是 0，它後來說「有空位了」，而這一句掉了。</p>
+@@C run=step46/noprobe@@
+@@O run=step46/noprobe lines=1-3 marks=1,3@@
+<ol class="marks">
+<li>上一個測試做完，接著就是這一個，之後什麼都沒有了。</li>
+<li>這條連線的最後一個封包。對方說放不下，我們就一直等，40 秒也沒有動。</li>
+</ol>
+<!--gen:f-probe-->
+<!--/gen:f-probe-->
+<p>所以視窗是 0 的時候也要計時，時間到就送一個 byte 去問：</p>
+@@O run=step46/boot find="@31" n=13 marks="2|3|4|9|10"@@
+<ol class="marks">
+<li>對方滿了。</li>
+<li>一秒之後送一個 byte 去問。</li>
+<li>還是放不下，那個 byte 也沒有收。</li>
+<li>每次隔兩倍久，問到第四次。</li>
+<li>這次收下了，也說有空位了，馬上繼續。</li>
+</ol>
+<p>問這件事和重送共用同一個計時器、同一段程式，只差在 <code>output</code> 多一個「視窗是 0 也送一個」。對方一直回答放不下，就表示它還活著，可以一直問下去。程式已經不在的連線例外，問到第六次就算了，不然一格表會永遠被佔著。</p>
+
+<h2 id="bare">ACK 自己用哪一號</h2>
+<h3>先跑一次：退回去的時候，ACK 也跟著退</h3>
+<p>每個封包都要寫序號，不帶資料的 ACK 也要。很自然會填 <code>snd_nxt</code>，平常也是對的。重送的時候 <code>snd_nxt</code> 退回去了，就不對了：</p>
+@@C run=step46/ackseq@@
+@@O run=step46/ackseq lines=1-3 marks=1@@
+<ol class="marks">
+<li>自己連自己，中間的線亂丟。有一條連線傳到一半，兩邊都停住，一分鐘之後逾時。</li>
+</ol>
+<p>對方收到一個序號比較舊的封包，會當成是重複的，回一句「我在等第幾號」，就不看裡面的確認了。我們的確認一直沒有被聽到，就一直重送。兩邊都在說話，沒有人聽得到對方：</p>
+@@L path=kernel/tcp.c find="static uint32_t bare_seq(" to="^}" hot="return" cap="不帶資料的封包用哪一號"@@
+<p>這個錯在一般的測試裡看不到，只丟一個封包也看不到。要兩邊同時在送、又剛好在重送的時候才會出現。所以主機上的測試讓一條連線自己連自己，中間用亂數丟封包，跑四百輪，時間是假的，所以不到兩秒。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>每送一段就重設計時器</h3><dl><dt>症狀</dt><dd>程式一直寫的時候，掉了的那段永遠不重送</dd><dt>後果</dt><dd>時間一直被往後推，不會到</dd><dt>正解</dt><dd>已經在計時就不動，有進展才從頭算（@@S:wait@@）</dd></dl></div>
+<div class="pit"><h3>逾時就把整個視窗重送一遍</h3><dl><dt>症狀</dt><dd>線路越差，送的越多</dd><dt>後果</dt><dd>路更塞，掉得更多</dd><dt>正解</dt><dd>只送一段，看對方確認到哪裡再說（@@S:cwnd@@）</dd></dl></div>
+<div class="pit"><h3>程式關掉就不再重送</h3><dl><dt>症狀</dt><dd>最後一段資料或 FIN 偶爾不見</dd><dt>後果</dt><dd>對方等不到檔尾</dd><dt>正解</dt><dd>計時器屬於連線，不屬於 fd（@@S:wait@@）</dd></dl></div>
+<div class="pit"><h3>先到的幾段直接接在後面</h3><dl><dt>症狀</dt><dd>長度對，內容錯位</dd><dt>後果</dt><dd>程式收到壞的資料，而且沒有任何錯誤</dd><dt>正解</dt><dd>位置由序號決定，不是由到達的順序（@@S:later@@）</dd></dl></div>
+<div class="pit"><h3>只測「掉資料」</h3><dl><dt>症狀</dt><dd>上線之後才發現連不上、關不掉</dd><dt>後果</dt><dd>SYN、ACK、FIN 各走不同的程式</dd><dt>正解</dt><dd>每一種封包各丟一次，再亂丟（@@S:wire@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>掉封包只能用猜的：等太久，或對方一直說同一句話（@@S:wait@@、@@S:dups@@）。</li>
+<li>等多久用量的，每次逾時就加倍；重送過的不量（@@S:wait@@）。</li>
+<li>先到的放在它該在的位置，記下哪裡有洞（@@S:later@@）。</li>
+<li>掉了就送慢一點，路是大家的（@@S:cwnd@@）。</li>
+<li>視窗是 0 也要去問，因為 ACK 掉了沒有人會重送（@@S:probe@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：一次來回只補一個洞，掉得多就慢，亂丟的那條線傳 200 KB 要十幾秒。有 SACK 的話對方會直接說缺哪幾段。放棄的時間比規格短：資料 63 秒，SYN 15 秒。環只有 8 KB，壅塞控制幾乎沒有機會表現。</p>
+<p>TCP 到這裡就完整了。下一章終於用它做點事：在 shell 裡打一個網址，把網頁抓回來。</p>
+
+<details class="quiz"><summary>自我測驗 1：只掉了最後一段資料，後面沒有別的封包了。三個一樣的 ACK 幫得上忙嗎？</summary><p>幫不上。沒有後面的封包，對方就不會重複說話，只能等逾時。這種尾巴掉了的情形很常見，一個網頁的最後一小段就是。比較新的系統會提早再送一次最後一段，專門處理它。</p></details>
+<details class="quiz"><summary>自我測驗 2：逾時之後 <code>snd_nxt</code> 退回去了，對方確認到 <code>snd_max</code>。怎麼知道這個確認不是亂寫的？</summary><p>和 <code>snd_max</code> 比，不是和 <code>snd_nxt</code> 比。送到過 <code>snd_max</code>，確認到那裡就是合理的。拿 <code>snd_nxt</code> 比的話，會以為他確認了還沒送的東西，就把一個好的確認丟掉了。</p></details>
+<details class="quiz"><summary>自我測驗 3：TCP 已經保證資料會到，為什麼應用程式有時候還要自己重試？</summary><p>TCP 保證的是「連線還在的時候，一個 byte 都不差」。連線斷了就什麼都不保證，而且斷的時候不知道對方收到了多少。重新連線、重新送，是應用程式的事，所以它的要求最好重複做也沒關係。</p></details>
+<details class="quiz"><summary>自我測驗 4：ping 顯示掉了 5% 的封包，可是下載還是很慢，慢的程度遠超過 5%。為什麼？</summary><p>TCP 把掉封包當成塞車。每掉一次就把路上的量砍一半，再慢慢加回來，還沒加回來又掉了。所以速度大約跟掉封包率的平方根成反比，不是少 5%。無線網路常常是訊號不好才掉的，不是塞車，這正是新的壅塞控制想解決的問題。</p></details>
