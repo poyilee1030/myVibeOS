@@ -69,7 +69,14 @@ int ip_reply(uint32_t dst, int proto, uint8_t *frame, uint32_t len) {
 #define BAD 0x10000000u
 static uint8_t user[300000];
 static int given, pipes;               /* kmalloc 出去還沒還的；送過幾個 SIGPIPE */
-int user_pages_in(uint32_t addr, uint32_t len, int write) { (void)write; return addr + len <= sizeof user ? 0 : -1; }
+static void (*paging)(void);          /* 準備頁會睡（可能要讀磁碟）：那時候別人做了什麼，演一次 */
+int user_pages_in(uint32_t addr, uint32_t len, int write) {
+    void (*meanwhile)(void) = paging;
+    (void)write;
+    paging = 0;
+    if (meanwhile) meanwhile();
+    return addr + len <= sizeof user ? 0 : -1;
+}
 int copy_to_user(uint32_t to, const void *from, uint32_t len) { return memcpy(user + to, from, len), 0; }
 int copy_from_user(void *to, uint32_t from, uint32_t len) { return memcpy(to, user + from, len), 0; }
 void *kmalloc(uint32_t n) { given++; return malloc(n); }
@@ -454,6 +461,8 @@ static int right(uint32_t at, uint32_t from, uint32_t len) {   /* user[at..] 是
 }
 static uint32_t told(void) { return ntohs(sent[nsent - 1].h.window); }
 
+static void other_reader(void) { tcp_read(&table[0], 1000, 6, 0); }      /* 同一個 fd，fork 出來的另一個行程 */
+
 static void test_read(void) {
     begin("讀：不管封包怎麼分");
     struct tcp *c = open_to();
@@ -479,6 +488,15 @@ static void test_read(void) {
     tcp_close(c);
     give(TCP_ACK, irs + 31, iss + 2);
     CHECK(used() == 0);
+
+    begin("讀：準備頁的時候，別的行程先讀走了");
+    c = open_to();
+    from(HIM, 80, TCP_ACK, irs + 1, iss + 1, 10);
+    paging = other_reader;
+    CHECK(tcp_read(c, 0, 100, 0) == 4 && right(0, 6, 4) && right(1000, 0, 6));
+    from(HIM, 80, TCP_ACK, irs + 11, iss + 1, 6);
+    paging = other_reader;
+    CHECK(tcp_read(c, 0, 100, 5) == -ETIMEDOUT);
 }
 
 static void test_our_window(void) {
