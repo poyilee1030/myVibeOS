@@ -185,7 +185,7 @@ static int still_missing(const struct vm *vm, uint32_t virt, const struct vm_are
 /* 在窗口裡填好一頁，最後才放上去（Step 50）。先映射再填的話，別條執行緒會讀到上一個行程留在裡面的東西。
  *  填的時候沒有拿鎖，所以放上去之前再看一次：別條先放好了就把自己這一頁還回去 */
 static int fill_page(struct vm *vm, const struct vm_area *was, uint32_t virt, const uint32_t *from) {
-    if (pd_table(vm->pd, virt) != 0) {
+    if (pd_table(vm->pd, virt) != 0) {             /* 程式、heap 與堆疊在同一個 4 MB，載入時就配好了；mmap 的在 vm_mmap 就配好了。所以兩條同時走到這裡時，它一定已經有了 */
         return VM_NO_MEMORY;                       /* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */
     }
     uint32_t irq = irq_save(), frame = pmm_alloc_promised();
@@ -371,7 +371,6 @@ static struct vm *copy_of(struct vm *from) {
     struct vm *vm = kmalloc(sizeof *vm);
     if (vm) {
         *vm = *from;
-        vm->lock.taken = vm->lock.cpu = 0;
         vm->pd = pd_fork(from->pd);
     }
     if (!vm || !vm->pd) {

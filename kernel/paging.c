@@ -70,9 +70,9 @@ static void zero_page(uint32_t phys) {
 static void share_kernel_pde(uint32_t index, uint32_t pde);
 
 static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
-    uint32_t *pde = &pd[PD_INDEX(virt)], old = *pde;
-    if (old & PG_PRESENT) {
-        return (uint32_t *)FRAME(old);
+    uint32_t *pde = &pd[PD_INDEX(virt)];
+    if (*pde & PG_PRESENT) {
+        return (uint32_t *)FRAME(*pde);
     }
     if (!create) {
         return 0;
@@ -83,13 +83,7 @@ static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
         return 0;
     }
     zero_page(pt);
-    uint32_t now = pt | PG_PRESENT | PG_WRITE, seen = old;   /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
-    /* Step 50：同一個行程的兩條執行緒可能同時在這裡。cmpxchg：那一格還是剛才看到的才換，讀、比、寫一次做完；沒換成就用別人那張 */
-    __asm__ volatile ("lock cmpxchgl %2, %1" : "+a"(seen), "+m"(*pde) : "r"(now) : "memory");
-    if (seen != old) {
-        pmm_free_frame(pt);
-        return (uint32_t *)FRAME(seen);
-    }
+    *pde = pt | PG_PRESENT | PG_WRITE;         /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
     if (pd == page_directory) {
         share_kernel_pde(PD_INDEX(virt), *pde);   /* Step 17：kernel 新長出來的 page table，每個行程也要看得到 */
     }

@@ -182,6 +182,13 @@ jobs:
             python3 scripts/mem-check.py build/serial-thread-$cpus.log
           done
 
+      # Step 50：記憶體不夠，兩條執行緒一邊搶一邊被搬到硬碟。平常的記憶體在「Boot with more than one CPU」裡每次開機都跑
+      - name: Two threads race with 8 MB of memory
+        run: |
+          for cpus in 2 4; do
+            scripts/qemu-check.sh -t 300 -n none -m 8 -c $cpus -k tests/races-swap.keys -l build/serial-races-$cpus.log tests/races-swap.expect
+          done
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect

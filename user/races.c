@@ -214,6 +214,27 @@ static int closing(void *arg) {
     return 0;
 }
 
+/* 一條從 pipe 讀進跨兩頁的地方，另一條一直 fork：kernel 弄好第一頁、去弄第二頁的時候，第一頁又變回唯讀了 */
+static int refill(void *arg) {
+    if (arg) {
+        char *at = (char *)(long)page[1] - 4, out[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        while (!stop) {
+            for (int i = 0; i < 4; i++) at[i] = 0;
+            write(ends[1], out, 8);
+            bad += read(ends[0], at, 8) != 8;
+            for (int i = 0; i < 8; i++) bad += at[i] != out[i];
+        }
+        return 0;
+    }
+    for (int i = 0; i < 150; i++) {
+        int pid = fork();
+        if (pid == 0) exit(0);
+        wait(pid, 0);
+    }
+    stop = 1;
+    return 0;
+}
+
 /* 一個 signal，兩條同時走到門口：只有一條拿得到，另一條要看得出來已經沒有了 */
 static volatile int handled;
 static void handler(int sig) { (void)sig; __sync_fetch_and_add(&handled, 1); }
@@ -272,6 +293,10 @@ int main(int argc, char **argv) {
     say("both grow the heap: every block once", heap());
     say("both map and unmap", both(maps));
     say("one closes or replaces the pipe the other is using", both(closing));
+    fresh();
+    pipe(ends);
+    say("one reads a pipe into two pages while the other forks", both(refill));
+    gone();
     signal(SIGTERM, handler);
     say("300 signals, two threads at the door: each handled once", both(doors));
     puts(failed ? "races: FAILED\n" : "races: all as expected\n");
