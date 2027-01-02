@@ -43,6 +43,7 @@
 #include "pit.h"
 #include "signal.h"
 #include "syscall_nr.h"
+#include "process.h"
 #include "task.h"
 #include "uaccess.h"
 #include "wait.h"
@@ -856,7 +857,7 @@ int tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
         }
         if (!connecting(c) && c->state != ESTABLISHED && c->state != CLOSE_WAIT) {   /* 斷了。對方說完了（CLOSE_WAIT）還是可以寫 */
             if (c->error == -ETIMEDOUT) return done ? (int)done : -ETIMEDOUT;
-            signal_send(task_current(), SIGPIPE);
+            signal_send(task_current()->proc, SIGPIPE);
             return done ? (int)done : -EPIPE;
         }
         uint32_t room = BUF - (c->snd_end - c->snd_una);

@@ -277,7 +277,7 @@ int main(int argc, char **argv) {
     int gone = unlink("big.tmp");
     puts("mmap: "); putd(more); puts(" more, then no room in the table; unlink a running program = "); putd(self);
     puts("; unlink the file after munmap = "); putd(gone); puts("\n");
-    check(more == 4 && self == -EBUSY && u == 0 && gone == 0);
+    check(more == 20 && self == -EBUSY && u == 0 && gone == 0);
 
     /* 答應了就一定給得出來：連放 page table 的頁框也要算。一次要走 kernel 肯給的全部，每 4 MB 就要一張 page table。
      * 可以說好、可以說不夠，不可以說好了又給不出來（256 MB 的機器才試得出來：tests/big.expect）*/

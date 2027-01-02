@@ -77,6 +77,22 @@ static inline int munmap(int addr)                        { return syscall3(SYS_
 static inline void touch_all(void) {
     for (int v = 0x40000000, end = sbrk(0); v < end; v += 4096) (void)*(volatile char *)v;
 }
+
+/* Step 49：執行緒。下面四個是 system call；平常用的是 user/thread.c 的 thread_start 與 thread_end（Makefile 裡多連一個 thread.o）。
+ *  fn 從 top 下面開始用堆疊，不能 return：要自己呼叫 thread_exit */
+static inline int thread_create(void *fn, void *arg, void *top) { return syscall3(SYS_THREAD_CREATE, (long)fn, (long)arg, (long)top); }
+static inline void thread_exit(int value)                 { syscall3(SYS_THREAD_EXIT, value, 0, 0); }
+static inline int thread_join(int tid, int *value)        { return syscall3(SYS_THREAD_JOIN, tid, (long)value, 0); }
+static inline int gettid(void)                            { return syscall3(SYS_GETTID, 0, 0, 0); }
+struct thread {
+    int tid;                                              /* kernel 給的號碼 */
+    int (*fn)(void *);
+    void *arg;
+    int base;                                             /* 它的堆疊那一段從哪裡開始 */
+};
+struct thread *thread_start(int (*fn)(void *), void *arg);/* 開不起來回 0 */
+int thread_end(struct thread *t, int *value);             /* 等它結束、還它的堆疊；之後 t 就不能用了 */
+
 #define IP4(a, b, c, d) ((unsigned)(a) << 24 | (unsigned)(b) << 16 | (unsigned)(c) << 8 | (unsigned)(d))
 
 /* 處理函式做完 ret 到這裡：kernel 把它的位址放在使用者堆疊上當返回位址（Step 28）。

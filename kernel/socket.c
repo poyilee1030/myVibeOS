@@ -193,6 +193,9 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
         if (e && !s->head) {           /* 時間到的同一刻也可能剛好有東西來 */
             return e;
         }
+        if (user_pages_in(ubuf, len, 1) != 0) {
+            return -EFAULT;            /* 等的時候別條執行緒把這一塊 munmap 掉了（Step 49）：封包留給下一個人。這裡可能又睡過，所以回去再看有沒有 */
+        }
     }
     struct packet *p = s->head;
     uint32_t n = p->len < len ? p->len : len;
@@ -215,7 +218,7 @@ void sock_close(struct socket *s) {
     if (s->listener) tcp_unlisten(s->listener);
     if (s->tcp) tcp_close(s->tcp);     /* 只是說「我不要了」：連線還要好好結束，那是 netd 的事 */
     flush(s);
-    kfree(s);                          /* 沒有 fd 指著它了，也就不可能有人睡在上面 */
+    kfree(s);                          /* 沒有 fd 指著它了，也沒有人睡在上面：睡著的 system call 自己拿著一份參考（Step 49）*/
 }
 
 void sock_deliver(int kind, uint16_t local, uint32_t peer, uint16_t peer_port, const uint8_t *data, uint32_t len) {

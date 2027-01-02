@@ -46,57 +46,75 @@ static int valid(int sig) {
 }
 
 int signal_pending(const struct task *t) {
-    return (t->pending & ~t->blocked) != 0;
+    return must_leave(t) || (t->proc->pending & ~t->blocked) != 0;
 }
 
-void signal_send(struct task *t, int sig) {
+/* 送給行程，由其中一個 task 去處理（Step 49）。有人醒著就等他自己走到門口；大家都睡著才叫醒一個，叫醒全部的話，還沒有人處理之前，醒來的都會白白回 -EINTR。
+ *  「醒著」的那個可能正要睡下去：他睡之前會先看一次（wait.c），看得到剛記下的這一個 */
+static void find_someone(const struct process *p, int sig, const struct task *leaving) {
+    struct task *sleeper = 0;
+    for (struct task *t = task_first()->next; t != task_first(); t = t->next) {
+        if (t->proc != p || t == leaving || t->state == TASK_ZOMBIE || (t->blocked & BIT(sig))) {
+            continue;
+        }
+        if (t->state != TASK_BLOCKED || !t->interruptible) {
+            return;                    /* 醒著 */
+        }
+        sleeper = sleeper ? sleeper : t;
+    }
+    if (sleeper) {
+        wait_remove(sleeper);
+        task_ready(sleeper);
+    }
+}
+
+void signal_send(struct process *p, int sig) {
     uint32_t flags = irq_save();
     sched_lock();                      /* Step 43：和「看有沒有、再睡下去」（wait.c）用同一把，中間插不進來 */
-    if (t->handler[sig] != SIG_IGN) {  /* 忽略的連記都不記，也不把它吵醒 */
-        t->pending |= BIT(sig);
-        if (t->state == TASK_BLOCKED && t->interruptible && signal_pending(t)) {
-            wait_remove(t);
-            task_ready(t);
-        }
+    if (p->handler[sig] != SIG_IGN) {  /* 忽略的連記都不記，也不把它吵醒 */
+        p->pending |= BIT(sig);
+        find_someone(p, sig, 0);
     }
     sched_unlock();
     irq_restore(flags);
 }
 
-/* 收得到 signal 的只有使用者行程：pid 0 與 kernel thread 沒有「回 ring 3 的門口」 */
-static int is_process(const struct task *t) {
-    return t->cr3 != 0;
+/* 這一條要結束了，不會再走到門口。送 signal 的人可能正是看到它醒著，才沒有叫醒別人：換它去叫 */
+void signal_pass(const struct task *leaving) {
+    uint32_t flags = irq_save();
+    sched_lock();
+    for (int sig = 1; sig < NSIG; sig++) {
+        if (leaving->proc->pending & BIT(sig)) find_someone(leaving->proc, sig, leaving);
+    }
+    sched_unlock();
+    irq_restore(flags);
 }
 
-/* 沿著環找 pid；沒有回 0。中斷要關著 */
-static struct task *find(uint32_t pid) {
-    struct task *t = task_current();
-    do {
-        if (t->pid == pid) return t;
-        t = t->next;
-    } while (t != task_current());
+/* 收得到 signal 的只有使用者行程，都在行程表裡；pid 0 與 kernel thread 沒有「回 ring 3 的門口」。中斷要關著 */
+static struct process *find(uint32_t pid) {
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        struct process *p = process_at(i);
+        if (p && p->pid == pid && pid) return p;
+    }
     return 0;
 }
 
 /* 還有沒有人在這一組（結束了、還沒被 wait 的也算：管線的第一段可能先走）*/
 static int group_exists(uint32_t pgid) {
-    struct task *t = task_current();
-    do {
-        if (is_process(t) && t->pgid == pgid) return 1;
-        t = t->next;
-    } while (t != task_current());
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (process_at(i) && process_at(i)->pgid == pgid) return 1;
+    }
     return 0;
 }
 
 void signal_foreground(int sig) {
     uint32_t flags = irq_save();
-    struct task *t = task_current();
-    do {
-        if (foreground && is_process(t) && t->pgid == foreground && t->state != TASK_ZOMBIE) {
-            signal_send(t, sig);
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        struct process *p = process_at(i);
+        if (foreground && p && p->pgid == foreground && p->threads) {
+            signal_send(p, sig);
         }
-        t = t->next;
-    } while (t != task_current());
+    }
     irq_restore(flags);
 }
 
@@ -104,14 +122,11 @@ int32_t signal_kill(uint32_t pid, int sig) {
     if (!valid(sig)) {
         return -EINVAL;
     }
-    struct task *t = find(pid);
-    if (!t || t->state == TASK_ZOMBIE) {
-        return -ESRCH;
+    struct process *p = find(pid);
+    if (!p || !p->threads) {
+        return !p && task_alive(pid) ? -EPERM : -ESRCH;   /* 有這個號碼，但不是使用者行程 */
     }
-    if (!is_process(t)) {
-        return -EPERM;
-    }
-    signal_send(t, sig);               /* 送給自己也一樣：這個 system call 回去的時候就處理 */
+    signal_send(p, sig);               /* 送給自己也一樣：這個 system call 回去的時候就處理 */
     return 0;
 }
 
@@ -119,18 +134,18 @@ int32_t signal_set(int sig, uint32_t handler, uint32_t restorer) {
     if (!valid(sig) || sig == SIGKILL) {
         return -EINVAL;
     }
-    struct task *t = task_current();
-    t->handler[sig] = handler;         /* 位址不檢查：指錯的話，跳過去的時候在 ring 3 #PF，只害到自己 */
-    t->restorer = restorer;
+    struct process *p = task_current()->proc;
+    p->handler[sig] = handler;         /* 位址不檢查：指錯的話，跳過去的時候在 ring 3 #PF，只害到自己 */
+    p->restorer = restorer;
     if (handler == SIG_IGN) {
-        t->pending &= ~BIT(sig);
+        p->pending &= ~BIT(sig);
     }
     return 0;
 }
 
 void signal_exec(struct task *t) {
     for (int sig = 0; sig < NSIG; sig++) {
-        if (t->handler[sig] != SIG_IGN) t->handler[sig] = SIG_DFL;
+        if (t->proc->handler[sig] != SIG_IGN) t->proc->handler[sig] = SIG_DFL;
     }
     t->blocked = 0;
 }
@@ -138,29 +153,33 @@ void signal_exec(struct task *t) {
 /* 框架放不下、或拿不回來：使用者的堆疊壞了。沒有辦法告訴它，只能結束（和 #PF 一樣 -1）*/
 static void bad_stack(void) {
     vga_write("signal: pid ");
-    print_dec(task_current()->pid);
+    print_dec(task_current()->proc->pid);
     vga_write(" has no usable stack, killed\n");
     task_exit_with(-1);
 }
 
 void signal_deliver(struct regs *r) {
     struct task *t = task_current();
+    struct process *p = t->proc;
     if ((r->cs & 3) != 3 || !signal_pending(t)) {
         return;                        /* 回 ring 0：kernel 做到一半，等它做完 */
     }
     klock_need();                      /* Step 43：有的 system call 沒有拿大鎖就進來了 */
-    uint32_t ready = t->pending & ~t->blocked;
+    if (must_leave(t)) {
+        task_exit();                   /* Step 49：別條說整個行程不做了。結束碼它已經寫好了 */
+    }
+    uint32_t ready = p->pending & ~t->blocked;
     int sig = SIGKILL;
     if (!(ready & BIT(SIGKILL))) {
         for (sig = 1; !(ready & BIT(sig)); sig++) {
         }
     }
-    t->pending &= ~BIT(sig);
-    if (t->handler[sig] == SIG_DFL) {
+    p->pending &= ~BIT(sig);
+    if (p->handler[sig] == SIG_DFL) {
         task_exit_with(128 + sig);     /* 自己走出去：fd 當場關掉，pipe 的另一端馬上知道 */
     }
 
-    struct sigframe f = { t->restorer, (uint32_t)sig, *r, t->blocked };
+    struct sigframe f = { p->restorer, (uint32_t)sig, *r, t->blocked };
     uint32_t sp = ((r->useresp - sizeof f) & ~15u) - 4;   /* 進入函式時 esp + 4 是 16 的倍數（ABI）*/
     f.regs.esp = f.regs.int_no = f.regs.err_code = 0;   /* pusha 存的 esp 是 kernel 堆疊的位址：不給使用者看，回來也用不到 */
     if (copy_to_user(sp, &f, sizeof f) != 0) {
@@ -168,7 +187,7 @@ void signal_deliver(struct regs *r) {
     }
     t->blocked |= BIT(sig);            /* 處理完之前，同一個先等著 */
     r->useresp = sp;
-    r->eip = t->handler[sig];
+    r->eip = p->handler[sig];
     r->eflags = 0x202;
 }
 
@@ -187,17 +206,17 @@ int32_t signal_return(struct regs *r) {
 }
 
 int32_t signal_setpgid(uint32_t pid, uint32_t pgid) {
-    uint32_t me = task_current()->pid;
+    uint32_t me = task_current()->proc->pid;
     pid = pid ? pid : me;
     pgid = pgid ? pgid : pid;
-    struct task *t = find(pid);
-    if (!t || (pid != me && !process_is_child(pid))) {
+    struct process *p = find(pid);
+    if (!p || (pid != me && !process_is_child(pid))) {
         return -ESRCH;                 /* 只能動自己和自己的子行程 */
     }
     if (pgid != pid && !group_exists(pgid)) {
         return -EPERM;
     }
-    t->pgid = pgid;
+    p->pgid = pgid;
     return 0;
 }
 

@@ -51,7 +51,7 @@ static int32_t sys_write(struct regs *r) {
 
 static int32_t sys_getpid(struct regs *r) {
     (void)r;
-    return (int32_t)task_current()->pid;
+    return (int32_t)task_current()->proc->pid;
 }
 
 static int32_t sys_yield(struct regs *r) {
@@ -247,7 +247,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
-#define PS_MAX 16
+#define PS_MAX (MAX_PROCS * THREAD_MAX + 8)   /* 一條一格（Step 49），再加 kernel 自己的。放在 heap：4 KB 的堆疊放不下 */
 static int32_t sys_ps(struct regs *r) {
     uint32_t ubuf = r->ebx, max = r->ecx;
     if ((int32_t)max < 0) {
@@ -259,20 +259,24 @@ static int32_t sys_ps(struct regs *r) {
     if (!user_range_ok(ubuf, max * sizeof(struct psent), 1)) {
         return -EFAULT;                /* 先確定整段放得下，不要抄到一半才失敗 */
     }
-    struct task_info info[PS_MAX];
+    struct task_info *info = kmalloc((max + 1) * sizeof *info);
+    if (!info) {
+        return -ENOMEM;
+    }
     uint32_t n = task_snapshot(info, max);
-    for (uint32_t i = 0; i < n; i++) {
+    int bad = 0;
+    for (uint32_t i = 0; i < n && !bad; i++) {
         struct psent e;
         zero(&e, sizeof e);
         e.pid = info[i].pid;
+        e.tid = info[i].tid;
         e.cpu = info[i].state == TASK_RUNNING ? (int)info[i].cpu : -1;
         copy_name(e.state, task_state_name(info[i].state), sizeof e.state);
         copy_name(e.name, info[i].name, sizeof e.name);
-        if (copy_to_user(ubuf + i * sizeof e, &e, sizeof e) != 0) {
-            return -EFAULT;            /* 位址看過了，但是那一頁可能在硬碟上、讀不出來 */
-        }
+        bad = copy_to_user(ubuf + i * sizeof e, &e, sizeof e) != 0;   /* 位址看過了，但是那一頁可能在硬碟上、讀不出來 */
     }
-    return (int32_t)n;
+    kfree(info);
+    return bad ? -EFAULT : (int32_t)n;
 }
 
 /* Step 23：刪檔。檔名先抄進 kernel，和 open 一樣 */
@@ -314,16 +318,16 @@ static int32_t sys_sbrk(struct regs *r) {
     if ((int32_t)r->ebx < 0) {
         return -EINVAL;
     }
-    if (!t->vm) {
+    if (!task_vm(t)) {
         return -EINVAL;                /* 沒有自己的位址空間（kernel 的測試直接呼叫）：沒有 heap 可以長 */
     }
-    return vm_sbrk(t->vm, r->ebx);     /* Step 34：只答應，用到才配 */
+    return vm_sbrk(task_vm(t), r->ebx);     /* Step 34：只答應，用到才配 */
 }
 
 /* Step 35：fd = -1 是一塊空的記憶體，不然就是那個檔案從頭起 */
 static int32_t sys_mmap(struct regs *r) {
     struct task *t = task_current();
-    struct file *f = 0;
+    struct file *f = 0;                /* 問大小、騰位子都可能睡：自己拿一份參考到最後（Step 49）*/
     uint32_t size = 0;
     if ((int32_t)r->ebx != -1) {
         int e = file_to_map(t, (int)r->ebx, &f, &size);
@@ -331,12 +335,14 @@ static int32_t sys_mmap(struct regs *r) {
             return e;
         }
     }
-    return t->vm ? vm_mmap(t->vm, f, size, r->ecx, r->edx) : -EINVAL;
+    int32_t at = task_vm(t) ? vm_mmap(task_vm(t), f, size, r->ecx, r->edx) : -EINVAL;
+    if (f) file_put(f);
+    return at;
 }
 
 static int32_t sys_munmap(struct regs *r) {
     struct task *t = task_current();
-    return t->vm ? vm_munmap(t->vm, r->ebx) : -EINVAL;
+    return task_vm(t) ? vm_munmap(task_vm(t), r->ebx) : -EINVAL;
 }
 
 static int32_t sys_sleep(struct regs *r) {
@@ -380,6 +386,24 @@ static int32_t sys_signal(struct regs *r)    { return signal_set((int)r->ebx, r-
 static int32_t sys_sigreturn(struct regs *r) { return signal_return(r); }
 static int32_t sys_setpgid(struct regs *r)   { return signal_setpgid(r->ebx, r->ecx); }
 static int32_t sys_tcsetpgrp(struct regs *r) { return signal_tcsetpgrp(r->ebx); }
+
+/* Step 49：執行緒 */
+static int32_t sys_thread_create(struct regs *r) { return task_thread(r->ebx, r->ecx, r->edx); }
+static int32_t sys_gettid(struct regs *r)        { (void)r; return (int32_t)task_current()->pid; }
+static int32_t sys_thread_exit(struct regs *r) {
+    task_current()->exit_code = (int32_t)r->ebx;   /* 交給 thread_join；不是行程的結束碼 */
+    task_exit();
+}
+
+static int32_t sys_thread_join(struct regs *r) {
+    uint32_t uvalue = r->ecx;
+    int32_t value = 0;
+    if (uvalue && !user_range_ok(uvalue, sizeof value, 1)) {
+        return -EFAULT;                /* 和 wait 一樣：收走了才發現沒地方放，就再也拿不到了 */
+    }
+    int e = task_join(r->ebx, &value);
+    return e != 0 ? e : uvalue && copy_to_user(uvalue, &value, sizeof value) != 0 ? -EFAULT : 0;
+}
 
 /* 8042 鍵盤控制器的 0xFE 命令：拉一下 CPU 的 RESET 線（Step 12 的 reboot 指令搬來這裡）。
  * 任何使用者程式都能呼叫：這是玩具系統；Linux 要求呼叫者有 CAP_SYS_BOOT 的權限。 */
@@ -436,6 +460,10 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_ACCEPT] = sys_accept,
     [SYS_MMAP]   = sys_mmap,
     [SYS_MUNMAP] = sys_munmap,
+    [SYS_THREAD_CREATE] = sys_thread_create,
+    [SYS_THREAD_EXIT] = sys_thread_exit,
+    [SYS_THREAD_JOIN] = sys_thread_join,
+    [SYS_GETTID] = sys_gettid,
 };
 
 /* syscall_free（Step 43）：這個 system call 可以不拿大鎖就開始嗎。問的都是自己的東西（自己的 fd 表），所以問的時候也不用鎖 */

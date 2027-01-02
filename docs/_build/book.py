@@ -23,6 +23,7 @@ PHASE9 = "階段九 · 虛擬記憶體進階（選修）"
 PHASE10 = "階段十 · 檔案系統進階（選修）"
 PHASE11 = "階段十一 · 多核心（選修）"
 PHASE12 = "階段十二 · TCP，用瀏覽器打開 myVibeOS 的網頁（選修）"
+PHASE13 = "階段十三 · 執行緒（選修）"
 
 # 實跑輸出用的工具鏈。全部用 Step 0 從原始碼編的 cross-compiler（Step 8–12 起初用替身寫成，
 # 2026-12-20 在 CI 用真工具鏈重跑、換掉了輸出）。TOOLS_SHIM 留給以後在替身環境寫、還沒重跑的章。
@@ -184,11 +185,13 @@ CHAPTERS = [
     dict(key="step48", file="step48.html", num="48", badge="STEP 48", phase=PHASE12,
          label="Step 48", short="網頁伺服器",
          title="讓瀏覽器打開 myVibeOS 的網頁", rev="2219ab1", tools=TOOLS_SHIM),
+    dict(key="step49", file="step49.html", num="49", badge="STEP 49", phase=PHASE13,
+         label="Step 49", short="執行緒",
+         title="一個行程，兩條執行緒", rev="aeb2fe4", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 49", "Step 49", "一個行程，兩條執行緒"),
     ("STEP 50", "Step 50", "同一個行程在兩顆 CPU 上一起跑"),
     ("STEP 51", "Step 51", "futex、鎖與條件變數"),
     ("STEP 52", "Step 52", "圖形模式與 framebuffer"),

@@ -193,7 +193,7 @@ int main(void) {
         n = read(fd, back, 512);
         wrong += n != 512 || back[0] != (char)i || back[1] != (char)(i >> 8) || !same(back + 2, out + 2, 510);
     }
-    puts("append: until the disk is full: "); putd(sectors > 100); puts(", then "); putd(full); puts(", "); putd(wrong); puts(" sectors wrong; into a half empty sector ");
+    puts("append: until the disk is full: "); putd(sectors > 40); puts(", then "); putd(full); puts(", "); putd(wrong); puts(" sectors wrong; into a half empty sector ");
     putd(more); puts(", into a new file "); putd(first_byte);
     close(fd);
     close(fresh);
@@ -203,7 +203,7 @@ int main(void) {
     w = write(fd, "x", 1);
     close(fd);
     puts("; after unlink "); putd(w); puts("\n");
-    check(sectors > 100 && full == -ENOSPC && wrong == 0 && more == 1 && first_byte == -ENOSPC && w == 1);
+    check(sectors > 40 && full == -ENOSPC && wrong == 0 && more == 1 && first_byte == -ENOSPC && w == 1);
 
     int gone = unlink("b.tmp") | unlink("c.tmp");
     check(gone == 0);

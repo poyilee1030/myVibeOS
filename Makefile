@@ -141,7 +141,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf build/threads.elf
 
 build/user_%.o: user/%.c user/ulib.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -161,6 +161,9 @@ build/heap.elf: build/user_malloc.o
 
 # Step 33：會查名字的程式多連一個 dns.o
 build/host.elf build/ping.elf build/get.elf: build/user_dns.o
+
+# Step 49：開執行緒的程式多連一個 thread.o
+build/threads.elf: build/user_thread.o
 
 # loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF、兩段擠在同一頁的 SHARE.ELF（scripts/badelf.py）
 build/bad.elf: build/hello.elf scripts/badelf.py
@@ -201,7 +204,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

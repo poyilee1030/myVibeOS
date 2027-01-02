@@ -3,7 +3,7 @@
  * =============================================================================
  *  Step 15 的版本只有一份頁表：程式編在 kernel 裡，複製到 0x40000000，同一時間只能跑一個。
  *  Step 17 起每個行程有自己的 page directory：0x40000000 這個虛擬位址在每個行程裡指向不同的頁框，
- *  schedule 換 task 時換 CR3（task->cr3）。kernel 的區域每一份都一樣，所以 system call、中斷照樣能用。
+ *  schedule 換 task 時換 CR3（task_pd：行程的 vm->pd）。kernel 的區域每一份都一樣，所以 system call、中斷照樣能用。
  * ========================================================================== */
 
 #include "process.h"
@@ -21,16 +21,26 @@
 #include "syscall_nr.h"
 #include "vm.h"
 
-#define MAX_PROCS 8
+static struct process *procs[MAX_PROCS];   /* 使用者行程都在這裡，從建立到被 wait。kernel thread 的不在 */
 
-static struct {
-    uint32_t pid;                      /* 0 = 這一格空著 */
-    struct vm *vm;                     /* 位址空間（Step 34 起）：行程結束、PCB 回收之後還留著，process_wait 才拆 */
-    uint32_t parent;                   /* 父行程的 pid（Step 20）：只有它能 wait；它先結束就改成 0 */
-    int orphan;                        /* 1 = 父行程先走了，由 pid 0 的 process_reap_orphans 收 */
-} procs[MAX_PROCS];
+struct process *process_at(uint32_t i) {
+    return procs[i];
+}
 
-#define SLOT_RESERVED 0xFFFFFFFFu      /* process_spawn 先佔住、還沒填好的格子 */
+struct process *process_new(struct vm *vm) {
+    struct process *p = kmalloc(sizeof *p), *me = task_current()->proc;
+    if (p) {
+        *p = (struct process){ .vm = vm, .pgid = me->pgid, .cwd = me->cwd };   /* 目錄不會剛好被刪掉：建立它的人還在那裡 */
+    }
+    return p;
+}
+
+void process_put(struct process *p) {
+    if (--p->refs == 0) {
+        file_close_all(p);             /* kernel thread 被 task_kill 殺掉的，走到這裡才關 */
+        kfree(p);
+    }
+}
 
 static void user_entry(void) {
     enter_user(task_current()->user_eip, task_current()->user_esp);   /* 不會返回；Step 24 起 esp 指在 argc */
@@ -110,32 +120,33 @@ static int load_image(const char *name, const struct exec_args *args, struct fat
     return 0;
 }
 
-/* 行程表找一格空的，先佔住；滿了回 -1。找空格與佔住它之間不能被別的 task 插隊 */
-static int take_slot(void) {
-    int slot = -1;
+/* 建一個子行程、佔住行程表的一格；滿了或 heap 不夠回 0。號碼等它的第一個 task 上環時才有，在那之前誰也找不到它。
+ *  找空格與佔住它之間不能被別的 task 插隊 */
+static struct process *enlist(struct vm *vm) {
     uint32_t irq = irq_save();
-    for (int i = 0; i < MAX_PROCS && slot < 0; i++) {
-        if (procs[i].pid == 0) slot = i;
-    }
-    if (slot >= 0) {
-        procs[slot].pid = SLOT_RESERVED;
-        procs[slot].orphan = 0;
+    struct process *p = 0;
+    int slot = 0;
+    while (slot < MAX_PROCS && procs[slot]) slot++;
+    if (slot < MAX_PROCS && (p = process_new(vm)) != 0) {
+        p->parent = task_current()->proc->pid;
+        p->refs = 1;
+        procs[slot] = p;
     }
     irq_restore(irq);
-    return slot;
+    return p;
 }
 
-/* 佔住的那一格填上剛建好的子行程 t；t = 0（建不起來）就把格子與位址空間還回去 */
-static int32_t fill_slot(int slot, const struct task *t, struct vm *vm) {
-    if (!t) {
-        vm_destroy(vm);
-        procs[slot].pid = 0;
-        return PROC_NO_MEMORY;
+static void unlist(const struct process *p) {
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (procs[i] == p) procs[i] = 0;
     }
-    procs[slot].vm = vm;
-    procs[slot].parent = task_current()->pid;
-    procs[slot].pid = t->pid;          /* 最後才填 pid：填了之後 wait 才找得到它 */
-    return 0;
+}
+
+/* 從行程表拿掉、位址空間拆掉。它的 task 都不會再跑了（或從來沒有過），CR3 不會再指向這一份 */
+static void drop(struct process *p) {
+    unlist(p);
+    if (p->vm) vm_destroy(p->vm);
+    process_put(p);
 }
 
 int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid) {
@@ -145,52 +156,67 @@ int process_spawn(const char *name, const struct exec_args *args, uint32_t *pid)
     if (r != 0) {
         return r;                      /* 先看檔案：行程表滿的時候，沒有這個檔案還是回「沒有這個檔案」 */
     }
-    int slot = take_slot();
-    if (slot < 0) {
+    struct process *p = enlist(u.vm);
+    if (!p) {
         vm_destroy(u.vm);
         return PROC_NO_MEMORY;
     }
-    uint32_t irq = irq_save();         /* Step 26：子行程一上環就可能跑、馬上 exec。那時行程表要已經填好，不然 exec 找不到自己那一格 */
-    struct task *t = task_spawn_in(f.name, user_entry, 1, &u);
+    uint32_t irq = irq_save();         /* 子行程一上環就可能跑完：抄下號碼之前不能換人 */
+    struct task *t = task_spawn_in(f.name, user_entry, 1, p, &u);
     if (t) *pid = t->pid;
-    r = fill_slot(slot, t, u.vm);
     irq_restore(irq);
-    return r;
+    if (!t) {
+        drop(p);
+        return PROC_NO_MEMORY;
+    }
+    return 0;
 }
 
 /* Step 26：位址空間抄一份映射（頁框共用），task 抄一份現場。子行程與父行程的差別只有 pid 與 fork 的回傳值 */
 int32_t process_fork(const struct regs *r) {
-    struct task *me = task_current();
-    int slot = me->vm ? take_slot() : -1;     /* kernel thread 沒有自己的位址空間：沒有東西可以複製 */
-    if (slot < 0) {
+    struct process *me = task_current()->proc;
+    struct process *p = me->vm ? enlist(0) : 0;     /* kernel thread 沒有自己的位址空間：沒有東西可以複製 */
+    if (!p) {
         return -ENOMEM;
     }
-    struct user_image u = { vm_fork(me->vm), 0, 0 };
-    if (!u.vm) {
-        procs[slot].pid = 0;
+    struct task *t = (p->vm = vm_fork(me->vm)) != 0 ? task_fork(r, p) : 0;
+    if (!t) {
+        drop(p);
         return -ENOMEM;
     }
-    struct task *t = task_fork(r, &u);
-    return fill_slot(slot, t, u.vm) == 0 ? (int32_t)t->pid : -ENOMEM;
+    return (int32_t)t->pid;
 }
 
 /* Step 26：新的位址空間整個載好了，才換過去、拆掉舊的。順序反過來的話，檔案一有問題，舊的程式已經回不去了。
- *  pid、父行程、fd 表都不動；行程表裡的 vm 也要跟著換，不然 process_wait 會還掉錯的那一份 */
+ *  pid、父行程、fd 表都不動 */
 int process_exec(const char *name, const struct exec_args *args, struct regs *r) {
     struct fat_file f;
     struct user_image u;
-    struct vm *old = task_current()->vm;
-    uint32_t me = task_current()->pid;
+    struct vm *old = task_current()->proc->vm;
     if (!old) {
         return PROC_NO_MEMORY;
     }
+    struct task *me = task_current();
+    struct process *p = me->proc;
     int e = load_image(name, args, &f, &u);
     if (e != 0) {
         return e;
     }
-    for (int i = 0; i < MAX_PROCS; i++) {
-        if (procs[i].pid == me) procs[i].vm = u.vm;
+    /* Step 49：別條還在跑舊的程式，要先讓它們都走。這是最後一個會失敗的地方：走了就回不來了。
+     *  載入的時候睡過，別條可能也在 exec、或已經叫整個行程結束 */
+    if (!must_leave(me) && p->threads > 1) {
+        task_end_others(me);
+        while (p->threads > 1) sleep_on(&p->exited);
     }
+    if (must_leave(me)) {
+        vm_destroy(u.vm);
+        return -EINTR;                 /* 回到門口就結束 */
+    }
+    p->ending = 0;
+    p->stays = 0;
+    task_release(p);
+    task_reap();
+    me->pid = p->pid;                  /* 剩下的這一條就是第一條了 */
     task_exec(f.name, &u);
     vm_destroy(old);
     r->edi = r->esi = r->ebp = r->ebx = r->edx = r->ecx = r->eax = 0;   /* 新程式不該看到舊程式留在暫存器裡的東西 */
@@ -201,32 +227,43 @@ int process_exec(const char *name, const struct exec_args *args, struct regs *r)
     return 0;
 }
 
+static struct process *by_pid(uint32_t pid) {
+    for (int i = 0; i < MAX_PROCS; i++) {
+        if (pid && procs[i] && procs[i]->pid == pid) return procs[i];
+    }
+    return 0;
+}
+
+/* Step 49：等的是「最後一條也走了」。醒來要從頭找：兩條執行緒可以等同一個子行程，先醒的那一條已經把它收走了 */
 int process_wait(uint32_t pid, int32_t *code) {
-    int slot = -1;
-    uint32_t me = task_current()->pid;
-    for (int i = 0; i < MAX_PROCS && slot < 0; i++) {
-        if (procs[i].pid == pid && pid != 0 && pid != SLOT_RESERVED && procs[i].parent == me) {
-            slot = i;                  /* Step 20：只能等自己的子行程；空格與還沒填好的格子不算 */
+    struct process *p;
+    uint32_t irq = irq_save();
+    while ((p = by_pid(pid)) != 0 && p->parent == task_current()->proc->pid && p->threads) {
+        int e = sleep_on_intr(&p->exited);
+        if (e != 0) {
+            irq_restore(irq);
+            return e;                  /* 等到一半收到 signal -EINTR：行程還在表裡 */
         }
     }
-    int e = slot < 0 ? -1 : task_wait(pid, code);
-    if (e != 0) {
-        return e;                      /* 不是我的子行程 -1，或等到一半收到 signal -EINTR（格子還留著）*/
+    if (!p || p->parent != task_current()->proc->pid) {
+        irq_restore(irq);
+        return -1;                     /* Step 20：只能等自己的子行程 */
     }
-    task_yield();                      /* 結束碼收走了：讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
-    vm_destroy(procs[slot].vm);        /* 它已經不會再跑，CR3 不會再指向這一份：還掉使用者區的頁與頁表 */
-    procs[slot].parent = 0;
-    procs[slot].orphan = 0;
-    procs[slot].pid = 0;
+    *code = p->exit_code;
+    unlist(p);                         /* 先從表裡拿掉：下面會讓出 CPU，別條這時找不到它，不會收第二次 */
+    task_release(p);
+    irq_restore(irq);
+    task_yield();                      /* 讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
+    drop(p);
     return 0;
 }
 
 void process_exited(uint32_t pid) {
     uint32_t irq = irq_save();
     for (int i = 0; i < MAX_PROCS; i++) {
-        if (procs[i].pid && procs[i].pid != SLOT_RESERVED && procs[i].parent == pid && pid != 0) {
-            procs[i].parent = 0;       /* 孤兒：交給 pid 0（Unix 交給 init）*/
-            procs[i].orphan = 1;
+        if (procs[i] && procs[i]->parent == pid && pid != 0) {
+            procs[i]->parent = 0;      /* 孤兒：交給 pid 0（Unix 交給 init）*/
+            procs[i]->orphan = 1;
         }
     }
     irq_restore(irq);
@@ -237,8 +274,10 @@ void process_exited(uint32_t pid) {
  *  只收「孤兒」，不收 pid 0 自己 spawn、還打算自己 wait 的子行程。 */
 void process_reap_orphans(void) {
     for (int i = 0; i < MAX_PROCS; i++) {
-        uint32_t pid = procs[i].pid;
-        if (procs[i].orphan && pid && pid != SLOT_RESERVED && !task_alive(pid)) {
+        uint32_t irq = irq_save();
+        uint32_t pid = procs[i] && procs[i]->orphan && !procs[i]->threads ? procs[i]->pid : 0;
+        irq_restore(irq);
+        if (pid) {
             int32_t code;
             process_wait(pid, &code);
         }
@@ -246,17 +285,12 @@ void process_reap_orphans(void) {
 }
 
 int process_is_child(uint32_t pid) {
-    for (int i = 0; i < MAX_PROCS; i++) {
-        if (pid && procs[i].pid == pid) return procs[i].parent == task_current()->pid;
-    }
-    return 0;
+    struct process *p = by_pid(pid);
+    return p && p->parent == task_current()->proc->pid;
 }
 
 int process_exists(uint32_t pid) {
-    for (int i = 0; i < MAX_PROCS; i++) {
-        if (pid && procs[i].pid == pid) return 1;
-    }
-    return 0;
+    return by_pid(pid) != 0;
 }
 
 int process_run(const char *name, const struct exec_args *args, uint32_t *pid, int32_t *code) {

@@ -1,8 +1,8 @@
 /* =============================================================================
  * file.h — 開檔物件與每個行程的 fd 表（Step 19）
  * =============================================================================
- *  fd（file descriptor）是一個小整數，代表「這個行程開著的一個檔案」。kernel 在 PCB 裡放一張表：
- *      task->files[fd] → struct file（開檔物件：哪個檔案、讀到哪裡）
+ *  fd（file descriptor）是一個小整數，代表「這個行程開著的一個檔案」。kernel 在 struct process 裡放一張表：
+ *      process->files[fd] → struct file（開檔物件：哪個檔案、讀到哪裡）
  *  0、1、2 是標準輸入、輸出、錯誤，一開始都指到主控台；Step 27 起它們也在表裡，換得掉。open 給最小的空號。
  *  使用者只拿得到數字，拿不到 kernel 的指標：每次呼叫 kernel 都重新查表、檢查範圍。
  * ========================================================================== */
@@ -33,6 +33,7 @@ struct file {                          /* 開檔物件，從 heap 拿（主控�
     };
 };
 
+struct process;
 struct task;
 
 /* 下面三個回傳 0 以上 = 成功（open 回 fd、read 回讀了幾個 byte）；負數 = -errno */
@@ -47,9 +48,9 @@ int  file_chdir(const char *path);
 int  file_getcwd(char *buf, uint32_t max);                              /* buf 在 kernel 裡 */
 int  file_readdir(const char *path, uint32_t index, struct fat_file *f);   /* 有 1、沒有了 0 */
 int  file_close(struct task *t, int fd);
-void file_share(struct task *to, const struct task *from, int n);   /* 抄前 n 個 fd：同一個開檔物件，多一個人用。fork 全部，spawn 只有 0–2（Step 27）*/
-void file_close_all(struct task *t);                              /* 行程結束：關掉全部 */
-void file_init(struct task *t);                                   /* pid 0：fd 0–2 指到主控台（Step 27）*/
+void file_share(struct process *to, const struct process *from, int n);   /* 抄前 n 個 fd：同一個開檔物件，多一個人用。fork 全部，spawn 只有 0–2（Step 27）*/
+void file_close_all(struct process *p);                             /* 行程結束：關掉全部 */
+void file_init(struct process *p);                                  /* pid 0：fd 0–2 指到主控台（Step 27）*/
 int  file_is_pipe(const struct task *t, int fd);                  /* 這個 fd 是一條 pipe 的一端嗎（Step 43）*/
 int  file_pipe(struct task *t, int fds[2]);                       /* 建一條 pipe、佔兩個 fd；0 或 -errno */
 int  file_socket(struct task *t, int kind, uint32_t timeout_ms);  /* Step 32：開一個 socket、佔一個 fd；回 fd 或 -errno */
@@ -65,6 +66,6 @@ void file_run(struct file *f);                                     /* 要執行�
 void file_hold(struct file *f);                                    /* 多一個人用 */
 void file_put(struct file *f);                                     /* 少一個人用；最後一個走了才真的關 */
 int  file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len);   /* 從 off 讀進 kernel 的緩衝區，不動 f->off。讀了幾個，壞了 -1 */
-int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小 */
+int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小。成功時多拿了一份參考，用完要 file_put（Step 49）*/
 
 #endif /* FILE_H */

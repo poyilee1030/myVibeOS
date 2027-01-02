@@ -21,7 +21,7 @@
 #define VM_STACK     1
 #define VM_SEGMENTS  2
 #define VM_MAPS      (VM_SEGMENTS + 8)      /* mmap 給的（Step 35）*/
-#define VM_AREAS     (VM_MAPS + 8)
+#define VM_AREAS     (VM_MAPS + 24)        /* Step 49：執行緒的堆疊也是一段一段的，從 8 格加到 24 格 */
 
 struct vm_area {
     uint32_t start, end;         /* [start, end)；一樣就是空的。start 對齊一頁，end 不用（break 可以在一頁的中間）*/

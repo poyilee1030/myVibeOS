@@ -18,6 +18,7 @@
 #include "pmm.h"
 #include "file.h"
 #include "io.h"
+#include "process.h"
 #include "task.h"
 #include "print.h"
 #include "vga.h"
@@ -118,7 +119,7 @@ int elf_load(struct file *f, struct vm *vm, const struct exec_args *args, struct
         paging_switch(vm->pd);
         e = vm_fault(vm, USER_STACK_PAGE, 1);
         if (e == 0) img->esp = push_args(args);
-        paging_switch(task_current()->cr3);
+        paging_switch(task_pd(task_current()));
         irq_restore(irq);
     }
     if (e != 0) {

@@ -218,7 +218,7 @@ static void cmd_sleep(int argc, char **argv) {
     puts(lost == 1 ? " scancode dropped\n" : " scancodes dropped\n");
 }
 
-#define PS_MAX 16
+#define PS_MAX 136                      /* 8 個行程、每個 16 條，再加 kernel 自己的 */
 static void cmd_ps(int argc, char **argv) {
     (void)argc; (void)argv;
     static struct psent list[PS_MAX];
@@ -233,6 +233,7 @@ static void cmd_ps(int argc, char **argv) {
         if (list[i].cpu < 0) puts("  -"); else { pad(dec_len((unsigned)list[i].cpu), 3); putd(list[i].cpu); }
         puts("  ");
         puts(list[i].name);
+        if (list[i].tid != list[i].pid) { puts(", thread "); putd((int)list[i].tid); }   /* Step 49：第一條以外的 */
         putc('\n');
     }
 }

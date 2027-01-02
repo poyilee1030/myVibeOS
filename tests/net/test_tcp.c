@@ -87,8 +87,8 @@ int copy_to_user(uint32_t to, const void *from, uint32_t len) { return memcpy(us
 int copy_from_user(void *to, uint32_t from, uint32_t len) { return memcpy(to, user + from, len), 0; }
 void *kmalloc(uint32_t n) { given++; return malloc(n); }
 void kfree(void *p) { given -= p != 0; free(p); }
-struct task *task_current(void) { return 0; }
-void signal_send(struct task *t, int sig) { (void)t; pipes += sig == SIGPIPE; }
+struct task *task_current(void) { static struct task me; return &me; }
+void signal_send(struct process *p, int sig) { (void)p; pipes += sig == SIGPIPE; }
 int ip_ready(uint32_t dst, uint8_t mac[6]) { (void)dst; (void)mac; return unreachable ? -EHOSTUNREACH : 0; }
 
 /* 過一個 tick；netd 自己的期限到了才會去看（net_wake 會更新它記得的期限）*/
