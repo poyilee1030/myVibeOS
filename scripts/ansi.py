@@ -33,9 +33,9 @@ class Screen:
             return s if s[1] == "[" else ""
         if s[-1] < "@":
             return s
-        m = re.fullmatch(r"\033\[(\d*)(?:;(\d*))?([HKJm])", s)
-        if m:
-            a, b, what = int(m[1] or 0), int(m[2] or 0), m[3]
+        if s[-1] in "HKJm":
+            what, numbers = s[-1], [int(n or 0) for n in re.sub(r"[^\d;]", "", s).split(";")]
+            a, b = (numbers + [0])[:2]
             if what == "H":
                 self.y, self.x = min(max(a, 1), self.H) - 1, min(max(b, 1), self.W) - 1
             elif what == "K" and a == 0:
@@ -44,7 +44,7 @@ class Screen:
             elif what == "J" and a == 2:
                 self.clear()
             elif what == "m":
-                last = a if m[2] is None else b
+                last = numbers[-1]
                 self.on = True if last == 7 else False if last == 0 else self.on
         return ""
 

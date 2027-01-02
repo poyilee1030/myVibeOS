@@ -600,3 +600,19 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 176584 bytes。根目錄 48 個檔案（多了 TERM、PTYTEST 兩個 .ELF）。
 - 一個 pty 2.4 KB 左右，在 kernel heap。終端機的視窗 640×400，像素 1000 KB。
 - 在終端機打 `help`：桌面疊 30 次、抄 1056000 個像素；改成每個字都畫是 750 次左右、8439040 個。
+
+## Step 57（2027-01-03，替身工具鏈、QEMU 8.2.2）
+
+- payload 179144 bytes。根目錄 49 個檔案（多了 EDIT.ELF，12.8 KB）。system call 多一個：48 rename。
+- 打 20 個字送到畫面 2922 bytes（包含一開始的整個畫面）；每次都重畫全部是 34092。
+- 存一次 notes.txt 是 6 批、52 次寫入、13 次 flush；前 5 批做完還是舊的。
+- QEMU 的 `sendkey ctrl-c-s` 是依序按下 Ctrl、C、S 再一起放開：測「Ctrl 一直按著」用得到。
+- QEMU monitor 的 `xp /2000hx 0xb8000` 讀得到文字畫面；游標的位置用 `o /b 0x3d4 14`、`i /b 0x3d5` 讀。
+
+## Step 58（2027-01-03，替身工具鏈、QEMU 8.2.2）
+
+- payload 179144 bytes，和 Step 57 一樣：kernel 沒有改。根目錄 50 個檔案（多了 CC.ELF，15 KB 左右）。
+- CC 編的程式：標頭 116 bytes，程式從 0x40000074 開始；字串在 0x40100000。`int main() {return 6*7;}` 的產物 168 bytes。
+- `int f(int a, int b) { return a - b * 2; }`：CC 18 個指令（不算走不到的結尾），gcc -O2 是 5 個。
+- 在 QEMU（TCG）裡編 20 個小程式一共 310 到 370 ms。
+- CC 吐的機器碼可以直接在 x86 Linux 上跑：要把 exit、write 的號碼換掉，並且把每一段在檔案裡對齊 4096（Linux 要 offset 與 vaddr 對 4096 同餘；myVibeOS 的載入器不要求）。

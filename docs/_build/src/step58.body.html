@@ -1,0 +1,365 @@
+<!--LEDE-->
+<p>現在可以在 myVibeOS 裡打字了，但是打出來的只是文字。這一章做一個編譯器，把 C 的原始碼變成跑得起來的 ELF。語言先做到最小：只有 <code>int</code>、<code>if</code>、<code>while</code> 和函式。重點是整條路要通，從第一個字元到最後一個 byte 都是自己的程式做的。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd><code>CC.ELF</code> 把原始碼從頭讀到尾一次，一邊讀一邊吐機器碼，讀完就寫出一個 ELF。</dd>
+<dt>誰和誰互動</dt><dd>它是普通的 ring 3 程式，讀一個檔案、寫一個檔案。kernel 一行都沒有改。</dd>
+<dt>這一章不講</dt><dd>指標、陣列、<code>char</code>、全域變數（下一章）；最佳化。</dd>
+<!--FILES-->
+user/cc.c | 新檔：<code>CC.ELF</code> | words
+tests/user/cc_host.c | 新檔：在 Linux 上跑同一個編譯器 | test
+scripts/cc_gen.py | 新檔：亂數產生程式，答案由 Python 算 | test
+scripts/cc-test.py | 新檔：<code>make cc-test</code> | test
+tests/cc/cctest.c | 新檔：在 myVibeOS 裡和 gcc 編的比 | test
+tests/cc/ | 七個範例程式 | test
+<!--BODY-->
+<h2 id="words">從字到詞</h2>
+<h3>先跑一次：一行程式，編譯，執行</h3>
+@@C run=step58/hi@@
+@@O run=step58/hi lines=1-7 marks=1,2,4,7@@
+<ol class="marks">
+<li>用 <code>echo</code> 寫一份 25 bytes 的原始碼。長一點的就用上一章的 <code>edit</code>。</li>
+<li>編譯。沒有印任何東西，就是沒有問題。</li>
+<li><code>main</code> 回傳的數字成為行程的結束碼，6 乘 7 是 42。</li>
+<li>產物只有 168 bytes，是一個真的 ELF，和別的程式一樣用第 17 章的方式載入。</li>
+</ol>
+<h3>三件事，同時做</h3>
+<!--gen:f-pipe-->
+<figure class="fig" id="f-pipe">
+<svg viewBox="0 0 900 300" role="img" aria-label="原始碼 return a 減 b 乘 2 分號，next 切成七個詞，statement、binary、unary 照文法讀，code 吐出 byte 接在 text 的後面">
+<defs><marker id="f-pipe-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">原始碼</text>
+<rect class="s-box r-dev" x="20" y="40" width="300" height="32" rx="6"/>
+<text class="s-mono" x="170" y="60.5" text-anchor="middle">return a - b * 2;</text>
+<text class="s-head" x="20" y="108">① next()：切成詞</text>
+<rect class="s-box r-dev" x="20" y="120" width="70" height="32" rx="6"/>
+<text class="s-mono" x="55" y="140.5" text-anchor="middle">return</text>
+<rect class="s-box r-dev" x="98" y="120" width="34" height="32" rx="6"/>
+<text class="s-mono" x="115" y="140.5" text-anchor="middle">a</text>
+<rect class="s-box r-dev" x="140" y="120" width="34" height="32" rx="6"/>
+<text class="s-mono" x="157" y="140.5" text-anchor="middle">-</text>
+<rect class="s-box r-dev" x="182" y="120" width="34" height="32" rx="6"/>
+<text class="s-mono" x="199" y="140.5" text-anchor="middle">b</text>
+<rect class="s-box r-dev" x="224" y="120" width="34" height="32" rx="6"/>
+<text class="s-mono" x="241" y="140.5" text-anchor="middle">*</text>
+<rect class="s-box r-dev" x="266" y="120" width="34" height="32" rx="6"/>
+<text class="s-mono" x="283" y="140.5" text-anchor="middle">2</text>
+<rect class="s-box r-dev" x="308" y="120" width="34" height="32" rx="6"/>
+<text class="s-mono" x="325" y="140.5" text-anchor="middle">;</text>
+<text class="s-head" x="20" y="190">② 一層叫一層的函式：照文法看懂</text>
+<rect class="s-box r-c" x="20" y="204" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="95" y="225" text-anchor="middle">statement()</text>
+<text class="s-sm" x="95" y="242" text-anchor="middle">看到 return</text>
+<rect class="s-box r-c" x="200" y="204" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="275" y="225" text-anchor="middle">binary(1)</text>
+<text class="s-sm" x="275" y="242" text-anchor="middle">a 減掉一個東西</text>
+<line x1="172" y1="228" x2="196" y2="228" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pipe-ar)"/>
+<rect class="s-box r-c" x="380" y="204" width="150" height="48" rx="6"/>
+<text class="s-lbl" x="455" y="225" text-anchor="middle">binary(6)</text>
+<text class="s-sm" x="455" y="242" text-anchor="middle">b 乘以 2</text>
+<line x1="352" y1="228" x2="376" y2="228" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pipe-ar)"/>
+<text class="s-head" x="590" y="108">③ code()：吐機器碼</text>
+<rect class="s-box r-asm" x="590" y="120" width="110" height="26" rx="6"/>
+<text class="s-mono" x="645" y="137.5" text-anchor="middle">8b 00</text>
+<text class="s-sm" x="712" y="138">拿 a 的內容</text>
+<rect class="s-box r-asm" x="590" y="150" width="110" height="26" rx="6"/>
+<text class="s-mono" x="645" y="167.5" text-anchor="middle">50</text>
+<text class="s-sm" x="712" y="168">推進堆疊</text>
+<rect class="s-box r-asm" x="590" y="180" width="110" height="26" rx="6"/>
+<text class="s-mono" x="645" y="197.5" text-anchor="middle">0f af c1</text>
+<text class="s-sm" x="712" y="198">乘</text>
+<rect class="s-box r-asm" x="590" y="210" width="110" height="26" rx="6"/>
+<text class="s-mono" x="645" y="227.5" text-anchor="middle">29 c8</text>
+<text class="s-sm" x="712" y="228">減</text>
+<rect class="s-box r-asm" x="590" y="240" width="110" height="26" rx="6"/>
+<text class="s-mono" x="645" y="257.5" text-anchor="middle">c9 c3</text>
+<text class="s-sm" x="712" y="258">回去</text>
+<line x1="534" y1="228" x2="584" y2="200" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-pipe-ar)"/>
+<text class="s-sm" x="20" y="284">三件事同時進行：要下一個詞的時候才切，看懂一點就馬上吐。讀完一次，程式也寫完了。</text>
+</svg>
+<figcaption>@@FIG:f-pipe@@ — 從字到 byte，中間沒有存下任何東西。</figcaption>
+</figure>
+<!--/gen:f-pipe-->
+<p>編譯器的書通常分成好幾個階段：切成詞、建一棵語法樹、檢查、轉成中間碼、最佳化、吐出組合語言、組譯、連結。每一階段的結果存起來，交給下一個。</p>
+<p>這裡把它們疊在一起。需要下一個詞的時候才去切；看懂一小塊，馬上把對應的機器碼接到後面。沒有樹，沒有組合語言，也沒有另外的組譯器與連結器。1970 年代的電腦記憶體很小，放不下整份程式，很多編譯器就是這樣寫的。</p>
+<p>代價是它只看得到眼前。算到一半的時候，不知道後面還有什麼，所以也沒辦法把程式重新安排得比較快。</p>
+<h3>切詞</h3>
+@@L path=user/cc.c lines=104-115 hot=108,109,111 cap="next：跳過空白，記住這個詞在第幾行"@@
+<p><code>next</code> 每叫一次，往後切一個詞，把「是什麼」放在 <code>token</code>。字母開頭的一路吃到不是字母或數字為止，再查一下是不是 <code>while</code> 這種保留字。數字、字串也各有各的規則。</p>
+<p>符號有一個地方要小心：看到 <code>&lt;</code>，不能馬上說它是「小於」，要再看一個字。後面是 <code>=</code> 的話，兩個字合起來才是一個詞。規則叫「能拿多長就拿多長」。</p>
+<p>認得但是這一步還不會的字，像 <code>for</code>、<code>char</code>、<code>struct</code>，也列在表裡，一看到就說「這個編譯器不認得」。不列的話，<code>for</code> 會被當成普通的名字，錯誤訊息變成「沒有叫做 for 的函式」，看的人會摸不著頭腦。</p>
+<div class="ask"><p class="q">編譯器有哪些階段？可以只讀一遍原始碼就編完嗎？</p>
+<p><strong>典型的分法是詞法分析、語法分析、語意檢查、中間碼、最佳化、產生目標碼。前端管語言，後端管機器，中間碼把兩邊隔開，所以一個編譯器能支援很多種語言與很多種 CPU。只讀一遍也做得到，條件是語言規定「用之前要先宣告」，C 就是這樣設計的。缺點是看不到後面，幾乎不能最佳化。</strong></p>
+<p>myVibeOS：一遍讀完。往前跳與還沒寫的函式，靠「先空著再填」解決。</p></div>
+
+<h2 id="grammar">文法就是一組函式</h2>
+<h3>先跑一次：少寫一個「+ 1」</h3>
+<p>編 <code>20 - 5 - 3</code>，看它吐出什麼。再把編譯器裡的一個 <code>+ 1</code> 拿掉，編同一份：</p>
+@@C run=step58/left@@
+@@O run=step58/left lines=1-4 marks=1,4@@
+<ol class="marks">
+<li>正常的：20 減 5，結果再減 3，得到 12。</li>
+<li>少了 <code>+ 1</code>：20 和 5 都推進去，先算 5 減 3，再用 20 去減，得到 18。</li>
+</ol>
+<p>兩種都「編得過」，也都跑得起來，只是答案不對。這是編譯器最難抓的那種錯：壞的是別人的程式，不是它自己。</p>
+<h3>一條規則，一個函式</h3>
+<p>C 的文法可以寫成一條一條的規則。「一個句子」可以是 <code>if ( 式子 ) 句子</code>，可以是 <code>{ 好幾個句子 }</code>，也可以是 <code>式子 ;</code>。規則裡會用到別的規則，也會用到自己。</p>
+<p>把每一條寫成一個函式，用到別的規則就呼叫那個函式，就完成了。這叫遞迴下降。看到 <code>if</code>，就進到讀 <code>if</code> 的那一段；裡面的句子又是一個句子，所以呼叫自己：</p>
+@@L path=user/cc.c lines=439-452 hot=440,441,445 cap="statement：讀 if 的那一段，和文法長得一樣"@@
+<h3>誰先算</h3>
+<p><code>a - b * 2</code> 要先乘，<code>20 - 5 - 3</code> 要先算左邊的減。用規則來寫，每一種優先順序都要一條，C 有十幾級，就是十幾個長得一樣的函式。這裡用一張表加一個函式：</p>
+@@L path=user/cc.c lines=377-400 hot=378,382,395,396,398 cap="binary：只讀「至少有 level 那麼優先」的運算"@@
+<p><code>binary(level)</code> 的意思是：讀一個式子，裡面的運算都要至少有 <code>level</code> 那麼優先，遇到比較不優先的就停。</p>
+<ul>
+<li>讀 <code>a - b * 2</code>：看到 <code>-</code> 是第 5 級，右邊用 <code>binary(6)</code> 去讀。它會把 <code>b * 2</code> 整個吃掉，因為乘是第 6 級。</li>
+<li>讀 <code>20 - 5 - 3</code>：右邊也用 <code>binary(6)</code>。它讀到 5，看見後面的 <code>-</code> 只有第 5 級，就停下來。於是 20 減 5 先算，迴圈再轉一圈才輪到減 3。</li>
+</ul>
+<p>「右邊要高一級」這個 <code>+ 1</code>，就是「從左邊開始算」的全部。<code>a = b = 1</code> 剛好相反，要從右邊開始，所以 <code>assign</code> 是自己叫自己，不是迴圈。</p>
+<h3>編譯器自己的堆疊</h3>
+<p>括號裡有括號，函式就一層叫一層。寫一千個左括號，編譯器自己的堆疊就爆了。錯的是別人的程式，當掉的卻是編譯器，這不行。所以記著現在第幾層，超過 100 就說「太多層了」。gcc 也有這種限制，只是大得多。</p>
+<div class="ask"><p class="q">什麼是遞迴下降？運算子的優先順序怎麼處理？</p>
+<p><strong>每一條文法規則寫成一個函式，讀到什麼就往哪一條走，用呼叫堆疊記住現在在哪裡。好寫、錯誤訊息好做，gcc 與 clang 的 C 前端都是手寫的遞迴下降。它怕左遞迴的規則（自己開頭就是自己，會永遠叫下去），所以二元運算要改寫成迴圈。優先順序可以一級一個函式，也可以用一張表配 precedence climbing：右邊用高一級去讀就是左結合，用同一級就是右結合。</strong></p>
+<p>myVibeOS：十三個運算、六級，一張表。</p></div>
+
+<h2 id="machine">只會堆疊的機器</h2>
+<h3>先跑一次：看它吐出什麼</h3>
+@@C run=step58/bytes@@
+@@O run=step58/bytes lines=1-24 marks=6,9,13,16,20@@
+<ol class="marks">
+<li>拿到 <code>a</code>，推進堆疊放著。</li>
+<li>拿到 <code>b</code>，也推進去。</li>
+<li><code>b * 2</code>：2 放到 ecx，把 <code>b</code> 拿回 eax，乘。</li>
+<li>把 <code>a</code> 拿回來，減。</li>
+<li>同一個函式，gcc 開最佳化只要 5 個指令，而且完全沒有用到堆疊放中間結果。</li>
+</ol>
+<h3>每一種運算都是同一招</h3>
+<!--gen:f-stack-->
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 290" role="img" aria-label="a 是 50、b 是 4，算 a 減 b 乘 2：50 推進堆疊，4 推進堆疊，2 放 ecx，拿回 4 乘起來得 8，8 放 ecx，拿回 50 減掉得 42">
+<defs><marker id="f-stack-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">push a</text>
+<rect class="s-box r-asm" x="20" y="40" width="150" height="34" rx="6"/>
+<text class="s-mono" x="95" y="61.5" text-anchor="middle">50</text>
+<rect class="s-box r-c" x="50" y="180" width="90" height="36" rx="6"/>
+<text class="s-mono" x="95" y="202.5" text-anchor="middle">50</text>
+<rect class="s-box" x="50" y="138" width="90" height="36" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="95" y="160.5" text-anchor="middle"></text>
+<text class="s-sm" x="50" y="236">堆疊</text>
+<text class="s-head" x="196" y="26">push b</text>
+<rect class="s-box r-asm" x="196" y="40" width="150" height="34" rx="6"/>
+<text class="s-mono" x="271" y="61.5" text-anchor="middle">4</text>
+<rect class="s-box r-c" x="226" y="180" width="90" height="36" rx="6"/>
+<text class="s-mono" x="271" y="202.5" text-anchor="middle">50</text>
+<rect class="s-box r-c" x="226" y="138" width="90" height="36" rx="6"/>
+<text class="s-mono" x="271" y="160.5" text-anchor="middle">4</text>
+<text class="s-sm" x="226" y="236">堆疊</text>
+<line x1="174" y1="57" x2="192" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-head" x="372" y="26">eax = 2</text>
+<rect class="s-box r-asm" x="372" y="40" width="150" height="34" rx="6"/>
+<text class="s-mono" x="447" y="61.5" text-anchor="middle">2</text>
+<rect class="s-box r-c" x="402" y="180" width="90" height="36" rx="6"/>
+<text class="s-mono" x="447" y="202.5" text-anchor="middle">50</text>
+<rect class="s-box r-c" x="402" y="138" width="90" height="36" rx="6"/>
+<text class="s-mono" x="447" y="160.5" text-anchor="middle">4</text>
+<text class="s-sm" x="402" y="236">堆疊</text>
+<line x1="350" y1="57" x2="368" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-head" x="548" y="26">pop、乘</text>
+<rect class="s-box r-asm" x="548" y="40" width="150" height="34" rx="6"/>
+<text class="s-mono" x="623" y="61.5" text-anchor="middle">4 * 2 = 8</text>
+<rect class="s-box r-c" x="578" y="180" width="90" height="36" rx="6"/>
+<text class="s-mono" x="623" y="202.5" text-anchor="middle">50</text>
+<rect class="s-box" x="578" y="138" width="90" height="36" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="623" y="160.5" text-anchor="middle"></text>
+<text class="s-sm" x="578" y="236">堆疊</text>
+<line x1="526" y1="57" x2="544" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-head" x="724" y="26">pop、減</text>
+<rect class="s-box r-asm" x="724" y="40" width="150" height="34" rx="6"/>
+<text class="s-mono" x="799" y="61.5" text-anchor="middle">50 - 8 = 42</text>
+<rect class="s-box" x="754" y="180" width="90" height="36" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="799" y="202.5" text-anchor="middle"></text>
+<rect class="s-box" x="754" y="138" width="90" height="36" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-mono" x="799" y="160.5" text-anchor="middle"></text>
+<text class="s-sm" x="754" y="236">堆疊</text>
+<line x1="702" y1="57" x2="720" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-sm" x="20" y="92">上面一格是 eax</text>
+<text class="s-sm" x="20" y="272">每一個運算結束的時候，堆疊都回到它開始之前的樣子。所以裡面再包多少層，外面都不用知道。</text>
+</svg>
+<figcaption>@@FIG:f-stack@@ — 算 50 - 4 * 2：先算好的放著，輪到它再拿。</figcaption>
+</figure>
+<!--/gen:f-stack-->
+<p>CPU 有八個暫存器。好的編譯器會安排每個中間結果放在哪一個，不夠的時候決定誰先搬到記憶體。這是編譯器裡最難的題目之一。</p>
+<p>這裡完全不安排，只有一條規則：<strong>不管什麼式子，算完的結果都在 eax</strong>。兩邊都要算的時候，左邊算完先推進堆疊，右邊算完搬到 ecx，再把左邊拿回來。十三種運算，差別只有最後那幾個 byte，所以一張表就放得下。</p>
+<p>它很慢。但是它永遠不會「暫存器不夠」，再複雜的式子也是同一段程式在處理。先做對，再談快。</p>
+<h3>表裡的兩個陷阱</h3>
+<p>第一個是順序。<code>sub %ecx, %eax</code> 是 eax 減 ecx。加法和乘法拿反了也看不出來，減法和除法就錯了。</p>
+<p>第二個是除法。<code>idiv</code> 除的是 64 位元的 <code>edx:eax</code>，不是 32 位元的 eax。除之前要用 <code>cltd</code> 把 eax 的正負號複製到 edx 的每一位。忘了的話，正數還是對的，<code>-7 / 2</code> 就變成一個很大的數，或直接讓 CPU 發出除法錯誤。</p>
+<h3>名字放在等號的哪一邊</h3>
+<p><code>a = a + 1</code> 裡有兩個 <code>a</code>。右邊的要的是內容，左邊的要的是<strong>位址</strong>。可是讀到 <code>a</code> 的時候，還不知道後面是不是等號。</p>
+<p>所以先只算出位址，用一個變數 <code>is_address</code> 記著「eax 裡現在是位址」。後面真的是 <code>=</code>，就把位址推進堆疊留著用。是別的東西，再補一個 <code>mov (%eax), %eax</code> 把內容拿出來。讀完一個式子 <code>is_address</code> 是 0 的話，它就不能放在等號左邊，<code>1 = 2</code> 就是這樣被抓到的。</p>
+<div class="ask"><p class="q">stack machine 和 register machine 的取捨是什麼？</p>
+<p><strong>stack machine 的運算元都在堆疊頂端，指令不用寫是哪個暫存器，所以編碼短、編譯器很好寫，JVM 與 WebAssembly 的 bytecode 都是這一種。缺點是搬來搬去，記憶體存取多。真正的 CPU 幾乎都是 register machine，所以 JVM 的 JIT 會把堆疊的寫法轉成暫存器，要做 register allocation，常見的做法是 graph coloring 與 linear scan。</strong></p>
+<p>myVibeOS：把有暫存器的 CPU 當成堆疊機器用。<code>a - b * 2</code> 這個函式要 18 個指令，gcc 只要 5 個。</p></div>
+
+<h2 id="holes">先空著，再回來填</h2>
+<h3>先跑一次：if 的那個跳躍</h3>
+<p>編 <code>if (a) a = 1;</code>，只看中間這一段：</p>
+@@C run=step58/hole@@
+@@O run=step58/hole lines=1-10 marks=3,4,9,10@@
+<ol class="marks">
+<li>條件算好在 eax，看它是不是 0。</li>
+<li>是 0 就跳過去。<code>0f 84</code> 是 <code>je</code>，後面四個 byte 是 15。</li>
+<li><code>a = 1</code> 的最後一個指令。</li>
+<li>跳到這裡。從 <code>je</code> 的下一個指令數過來，剛好 15 bytes。</li>
+</ol>
+<h3>還不知道的數字</h3>
+<!--gen:f-hole-->
+<figure class="fig" id="f-hole">
+<svg viewBox="0 0 900 290" role="img" aria-label="吐出 je 的時候後面四個 byte 先放 0，記住位置；吐完 a = 1 之後，知道了目的地，回去填 0f">
+<defs><marker id="f-hole-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">看完 if (a)</text>
+<rect class="s-box r-asm" x="20" y="40" width="90" height="34" rx="6"/>
+<text class="s-mono" x="65" y="61.5" text-anchor="middle">0f 84</text>
+<rect class="s-box r-bios" x="114" y="40" width="130" height="34" rx="6"/>
+<text class="s-mono" x="179" y="61.5" text-anchor="middle">00 00 00 00</text>
+<text class="s-sm" x="262" y="62">je，往前跳：可是 a = 1; 還沒有讀到，不知道它有多長</text>
+<text class="s-head" x="20" y="112">吐完 a = 1;</text>
+<rect class="s-box r-asm" x="20" y="126" width="90" height="34" rx="6"/>
+<text class="s-mono" x="65" y="147.5" text-anchor="middle">0f 84</text>
+<rect class="s-box r-dev" x="114" y="126" width="130" height="34" rx="6"/>
+<text class="s-mono" x="179" y="147.5" text-anchor="middle">0f 00 00 00</text>
+<rect class="s-box r-asm" x="248" y="126" width="330" height="34" rx="6"/>
+<text class="s-lbl" x="413" y="147.5" text-anchor="middle">a = 1; 的機器碼，15 bytes</text>
+<rect class="s-box r-asm" x="582" y="126" width="180" height="34" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="672" y="147.5" text-anchor="middle">後面的程式</text>
+<path d="M 584 166 C 560 226, 200 226, 180 166" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-hole-ar)"/>
+<text class="s-sm" x="262" y="236">patch()：從洞的後面到這裡是 15，回去填</text>
+<text class="s-sm" x="20" y="274">CPU 算距離，是從這個指令「後面」開始算的，不是從指令的開頭。</text>
+</svg>
+<figcaption>@@FIG:f-hole@@ — 先空四個 byte，知道了再回來填。</figcaption>
+</figure>
+<!--/gen:f-hole-->
+<p>要吐 <code>je</code> 的時候，<code>a = 1;</code> 連讀都還沒有讀到，不可能知道它有多長。辦法是先放四個 0，記住洞在哪裡；等走到目的地，再回去填。這叫 backpatching：</p>
+@@L path=user/cc.c lines=234-243 hot=236,237,242 cap="hole 與 patch：留一個洞，到了目的地再填"@@
+<p><code>while</code> 有兩個跳躍。跳出去的那一個往前，要留洞；跳回開頭的往後，目的地早就經過了，直接算得出來。</p>
+<p><code>&amp;&amp;</code> 也是靠跳躍做的。左邊已經是假的，就跳過右邊。這不只是為了快：<code>b != 0 &amp;&amp; a / b &gt; 1</code> 的右邊真的不能算，算了就除以零。</p>
+<h3>還沒有寫的函式</h3>
+<p>兩個函式互相呼叫，一定有一個先寫。編到前面那個的時候，後面那個的位址還不知道，而且可能有好幾個地方都在叫它。洞不只一個，要記在哪裡？</p>
+<p>記在洞裡。洞反正是空的，就把「上一個洞在哪裡」寫進去，串成一條鏈。函式真的出現的時候，沿著鏈一個一個填：</p>
+@@L path=user/cc.c lines=558-564 hot=559,561,562 cap="函式出現了：把前面呼叫過它的洞全部填好"@@
+<p>到檔案結束還有鏈沒有填的，就是「宣告過、用過，可是沒有人寫」。</p>
+<div class="ask"><p class="q">forward reference 是什麼？組譯器與連結器怎麼處理？</p>
+<p><strong>用到一個還不知道位址的東西。組譯器常讀兩遍：第一遍只算每個標籤在哪裡，第二遍才真的產生指令。只讀一遍的就用 backpatching。跨檔案的連組譯器也不知道，就在目的檔裡留一筆 relocation，說「這個位置要填某某符號的位址」，由連結器填。共用函式庫的更晚，要到載入或第一次呼叫的時候才填，這是 GOT 與 PLT 在做的事。</strong></p>
+<p>myVibeOS：一個檔案進、一個 ELF 出，所以全部都在編譯器裡填完，沒有 relocation。</p></div>
+
+<h2 id="calls">函式與區域變數</h2>
+<h3>先跑一次：再看一次同一份輸出</h3>
+<p>@@S:machine@@ 的反組譯裡，<code>f</code> 的前三個指令與最後兩個，和算式沒有關係。<code>a</code> 在 <code>0xc(%ebp)</code>，<code>b</code> 在 <code>0x8(%ebp)</code>。它們是這樣來的：</p>
+<!--gen:f-frame-->
+<figure class="fig" id="f-frame">
+<svg viewBox="0 0 900 300" role="img" aria-label="呼叫 f(50, 4)：堆疊由高到低是 50、4、返回位址、舊的 ebp、區域變數。最後一個參數在 ebp 加 8，前一個在 ebp 加 12">
+<defs><marker id="f-frame-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-sm" x="20" y="26">高的位址</text>
+<rect class="s-box r-c" x="150" y="40" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="245" y="63.5" text-anchor="middle">50</text>
+<text class="s-mono" x="20" y="64">ebp + 12</text>
+<text class="s-sm" x="360" y="64">a：第一個推的</text>
+<rect class="s-box r-c" x="150" y="84" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="245" y="107.5" text-anchor="middle">4</text>
+<text class="s-mono" x="20" y="108">ebp + 8</text>
+<text class="s-sm" x="360" y="108">b：最後推的</text>
+<rect class="s-box r-asm" x="150" y="128" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="245" y="151.5" text-anchor="middle">返回位址</text>
+<text class="s-mono" x="20" y="152">ebp + 4</text>
+<text class="s-sm" x="360" y="152">call 推的</text>
+<rect class="s-box r-asm" x="150" y="172" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="245" y="195.5" text-anchor="middle">舊的 ebp</text>
+<text class="s-mono" x="20" y="196">ebp</text>
+<text class="s-sm" x="360" y="196">f 一進來推的</text>
+<rect class="s-box r-dev" x="150" y="216" width="190" height="38" rx="6"/>
+<text class="s-lbl" x="245" y="239.5" text-anchor="middle">區域變數</text>
+<text class="s-mono" x="20" y="240">ebp - 4</text>
+<text class="s-sm" x="360" y="240">第一個 int</text>
+<text class="s-sm" x="540" y="64">參數的位置要等全部看完才知道：</text>
+<text class="s-mono" x="540" y="88">第 i 個（從 0 數）在 ebp + 8 + 4 × (n - 1 - i)</text>
+<text class="s-head" x="540" y="152">call 回來之後</text>
+<text class="s-sm" x="540" y="176">add $8, %esp：推了幾個，就收回幾個</text>
+<text class="s-sm" x="540" y="208">忘了這一步，外面那一層的 pop</text>
+<text class="s-sm" x="540" y="228">拿到的會是參數，不是自己推的東西</text>
+<text class="s-sm" x="20" y="284">低的位址</text>
+</svg>
+<figcaption>@@FIG:f-frame@@ — f(50, 4) 執行時的堆疊。</figcaption>
+</figure>
+<!--/gen:f-frame-->
+<h3>參數從哪一邊開始推</h3>
+<p>gcc 是從<strong>右邊</strong>的參數開始推，第一個參數最後推，所以它永遠在 <code>ebp + 8</code>，不管後面還有幾個。<code>printf</code> 這種參數個數不一定的函式需要這個性質。</p>
+<p>這個編譯器只讀一遍，參數是從左邊讀到右邊的。要倒過來推，就得先把它們的機器碼存著，再倒著接起來。所以這裡用自己的規矩：從左邊開始推。換來的是位置要等看完所有參數才算得出來，也不能和 gcc 編的程式混在一起用。整支程式都是自己編的，就沒有關係。</p>
+<h3>要留多少空間</h3>
+<p>進到函式的第二件事是 <code>sub $?, %esp</code>，替區域變數留位子。這個數字也是還沒有讀到函式的最後不會知道，所以一樣留一個洞。</p>
+<p>大括號結束，裡面的變數就沒有用了，位子給下一個大括號用。所以記的是「同時最多用到多少」，不是加總。兩個並排的大括號各有十個變數，只要留十個的位子。</p>
+
+<h2 id="elf">寫出 ELF</h2>
+<h3>先跑一次：看看產物</h3>
+@@C run=step58/elf@@
+@@O run=step58/elf lines=1-9 marks=3,6,7,8@@
+<ol class="marks">
+<li>從 <code>0x40000074</code> 開始跑：前面 116 bytes 是 ELF 的標頭。</li>
+<li>程式：能讀、能執行，不能寫。</li>
+<li>字串：只能讀，從另外一頁開始。</li>
+<li>字串在檔案的最後面，結尾多一個 0。</li>
+</ol>
+<p>第 17 章寫過讀 ELF 的程式，現在換成寫。載入器只看兩種東西：最前面的標頭，和說「檔案的哪一段放到哪裡」的 program header。section、符號表都是給連結器和除錯器看的，這裡一個都沒有。</p>
+@@L path=user/cc.c lines=581-596 hot=587,595,596 cap="save 的前半：標頭與兩個 program header"@@
+<p>兩段的權限不一樣，所以不能在同一頁上：權限是一頁一個的。第 34 章的載入器遇到兩段共用一頁，會直接拒絕。這裡把字串固定放在 <code>0x40100000</code>，離程式 1 MB。中間沒有用到的地方不花記憶體，因為沒有人碰的頁根本不會存在。</p>
+<p>固定還有一個好處。吐出 <code>mov $字串的位址, %eax</code> 的時候，程式還沒有編完，不知道它有多長。位址要是接在程式後面算，又要多一種洞。</p>
+<h3>main 之前</h3>
+<p>第 15 章起，每個程式前面都有一小段 <code>crt0.S</code>：拿 <code>argc</code> 與 <code>argv</code>、呼叫 <code>main</code>、用它的回傳值去 <code>exit</code>。沒有連結器，就沒有人幫忙接上它，所以編譯器自己先吐這九個指令。其中 <code>call main</code> 也是一個洞。</p>
+<div class="ask"><p class="q">程式真的是從 main 開始跑的嗎？</p>
+<p><strong>不是。ELF 標頭裡的 entry point 指到 _start，它由 C 的執行環境（crt）提供。_start 從堆疊拿 argc、argv、envp，初始化函式庫、跑全域的建構函式，再呼叫 main，最後把 main 的回傳值交給 exit。main 不能直接 ret 出去，因為它是被呼叫的，第一個被執行的程式碼後面沒有返回位址。</strong></p>
+<p>myVibeOS：九個指令，沒有別的要初始化。</p></div>
+
+<h2 id="test">怎麼知道它編得對</h2>
+<h3>先跑一次：寫錯的程式</h3>
+@@C run=step58/error@@
+@@O run=step58/error lines=1-6 marks=1,2,5@@
+<ol class="marks">
+<li>少了分號。看到的是第 3 行的 <code>return</code>，可是要去改的是第 2 行，所以報前一個詞的行號。</li>
+<li>有錯就不留下檔案。上一次編好的也先刪掉，不然編不出來的時候，跑到的是舊的那一個。</li>
+<li>合法的 C，只是它不會。要說「不認得」，不能默默編出錯的東西。</li>
+</ol>
+<p>要刪掉上一次的產物，就要小心它剛好是原始檔：<code>cc hi.txt hi.txt</code>。比對名字不可靠，<code>HI.TXT</code> 和 <code>/hi.txt</code> 是同一個檔案。這裡的做法是原始檔讀完之後故意不關，kernel 不讓人刪掉或清空開著的檔案，不管名字怎麼寫都擋得下來。</p>
+<h3>和另外兩個答案比</h3>
+@@C run=step58/test@@
+@@O run=step58/test lines=1-10 marks=1,2,10@@
+<ol class="marks">
+<li>在 Linux 上：400 個亂數產生的程式，答案由 Python 算。</li>
+<li>在 myVibeOS 裡：同一份原始碼，gcc 編一份、CC 編一份，印出來的與結束碼都要一樣。</li>
+<li>連亂數的一共 20 個，編譯加起來不到半秒。</li>
+</ol>
+<p>亂數程式是一棵樹。同一棵樹可以印成 C，也可以直接在 Python 裡照 C 的規矩算出答案：32 位元會繞回去、除法往 0 取整、<code>&amp;&amp;</code> 的右邊可能不算。兩邊對不上，就把那份原始碼印出來。</p>
+<p>吐出來的是 x86 的機器碼，CI 的機器剛好也是 x86，所以不用 QEMU 就能直接跑。只要把兩個 system call 的號碼換成 Linux 的。幾百個程式因此只要十幾秒。</p>
+<p>另外再把這些原始碼隨便弄壞：切掉後半、刪掉幾個字、塞一個括號進去，一共 3200 份。不要求說出哪裡錯，只要求不當掉、行號不超過檔案、編出來的都是好的 ELF。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>減法拿反</h3><dl><dt>症狀</dt><dd>加法、乘法都對，<code>5 - 3</code> 是 -2</dd><dt>後果</dt><dd>先推的是左邊，拿回來以為是右邊</dd><dt>正解</dt><dd>右邊搬到 ecx，左邊拿回 eax（@@S:machine@@）</dd></dl></div>
+<div class="pit"><h3>除法之前沒有延伸符號</h3><dl><dt>症狀</dt><dd>負數一除就錯，或程式被 #DE 結束</dd><dt>後果</dt><dd>edx 裡是上次留下的東西</dd><dt>正解</dt><dd><code>cltd</code> 再 <code>idiv</code>（@@S:machine@@）</dd></dl></div>
+<div class="pit"><h3>呼叫完沒有收回參數</h3><dl><dt>症狀</dt><dd><code>f(1)</code> 自己是對的，<code>2 + f(1)</code> 變成 1 加上什麼</dd><dt>後果</dt><dd>外面那一層的 <code>pop</code> 拿到參數</dd><dt>正解</dt><dd>推幾個，<code>add</code> 回來幾個（@@S:calls@@）</dd></dl></div>
+<div class="pit"><h3>距離從指令開頭算</h3><dl><dt>症狀</dt><dd>跳到一個指令的中間，執行到亂七八糟的東西</dd><dt>後果</dt><dd>差了 4 或 6 個 byte</dd><dt>正解</dt><dd>從洞的後面算起（@@S:holes@@）</dd></dl></div>
+<div class="pit"><h3>只記最後一個洞</h3><dl><dt>症狀</dt><dd>呼叫後面才寫的函式，第二次以後才對</dd><dt>後果</dt><dd>前面的洞沒有人填，跳到奇怪的地方</dd><dt>正解</dt><dd>洞裡放上一個洞的位置，串起來（@@S:holes@@）</dd></dl></div>
+<div class="pit"><h3>行號在下一行</h3><dl><dt>症狀</dt><dd>說第 3 行錯，第 3 行看起來好好的</dd><dt>後果</dt><dd>用了「看到的詞」的行號</dd><dt>正解</dt><dd>少了東西，用前一個詞的行號（@@S:test@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>切詞、看懂、吐機器碼同時進行，讀一遍就寫完（@@S:words@@）。</li>
+<li>一條文法規則是一個函式；右邊高一級，就是從左邊開始算（@@S:grammar@@）。</li>
+<li>結果都在 eax，先算好的放堆疊：慢，可是每一種式子都是同一招（@@S:machine@@）。</li>
+<li>還不知道的數字先空著，知道了回來填（@@S:holes@@）。</li>
+<li>產物是一個標頭、兩段內容，權限不同所以不同頁（@@S:elf@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：只有 <code>int</code>，印一個數字都要自己一位一位拆。沒有註解、沒有指標與陣列，字串只能拿來交給 <code>syscall</code>。括號與大括號最多 100 層。</p>
+<p>下一章把語言補到能寫真的程式：<code>char</code>、指標、陣列、全域變數、<code>for</code>，還有一份用它自己編的函式庫。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>f(1) + f(2)</code> 的機器碼裡，堆疊最多放了幾個東西？</summary><p>算右邊的時候：左邊的結果一個，加上 <code>f(2)</code> 的參數一個，還有 <code>call</code> 推的返回位址，以及 <code>f</code> 自己的 ebp 與區域變數。參數收回之後，只剩左邊的結果，剛好給 <code>pop</code> 拿。</p></details>
+<details class="quiz"><summary>自我測驗 2：把表裡 <code>*</code> 的等級從 6 改成 5，<code>2 + 3 * 4</code> 會是多少？</summary><p>20。加和乘同一級，就從左邊開始：2 加 3 是 5，再乘 4。</p></details>
+<details class="quiz"><summary>自我測驗 3：為什麼 <code>return</code> 用 <code>leave</code>，不用把堆疊一個一個收回來？</summary><p><code>leave</code> 把 esp 直接設成 ebp，再拿回舊的 ebp。中間推了什麼、留了多少區域變數，都一次丟掉。</p></details>
+<details class="quiz"><summary>自我測驗 4：編同一份原始碼兩次，產物會一模一樣嗎？為什麼這件事重要？</summary><p>會，沒有用到時間或亂數。這樣才能比較兩次的產物，知道是原始碼變了還是編譯器變了；別人也能自己編一次，確認你給的程式真的是從那份原始碼來的。</p></details>

@@ -281,7 +281,8 @@ edit-test:
 	@mkdir -p build/host
 	$(HOST_USER) -g -fsanitize=address,undefined -fno-sanitize-recover -Dmain=edit_main -Dmalloc=test_malloc -o build/host/edit.o user/edit.c
 	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -o build/host/edit_host tests/user/edit_host.c build/host/edit.o
-	ASAN_OPTIONS=detect_leaks=0 python3 scripts/edit-test.py build/host/edit_host
+	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -o build/host/vga_host tests/user/vga_host.c
+	ASAN_OPTIONS=detect_leaks=0 python3 scripts/edit-test.py build/host/edit_host build/host/vga_host
 
 # Step 58：在主機上測編譯器：範例、寫錯的程式、亂數產生的程式（scripts/cc-test.py）
 cc-test:

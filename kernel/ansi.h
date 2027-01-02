@@ -19,7 +19,7 @@
 
 struct ansi {
     int state;                 /* 0 = 平常、1 = 剛收到 ESC、2 = 收到 ESC [ 了 */
-    int n, p[2];               /* 正在收第幾個數字、兩個數字 */
+    int n, p[3];               /* 正在收第幾個數字、收到的數字。更多個的時候，最後一個一直放在 p[2] */
     int row, col;              /* ANSI_MOVE：移到哪裡（從 0 數起，一定在畫面裡）*/
     int reverse;               /* 現在要不要反白 */
 };
@@ -30,7 +30,7 @@ enum { ANSI_PRINT, ANSI_NOTHING, ANSI_MOVE, ANSI_CLEAR_LINE, ANSI_CLEAR_ALL };
 static inline int ansi_feed(struct ansi *a, char c) {
     if (c == 27) {                                       /* 收到一半又來一個 ESC：前面那一串不算，從這裡重新開始 */
         a->state = 1;
-        a->n = a->p[0] = a->p[1] = 0;
+        a->n = a->p[0] = a->p[1] = a->p[2] = 0;
         return ANSI_NOTHING;
     }
     if (a->state == 0) return ANSI_PRINT;
@@ -48,7 +48,8 @@ static inline int ansi_feed(struct ansi *a, char c) {
         return ANSI_NOTHING;
     }
     if (c == ';') {
-        a->n = 1;
+        if (a->n < 2) a->n++;
+        a->p[a->n] = 0;
         return ANSI_NOTHING;
     }
     if (c >= 0 && c < '@') return ANSI_NOTHING;          /* 「?」之類：這一串還沒有完 */

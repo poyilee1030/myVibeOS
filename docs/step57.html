@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 57：文字編輯器</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step56.html">← 前章 Step 56：視窗裡的 shell</a>
+  <a href="step58.html">後章 → Step 58：編譯器的骨架</a>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 57</span><span class="phase">階段十五 · 在系統裡寫程式（選修）</span></div>
+  <h1>文字編輯器：控制碼、方向鍵與存檔</h1>
+  <div class="lede"><p>從這一章開始，要在 myVibeOS 裡面寫程式。第一件要有的東西是文字編輯器。shell 只要會「往下印」就夠了，編輯器要能在整個畫面上到處寫，要認得方向鍵，還要能把改好的東西安全地放回硬碟。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#ansi">57.1</a></td><td><code class="new">kernel/ansi.h</code></td><td>新檔：看懂控制碼。kernel 與終端機共用</td></tr>
+<tr><td class="num"><a href="#ansi">57.1</a></td><td><code>kernel/vga.c</code>（修改）</td><td>主控台照控制碼做</td></tr>
+<tr><td class="num"><a href="#ansi">57.1</a></td><td><code>user/term.c</code>（修改）</td><td>桌面的終端機也照做</td></tr>
+<tr><td class="num"><a href="#keys">57.2</a></td><td><code>kernel/keymap.h</code>（修改）</td><td><code>key_text</code>：一個鍵是哪幾個 byte</td></tr>
+<tr><td class="num"><a href="#keys">57.2</a></td><td><code>kernel/keyboard.c</code>（修改）</td><td>方向鍵、<kbd>Ctrl</kbd>；一個鍵好幾個 byte</td></tr>
+<tr><td class="num"><a href="#keys">57.2</a></td><td><code>user/keys.c</code>（修改）</td><td>桌面那邊也用 <code>key_text</code></td></tr>
+<tr><td class="num"><a href="#keys">57.2</a></td><td><code>user/shell.c</code>（修改）</td><td>新的指令 <code>mv</code>；不理會方向鍵</td></tr>
+<tr><td class="num"><a href="#edit">57.3</a></td><td><code class="new">user/edit.c</code></td><td>新檔：<code>EDIT.ELF</code></td></tr>
+<tr><td class="num"><a href="#edit">57.3</a></td><td><code class="new">scripts/edit-test.py</code></td><td>新檔：隨機按鍵，和另一份編輯器比</td></tr>
+<tr><td class="num"><a href="#save">57.4</a></td><td><code>kernel/fat.c</code>（修改）</td><td><code>fat_rename</code></td></tr>
+<tr><td class="num"><a href="#save">57.4</a></td><td><code>kernel/file.c</code>（修改）</td><td><code>file_rename</code>：開著的不能換</td></tr>
+<tr><td class="num"><a href="#save">57.4</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>48 號 <code>rename</code></td></tr>
+<tr><td class="num"><a href="#save">57.4</a></td><td><code>scripts/crash-test.py</code>（修改）</td><td>多了 <code>--edit</code>：存檔到一半斷電</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>螢幕與鍵盤之間仍然只有一串 byte，多了幾串 <kbd>Esc</kbd> 開頭的暗號；存檔先寫到另一個檔案，再用一個動作換過去。</dd>
+<dt>誰和誰互動</dt><dd><code>EDIT.ELF</code> 寫控制碼給主控台或終端機，讀按鍵的 byte；存檔時用新的 <code>rename</code>。</dd>
+<dt>這一章不講</dt><dd>復原、複製貼上、語法上色、中文。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>6d886d2</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step57 6d886d2
+cd ../myvibeos-step57</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step57</code> 收掉。</p>
+</header>
+
+<h2 id="ansi"><span class="no">57.1</span>用 byte 指揮螢幕</h2>
+<h3>先跑一次：打開一個檔案，改幾個地方</h3>
+<div class="cmdblock" data-run="step57/edit"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">scripts/qemu-check.sh -t 110 -n none -k tests/edit.keys -l build/serial-edit.log tests/edit.expect
+python3 scripts/edit-check.py tests/edit.screen build/serial-edit.log</pre></div>
+<div class="outblock" data-run="step57/edit" data-lines="1-2"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">PASS: 20 行期望全部依序出現（tests/edit.expect）
+PASS: 讀了 6 次畫面都和序列埠印的一樣，29 項都對（tests/edit.screen）  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>測試時從 <code>0xB8000</code> 直接讀出 2000 格，和序列埠上印過的東西對照，字、反白、游標都一樣。</li>
+</ol>
+<figure class="screen" id="s-edit"><img src="data:image/png;base64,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" alt="編輯器打開 notes.txt。第三列後面加了 changed，第四列是新打的 a new line，游標在它後面。最下面一列反白，寫著檔名、改過、第 4 列共 32 列，以及四個按鍵"><figcaption>畫面 57.1 — 24 列文字，最下面一列是狀態列。</figcaption></figure>
+<p>自己試的話，<code>make run</code> 之後打 <code>edit notes.txt</code>。<kbd>Ctrl</kbd>＋<kbd>S</kbd> 存檔，<kbd>Ctrl</kbd>＋<kbd>Q</kbd> 離開。在桌面的終端機裡也一樣用。</p>
+<h3>為什麼不多做幾個 system call</h3>
+<p>編輯器要把游標移到第 5 列、清掉一列、印出反白的字。最直接的想法是替每一件事做一個 system call。這樣做有一個麻煩：程式的輸出不一定接在螢幕上。它可能在桌面的終端機裡，中間是 pty；也可能接在序列埠的另一頭。每多一個 system call，中間的每一層都要跟著轉送。</p>
+<p>1970 年代的終端機是一台獨立的機器，和電腦之間只有一條線，線上只能送 byte。那時候的辦法一直用到今天：<strong>控制碼</strong>。看到 27 號字（<kbd>Esc</kbd>），後面那一串就不是要印的字，是命令。</p>
+<p>在編輯器裡按一次 <kbd>↓</kbd>，再打一個 <code>x</code>，序列埠上實際送出去的是這些（<code>^[</code> 就是 27 號字）：</p>
+<div class="cmdblock" data-run="step57/bytes"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf '%s\n' 'waitfor vibeOS&gt; ' 'enter edit notes.txt' 'waitfor quit' 'sleep 0.3' 'sendkey down' 'sleep 0.3' 'type x' 'sleep 0.3' quit &gt; build/x.keys
+echo 'notes.txt' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tail -c 190 build/x.log | cat -v | sed 's/\^\[/\n&amp;/g' | tail -n +3</pre></div>
+<div class="outblock" data-run="step57/bytes" data-lines="2-9"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">^[[2;1H  <span class="mk">①</span>
+^[[2;1Hx02 the boot sector holds the BPB: sizes of everything else  <span class="mk">②</span>
+^[[K  <span class="mk">③</span>
+^[[25;1H
+^[[7mnotes.txt (changed)  line 2 of 31  ^S save  ^F find  ^K cut line  ^Q quit  <span class="mk">④</span>
+^[[K
+^[[m
+^[[2;2H  <span class="mk">⑤</span></pre></div><p class="outnote">節錄：只列出第 2–9 行，完整輸出共 9 行（存檔 docs/_build/runs/step57/bytes.txt）。</p>
+<ol class="marks">
+<li><b>①</b>按 <kbd>↓</kbd>：只送一個「游標到第 2 列第 1 行」。</li>
+<li><b>②</b>打了 <code>x</code>：回到第 2 列開頭，整列重新印一次。</li>
+<li><b>③</b>後面的用「清到這一列的結尾」，不用補空白。</li>
+<li><b>④</b>狀態列反白：<code>7m</code> 打開，印完再用 <code>m</code> 關掉。</li>
+<li><b>⑤</b>游標放回 <code>x</code> 的後面。</li>
+</ol>
+<table class="t">
+<thead><tr><th>送什麼</th><th>做什麼</th></tr></thead>
+<tbody>
+<tr><td><code>ESC [ 5 ; 1 H</code></td><td>游標移到第 5 列第 1 行，從 1 數起</td></tr>
+<tr><td><code>ESC [ K</code></td><td>從游標清到這一列的結尾</td></tr>
+<tr><td><code>ESC [ 2 J</code></td><td>清掉整個畫面，游標不動</td></tr>
+<tr><td><code>ESC [ 7 m</code>、<code>ESC [ m</code></td><td>之後的字反白、恢復</td></tr>
+</tbody>
+</table>
+<h3>收到一半怎麼辦</h3>
+<p>一串命令有好幾個 byte，但是螢幕一次只收到一個，而且前半和後半可能是兩次 <code>write</code> 送來的。所以看懂控制碼的程式要記得「我現在收到哪裡了」。這種東西叫狀態機：</p>
+<!--gen:f-ansi-->
+<figure class="fig" id="f-ansi">
+<svg viewBox="0 0 900 250" role="img" aria-label="三個狀態：平常、剛收到 ESC、收到 ESC 左中括號。平常收到 ESC 進到第二個，收到左中括號進到第三個，收數字留在第三個，收到字母就做事並回到平常">
+<defs><marker id="f-ansi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="30" y="90" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="120" y="122" text-anchor="middle">0：平常</text>
+<text class="s-sm" x="120" y="139" text-anchor="middle">字照印</text>
+<rect class="s-box r-c" x="350" y="90" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="440" y="122" text-anchor="middle">1：剛收到 ESC</text>
+<text class="s-sm" x="440" y="139" text-anchor="middle">什麼都不印</text>
+<rect class="s-box r-c" x="670" y="90" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="770" y="122" text-anchor="middle">2：收到 ESC [</text>
+<text class="s-sm" x="770" y="139" text-anchor="middle">收數字，記在 p[0]、p[1]</text>
+<line x1="212" y1="115" x2="346" y2="115" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ansi-ar)"/>
+<text class="s-mono" x="262" y="105">27</text>
+<line x1="532" y1="115" x2="666" y2="115" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ansi-ar)"/>
+<text class="s-mono" x="590" y="105">[</text>
+<path d="M 770 88 C 770 40, 120 40, 120 86" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ansi-ar)"/>
+<text class="s-sm" x="360" y="40">字母（H、K、J、m）：做這件事，回到平常</text>
+<path d="M 440 162 C 440 210, 120 210, 120 164" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-ansi-ar)"/>
+<text class="s-sm" x="190" y="222">不是 [，或來了換行：這一串不算</text>
+<text class="s-sm" x="690" y="190">又來一個 27：回到 1，重新開始</text>
+</svg>
+<figcaption>圖 57.1 — 一次收一個 byte，靠一個數字記得收到哪裡。</figcaption>
+</figure>
+<!--/gen:f-ansi-->
+<figure class="listing" data-src="kernel/ansi.h" data-rev="6d886d2" data-lines="30-61"><figcaption>kernel/ansi.h@6d886d2:30–61 — ansi_feed：一次一個 byte，回答畫面要做什麼</figcaption><pre><span class="ln" data-n="30"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> ansi_feed(<span class="t-kw">struct</span> ansi *a, <span class="t-kw">char</span> c) {</span><span class="ln hot" data-n="31">    <span class="t-kw">if</span> (c == <span class="t-num">27</span>) {                                       <span class="t-cmt">/* 收到一半又來一個 ESC：前面那一串不算，從這裡重新開始 */</span></span><span class="ln" data-n="32">        a-&gt;state = <span class="t-num">1</span>;</span><span class="ln" data-n="33">        a-&gt;n = a-&gt;p[<span class="t-num">0</span>] = a-&gt;p[<span class="t-num">1</span>] = a-&gt;p[<span class="t-num">2</span>] = <span class="t-num">0</span>;</span><span class="ln" data-n="34">        <span class="t-kw">return</span> ANSI_NOTHING;</span><span class="ln" data-n="35">    }</span><span class="ln hot" data-n="36">    <span class="t-kw">if</span> (a-&gt;state == <span class="t-num">0</span>) <span class="t-kw">return</span> ANSI_PRINT;</span><span class="ln hot" data-n="37">    <span class="t-kw">if</span> (c &gt;= <span class="t-num">0</span> &amp;&amp; c &lt; <span class="t-str">' '</span>) {                             <span class="t-cmt">/* 一串的中間不會有換行：它壞了，這個 \n 還是要做 */</span></span><span class="ln" data-n="38">        a-&gt;state = <span class="t-num">0</span>;</span><span class="ln" data-n="39">        <span class="t-kw">return</span> ANSI_PRINT;</span><span class="ln" data-n="40">    }</span><span class="ln" data-n="41">    <span class="t-kw">if</span> (a-&gt;state == <span class="t-num">1</span>) {</span><span class="ln hot" data-n="42">        a-&gt;state = c == <span class="t-str">'['</span> ? <span class="t-num">2</span> : <span class="t-num">0</span>;</span><span class="ln" data-n="43">        <span class="t-kw">return</span> ANSI_NOTHING;</span><span class="ln" data-n="44">    }</span><span class="ln" data-n="45">    <span class="t-kw">if</span> (c &gt;= <span class="t-str">'0'</span> &amp;&amp; c &lt;= <span class="t-str">'9'</span>) {</span><span class="ln" data-n="46">        <span class="t-kw">int</span> v = a-&gt;p[a-&gt;n] * <span class="t-num">10</span> + c - <span class="t-str">'0'</span>;</span><span class="ln hot" data-n="47">        a-&gt;p[a-&gt;n] = v &gt; <span class="t-num">999</span> ? <span class="t-num">999</span> : v;                  <span class="t-cmt">/* 再長的數字也不會溢位 */</span></span><span class="ln" data-n="48">        <span class="t-kw">return</span> ANSI_NOTHING;</span><span class="ln" data-n="49">    }</span><span class="ln" data-n="50">    <span class="t-kw">if</span> (c == <span class="t-str">';'</span>) {</span><span class="ln" data-n="51">        <span class="t-kw">if</span> (a-&gt;n &lt; <span class="t-num">2</span>) a-&gt;n++;</span><span class="ln" data-n="52">        a-&gt;p[a-&gt;n] = <span class="t-num">0</span>;</span><span class="ln" data-n="53">        <span class="t-kw">return</span> ANSI_NOTHING;</span><span class="ln" data-n="54">    }</span><span class="ln" data-n="55">    <span class="t-kw">if</span> (c &gt;= <span class="t-num">0</span> &amp;&amp; c &lt; <span class="t-str">'@'</span>) <span class="t-kw">return</span> ANSI_NOTHING;          <span class="t-cmt">/* 「?」之類：這一串還沒有完 */</span></span><span class="ln" data-n="56">    a-&gt;state = <span class="t-num">0</span>;</span><span class="ln" data-n="57">    <span class="t-kw">switch</span> (c) {</span><span class="ln" data-n="58">    <span class="t-kw">case</span> <span class="t-str">'H'</span>:</span><span class="ln" data-n="59">        a-&gt;row = a-&gt;p[<span class="t-num">0</span>] &lt; <span class="t-num">1</span> ? <span class="t-num">0</span> : a-&gt;p[<span class="t-num">0</span>] &gt; ANSI_ROWS ? ANSI_ROWS - <span class="t-num">1</span> : a-&gt;p[<span class="t-num">0</span>] - <span class="t-num">1</span>;</span><span class="ln" data-n="60">        a-&gt;col = a-&gt;p[<span class="t-num">1</span>] &lt; <span class="t-num">1</span> ? <span class="t-num">0</span> : a-&gt;p[<span class="t-num">1</span>] &gt; ANSI_COLS ? ANSI_COLS - <span class="t-num">1</span> : a-&gt;p[<span class="t-num">1</span>] - <span class="t-num">1</span>;</span><span class="ln" data-n="61">        <span class="t-kw">return</span> ANSI_MOVE;</span></pre></figure>
+<p>有兩個地方是為了壞掉的資料寫的。命令收到一半又來一個 <kbd>Esc</kbd>，前面那一串不算，從這個重新開始。收到一半來了換行，就當作這一串壞了，換行照做。少了這兩條，<code>cat</code> 一個不是文字的檔案，畫面可能從此什麼都不印。</p>
+<p>數字也不能相信。<code>ESC[999;999H</code> 是合法的寫法，意思是「右下角」，不夾住的話，游標就跑到畫面外面，下一個字會寫到別人的記憶體。</p>
+<p>kernel 的主控台與桌面的終端機都要看懂，而且要一模一樣，不然同一個編輯器在兩邊看起來不同。所以這一段放在標頭檔裡，兩邊各自 <code>#include</code>。它只回答「要做什麼」，真的去動畫面的是各自的程式：</p>
+<figure class="listing" data-src="kernel/vga.c" data-rev="6d886d2" data-lines="147-163"><figcaption>kernel/vga.c@6d886d2:147–163 — vga_putchar：先問它是字還是命令</figcaption><pre><span class="ln hot" data-n="147">    <span class="t-kw">switch</span> (ansi_feed(&amp;ansi, c)) {              <span class="t-cmt">/* Step 57：ESC 開頭的一串是命令，不是字 */</span></span><span class="ln hot" data-n="148">    <span class="t-kw">case</span> ANSI_PRINT:</span><span class="ln" data-n="149">        <span class="t-kw">break</span>;</span><span class="ln hot" data-n="150">    <span class="t-kw">case</span> ANSI_MOVE:</span><span class="ln" data-n="151">        cursor_row = (<span class="t-kw">size_t</span>)ansi.row;</span><span class="ln" data-n="152">        cursor_col = (<span class="t-kw">size_t</span>)ansi.col;</span><span class="ln" data-n="153">        update_hw_cursor();</span><span class="ln" data-n="154">        <span class="t-kw">return</span>;</span><span class="ln hot" data-n="155">    <span class="t-kw">case</span> ANSI_CLEAR_LINE:</span><span class="ln" data-n="156">        blank(cursor_row * VGA_COLS + cursor_col, (cursor_row + <span class="t-num">1</span>) * VGA_COLS);</span><span class="ln" data-n="157">        <span class="t-kw">return</span>;</span><span class="ln" data-n="158">    <span class="t-kw">case</span> ANSI_CLEAR_ALL:</span><span class="ln" data-n="159">        blank(<span class="t-num">0</span>, VGA_COLS * VGA_ROWS);</span><span class="ln" data-n="160">        <span class="t-kw">return</span>;</span><span class="ln" data-n="161">    <span class="t-kw">default</span>:</span><span class="ln" data-n="162">        <span class="t-kw">return</span>;</span><span class="ln" data-n="163">    }</span></pre></figure>
+<div class="ask"><p class="q">ANSI escape code 是什麼？為什麼到現在終端機程式還在用？</p>
+<p><strong>是夾在輸出裡的控制命令，ESC 開頭，可以移動游標、清畫面、換顏色。程式和終端機之間只有一條 byte 流，把命令放進同一條流，就能穿過 pty、ssh、序列埠，中間的每一層都不用認得它。代價是資料和命令混在一起：把不可信的內容直接印到終端機，內容裡的控制碼也會被執行，所以印之前要過濾。</strong></p>
+<p>myVibeOS：看得懂四種，其他的收完就丟掉。編輯器把檔案裡不能印的 byte 畫成 <code>?</code>。</p></div>
+
+<h2 id="keys"><span class="no">57.2</span>一個鍵，好幾個 byte</h2>
+<h3>先跑一次：看看 read 讀到什麼</h3>
+<p>用一支小程式讀六次鍵盤，把每次讀到的數字印出來。依序按 <kbd>A</kbd>、<kbd>↑</kbd>、<kbd>Delete</kbd>、<kbd>Ctrl</kbd>＋<kbd>A</kbd>、<kbd>S</kbd>、<kbd>Ctrl</kbd>＋<kbd>S</kbd>：</p>
+<div class="cmdblock" data-run="step57/keys"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/echoline.c &lt;&lt;'C'
+#include "ulib.h"
+int main(void) {
+    char c[16];
+    for (int i = 0; i &lt; 6; i++) {
+        int n = read(0, c, sizeof c);
+        puts("read ");
+        putd(n);
+        puts(":");
+        for (int k = 0; k &lt; n; k++) {
+            puts(" ");
+            putd(c[k]);
+        }
+        puts("\n");
+    }
+    return 0;
+}
+C
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter echoline' 'sleep 0.3' 'sendkey a' 'sendkey up' 'sendkey delete' 'sendkey ctrl-a' 'sendkey s' 'sendkey ctrl-s' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | grep -a '^read [0-9]*:'
+git checkout -q user/</pre></div>
+<div class="outblock" data-run="step57/keys" data-lines="1-6"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">read 1: 97
+read 3: 27 91 65  <span class="mk">①</span>
+read 4: 27 91 51 126  <span class="mk">②</span>
+read 1: 1  <span class="mk">③</span>
+read 1: 115
+read 1: 19</pre></div>
+<ol class="marks">
+<li><b>①</b><kbd>↑</kbd> 沒有字，給三個 byte：27、<code>[</code>、<code>A</code>。</li>
+<li><b>②</b><kbd>Delete</kbd> 是四個。</li>
+<li><b>③</b><kbd>Ctrl</kbd> 加字母給 1 到 26：<code>A</code> 是 1、<code>S</code> 是 19。</li>
+</ol>
+<p>鍵盤這個方向也是一條 byte 流，所以用同一招：沒有字的鍵，送一串 <kbd>Esc</kbd> 開頭的。之前的驅動把這些鍵直接略過，也不管 <kbd>Ctrl</kbd>。</p>
+<!--gen:f-keys-->
+<figure class="fig" id="f-keys">
+<svg viewBox="0 0 900 220" role="img" aria-label="按向上鍵：鍵盤送 E0 與 48 兩個掃描碼，查表得到三個 byte，第一個馬上給，後面兩個留在 rest 裡等下一次拿">
+<defs><marker id="f-keys-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="70" width="150" height="64" rx="6"/>
+<text class="s-lbl" x="95" y="99" text-anchor="middle">鍵盤</text>
+<text class="s-sm" x="95" y="116" text-anchor="middle">E0 48</text>
+<rect class="s-box r-c" x="250" y="70" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="345" y="99" text-anchor="middle">key_text</text>
+<text class="s-sm" x="345" y="116" text-anchor="middle">查表：ESC [ A</text>
+<rect class="s-box r-c" x="540" y="30" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="605" y="52" text-anchor="middle">27</text>
+<text class="s-sm" x="605" y="69" text-anchor="middle">這一次就給</text>
+<rect class="s-box r-c" x="540" y="110" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="605" y="132" text-anchor="middle">[  A</text>
+<text class="s-sm" x="605" y="149" text-anchor="middle">留在 rest</text>
+<rect class="s-box r-asm" x="760" y="70" width="120" height="64" rx="6"/>
+<text class="s-lbl" x="820" y="99" text-anchor="middle">read</text>
+<text class="s-sm" x="820" y="116" text-anchor="middle">3 個 byte</text>
+<line x1="172" y1="102" x2="246" y2="102" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="442" y1="92" x2="536" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="442" y1="112" x2="536" y2="134" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="672" y1="58" x2="756" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="672" y1="134" x2="756" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<text class="s-sm" x="20" y="200">rest 裡還有東西的時候，poll 要說「有」；Ctrl＋C 要把它一起清掉。</text>
+</svg>
+<figcaption>圖 57.2 — 一個鍵變成三個 byte，介面還是一次一個。</figcaption>
+</figure>
+<!--/gen:f-keys-->
+<p>查表的函式一樣放在標頭檔裡，主控台和桌面共用：</p>
+<figure class="listing" data-src="kernel/keymap.h" data-rev="6d886d2" data-lines="32-53"><figcaption>kernel/keymap.h@6d886d2:32–53 — key_text：按下一個鍵，打出來的是哪幾個 byte</figcaption><pre><span class="ln" data-n="32"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">int</span> key_text(<span class="t-kw">int</span> code, <span class="t-kw">int</span> shift, <span class="t-kw">int</span> caps, <span class="t-kw">int</span> ctrl, <span class="t-kw">char</span> out[KEY_TEXT_MAX]) {</span><span class="ln" data-n="33">    <span class="t-kw">static</span> <span class="t-kw">const</span> <span class="t-kw">struct</span> { <span class="t-kw">unsigned</span> <span class="t-kw">char</span> code; <span class="t-kw">char</span> text[KEY_TEXT_MAX + <span class="t-num">1</span>]; } special[] = {</span><span class="ln hot" data-n="34">        { <span class="t-num">0xC8</span>, <span class="t-str">"\033[A"</span> }, { <span class="t-num">0xD0</span>, <span class="t-str">"\033[B"</span> }, { <span class="t-num">0xCD</span>, <span class="t-str">"\033[C"</span> }, { <span class="t-num">0xCB</span>, <span class="t-str">"\033[D"</span> },      <span class="t-cmt">/* 上、下、右、左 */</span></span><span class="ln hot" data-n="35">        { <span class="t-num">0xC7</span>, <span class="t-str">"\033[H"</span> }, { <span class="t-num">0xCF</span>, <span class="t-str">"\033[F"</span> }, { <span class="t-num">0xD3</span>, <span class="t-str">"\033[3~"</span> },                          <span class="t-cmt">/* Home、End、Delete */</span></span><span class="ln" data-n="36">        { <span class="t-num">0xC9</span>, <span class="t-str">"\033[5~"</span> }, { <span class="t-num">0xD1</span>, <span class="t-str">"\033[6~"</span> },                                             <span class="t-cmt">/* PgUp、PgDn */</span></span><span class="ln" data-n="37">        { <span class="t-num">0x9C</span>, <span class="t-str">"\n"</span> }, { <span class="t-num">0xB5</span>, <span class="t-str">"/"</span> },                                                        <span class="t-cmt">/* 數字鍵盤的 Enter 與 / */</span></span><span class="ln" data-n="38">    };</span><span class="ln" data-n="39">    <span class="t-kw">if</span> (code &amp; <span class="t-num">0x80</span>) {</span><span class="ln" data-n="40">        <span class="t-kw">for</span> (<span class="t-kw">unsigned</span> i = <span class="t-num">0</span>; i &lt; <span class="t-kw">sizeof</span> special / <span class="t-kw">sizeof</span> special[<span class="t-num">0</span>]; i++) {</span><span class="ln" data-n="41">            <span class="t-kw">int</span> n = <span class="t-num">0</span>;</span><span class="ln" data-n="42">            <span class="t-kw">if</span> (special[i].code != code) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="43">            <span class="t-kw">while</span> (special[i].text[n]) out[n] = special[i].text[n], n++;</span><span class="ln" data-n="44">            <span class="t-kw">return</span> n;</span><span class="ln" data-n="45">        }</span><span class="ln" data-n="46">        <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="47">    }</span><span class="ln" data-n="48">    <span class="t-kw">int</span> letter = keymap[code] &gt;= <span class="t-str">'a'</span> &amp;&amp; keymap[code] &lt;= <span class="t-str">'z'</span>;</span><span class="ln" data-n="49">    <span class="t-cmt">/* 字母：Shift 和 Caps Lock 各翻一次大小寫，兩個都開就抵銷。數字與符號：只看 Shift */</span></span><span class="ln" data-n="50">    <span class="t-kw">char</span> c = (letter ? !shift != !caps : shift) ? keymap_shift[code] : keymap[code];</span><span class="ln hot" data-n="51">    out[<span class="t-num">0</span>] = letter &amp;&amp; ctrl ? (<span class="t-kw">char</span>)(c &amp; <span class="t-num">31</span>) : c;</span><span class="ln" data-n="52">    <span class="t-kw">return</span> c != <span class="t-num">0</span>;</span><span class="ln" data-n="53">}</span></pre></figure>
+<p>麻煩在介面。<code>keyboard_getchar</code> 一次只回一個字，從第 8 章用到現在。現在一個鍵可能有四個，其餘三個先放在一個小陣列裡，下一次來拿：</p>
+<figure class="listing" data-src="kernel/keyboard.c" data-rev="6d886d2" data-lines="252-255"><figcaption>kernel/keyboard.c@6d886d2:252–255 — translate 的最後：第一個馬上給，其餘的留著</figcaption><pre><span class="ln" data-n="252">    rest_at  = <span class="t-num">0</span>;</span><span class="ln hot" data-n="253">    rest_len = key_text(code, lshift || rshift, capslock, ctrl, rest);</span><span class="ln hot" data-n="254">    <span class="t-kw">return</span> rest_len ? rest[rest_at++] : -<span class="t-num">1</span>;</span><span class="ln" data-n="255">}</span></pre></figure>
+<p>多了這個小陣列，所有問「有沒有字」的地方都要記得它。<code>poll</code> 問鍵盤的時候，掃描碼的緩衝區已經空了，但是陣列裡還有兩個 byte，答案要是「有」。<kbd>Ctrl</kbd>＋<kbd>C</kbd> 把打過的字全部丟掉的時候，它也要一起丟，不然 shell 會收到半個方向鍵。</p>
+<h3>Ctrl 還按著嗎</h3>
+<p>按著 <kbd>Ctrl</kbd> 不放，先按 <kbd>C</kbd>，再按 <kbd>S</kbd>。這很平常，可是第一版的編輯器在這裡打出了一個 <code>s</code>。</p>
+<p>原因在第 9 章留下的規矩。緩衝區裡的東西被丟掉之後，驅動不知道丟掉的是不是「放開 <kbd>Shift</kbd>」，最安全的是當作全部都放開了。真的還按著的話，鍵盤會一直重送那個鍵，狀態馬上就對了。這對 <kbd>Shift</kbd> 勉強說得通，對 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 完全不對：鍵盤只重送<strong>最後</strong>按下的那一個鍵，也就是 <kbd>C</kbd>，不會重送 <kbd>Ctrl</kbd>。</p>
+<p>中斷處理程式本來就另外記著 <kbd>Ctrl</kbd> 有沒有按著，才認得出 <kbd>Ctrl</kbd>＋<kbd>C</kbd>。所以改成丟掉的那一刻順便抄一份，讀到斷掉的地方時拿它來用，不要猜。</p>
+<h3>Esc 鍵和方向鍵，開頭一樣</h3>
+<p>編輯器讀到 27，這是人按了 <kbd>Esc</kbd>，還是方向鍵的第一個 byte？單看這一個 byte 分不出來。</p>
+<figure class="listing" data-src="user/edit.c" data-rev="6d886d2" data-lines="248-260"><figcaption>user/edit.c@6d886d2:248–260 — get_key：後面馬上還有東西嗎</figcaption><pre><span class="ln" data-n="248"><span class="t-kw">static</span> <span class="t-kw">int</span> get_key(<span class="t-kw">void</span>) {</span><span class="ln" data-n="249">    <span class="t-kw">int</span> c = next_byte(<span class="t-num">1</span>), num = <span class="t-num">0</span>;</span><span class="ln" data-n="250">    <span class="t-kw">if</span> (c &lt; <span class="t-num">0</span>) <span class="t-kw">return</span> K_CLOSED;</span><span class="ln" data-n="251">    <span class="t-kw">if</span> (c != <span class="t-num">27</span>) <span class="t-kw">return</span> c;</span><span class="ln hot" data-n="252">    <span class="t-kw">if</span> ((c = next_byte(<span class="t-num">0</span>)) &lt; <span class="t-num">0</span>) <span class="t-kw">return</span> K_ESC;</span><span class="ln" data-n="253">    <span class="t-kw">if</span> (c &gt; <span class="t-num">255</span>) <span class="t-kw">return</span> c;</span><span class="ln" data-n="254">    <span class="t-kw">if</span> (c != <span class="t-str">'['</span>) {</span><span class="ln" data-n="255">        next_key--;                        <span class="t-cmt">/* 按了 Esc 又很快按了別的：那一個還沒用 */</span></span><span class="ln" data-n="256">        <span class="t-kw">return</span> K_ESC;</span><span class="ln" data-n="257">    }</span><span class="ln hot" data-n="258">    <span class="t-kw">while</span> ((c = next_byte(<span class="t-num">0</span>)) &gt;= <span class="t-str">' '</span> &amp;&amp; c &lt; <span class="t-str">'@'</span>) {      <span class="t-cmt">/* 數字之外的（「;」之類）也要收完，不認得的鍵才不會有半截變成字 */</span></span><span class="ln" data-n="259">        <span class="t-kw">if</span> (c &gt;= <span class="t-str">'0'</span> &amp;&amp; c &lt;= <span class="t-str">'9'</span> &amp;&amp; num &lt; <span class="t-num">100</span>) num = num * <span class="t-num">10</span> + c - <span class="t-str">'0'</span>;</span><span class="ln" data-n="260">    }</span></pre></figure>
+<p>方向鍵的三個 byte 是一起放進去的，所以讀到 27 的時候，後面的已經在那裡了。用第 55 章的 <code>poll</code> 問一下，等 0 毫秒：沒有就是 <kbd>Esc</kbd>。</p>
+<p>「一起」這件事要有人保證。桌面的終端機是一個程式，它把三個 byte 放在<strong>同一次</strong> <code>write</code> 裡寫進 pty。分成三次寫的話，編輯器可能剛好在第一次和第二次之間醒來，<kbd>↑</kbd> 就變成 <kbd>Esc</kbd>，後面多打出一個 <code>[A</code>。</p>
+<div class="ask"><p class="q">在 ssh 裡用 vim，按 Esc 之後有時候會頓一下，為什麼？</p>
+<p><strong>因為 Esc 和方向鍵、功能鍵的開頭是同一個 byte。終端程式讀到 ESC 之後，要等一小段時間，看後面有沒有接著的 byte，才能決定是哪一個。在同一台機器上可以等很短；經過網路，一串可能被切開，只好等久一點，通常是幾十到幾百毫秒，這就是感覺到的停頓。</strong></p>
+<p>myVibeOS：鍵盤和程式在同一台機器上，一個鍵的 byte 一定一起到，所以完全不等。</p></div>
+
+<h2 id="edit"><span class="no">57.3</span>編輯的是記憶體裡的一份</h2>
+<h3>先跑一次：每按一個鍵，送多少 byte</h3>
+<p>打 20 個字，數一數送到畫面的 byte。先是正常的，再改成每次都把 25 列全部重印：</p>
+<div class="cmdblock" data-run="step57/redraw"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">try() {
+    make &gt; /dev/null 2&gt;&amp;1
+    printf '%s\n' 'waitfor vibeOS&gt; ' 'enter edit notes.txt' 'waitfor quit' 'type abcdefghijklmnopqrst' 'sleep 0.5' quit &gt; build/x.keys
+    echo 'vibeOS&gt; ' &gt; build/x.expect
+    scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+    echo "20 keys: $(sed '1,/vibeOS&gt; edit/d' build/x.log | wc -c) bytes to the screen"
+}
+try
+sed -i 's/if (same) return;/(void)same;/' user/edit.c
+git diff --stat user/ | tail -1
+try
+git checkout -q user/</pre></div>
+<div class="outblock" data-run="step57/redraw" data-lines="1-3"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">20 keys: 2922 bytes to the screen  <span class="mk">①</span>
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+20 keys: 34092 bytes to the screen  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>正常的：包含一開始的整個畫面，不到三千。</li>
+<li><b>②</b>每次全部重印：三萬四千。畫面看起來一樣，只是在慢的線上會看到它一列一列刷。</li>
+</ol>
+<h3>一列一塊記憶體</h3>
+<p>整個檔案可以放在一大塊記憶體裡。但是在開頭插進一個字，後面的每一個 byte 都要往後挪。所以把它照換行切開，每一列自己一塊，用第 24 章的 <code>malloc</code> 要來。改一列只動那一列，加一列只動那張「每一列在哪裡」的表。</p>
+<!--gen:f-lines-->
+<figure class="fig" id="f-lines">
+<svg viewBox="0 0 900 270" role="img" aria-label="檔案 int a; 換行 換行 b 換行，切成四列：int a;、空的、b、空的。表裡每一格指到自己的一塊記憶體，長度 0 的不用記憶體。接回去是每兩列中間放一個換行">
+<defs><marker id="f-lines-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檔案</text>
+<rect class="s-box r-dev" x="20" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="37" y="61.5" text-anchor="middle">i</text>
+<rect class="s-box r-dev" x="58" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="75" y="61.5" text-anchor="middle">n</text>
+<rect class="s-box r-dev" x="96" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="113" y="61.5" text-anchor="middle">t</text>
+<rect class="s-box r-dev" x="134" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="151" y="61.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="172" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="189" y="61.5" text-anchor="middle">a</text>
+<rect class="s-box r-dev" x="210" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="227" y="61.5" text-anchor="middle">;</text>
+<rect class="s-box r-bios" x="248" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="265" y="61.5" text-anchor="middle">\n</text>
+<rect class="s-box r-bios" x="286" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="303" y="61.5" text-anchor="middle">\n</text>
+<rect class="s-box r-dev" x="324" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="341" y="61.5" text-anchor="middle">b</text>
+<rect class="s-box r-bios" x="362" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="379" y="61.5" text-anchor="middle">\n</text>
+<text class="s-head" x="20" y="112">lines</text>
+<rect class="s-box r-asm" x="20" y="126" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="144.5" text-anchor="middle">第 1 列：6 bytes</text>
+<line x1="172" y1="140" x2="236" y2="140" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lines-ar)"/>
+<rect class="s-box r-c" x="240" y="126" width="110" height="28" rx="6"/>
+<text class="s-mono" x="295" y="144.5" text-anchor="middle">int a;</text>
+<rect class="s-box r-asm" x="20" y="160" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="178.5" text-anchor="middle">第 2 列：0 bytes</text>
+<text class="s-sm" x="240" y="179">空的，不用記憶體</text>
+<rect class="s-box r-asm" x="20" y="194" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="212.5" text-anchor="middle">第 3 列：1 bytes</text>
+<line x1="172" y1="208" x2="236" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lines-ar)"/>
+<rect class="s-box r-c" x="240" y="194" width="110" height="28" rx="6"/>
+<text class="s-mono" x="295" y="212.5" text-anchor="middle">b</text>
+<rect class="s-box r-asm" x="20" y="228" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="246.5" text-anchor="middle">第 4 列：0 bytes</text>
+<text class="s-sm" x="240" y="247">空的，不用記憶體</text>
+<text class="s-head" x="480" y="112">接回去</text>
+<text class="s-sm" x="480" y="144">第 1 列 ＋ \n ＋ 第 2 列 ＋ \n ＋ 第 3 列 ＋ \n ＋ 第 4 列</text>
+<text class="s-sm" x="480" y="174">四列，中間三個換行，和檔案裡的三個一樣多。</text>
+<text class="s-sm" x="480" y="204">最後那個空的列，就是檔尾的換行。</text>
+</svg>
+<figcaption>圖 57.3 — 換行不存在任何一列裡，它是列和列的中間。</figcaption>
+</figure>
+<!--/gen:f-lines-->
+<p>切開容易，接回去要一個 byte 都不差。規則是「每<strong>兩列中間</strong>放一個換行」。檔案最後是換行的話，切出來的最後一列是空的，接回去剛好又有那個換行。檔案最後沒有換行，就沒有那個空的列，接回去也不會多。</p>
+<p>很多編輯器會在最後替你加上換行。這裡不加：打開、不改、存檔，檔案應該和原本完全一樣，包括 0 個 byte 的檔案。</p>
+<h3>第幾個 byte，第幾格</h3>
+<p><kbd>Tab</kbd> 在檔案裡是一個 byte，在畫面上佔到下一個 8 的倍數。所以「游標在這一列的第幾個 byte」和「在畫面的第幾格」是兩個數字。編輯器裡只記前者，要畫的時候才換算。上下移動時，想停在同一<strong>格</strong>，所以先換成格，移過去，再換回 byte。</p>
+<p>經過一個很短的列再往下，游標應該回到原來的那一格，而不是留在短的列那裡。所以還要另外記一個「我想待在第幾格」，左右移動或打字之後才重新算。</p>
+<h3>只送變了的列</h3>
+<figure class="listing" data-src="user/edit.c" data-rev="6d886d2" data-lines="157-172"><figcaption>user/edit.c@6d886d2:157–172 — show_row：和螢幕上的一樣，就不送</figcaption><pre><span class="ln" data-n="157"><span class="t-cmt">/* 第 row 列應該是 text 這 n 個字（後面補空白到 ANSI_COLS - 1 格）：和螢幕上的一樣就不送 */</span></span><span class="ln" data-n="158"><span class="t-kw">static</span> <span class="t-kw">void</span> show_row(<span class="t-kw">int</span> row, <span class="t-kw">char</span> *text, <span class="t-kw">int</span> n, <span class="t-kw">int</span> reverse) {</span><span class="ln" data-n="159">    <span class="t-kw">int</span> same = <span class="t-num">1</span>, end;</span><span class="ln" data-n="160">    <span class="t-kw">while</span> (n &lt; ANSI_COLS - <span class="t-num">1</span>) text[n++] = <span class="t-str">' '</span>;</span><span class="ln" data-n="161">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; n; i++) {</span><span class="ln hot" data-n="162">        same &amp;= shown[row][i] == text[i];</span><span class="ln" data-n="163">        shown[row][i] = text[i];</span><span class="ln" data-n="164">    }</span><span class="ln hot" data-n="165">    <span class="t-kw">if</span> (same) <span class="t-kw">return</span>;</span><span class="ln" data-n="166">    <span class="t-kw">for</span> (end = n; end &gt; <span class="t-num">0</span> &amp;&amp; text[end - <span class="t-num">1</span>] == <span class="t-str">' '</span>; end--) { }</span><span class="ln" data-n="167">    send_goto(row, <span class="t-num">0</span>);</span><span class="ln" data-n="168">    <span class="t-kw">if</span> (reverse) send(<span class="t-str">"\033[7m"</span>, <span class="t-num">4</span>);</span><span class="ln" data-n="169">    send(text, end);</span><span class="ln hot" data-n="170">    send(<span class="t-str">"\033[K"</span>, <span class="t-num">3</span>);                     <span class="t-cmt">/* 後面的用「清到這一列結尾」，不用一格一格送空白 */</span></span><span class="ln" data-n="171">    <span class="t-kw">if</span> (reverse) send(<span class="t-str">"\033[m"</span>, <span class="t-num">3</span>);</span><span class="ln" data-n="172">}</span></pre></figure>
+<p>編輯器記著螢幕上現在每一列是什麼。每按一個鍵，都把 25 列重新算一次，這只是記憶體裡的事，很快。和記著的比，不一樣的才送。程式不用去想「按了這個鍵，哪幾列會變」，這種事想漏一個，畫面就會留下舊的字。</p>
+<p>右下角那一格不能碰。第 5 章的規矩是寫滿第 80 格就換行，寫滿最後一列就往上捲。狀態列要是真的印滿 80 格，整個畫面就往上跑一列。所以每一列最多印 79 格，最後一格交給「清到結尾」。</p>
+<h3>怎麼知道它是對的</h3>
+<p>編輯器的錯很難用眼睛找，因為情況太多：在空的列上退格、在最後一列刪除、在很長的列中間按 <kbd>Enter</kbd>。這裡的做法是用 Python 另外寫一個很笨的編輯器，整個檔案是一個字串。兩邊給同一串隨機的按鍵，最後的檔案、畫面、游標都要一樣。</p>
+<p>它馬上就抓到一個：按下不認得的鍵，送來 <code>ESC[9;9~</code>，第一版在 <code>;</code> 就停了，把後面的 <code>9~</code> 當成字打進檔案裡。</p>
+<div class="ask"><p class="q">文字編輯器用什麼資料結構存內容？各有什麼取捨？</p>
+<p><strong>一整塊陣列最簡單，插入要搬後面全部。一列一塊：插入只搬一列，找第 n 列很快，遇到一列幾 MB 的檔案就退化。gap buffer：在游標的位置留一段空的，連續打字幾乎不用搬，移動游標才要搬。piece table 與 rope：不動原本的內容，只記「哪幾段接起來」，大檔案和復原都容易，實作比較複雜。</strong></p>
+<p>myVibeOS：一列一塊。要編輯的是原始碼，一列很少超過一百個字。</p></div>
+
+<h2 id="save"><span class="no">57.4</span>存檔：不是全新，就是全舊</h2>
+<h3>先跑一次：硬碟滿了的時候存檔</h3>
+<p>先把硬碟填滿，打開一個 240 列的檔案，多打幾個字，存檔。上面三行是正常的，下面三行改成「直接打開原本的檔案，清空，寫進去」：</p>
+<div class="cmdblock" data-run="step57/trunc"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">try() {
+    make &gt; /dev/null 2&gt;&amp;1
+    printf '%s\n' 'waitfor vibeOS&gt; ' 'enter cat notes.txt notes.txt notes.txt notes.txt &gt; a.txt' 'waitfor vibeOS&gt; ' \
+        'enter cat a.txt a.txt &gt; b.txt' 'waitfor vibeOS&gt; ' 'enter cat b.txt b.txt b.txt b.txt b.txt b.txt &gt; c.txt' \
+        'waitfor vibeOS&gt; ' 'enter cat c.txt c.txt c.txt &gt; fill.txt' 'waitfor vibeOS&gt; ' 'enter wc b.txt' 'waitfor vibeOS&gt; ' \
+        'enter edit b.txt' 'waitfor quit' 'type this line is longer now, and the disk has no room for it. ' \
+        'sendkey ctrl-s' 'waitfor NOT SAVED' 'sendkey ctrl-q' 'sendkey n' 'waitfor vibeOS&gt; ' \
+        'enter wc b.txt' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+    echo 'vibeOS&gt; ' &gt; build/x.expect
+    scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+    tr -d '\r' &lt; build/x.log | grep -a -o 'NOT SAVED: [a-z ]*\|^[0-9]* [0-9]* [0-9]* b.txt'
+}
+try
+sed -i 's/creat(temp)/creat(path)/; s/r = rename(temp, path)/r = 0/; s/        unlink(temp);/        ;/' user/edit.c
+git diff --stat user/ | tail -1
+try
+git checkout -q user/</pre></div>
+<div class="outblock" data-run="step57/trunc" data-lines="1-7"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">240 2680 12800 b.txt
+NOT SAVED: the disk is full  <span class="mk">①</span>
+240 2680 12800 b.txt  <span class="mk">②</span>
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+240 2680 12800 b.txt
+NOT SAVED: the disk is full
+238 2681 12800 b.txt  <span class="mk">③</span></pre></div>
+<ol class="marks">
+<li><b>①</b>存不進去，而且說得出原因。</li>
+<li><b>②</b>原本的檔案還在，一個字都沒少。</li>
+<li><b>③</b>直接寫的：一樣說沒有存，可是檔案只剩 238 列。最後兩列已經不見了。</li>
+</ol>
+<p>問題在順序。清空是第一步，寫進去是第二步。第二步失敗的時候，原本的內容已經沒有了。斷電也一樣：停在中間的任何地方，留下的都是半個檔案。</p>
+<h3>先寫好，再換</h3>
+<!--gen:f-save-->
+<figure class="fig" id="f-save">
+<svg viewBox="0 0 900 300" role="img" aria-label="rename 之前：NOTES.TXT 的目錄項指到舊內容，E12.TMP 指到新內容。rename 之後：NOTES.TXT 指到新內容，E12.TMP 標成刪除，舊內容的 cluster 還回去">
+<defs><marker id="f-save-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">rename 之前</text>
+<rect class="s-box r-dev" x="20" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="72" text-anchor="middle">NOTES.TXT</text>
+<text class="s-sm" x="95" y="89" text-anchor="middle">目錄項</text>
+<rect class="s-box r-dev" x="20" y="150" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="172" text-anchor="middle">E12.TMP</text>
+<text class="s-sm" x="95" y="189" text-anchor="middle">目錄項</text>
+<text class="s-head" x="480" y="26">rename 之後</text>
+<rect class="s-box r-dev" x="480" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="555" y="72" text-anchor="middle">NOTES.TXT</text>
+<text class="s-sm" x="555" y="89" text-anchor="middle">目錄項</text>
+<rect class="s-box r-dev" x="480" y="150" width="150" height="50" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="555" y="172" text-anchor="middle">（刪除）</text>
+<text class="s-sm" x="555" y="189" text-anchor="middle">目錄項</text>
+<rect class="s-box r-c" x="260" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="335" y="72" text-anchor="middle">舊的內容</text>
+<text class="s-sm" x="335" y="89" text-anchor="middle">一串 cluster</text>
+<rect class="s-box r-asm" x="260" y="150" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="335" y="172" text-anchor="middle">新的內容</text>
+<text class="s-sm" x="335" y="189" text-anchor="middle">一串 cluster</text>
+<line x1="172" y1="75" x2="256" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-save-ar)"/>
+<line x1="172" y1="175" x2="256" y2="175" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-save-ar)"/>
+<rect class="s-box r-c" x="730" y="50" width="150" height="50" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="805" y="72" text-anchor="middle">空的</text>
+<text class="s-sm" x="805" y="89" text-anchor="middle">還回去了</text>
+<rect class="s-box r-asm" x="730" y="150" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="805" y="172" text-anchor="middle">新的內容</text>
+<text class="s-sm" x="805" y="189" text-anchor="middle">一個 byte 都沒有搬</text>
+<line x1="632" y1="80" x2="726" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-save-ar)"/>
+<text class="s-sm" x="20" y="250">寫新內容的時候只碰到下面那一格。碰到 NOTES.TXT 的只有最後這一步，而且整步在日誌的同一批裡。</text>
+<text class="s-sm" x="20" y="276">所以任何時候斷電，NOTES.TXT 不是左邊的樣子，就是右邊的樣子。</text>
+</svg>
+<figcaption>圖 57.4 — 換過去只改兩格目錄項，內容不用搬。</figcaption>
+</figure>
+<!--/gen:f-save-->
+<p>新的內容先寫到同一個目錄裡的另一個檔案。全部寫好了，才把名字換過去。中間出了任何事，原本的檔案都沒有被碰過，刪掉那個暫存檔就好。</p>
+<figure class="listing" data-src="user/edit.c" data-rev="6d886d2" data-lines="365-381"><figcaption>user/edit.c@6d886d2:365–381 — save_as：寫到 E12.TMP，再換成真正的名字</figcaption><pre><span class="ln" data-n="365"><span class="t-cmt">/* 寫到 E&lt;pid&gt;.TMP，再換成 path。回 0 或負的錯誤碼；不是 0 的話 path 和原本一模一樣 */</span></span><span class="ln" data-n="366"><span class="t-kw">static</span> <span class="t-kw">int</span> save_as(<span class="t-kw">const</span> <span class="t-kw">char</span> *path) {</span><span class="ln" data-n="367">    <span class="t-kw">char</span> temp[PATH_MAX + <span class="t-num">20</span>];</span><span class="ln" data-n="368">    <span class="t-kw">int</span> dir = <span class="t-num">0</span>, n, r, fd, total = <span class="t-num">0</span>;</span><span class="ln" data-n="369">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; path[i]; i++) <span class="t-kw">if</span> (path[i] == <span class="t-str">'/'</span>) dir = i + <span class="t-num">1</span>;</span><span class="ln" data-n="370">    copy(temp, path, dir);                 <span class="t-cmt">/* 同一個目錄：換名字只能在同一個目錄裡 */</span></span><span class="ln" data-n="371">    temp[dir] = <span class="t-str">'E'</span>;</span><span class="ln" data-n="372">    n = add_int(temp + dir, <span class="t-num">1</span>, getpid());</span><span class="ln" data-n="373">    temp[dir + add(temp + dir, n, <span class="t-str">".TMP"</span>)] = <span class="t-num">0</span>;</span><span class="ln hot" data-n="374">    <span class="t-kw">if</span> ((fd = creat(temp)) &lt; <span class="t-num">0</span>) <span class="t-kw">return</span> fd;</span><span class="ln hot" data-n="375">    r = write_text(fd, &amp;total);</span><span class="ln" data-n="376">    close(fd);</span><span class="ln hot" data-n="377">    <span class="t-kw">if</span> (r == <span class="t-num">0</span>) r = rename(temp, path);</span><span class="ln" data-n="378">    <span class="t-kw">if</span> (r != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="379">        unlink(temp);</span><span class="ln" data-n="380">        <span class="t-kw">return</span> r;</span><span class="ln" data-n="381">    }</span></pre></figure>
+<p>這需要一個以前沒有的 system call：<code>rename(舊的, 新的)</code>。新的名字已經有檔案的話，就換掉它。在 FAT12 上，檔案的名字、大小、從哪一個 cluster 開始，都在一格 32 bytes 的目錄項裡。所以「換過去」是改兩格：</p>
+<figure class="listing" data-src="kernel/fat.c" data-rev="6d886d2" data-lines="690-706"><figcaption>kernel/fat.c@6d886d2:690–706 — change_name：兩格目錄項，同一批</figcaption><pre><span class="ln" data-n="690">    <span class="t-kw">if</span> (r == <span class="t-num">0</span>) {</span><span class="ln" data-n="691">        <span class="t-kw">if</span> (old.attr &amp; FAT_ATTR_DIR) <span class="t-kw">return</span> -EISDIR;</span><span class="ln" data-n="692">        <span class="t-kw">if</span> (f.attr &amp; FAT_ATTR_DIR)   <span class="t-kw">return</span> -ENOTDIR;</span><span class="ln" data-n="693">        <span class="t-kw">if</span> (old.attr &amp; <span class="t-num">0x01</span>)         <span class="t-kw">return</span> -EINVAL;               <span class="t-cmt">/* 唯讀 */</span></span><span class="ln hot" data-n="694">        free_chain(old.cluster);</span><span class="ln hot" data-n="695">        old.cluster = f.cluster;</span><span class="ln" data-n="696">        old.size = f.size;</span><span class="ln hot" data-n="697">        <span class="t-kw">if</span> (update_entry(&amp;old) != <span class="t-num">0</span> || !(e = entry_at(dir, f.entry, &amp;lba))) <span class="t-kw">return</span> -EIO;</span><span class="ln hot" data-n="698">        e[<span class="t-num">0</span>] = <span class="t-num">0xE5</span>;</span><span class="ln" data-n="699">    } <span class="t-kw">else</span> {</span><span class="ln" data-n="700">        <span class="t-kw">if</span> (r != -ENOENT) <span class="t-kw">return</span> r;</span><span class="ln" data-n="701">        <span class="t-kw">if</span> ((r = new_name(dir, last, raw)) != <span class="t-num">0</span>) <span class="t-kw">return</span> r;</span><span class="ln" data-n="702">        <span class="t-kw">if</span> (!(e = entry_at(dir, f.entry, &amp;lba))) <span class="t-kw">return</span> -EIO;</span><span class="ln" data-n="703">        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; <span class="t-num">11</span>; i++) e[i] = raw[i];</span><span class="ln" data-n="704">    }</span><span class="ln" data-n="705">    <span class="t-kw">return</span> sector_write_back(lba) == <span class="t-num">0</span> ? <span class="t-num">0</span> : -EIO;</span><span class="ln" data-n="706">}</span></pre></figure>
+<ol>
+<li>真正名字的那一格，改成指到新內容的第一個 cluster，大小也跟著換。</li>
+<li>舊內容的 cluster 全部還回去。</li>
+<li>暫存檔的那一格標成刪除。它的 cluster 已經是別人的了，不能還。</li>
+</ol>
+<p>這三件事會改到兩份 FAT 和一兩個目錄的磁區。單獨看每一次寫入，中間斷電都會壞。但是第 39 章的日誌讓好幾個磁區變成「一批」，要嘛全部都在，要嘛全部都不在。<code>rename</code> 能這麼短，是因為難的部分那時候就做完了。</p>
+<div class="cmdblock" data-run="step57/power"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">python3 scripts/crash-test.py --edit</pre></div>
+<div class="outblock" data-run="step57/power" data-lines="1-5"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">crash: 錄到 52 次寫入、13 次 flush（各算一步）
+crash: 每一批做完之後的 NOTES.TXT：舊舊舊舊舊舊新  <span class="mk">①</span>
+crash: 分成 6 批，每一批 1 到 4 個磁區
+crash: 106 種斷電後的硬碟
+PASS: 在 107 個地方斷電，加上重做到一半又斷電 33 次，檔案系統都是好的（真的開機 131 次左右）  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>存一次檔是六批寫入。前面五批做完，檔案還是舊的；最後一批做完，直接變成新的。中間沒有第三種樣子。</li>
+<li><b>②</b>在每一次寫入之後斷電再開機，全部都對。</li>
+</ol>
+<p>斷電之後，硬碟上可能會多一個 <code>E12.TMP</code>。它不影響別人，用 <code>rm</code> 刪掉就好。但是它可能是唯一一份新的內容，所以編輯器存檔之前會先找一個沒有人用的數字，不會蓋掉它。</p>
+<h3>開著的檔案不能換</h3>
+<p><code>open</code> 之後，kernel 是用「哪個目錄的第幾格」認得一個檔案的。換掉之後，那一格是別的內容，正在讀的程式會讀到一半舊、一半新。所以兩邊只要有一邊開著，就回 <code>-EBUSY</code>，和刪除一樣。真正的 Unix 不用這樣，因為那裡的目錄項只指到一個 inode，打開的是 inode，換掉名字不影響已經打開的人。FAT 沒有 inode。</p>
+<div class="ask"><p class="q">怎麼讓「更新一個檔案」變成 atomic？只用 write 可以嗎？</p>
+<p><strong>只用 write 不行：可能只寫了一部分，當機時也不知道哪些已經到硬碟。標準做法是寫到同一個檔案系統裡的暫存檔，fsync 它，再 rename 蓋過去，最後 fsync 目錄。POSIX 保證 rename 蓋掉既有檔案是 atomic 的：別人看到的不是舊的就是新的。少了第一個 fsync，可能名字已經換了，內容還沒有到硬碟。要放在同一個檔案系統，是因為跨檔案系統就不能只改目錄了。</strong></p>
+<p>myVibeOS：每次 write 都等硬碟寫完才回來，所以不用另外 fsync。代價是寫檔比較慢，編輯器因此湊滿 4 KB 才寫一次。</p></div>
+
+<h2 id="pitfalls"><span class="no">57.5</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>先清空再寫</h3><dl><dt>症狀</dt><dd>存檔說失敗，打開來看，檔案少了一截</dd><dt>後果</dt><dd>清空成功了，寫入沒有</dd><dt>正解</dt><dd>寫到別的檔案，再 <code>rename</code>（<a href="#save">57.4</a>）</dd></dl></div>
+<div class="pit"><h3>暫存檔的 cluster 也還回去</h3><dl><dt>症狀</dt><dd>存檔之後過一陣子，檔案的內容變成別人的</dd><dt>後果</dt><dd>那些 cluster 已經換了主人，又被當成空的</dd><dt>正解</dt><dd>那一格只標成刪除（<a href="#save">57.4</a>）</dd></dl></div>
+<div class="pit"><h3>畫滿最後一格</h3><dl><dt>症狀</dt><dd>每按一個鍵，畫面往上跑一列</dd><dt>後果</dt><dd>寫滿右下角就換行，換行就捲動</dd><dt>正解</dt><dd>最後一格用「清到結尾」（<a href="#edit">57.3</a>）</dd></dl></div>
+<div class="pit"><h3>沒有接住 Ctrl＋C</h3><dl><dt>症狀</dt><dd>手滑按到，改了半天的東西全部不見</dd><dt>後果</dt><dd>SIGINT 預設是結束</dd><dt>正解</dt><dd>用 <code>signal</code> 接住，在狀態列說一聲（<a href="#keys">57.2</a>）</dd></dl></div>
+<div class="pit"><h3>最後多一個換行</h3><dl><dt>症狀</dt><dd>沒有改過的檔案，存完多了 1 個 byte</dd><dt>後果</dt><dd>「每一列後面」都放了換行</dd><dt>正解</dt><dd>放在「每兩列中間」（<a href="#edit">57.3</a>）</dd></dl></div>
+<div class="pit"><h3>停在反白的時候結束</h3><dl><dt>症狀</dt><dd>某個程式當掉之後，shell 的字全部反白</dd><dt>後果</dt><dd>終端機還記得上一個命令</dd><dt>正解</dt><dd>shell 看到程式不是正常結束，先送一次 <code>ESC[m</code>（<a href="#ansi">57.1</a>）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">57.6</span>小結與下一步</h2>
+<ul>
+<li>畫面的命令夾在 byte 流裡，<kbd>Esc</kbd> 開頭；一次收一個 byte，所以要記得收到哪裡（<a href="#ansi">57.1</a>）。</li>
+<li>沒有字的鍵也是一串 byte；<kbd>Esc</kbd> 要看後面有沒有東西才知道（<a href="#keys">57.2</a>）。</li>
+<li>編輯的是記憶體裡的一份，一列一塊；畫面只送變了的列（<a href="#edit">57.3</a>）。</li>
+<li>存檔先寫別的地方，再用 <code>rename</code> 一次換過去（<a href="#save">57.4</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：不能復原，不能選取與複製。中文的每個 byte 會顯示成一個 <code>?</code>，內容不會壞。在桌面關掉終端機的視窗，沒有存的會不見。</p>
+<p>有了編輯器，就可以在 myVibeOS 裡面寫出一份原始碼。可是它還只是文字。下一章做一個編譯器，把它變成跑得起來的程式。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>edit notes.txt | cat</code> 會看到什麼？</summary><p>編輯器照樣把控制碼寫到 fd 1，只是中間多了一條 pipe。<code>cat</code> 原樣印出來，所以畫面看起來還是對的。這就是把命令放在同一條流裡的好處。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼暫存檔要放在同一個目錄，不放在根目錄？</summary><p><code>rename</code> 只改目錄項，而這裡的做法只處理同一個目錄。換目錄的話要在另一個目錄裡多做一格，那個目錄可能要再接一個 cluster；目錄搬家還要改它裡面的 <code>..</code>。</p></details>
+<details class="quiz"><summary>自我測驗 3：編輯器開著 <code>hi.c</code> 的時候，另一個終端機可以 <code>cat hi.c</code> 嗎？可以再開一個編輯器嗎？</summary><p>都可以。編輯器讀完就關掉檔案了。兩個編輯器都存檔的話，後存的那一份會蓋掉前一份，沒有人會提醒你。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>ESC[2J</code> 之後接著印一個 <code>A</code>，它會在左上角嗎？</summary><p>不一定。這個命令只清畫面，不動游標，<code>A</code> 會在原來的位置。所以編輯器離開時送的是 <code>ESC[2J</code> 加上 <code>ESC[H</code>。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step56.html">← 前章 Step 56：視窗裡的 shell</a>
+  <a href="step58.html">後章 → Step 58：編譯器的骨架</a>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>6d886d2</code>（<code>git show 6d886d2:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step57/</code>，實跑日期 2027-01-02，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step57.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

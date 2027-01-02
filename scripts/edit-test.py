@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """edit-test.py — 在主機上用隨機的按鍵測編輯器（Step 57）
 
-用法：make edit-test，或 python3 scripts/edit-test.py build/host/edit_host [幾回] [種子]
+用法：make edit-test，或 python3 scripts/edit-test.py build/host/edit_host build/host/vga_host [幾回] [種子]
 
   同一串按鍵給兩個編輯器：user/edit.c（配 tests/user/edit_host.c 的假 kernel），和下面用另一種方法寫的 Model
   （整個檔案是一個字串，游標是字串裡的位置）。存下來的檔案要一個 byte 都不差，畫面 24 列、狀態列與游標也要一樣。
+  另外把隨機的 byte（很多半截的、亂寫的控制碼）給 kernel/vga.c 與 ansi.py，兩邊的畫面要一樣。
 """
 import os
 import random
@@ -121,7 +122,7 @@ def run(host, d, raw, text=None, disk=-1, fail=-1, args=("f.txt",)):
         with open(f"{d}/f.txt", "wb") as f:
             f.write(text.encode("latin-1"))
     r = subprocess.run([os.path.abspath(host), "keys", str(disk), str(fail), *map(str, args)], cwd=d, capture_output=True, timeout=30)
-    out = r.stdout.decode("latin-1")
+    out = run.out = r.stdout.decode("latin-1")
     if r.returncode not in (0, 1):
         raise AssertionError(f"當掉了（{r.returncode}）：{r.stderr.decode(errors='replace')[:3000]}")
     if not out.endswith(TAIL):
@@ -186,13 +187,14 @@ def special(host):
     """隨機按不到的情況"""
     SAVE, QUIT = "\x13", "\x11"
 
-    def case(what, keys, want, text="one\ntwo\n", status=None, code=None, files=("f.txt", "keys"), check="f.txt", **more):
+    def case(what, keys, want, text="one\ntwo\n", status=None, code=None, files=("f.txt", "keys"), check="f.txt", said=None, **more):
         with tempfile.TemporaryDirectory() as d:
             got_code, s = run(host, d, separate(keys), text, **more)
             got = read(d, check) if want is not None else None
             last = "".join(s.rows[24]) if isinstance(s, Screen) else s
             assert got == want, f"{what}：檔案是 {got!r}"
             assert status is None or status in last, f"{what}：狀態列是 {last!r}"
+            assert said is None or said in run.out, f"{what}：沒有說 {said!r}"
             assert code is None or code == got_code, f"{what}：結束碼 {got_code}"
             assert sorted(os.listdir(d)) == sorted(files), f"{what}：檔案有 {os.listdir(d)}"
 
@@ -215,6 +217,25 @@ def special(host):
     case("找不到", ["\x06", "q", "enter"], "one\ntwo\n", status="not found: q")
     case("找字按 Esc", ["\x06", "t", "esc", "X", SAVE], "Xone\ntwo\n")
     case("參數太多", [], "one\ntwo\n", args=("f.txt", 1, 2), code=1)
+    case("問話的時候 Ctrl+C，不會晚一個鍵才說", ["\x06", "^C", "t", "enter", "right"], "one\ntwo\n", status="^S save")
+    case("硬碟滿了，同時又按了別的", ["X", SAVE + "\033[C"], "one\ntwo\n", disk=3, status="^S save", said="NOT SAVED: the disk is full")
+    long = "a" * 50 + "/f.txt"
+    for name, want in ((long, "...aaaaaaa/f.txt (changed)  line 1 of 1  NOT SAVED: the disk is full"), ("b" * 62 + "/f", "That path is too long. Save as:")):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(d + "/" + os.path.dirname(name))
+            code, s = run(host, d, separate(["X", SAVE]), disk=0, args=(name,))
+            assert want in run.out, f"長的路徑：沒有說 {want!r}"
+    for n in (40, 60):                                       # 問話的答案太長：看得到最後打的
+        case("長的答案", ["a", SAVE] + list("x" * n + "yz"), None, text=None, args=(), files=["keys"], said="Save as: " + ("x" * 78)[:min(n, 67)] + "yz")
+    with tempfile.TemporaryDirectory() as d:                 # 上次斷電留下來的暫存檔：不能蓋掉，正在改的就是它也一樣
+        for name, text in (("E7.TMP", "old"), ("E8.TMP", "older")):
+            with open(f"{d}/{name}", "w") as f:
+                f.write(text)
+        run(host, d, separate(["X", SAVE]), "one\n")
+        assert (read(d, "E7.TMP"), read(d, "E8.TMP"), read(d)) == ("old", "older", "Xone\n"), "蓋掉了別人的暫存檔"
+        run(host, d, separate(["X", SAVE]), disk=2, args=("E7.TMP",))
+        assert read(d, "E7.TMP") == "old", "正在改的檔案不見了"
+        assert sorted(os.listdir(d)) == ["E7.TMP", "E8.TMP", "f.txt", "keys"], os.listdir(d)
     for fail in range(1, 14):                                # 第幾次要記憶體失敗：不能當掉，也不能把檔案弄壞
         keys = ["enter", "a", "down", "b", "up", "up", "end", "del", "enter", SAVE, QUIT, "n"]
         with tempfile.TemporaryDirectory() as d:
@@ -224,13 +245,32 @@ def special(host):
             assert isinstance(s, Screen) or "not enough memory" in s, f"第 {fail} 次 malloc 失敗：{s!r}"
 
 
+def garbage(vga, seed):
+    """亂七八糟的輸出：主控台不能把游標弄到畫面外面，也要和 ansi.py 印得一樣"""
+    rnd = random.Random(seed)
+    pieces = ["\033", "\033[", "\033[K", "\033[2J", "\033[7m", "\033[m", "\033[0;7m", "\033[1m", "\033[H", "\033[?25l", "\033[999;999H", "\033[99999999999;3H", "\033[0;0H",
+              "\033[;5H", "\033[3;4;5H", "\033[1K", "\033[J", "\n", "\r", "\b", "\t", "\f", "abc", "x" * 79, "\xff", "\0", "\033(B", "\033M", ";", "5", "H"]
+    s = "".join(rnd.choice(pieces) if rnd.random() < 0.8 else f"\033[{rnd.randrange(30)};{rnd.randrange(90)}H" for _ in range(300))
+    r = subprocess.run([os.path.abspath(vga)], input=s.encode("latin-1"), capture_output=True, timeout=20)
+    assert r.returncode == 0, f"vga.c 出錯（{r.returncode}）：{r.stderr.decode(errors='replace')[:1000]}"
+    *cells, x, y = r.stdout.split()
+    want = Screen().feed(s)
+    got = [int(c, 16) for c in cells]
+    for i, c in enumerate(got):
+        here = ord(want.rows[i // 80][i % 80]) | (0x7000 if want.reverse[i // 80][i % 80] else 0x0700)
+        assert c == here, f"第 {i // 80} 列第 {i % 80} 格是 {c:04x}，應該 {here:04x}；輸出 {s!r}"
+    assert (int(x), int(y)) == (want.x, want.y), f"游標在 {(int(x), int(y))}，應該 {(want.x, want.y)}"
+
+
 def main():
-    host, rounds, first = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 2000, int(sys.argv[3]) if len(sys.argv) > 3 else 1
+    host, vga = sys.argv[1:3]
+    rounds, first = int(sys.argv[3]) if len(sys.argv) > 3 else 2000, int(sys.argv[4]) if len(sys.argv) > 4 else 1
     special(host)
 
     def safe(seed):
         try:
             one(host, seed)
+            garbage(vga, seed)
         except AssertionError as e:
             return f"種子 {seed}：{e}"
 
@@ -240,7 +280,7 @@ def main():
         print("FAIL:", b)
     if bad:
         sys.exit(f"FAIL: {rounds} 回裡有 {len(bad)} 回不對")
-    print(f"PASS: 編輯器：{rounds} 回隨機按鍵，檔案、畫面、游標都和另一份算的一樣；特別的情況也都對")
+    print(f"PASS: 編輯器：{rounds} 回隨機按鍵，檔案、畫面、游標都和另一份算的一樣；特別的情況與亂寫的控制碼也都對")
 
 
 if __name__ == "__main__":

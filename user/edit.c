@@ -154,7 +154,7 @@ static void send_goto(int row, int col) {
     send("H", 1);
 }
 
-/* 第 row 列應該是 want_row（後面補空白到 ANSI_COLS - 1 格）：和螢幕上的一樣就不送 */
+/* 第 row 列應該是 text 這 n 個字（後面補空白到 ANSI_COLS - 1 格）：和螢幕上的一樣就不送 */
 static void show_row(int row, char *text, int n, int reverse) {
     int same = 1, end;
     while (n < ANSI_COLS - 1) text[n++] = ' ';
@@ -210,7 +210,9 @@ static void draw(const char *ask) {
     if (ask) {
         n = add(row, 0, ask);
     } else {
-        n = add(row, 0, name[0] ? name : "(no name)");
+        int len = strlen(name);            /* 太長只留後面（檔名在那裡）：不然後面的話會被擠出去，包括「沒有存好」 */
+        n = add(row, 0, len == 0 ? "(no name)" : len > 16 ? "..." : name);
+        if (len > 16) n = add(row, n, name + len - 13);
         n = add(row, n, changed ? " (changed)  line " : "  line ");
         n = add_int(row, n, cy + 1);
         n = add(row, n, " of ");
@@ -222,7 +224,9 @@ static void draw(const char *ask) {
     show_row(ROWS, row, n, 1);
     if (ask) send_goto(ROWS, end < ANSI_COLS - 1 ? end : ANSI_COLS - 2);
     else     send_goto(cy - top, col - left);
-    write(1, out, nout);
+    for (int done = 0, r; done < nout; done += r > 0 ? r : 0) {
+        if ((r = write(1, out + done, nout - done)) < 0 && r != -EINTR) break;     /* 終端機滿了又剛好有人按 Ctrl+C：只寫了一部分 */
+    }
     nout = 0;
 }
 
@@ -275,9 +279,11 @@ static int ask_line(const char *question, char *answer, int size) {
     int len = strlen(answer);
     for (;;) {
         char row[ANSI_COLS];
-        row[add(row, add(row, 0, question), answer)] = 0;
+        int n = add(row, 0, question), room = ANSI_COLS - 2 - n;
+        row[add(row, n, len > room ? answer + len - room : answer)] = 0;          /* 放不下就看後面：正在打的是那裡 */
         draw(row);
         int c = get_key();
+        interrupted = 0;                   /* 問話的時候按 Ctrl+C：不理它，也不要留到下一個鍵才說 */
         if (c == '\n' || c == '\r') return len > 0;
         if (c == K_ESC || c == K_CLOSED) return 0;
         if (c == '\b' && len > 0) answer[--len] = 0;
@@ -293,6 +299,7 @@ static int ask_yes_no(const char *question) {
     for (;;) {
         draw(question);
         int c = get_key();
+        interrupted = 0;
         if (c == 'y' || c == 'Y') return 'y';
         if (c == 'n' || c == 'N') return 'n';
         if (c == K_ESC || c == K_CLOSED) return 0;
@@ -362,15 +369,19 @@ static int write_text(int fd, int *total) {
     return flush_block(fd);
 }
 
-/* 寫到 E<pid>.TMP，再換成 path。回 0 或負的錯誤碼；不是 0 的話 path 和原本一模一樣 */
+/* 寫到 E<數字>.TMP，再換成 path。數字從 pid 開始，找一個沒有人用的：上次斷電留下來的那一個，可能是唯一的一份。
+ * 回 0 或負的錯誤碼；不是 0 的話 path 和原本一模一樣 */
 static int save_as(const char *path) {
     char temp[PATH_MAX + 20];
-    int dir = 0, n, r, fd, total = 0;
+    int dir = 0, n, r, fd, total = 0, num = getpid();
     for (int i = 0; path[i]; i++) if (path[i] == '/') dir = i + 1;
     copy(temp, path, dir);                 /* 同一個目錄：換名字只能在同一個目錄裡 */
     temp[dir] = 'E';
-    n = add_int(temp + dir, 1, getpid());
-    temp[dir + add(temp + dir, n, ".TMP")] = 0;
+    do {
+        n = add_int(temp + dir, 1, num++);
+        temp[dir + add(temp + dir, n, ".TMP")] = 0;
+        if ((fd = open(temp)) >= 0) close(fd);
+    } while (fd >= 0 || fd == -EBUSY || fd == -EISDIR);
     if ((fd = creat(temp)) < 0) return fd;
     r = write_text(fd, &total);
     close(fd);
@@ -380,9 +391,9 @@ static int save_as(const char *path) {
         return r;
     }
     changed = 0;
-    char num[13];
-    num[12] = 0;
-    say("saved, bytes: ", num + int_text(total, num, 12));
+    char bytes[13];
+    bytes[12] = 0;
+    say("saved, bytes: ", bytes + int_text(total, bytes, 12));
     return 0;
 }
 
@@ -392,7 +403,7 @@ static int save(void) {
     int r = name[0] ? save_as(name) : -EINVAL;
     while (r == -EINVAL || r == -ENAMETOOLONG || r == -EISDIR || r == -ENOTDIR || r == -ENOENT) {      /* 是名字不行：換一個，打的字不能丟 */
         other[0] = 0;
-        if (!ask_line(name[0] ? "That name does not work. Save as: " : "Save as: ", other, sizeof other)) {
+        if (!ask_line(!name[0] && r == -EINVAL ? "Save as: " : r == -ENAMETOOLONG ? "That path is too long. Save as: " : "That name does not work. Save as: ", other, sizeof other)) {
             say("not saved", "");
             return 0;
         }
@@ -510,7 +521,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_interrupt);          /* 沒有接住的話，Ctrl+C 會讓還沒存的字全部不見 */
     write(1, "\033[m\033[2J", 7);
     for (;;) {
-        if (next_key == nkeys) draw(0);    /* 已經打進來的鍵先做完，再畫一次就好 */
+        if (next_key == nkeys || message[0]) draw(0);      /* 已經打進來的鍵先做完，再畫一次就好；有話要說的話一定要畫出來 */
         c = get_key();
         message[0] = 0;
         if (interrupted) {

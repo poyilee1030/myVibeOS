@@ -314,7 +314,7 @@ static int finish(const char *name, int pid, int *code) {
         puts(" (");
         putd(w);
         puts(")\n");
-    } else if (*code >= 128) {
+    } else if (*code < 0 || *code >= 128) {     /* 當掉是 -1，被 signal 結束是 128 加號碼 */
         puts("\033[m");                    /* 不是自己結束的：可能停在反白的中間，替它恢復（Step 57）*/
     }
     return w;
@@ -732,10 +732,11 @@ int main(void) {
             }
             if (esc == 2) {                      /* 方向鍵這些是 ESC [ 開頭的一串，到字母或 ~ 為止：這裡用不到，整串不要（Step 57）*/
                 if (c >= '@') esc = 0;
-                continue;
+                if (c != '\n') continue;
             }
             if (c == 27 || (esc && c == '[')) {
-                esc = c == 27 ? 1 : 2;
+                struct pollent p = { 0, POLL_IN, 0 };
+                esc = c == '[' ? 2 : next_key < nkeys || poll(&p, 1, 0) > 0;       /* 後面馬上沒有東西：只是按了 Esc */
                 continue;
             }
             esc = 0;
