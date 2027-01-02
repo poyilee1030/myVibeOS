@@ -68,6 +68,12 @@ static int child_fills(int x) {                    /* 子行程畫一塊就結�
 static int test(int fd) {
     struct screeninfo other;
     int pid = fork(), code = -1, ok = 1;
+    if (pid < 0) {
+        puts("gfx: cannot fork with the screen open: ");
+        putd(pid);
+        puts("\n");
+        return 0;
+    }
     if (pid == 0) exit(screen_open(&other, font) == -EBUSY ? 0 : 1);
     wait(pid, &code);
     puts(code == 0 ? "gfx: a second program gets -16\n" : "gfx: a second program GOT IN\n");

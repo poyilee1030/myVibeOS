@@ -1,0 +1,163 @@
+<!--LEDE-->
+<p>從第 5 章到現在，畫面都是 80×25 格文字。這一章換成 1024×768 個像素：把顯示卡的記憶體交給一個 ring 3 的程式，讓它自己畫漸層、方塊與字，程式結束時再換回文字。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>圖形模式的畫面就是一塊記憶體，一個像素 4 bytes。kernel 只負責換模式，以及保證換得回來。</dd>
+<dt>誰和誰互動</dt><dd><code>GFX.ELF</code> 呼叫 <code>screen_open</code> 拿到一個 fd，再用 <code>mmap</code> 拿到像素。kernel 的 <code>screen.c</code> 跟顯示卡說話。</dd>
+<dt>這一章不講</dt><dd>滑鼠、視窗（後面幾章）；真的顯示卡怎麼換模式。</dd>
+<!--FILES-->
+kernel/screen.h | 新檔：換過去、換回來 | back
+kernel/screen.c | 新檔：存暫存器與字型、換模式、還原 | back
+kernel/vga.c | 文字在 RAM 留一份；圖形模式時不寫顯示卡 | back
+kernel/vga.h | 同上 | back
+kernel/file.h | fd 多一種：畫面 | fd
+kernel/file.c | 同上；最後一個人走了就換回文字 | fd
+kernel/vm.h | 一種新的段：裝置的記憶體 | device
+kernel/vm.c | 同上：不算頁數、不搬走、不還 | device
+kernel/paging.h | PTE 多一個記號 | device
+kernel/paging.c | <code>fork</code> 與拿掉映射時看那個記號 | device
+kernel/syscall_nr.h | 44 號；<code>struct screeninfo</code> | fd
+kernel/syscall.c | <code>screen_open</code>；<code>mmap</code> 認得畫面 | fd
+kernel/isr.c | 停機之前先換回文字 | back
+kernel/lock.c | 同上 | back
+kernel/wait.c | 同上 | back
+kernel/task.c | 同上 | back
+kernel/io.h | 一次 16 位元的 port | back
+kernel/kernel.c | 開機時找顯示卡 | pixels
+kernel/layout.h | kernel 留 224 KB、檔案系統 512 KB | pixels
+user/draw.h | 新檔：畫布 | font
+user/draw.c | 新檔：長方形與字 | font
+user/gfx.c | 新檔：<code>GFX.ELF</code> | pixels
+user/ulib.h | <code>screen_open</code> | fd
+scripts/screen-check.py | 新檔：看畫面上的點與字 | pixels
+scripts/qemu-check.sh | 可以選顯示卡 | pixels
+scripts/mkfat.py | 檔案系統加大 | pixels
+tests/gfx.keys | 新檔 | pixels
+tests/gfx.screen | 新檔 | pixels
+<!--BODY-->
+<h2 id="pixels">畫面就是一塊記憶體</h2>
+<h3>先跑一次：GFX.ELF</h3>
+<p>開機，在 shell 打 <code>gfx</code>，把畫面拍下來，結束之後再拍一張。主機上的 <code>scripts/screen-check.py</code> 看圖：指定的點是什麼顏色、指定的地方寫了什麼字。</p>
+@@C run=step52/pixels@@
+@@O run=step52/pixels lines=1-9 marks=2,3,4,5,9@@
+<ol class="marks">
+<li>20 項裡有點的顏色、畫出來的那一行字，也有換回文字之後的整個畫面：和「把序列埠的紀錄印在 80×25 的終端機上」一格一格比。</li>
+<li>顯示記憶體在 <code>0xfd000000</code>，16 MB。記憶體只有 128 MB，所以這個位址不是 RAM，是 PCI 裝置（第 29 章）的 BAR。</li>
+<li>第二個程式要開畫面，拿到 -16。</li>
+<li>太長、不共用、長度 0，三種不合理的 <code>mmap</code> 都拿到 -22。</li>
+<li>拿著畫面的子行程被殺掉，畫面才換回文字。</li>
+</ol>
+<figure class="screen" id="s-gfx"><img src="@@DATA:figs/step52-gfx.png@@" alt="1024×768 的畫面：左上黑，往右變紅，往下變藍；上面一排紅、綠、藍三個方塊，中間一行黃色的字 Hello from ring 3，右下角一小塊白色"><figcaption>@@SCR:s-gfx@@ — QEMU 的 <code>screendump</code>。右下角的白色方塊有一半以上在畫面外，只畫看得到的那一角。</figcaption></figure>
+<p>想自己看的話打 <code>make run-gui</code>，QEMU 會開一個視窗。<code>make run-curses</code> 看不到：它只會畫文字。</p>
+<p>在圖形模式，第 y 列第 x 個像素在「y × 一列幾 bytes ＋ x × 4」，值是 <code>0x00RRGGBB</code>。整個畫面 3 MB，寫一個數字就亮一個點。這塊記憶體叫 <strong>framebuffer</strong>。</p>
+<p>「一列幾 bytes」要問顯示卡，不能用寬 × 4 去猜。這張卡剛好一樣，很多卡為了對齊會多留幾個。猜錯的話，每一列都往旁邊偏一點，整張圖是斜的。</p>
+<p>畫之前先確定自己還在畫面裡。記憶體不知道什麼是「右邊界」：多寫幾個像素，就寫到下一列的開頭。</p>
+@@L path=user/draw.c lines=6-14 hot=7,10,11 cap="fill：先把長方形切到畫面裡，再填"@@
+<div class="ask"><p class="q">framebuffer 是什麼？存取它和存取一般的 RAM 有什麼不同？</p>
+<p><strong>一塊記憶體，內容就是螢幕上的像素。CPU 寫進去，顯示卡每秒讀很多次、送到螢幕。它在裝置上，不在 RAM 裡：寫要經過匯流排，讀更慢；通常設成 write-combining，把連續的寫入併成一次送。作業系統不能把它當成空的頁配給別人，也不能搬到硬碟。</strong></p>
+<p>myVibeOS：沒有設 write-combining，用的是 BIOS 給那一段位址的設定（不快取）。Linux 用 PAT 設。</p></div>
+
+<h2 id="font">字也是畫出來的</h2>
+<h3>先跑一次：一個 A 長什麼樣子</h3>
+<p>圖形模式沒有人替我們畫字。<code>gfx font</code> 把字型印出來，第 34 行是 <code>A</code>：</p>
+@@C run=step52/font@@
+@@O run=step52/font lines=1-17 marks=1,4@@
+<ol class="marks">
+<li>一個字 16 個 byte。</li>
+<li>一個 byte 是一列 8 個點，最左邊的點是最高的那個位元。</li>
+</ol>
+<!--gen:f-two-->
+<!--/gen:f-two-->
+<p>文字模式時我們寫的是「這一格放第 65 號」，顯示卡去查字型，畫出 16 列 8 個點。現在輪到程式自己查：</p>
+@@L path=user/draw.c lines=17-25 hot=19,20,22 cap="glyph：點是 1 才寫，是 0 的地方不動"@@
+<p>字型從哪裡來？repo 裡沒有放字型檔。顯示卡開機時就有一份，文字模式正在用它。所以在換過去之前，先從顯示卡裡讀出來，順便交給程式。</p>
+
+<h2 id="back">換得過去，也要換得回來</h2>
+<h3>先跑一次：忘了還原字型</h3>
+<p>換過去只要寫五個暫存器。換回來比較麻煩。把還原字型的那一行拿掉，再跑同一份測試：</p>
+@@C run=step52/garbage@@
+@@O run=step52/garbage lines=1-7 marks=2,3,4@@
+<ol class="marks">
+<li>序列埠上看起來一切正常：字都送出去了，順序也對。</li>
+<li>螢幕上 25 列沒有一列認得出來。</li>
+<li>只看文字紀錄的測試不會發現，所以這一章要看畫面。</li>
+</ol>
+<!--gen:f-same-->
+<!--/gen:f-same-->
+<p>兩種模式用的是同一塊記憶體。像素從開頭寫起，文字和字型都在那裡。而且打開圖形模式時，顯示卡會順手改掉幾個 VGA 的暫存器，關掉時不會改回來。所以進去之前要把三樣東西留一份：</p>
+<table class="t">
+<thead><tr><th>什麼</th><th>放哪裡</th><th>沒還原會怎樣</th></tr></thead>
+<tbody>
+<tr><td>暫存器</td><td>讀出來，存 39 個</td><td>畫面大小不對，什麼都看不到</td></tr>
+<tr><td>字型</td><td>讀出來，存 4 KB</td><td>每個字都是亂點</td></tr>
+<tr><td>文字</td><td><code>vga.c</code> 平常就在 RAM 裡多寫一份</td><td>畫面上是殘留的像素</td></tr>
+</tbody>
+</table>
+@@L path=kernel/screen.c lines=101-112 hot=102,103,104,109,110 cap="screen_enter：先存，再換"@@
+@@L path=kernel/screen.c lines=118-128 hot=120,123,124,125 cap="screen_leave：順序反過來"@@
+<p>文字為什麼不也是「換之前讀出來」？因為圖形模式的時候，別的行程還在印字。kernel 平常就寫兩份，圖形模式時只寫 RAM 那一份，換回來時整份畫上去，中途印的字也在。</p>
+<p>還有一種情況一定要換回來：kernel 自己出事了。圖形模式時印「為什麼停機」，沒有人看得到，只看到一張不動的圖。所以每一個停機的地方，印字之前先呼叫 <code>screen_leave</code>。</p>
+<p>讀字型要多做幾步。文字模式的顯示記憶體分成四個平面，平常 CPU 只看得到放字與顏色的那兩個，字型在第 2 個。要先設暫存器把第 2 個平面接到 <code>0xA0000</code>，讀完再設回來：</p>
+@@L path=kernel/screen.c lines=79-92 hot=81,82,83,87,91 cap="font：同一段程式，讀和寫都用它"@@
+<p>QEMU 預設的顯示卡有一組簡單的暫存器：號碼寫進 port <code>0x1CE</code>，值在 <code>0x1CF</code>。寬、高、一個像素幾位元，寫好再打開就行。真的顯示卡沒有這一組。</p>
+<div class="ask"><p class="q">真的機器上，作業系統怎麼換到圖形模式？</p>
+<p><strong>三種辦法。開機時還在 real mode，就請 BIOS（VBE 的 int 0x10）換好，之後一直用那個模式。UEFI 的機器，韌體開機時就是圖形模式，把 framebuffer 的位址交給作業系統（GOP）。要能隨時換解析度，就要那張顯示卡自己的驅動程式，直接設它的時脈與掃描電路（kernel mode setting）。</strong></p>
+<p>myVibeOS：三種都不是，用的是只有模擬器才有的簡單介面（Bochs VBE）。</p></div>
+
+<h2 id="fd">用一個 fd 代表畫面</h2>
+<h3>先跑一次：三種不好的結束</h3>
+<p>@@S:pixels@@ 的那份測試裡，程式用四種方式離開圖形模式：好好結束、Ctrl+C、寫壞指標、被別人 <code>kill</code>。每一次都拍了照，每一次都是文字畫面。要注意的是程式裡沒有「換回文字」這一行：</p>
+@@L path=user/gfx.c lines=26-33 hot=27,29,31 cap="start：打開、接進來。整個程式沒有關掉它的地方"@@
+<p>當掉的程式沒有機會收拾。所以收拾的事要交給 kernel，而 kernel 已經有一個現成的機制：行程不管怎麼結束，開著的 fd 都會關掉。畫面也用一個 fd 代表，就不用另外記「誰在用」。</p>
+<!--gen:f-fd-->
+<!--/gen:f-fd-->
+@@L path=kernel/file.c lines=542-557 hot=550,555,556 cap="file_screen：和開檔、開 socket 同一個樣子"@@
+<p>映射也算一個人。程式拿到像素之後把 fd 關掉，畫面還在，因為那一段 <code>mmap</code> 還指著它。這和檔案的規矩一樣（第 35 章）。</p>
+
+<h2 id="device">裝置的記憶體不是 RAM</h2>
+<h3>先跑一次：把它當成普通的頁</h3>
+<p><code>fork</code> 抄 page table 的時候，每一個頁框都要記「多一個人在用」。顯示記憶體的頁框不歸我們管，沒有地方記。拿掉那個判斷：</p>
+@@C run=step52/share@@
+@@O run=step52/share lines=2-4 marks=3@@
+<ol class="marks">
+<li>只要畫面開著，就不能 <code>fork</code>。錯誤碼說的還是「記憶體不夠」，看不出真正的原因。</li>
+</ol>
+<p>這種頁有四件事和 RAM 不同：</p>
+<table class="t">
+<thead><tr><th>什麼時候</th><th>RAM 的頁</th><th>顯示記憶體的頁</th></tr></thead>
+<tbody>
+<tr><td>登記</td><td>答應幾頁，用到才配（第 34 章）</td><td>不算，現在就映射好</td></tr>
+<tr><td><code>fork</code></td><td>人數加一，改成寫的時候才複製</td><td>照抄 PTE：兩邊都看到同一個畫面</td></tr>
+<tr><td>記憶體不夠</td><td>可以搬到硬碟（第 36 章）</td><td>不能搬</td></tr>
+<tr><td>拿掉</td><td>還給 PMM</td><td>不還：它本來就不是 PMM 給的</td></tr>
+</tbody>
+</table>
+@@L path=kernel/vm.c lines=320-332 hot=322,323,327,329,330 cap="vm_map_device：沒有一頁是用到才配的"@@
+<p>因為寫了就在畫面上，這種映射一定是共用的。程式要求「自己一份」的話，kernel 說 -22，不要假裝做得到。</p>
+<div class="ask"><p class="q">mmap 一個裝置，和 mmap 一個檔案有什麼不同？</p>
+<p><strong>檔案的頁在 page cache 裡，是 RAM，可以丟掉再讀回來；第一次碰到才 page fault。裝置的頁就是裝置自己的位址，驅動程式把 PTE 直接指過去（Linux 的 remap_pfn_range），沒有 page cache、不能換出去，快取的方式也要照裝置的需要設。</strong></p>
+<p>myVibeOS：<code>mmap</code> 看 fd 是哪一種，走兩條不同的路。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>把一列的 bytes 當成寬 × 4</h3><dl><dt>症狀</dt><dd>換一張卡或換個解析度，圖就斜了</dd><dt>後果</dt><dd>每一列都差一點，越下面差越多</dd><dt>正解</dt><dd>問顯示卡（@@S:pixels@@）</dd></dl></div>
+<div class="pit"><h3>畫到畫面外面</h3><dl><dt>症狀</dt><dd>右邊超出去的部分，出現在左邊下一列；最下面的直接 #PF</dd><dt>後果</dt><dd>記憶體沒有邊界</dd><dt>正解</dt><dd>先切到畫面裡再畫（@@S:pixels@@）</dd></dl></div>
+<div class="pit"><h3>只還原暫存器</h3><dl><dt>症狀</dt><dd>回到文字模式，每個字都是亂點</dd><dt>後果</dt><dd>字型被像素蓋掉了（@@S:back@@）</dd><dt>正解</dt><dd>暫存器、字型、文字，三樣都存</dd></dl></div>
+<div class="pit"><h3>CRTC 的前 8 個暫存器寫不進去</h3><dl><dt>症狀</dt><dd>還原之後畫面是奇怪的大小</dd><dt>後果</dt><dd>第 <code>0x11</code> 個的最高位元是寫入保護</dd><dt>正解</dt><dd>先清掉那個位元，再寫其他的（@@S:back@@）</dd></dl></div>
+<div class="pit"><h3>讓程式自己負責換回來</h3><dl><dt>症狀</dt><dd>程式當掉一次，就只能重開機</dd><dt>後果</dt><dd>當掉的程式不會執行最後那一行（@@S:fd@@）</dd><dt>正解</dt><dd>用 fd 代表畫面，kernel 關檔時換回來</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>圖形模式的畫面是一塊記憶體，寫一個數字亮一個點（@@S:pixels@@）。</li>
+<li>字是查字型、一點一點畫的（@@S:font@@）。</li>
+<li>進去之前存三樣，出來還原三樣（@@S:back@@）。</li>
+<li>用 fd 代表畫面，程式怎麼死都換得回來（@@S:fd@@）。</li>
+<li>裝置的記憶體可以映射，不能配、不能搬、不能還（@@S:device@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：只有 1024×768 一種大小，只認得 QEMU 的這張卡，在真的電腦上會說沒有圖形。同時只准一個程式用。等按鍵還是跟主控台要，所以看不到「放開」，也沒有滑鼠。這些測試看的是 QEMU 存下來的圖檔，不是真的螢幕。</p>
+<p>下一章收滑鼠，讓按鍵與滑鼠變成一條事件的佇列。</p>
+
+<details class="quiz"><summary>自我測驗 1：測試為什麼不把整張圖和「正確的圖」比？</summary><p>差一個像素就紅，卻看不出哪裡錯。指定幾個點、指定一行字，紅的時候就知道是哪一件事壞了。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>vga.c</code> 捲動的時候，從 RAM 那一份讀，不從 <code>0xB8000</code> 讀。除了比較快，還有什麼理由？</summary><p>圖形模式的時候，<code>0xB8000</code> 讀到的不是文字。從那裡讀再寫回來，RAM 裡那一份就被弄髒了。</p></details>
+<details class="quiz"><summary>自我測驗 3：程式 <code>mmap</code> 拿到像素之後，把 fd 關掉，會換回文字嗎？</summary><p>不會。那一段映射也拿著同一個開檔物件，人數還不是 0。拿掉映射，或程式結束，才會。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼顯示記憶體的頁不能搬到硬碟？</summary><p>搬走之後那個位址要改成「不在」，可是顯示卡不看我們的 page table，它照樣從自己的記憶體讀。搬走也不會多出一個頁框：它本來就不是 RAM。</p></details>
