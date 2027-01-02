@@ -28,7 +28,7 @@ tests/races-swap.expect | 新檔 | why
 <h3>先跑一次：兩條在兩顆 CPU 上</h3>
 <p>開兩條空轉的執行緒，再看 <code>ps</code>。接著跑 <code>run races</code>，它讓兩條在同一刻搶同一件事：</p>
 @@C run=step50/ok@@
-@@O run=step50/ok lines=@OK@ marks=@OKM@@@
+@@O run=step50/ok lines=1-18 marks=3,7,10,11@@
 <ol class="marks">
 <li>同一個 pid，三個號碼，在三顆不同的 CPU 上。上一章這裡只會有一條 <code>running</code>。</li>
 <li>兩條同時第一次碰同一頁，只能配一個頁框。</li>
@@ -70,22 +70,22 @@ tests/races-swap.expect | 新檔 | why
 <h3>怎麼找出每一處</h3>
 <p>這種錯跑一次多半不會壞。兩件事要剛好撞在一起，中間可能只有幾個指令的空隙。「跑了一次沒事」不是證據。</p>
 <p>所以測試做兩件事。第一，兩條先在 <code>meet</code> 對齊，空轉等對方，都到了才一起動手，重複幾百次。第二，kernel 裡每一個「看完」與「照看到的去做」之間放一個 <code>race_window()</code>。平常它是 0，什麼都不做；開機測試把它設大，空隙就變成幾百倍長，幾乎每次都撞得到。</p>
-@@L path=kernel/lock.h find="static inline void race_window" to="^}" hot="race_spin" cap="race_window：把空隙拉長"@@
+@@L path=kernel/lock.h lines=60-62 hot=60,61 cap="race_window：把空隙拉長"@@
 
 <h2 id="fill">多出一頁：先填好，再放上去</h2>
 <h3>先跑一次：不再看一次</h3>
 <p>兩條同時碰同一頁。兩顆 CPU 都 page fault，都看到表裡是空的，都去拿一個頁框：</p>
 @@C run=step50/twice@@
-@@O run=step50/twice lines=@TW@ marks=1@@
+@@O run=step50/twice lines=1-2 marks=2@@
 <ol class="marks">
-<li>後放上去的蓋掉先放的。先寫的那一條，字寫在被蓋掉的那一頁上，不見了。那個頁框也沒有人會還。</li>
+<li>320 頁、每頁兩條各寫一次，少了 200 次。後放上去的蓋掉先放的，先寫的那一條，字寫在被蓋掉的那一頁上。那個頁框也沒有人會還。</li>
 </ol>
 <h3>先跑一次：先放上去，再填</h3>
 <p>第二種錯更難看出來。以前是先把新的頁框映射好，再經過那個位址把它清成 0，中間關著中斷。關中斷只擋得住自己這一顆：</p>
 @@C run=step50/early@@
-@@O run=step50/early lines=@EA@ marks=1@@
+@@O run=step50/early lines=1-2 marks=2@@
 <ol class="marks">
-<li>另一條讀到還沒清的內容。那是上一個行程留下來的，可能是它的密碼。</li>
+<li>頁框上次被寫滿 1234，還掉之後又拿到。另一條讀到還沒清掉的內容一萬多次。這裡是自己以前寫的，換成別的行程留下來的，可能就是它的密碼。</li>
 </ol>
 <p>兩件事一起解決。新的頁框先接到 kernel 自己的一個<strong>窗口</strong>，在那裡填好。窗口是每顆 CPU 自己一頁的虛擬位址，別人不會用到。填好之後才拿鎖、再看一次表，還是空的才寫進去：</p>
 <!--gen:f-fill-->
@@ -118,15 +118,15 @@ tests/races-swap.expect | 新檔 | why
 <figcaption>@@FIG:f-fill@@ — 第一次看是提示，鎖裡面那一次才算。別條從來看不到填到一半的頁。</figcaption>
 </figure>
 <!--/gen:f-fill-->
-@@L path=kernel/vm.c find="static int fill_page(" to="^}" hot="pmm_alloc_promised|paging_window|spin_lock|still_missing|if (mine)|if (!mine)" cap="fill_page：在看不到的地方填，最後才放"@@
+@@L path=kernel/vm.c lines=187-206 hot=187,191,196,199,200,201,203 cap="fill_page：在看不到的地方填，最後才放"@@
 <p>填的時候沒有拿鎖，所以兩條可能都填了一頁。晚到的那一條看到已經有了，就把自己的還回去，白做一次而已。反過來，拿著鎖填的話，另一條要一直等，而且拿頁框的時候可能要騰位子、要等大鎖，手上就不能有這一把小鎖。</p>
 <p><code>sbrk</code> 是同一種：</p>
 @@C run=step50/grow@@
-@@O run=step50/grow lines=@GR@ marks=1@@
+@@O run=step50/grow lines=1-2 marks=2@@
 <ol class="marks">
-<li>兩條都從同一個地方往上長，拿到同一塊。這裡印的是「heap 壞了」，不是壞了幾次。</li>
+<li>兩條各要 200 塊，有 196 塊給了兩個人。兩條都看到 break 在同一個地方，都從那裡往上長。</li>
 </ol>
-@@L path=kernel/vm.c find="int32_t vm_sbrk(struct vm *vm, uint32_t n) {" to="^}" hot="pmm_promise|int same|if (same) h|pmm_unpromise" cap="vm_sbrk：答應好了再拿鎖，位置變了就重來"@@
+@@L path=kernel/vm.c lines=347-364 hot=347,351,356,357,362 cap="vm_sbrk：答應好了再拿鎖，位置變了就重來"@@
 <div class="ask"><p class="q">兩顆 CPU 同時對同一頁 page fault，kernel 要怎麼處理？</p>
 <p><strong>兩邊都當成正常的事。各自準備好一頁，拿鎖之後再看一次 PTE：還是空的就放上去，已經有了就把自己的那一頁還掉，直接返回，重做那條指令。重點是「拿到鎖之後再看一次」，因為第一次看的時候還沒有鎖。</strong></p>
 <p>myVibeOS：<code>fill_page</code> 就是這樣。Linux 也是，<code>do_anonymous_page</code> 先配好、清好一頁，拿到 page table 的鎖之後看 PTE 還是不是空的，不是就把頁還掉。它的鎖更細，每一張 page table 一把。</p></div>
@@ -135,9 +135,11 @@ tests/races-swap.expect | 新檔 | why
 <h3>先跑一次：只清自己的 TLB</h3>
 <p>CPU 查過的翻譯會記在自己的 TLB 裡。改了 page table，別顆不會知道。把這一章加的三處通知都拿掉：</p>
 @@C run=step50/stale@@
-@@O run=step50/stale lines=@ST@ marks=@STM@@@
+@@O run=step50/stale lines=1-4 marks=2,3,4@@
 <ol class="marks">
-@STL@
+<li>寫的那條，TLB 裡記的還是「可寫」。它繼續寫進和子行程共用的頁框，20 個子行程有 19 個看得到。</li>
+<li>一條寫了，頁框換成新的一份。另一條的 TLB 還指著舊的，讀到的還是以前的數字。</li>
+<li>那一頁已經拿掉 300 毫秒了，頁框也還了。另一條還在寫，不知道寫到誰的。</li>
 </ol>
 <p>這叫 <strong>TLB shootdown</strong>。不同的行程不會遇到，因為換行程時寫 CR3 會清掉整個 TLB。兩條執行緒用的是同一份表，沒有人會寫 CR3。</p>
 <!--gen:f-stale-->
@@ -180,7 +182,7 @@ tests/races-swap.expect | 新檔 | why
 <!--/gen:f-stale-->
 <p>順序很重要：先改 PTE，再讓每一顆忘掉舊的，<strong>最後</strong>才能把頁框還出去。還早了，別人拿去用，這邊還寫得進去。</p>
 <p>工具第 42 章就有了。<code>task_stop</code> 送中斷給正在跑這個位址空間的每一顆，它們會停在大鎖外面；我們放掉大鎖，它們進來的第一件事是清 TLB。當初是為了 swap 寫的，現在 <code>munmap</code>、<code>fork</code> 與 copy-on-write 都用它：</p>
-@@L path=kernel/vm.c find="if (f) file_hold(f);                   /* 真的" to="if (f) file_put(f);" hot="task_stop(vm)|forget|task_stop(0)" cap="vm_munmap：停下來、拿掉、放它們走"@@
+@@L path=kernel/vm.c lines=333-338 hot=333,334,335,336 cap="vm_munmap：停下來、拿掉、放它們走"@@
 <p>代價是要拿大鎖，還要等別顆停下來。所以先問 <code>vm_busy</code>：只有一條執行緒的行程，表只有自己在用，照舊走快的那條路。</p>
 <table class="t">
 <thead><tr><th>做什麼</th><th>別顆記得舊的會怎樣</th><th>要通知嗎</th></tr></thead>
@@ -193,20 +195,26 @@ tests/races-swap.expect | 新檔 | why
 </tbody>
 </table>
 <p>看得出規則：權限<strong>變寬</strong>不用通知，<strong>變窄</strong>或換地方就要。</p>
-@@L path=kernel/paging.c find="    if (IS_COW(pte) && vm_busy(vm) && pmm_frame_shared" to="    if (stop) task_stop(0);" hot="klock_need|task_stop(vm)|spin_lock(&vm->lock)|pte = pd_lookup|r = split" cap="cow_break：要換頁框才叫別顆停"@@
+@@L path=kernel/paging.c lines=455-469 hot=455,456,457,461,462,465 cap="cow_break：要換頁框才叫別顆停"@@
 <div class="ask"><p class="q">什麼是 TLB shootdown？為什麼它很貴？</p>
 <p><strong>一顆 CPU 改了 page table，而別顆的 TLB 可能還記得舊的翻譯，所以要送中斷請它們清掉，並且等它們都做完，才能重用那個頁框。貴在「等」：每一顆都要放下手上的事進 kernel 一趟，CPU 越多越久。常見的省法是一次清一批，或只通知真的跑過這個位址空間的那幾顆。</strong></p>
 <p>myVibeOS：只通知正在跑這個位址空間的。它們進來之後要等大鎖，比真的系統更貴。Linux 用 <code>mm_cpumask</code> 記著哪幾顆跑過，<code>munmap</code> 把要清的存成一批再送一次。</p></div>
 
 <h2 id="others">不是記憶體的也要看</h2>
-<p>讀寫 pipe 也不拿大鎖，所以那條路上碰到的東西都要重看一遍。</p>
+<h3>先跑一次：dup2 中間的空隙</h3>
+<p>讀寫 pipe 也不拿大鎖，所以那條路上碰到的東西都要重看一遍。第一個是測試抓到的，事先沒有想到。一條一直讀同一個 fd，另一條一直用 <code>dup2</code> 把它換成另一條 pipe。那個號碼從頭到尾都應該開著：</p>
+@@C run=step50/hole@@
+@@O run=step50/hole lines=1-2 marks=2@@
+<ol class="marks">
+<li><code>dup2</code> 以前是先關掉舊的、再放新的。中間有一下那個號碼是空的。</li>
+</ol>
+<p>POSIX 說 <code>dup2</code> 要一次換過去，現在是了。其他三件事也是同一種：</p>
 <p><strong>fd 表。</strong>從表裡拿到開檔物件、把人數加一，是兩個動作。別條剛好在中間 <code>close</code>，人數變成 0，物件還掉了，接著我們加一的是別人的記憶體。所以兩個動作放在同一把鎖裡：</p>
-@@L path=kernel/file.c find="static struct file *grab(struct task *t, int fd) {" to="^}" hot="spin_lock|lookup|file_hold|spin_unlock" cap="grab：看到它、算進自己，一次做完"@@
+@@L path=kernel/file.c lines=42-51 hot=42,44,45,47,48 cap="grab：看到它、算進自己，一次做完"@@
 <p><strong>進門時看到的。</strong>system call 一進來先看 fd 是不是 pipe，是就不拿大鎖。等真的拿到手，別條可能已經用 <code>dup2</code> 把它換成一個檔案了。所以拿到手之後再看一次是哪一種，不是 pipe 就補拿大鎖。</p>
-<p>測試也抓到一個意外的：<code>dup2</code> 以前是先關掉舊的、再放新的。中間有一下那個號碼是空的，另一條剛好在這時候讀，拿到 <code>-EBADF</code>。POSIX 說 <code>dup2</code> 要一次換過去，現在是了。</p>
 <p><strong>signal。</strong>一個 signal 送給行程，兩條同時走到回 ring 3 的門口，都看到「有一個要處理」，都去等大鎖。第一條拿走了，第二條等到之後要再看一次還有沒有：</p>
-@@L path=kernel/signal.c find="    sched_lock();                      /* Step 50：別條可能" to="^    }" hot="uint32_t ready|if (!ready)" cap="signal_deliver：等到鎖之後再看一次"@@
-<p>三件事的樣子都一樣：看了一眼，等了一下，然後照剛才看到的去做。上一章的等是<strong>睡著</strong>，這一章的等是<strong>搶鎖</strong>，道理沒有變。</p>
+@@L path=kernel/signal.c lines=173-179 hot=173,174,176 cap="signal_deliver：等到鎖之後再看一次"@@
+<p>這幾件事的樣子都一樣：看了一眼，等了一下，然後照剛才看到的去做。上一章的等是<strong>睡著</strong>，這一章的等是<strong>搶鎖</strong>，道理沒有變。</p>
 <div class="ask"><p class="q">什麼是 TOCTOU？舉一個例子。</p>
 <p><strong>Time of check to time of use：檢查的時候是對的，用的時候已經變了。例如先檢查檔案的權限、再打開它，中間有人把檔名換成指向別的檔案。解法是把檢查和使用放在同一把鎖裡，或拿到鎖之後再檢查一次，或改用一個不會變的東西，例如已經打開的 fd。</strong></p>
 <p>myVibeOS：<code>user_range_ok</code> 檢查過的位址，別條可能馬上 <code>munmap</code> 掉。讀寫 pipe 時不會出事，因為 <code>munmap</code> 要等我們停在門外，而我們抄完才會走到門口。</p></div>

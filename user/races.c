@@ -229,7 +229,11 @@ static int refill(void *arg) {
     for (int i = 0; i < 150; i++) {
         int pid = fork();
         if (pid == 0) exit(0);
+        for (volatile int wait = i * 100; wait; wait--) { }   /* 過一下再一次，每次隔得不一樣久：總有幾次剛好在它弄好第一頁的時候 */
+        int next = fork();
+        if (next == 0) exit(0);
         wait(pid, 0);
+        wait(next, 0);
     }
     stop = 1;
     return 0;

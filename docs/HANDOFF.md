@@ -70,7 +70,7 @@
 | Step 47 | 完成 | 中文約 3000 字；4 張 SVG（產生器 tools/svg_step47.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 48 | 完成 | 中文約 3400 字；4 張 SVG（產生器 tools/svg_step48.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 | Step 49 | 完成 | 中文約 3700 字；4 張 SVG（產生器 tools/svg_step49.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
-| Step 50 | 完成 | 中文約 @N50@ 字；3 張 SVG（產生器 tools/svg_step50.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
+| Step 50 | 完成 | 中文約 3300 字；3 張 SVG（產生器 tools/svg_step50.py，librsvg 轉 PNG 看過，沒在瀏覽器看）；TOOLS_SHIM |
 
 ## 新章 checklist（Step 8 起）
 
