@@ -269,9 +269,11 @@ class Block:
             r = s.run(env, v)
             if r is not None:
                 break
-        for n in self.names:                                  # 出了大括號，裡面宣告的就沒有了
-            v.pop(n, None)
-        v.update(env.hidden)
+        for n, old in env.hidden.items():                     # 出了大括號，裡面宣告過的就沒有了；break 走掉、還沒有宣告到的不算
+            if old is None:
+                del v[n]
+            else:
+                v[n] = old
         env.hidden = outer
         return r
 
@@ -286,8 +288,7 @@ class Declare:
     def show(self, pad): return f"{'char' if is_char(self.name) else 'int'} {'*' if self.name[0] in 'pq' else ''}{self.name} = {self.a.show()};"
     def run(self, env, v):
         x = self.a.run(env, v)
-        if self.name in v:                                    # 藏起來的是這一刻的值：大括號裡、宣告之前還可以改到外層的
-            env.hidden[self.name] = v[self.name]
+        env.hidden[self.name] = v.get(self.name)              # 藏起來的是這一刻的值：大括號裡、宣告之前還可以改到外層的
         v[self.name] = wrap(x, 8) if self.name[0] == "k" else x
 
 

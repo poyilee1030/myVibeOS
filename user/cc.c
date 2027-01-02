@@ -203,7 +203,7 @@ static void next(void) {
     } else if (*at == '"' || *at == '\'') {
         char quote = *at++;
         for (; at < end && *at != quote && *at != '\n'; at++) {
-            if (*at == '\\' && at + 1 < end) at++;
+            if (*at == '\\' && at + 1 < end && at[1] != '\n') at++;
         }
         if (at == end || *at != quote) fail(word_line, quote == '"' ? "the string never ends" : "the character never ends", 0, 0, "");
         at++;

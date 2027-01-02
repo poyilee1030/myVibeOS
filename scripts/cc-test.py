@@ -149,6 +149,7 @@ WRONG = [
     ("int f(void, int a) { return a; }\nint main() { return 0; }\n", 1, "expected a name, found ','"),
     ("int f(int n) {\n    int n = 3;\n    return n;\n}\nint main() { return 0; }\n", 2, "there is already a variable 'n' here"),
     ("int main() {\n    int a = 1;\n    return " + "a||a&&a|a^a&a==a<a<<a+a*(" * 95 + "a" + ")" * 95 + ";\n}\n", 3, "the expression is too deep"),
+    ("int main() {\n    syscall(1, 1, \"abc\\\n\");\n}\n", 2, "the string never ends"),
     # 陣列與全域變數
     ("int a[3] = { 1, 2, 3, 4 };\nint main() { return 0; }\n", 1, "more values than the array has room for: 'a'"),
     ("char a[3] = \"abcd\";\nint main() { return 0; }\n", 1, "more values than the array has room for: 'a'"),
