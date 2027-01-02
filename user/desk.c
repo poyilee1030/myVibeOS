@@ -115,7 +115,7 @@ static void wallpaper(const struct canvas *c, int x, int y) {     /* (x, y)ï¼šæ•
     for (int j = 8 + y; j < c->h; j += 16) {
         for (int i = 8 + x; i < c->w; i += 16) fill(c, i, j, 2, 2, 0x305878);
     }
-    text(c, font, x + 8, y + 744, "F12: leave the desk", 0x80A0C0);
+    text(c, font, x + 8, y + 744, "F1: terminal   F2: clock   F12: leave the desk", 0x80A0C0);
 }
 
 static void frame(const struct canvas *c, int x, int y, const struct window *w, int front) {
