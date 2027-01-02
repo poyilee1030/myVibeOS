@@ -38,6 +38,7 @@ void net_drop(uint32_t *counter) { (*counter)++; }
 void net_wake(void) { netd_timed = tcp_deadline(&netd_until); }
 static struct wait_queue *sleeping;    /* 睡在哪一條上：叫別條的，叫不醒 */
 void wake_all(struct wait_queue *q) { woken |= q == sleeping; }
+void poll_changed(void) { }                                            /* 同時等好幾個 fd 的（poll.c）：這裡沒有 */
 
 static uint32_t add(uint32_t sum, const void *p, uint32_t len) {       /* 自己寫一份，不用 ip.c 的 */
     const uint8_t *b = p;
