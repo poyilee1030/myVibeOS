@@ -58,9 +58,11 @@
 #define SYS_SCREEN_OPEN 44 /* screen_open(&info, font)  換成圖形模式，回傳代表畫面的 fd；mmap 它拿到像素，關掉就換回文字（Step 52）*/
 #define SYS_SHM     45     /* shm(size)                 建一塊共用記憶體，回傳代表它的 fd；mmap 它的人看到同一份（Step 55）*/
 #define SYS_POLL    46     /* poll(list, n, ms)         等好幾個 fd，最多 ms 毫秒（負的 = 一直等）；回傳幾個好了，0 = 時間到（Step 55）*/
-#define SYS_COUNT   47
+#define SYS_PTY     47     /* pty(fds)                  一對 fd：fds[0] 終端機那一頭、fds[1] 程式那一頭（Step 56）*/
+#define SYS_COUNT   48
 
-/* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
+/* signal 的號碼（和 Linux 一樣）。只有這五個，其他的 -EINVAL */
+#define SIGHUP      1     /* 終端機關了（Step 56）*/
 #define SIGINT      2     /* Ctrl+C */
 #define SIGKILL     9     /* 一定結束：不能忽略、不能接 */
 #define SIGPIPE     13    /* 寫到沒有人讀的 pipe */

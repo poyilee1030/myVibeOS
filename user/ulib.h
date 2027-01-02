@@ -76,6 +76,7 @@ static inline int munmap(int addr)                        { return syscall3(SYS_
  *  所有拿著它的人（fork 出來的也算）都關掉或結束之後，畫面自己換回文字 */
 static inline int screen_open(struct screeninfo *info, unsigned char *font) { return syscall3(SYS_SCREEN_OPEN, (long)info, (long)font, 0); }
 static inline int shm(int size)                           { return syscall3(SYS_SHM, size, 0, 0); }        /* Step 55：再 mmap(fd, size, MAP_SHARED) */
+static inline int pty(int fds[2])                         { return syscall3(SYS_PTY, (long)fds, 0, 0); }        /* Step 56：fds[0] 終端機、fds[1] 程式 */
 static inline int poll(struct pollent *list, int n, int ms) { return syscall3(SYS_POLL, (long)list, n, ms); }
 
 /* touch_all：把自己的 text、data、.bss 都碰一遍。Step 35 起它們用到才讀進來，要數頁框或磁區的程式先呼叫它，

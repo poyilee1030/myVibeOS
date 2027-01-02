@@ -13,11 +13,13 @@
 #include "fat.h"
 #include "wait.h"
 
-enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE, FILE_SOCKET, FILE_SCREEN, FILE_SHM };
+enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE, FILE_SOCKET, FILE_SCREEN, FILE_SHM, FILE_PTY_MASTER, FILE_PTY_SLAVE };
 
 struct pipe;
 struct socket;
 struct shm;
+struct pty;
+struct tty;
 
 struct file {                          /* 開檔物件，從 heap 拿（主控台那一個是靜態的）*/
     enum file_kind kind;               /* Step 27：fd 指到哪一種東西；讀寫照它分派 */
@@ -32,6 +34,7 @@ struct file {                          /* 開檔物件，從 heap 拿（主控�
         struct pipe *pipe;             /* pipe 的某一端 */
         struct socket *sock;           /* Step 32 */
         struct shm *shm;               /* Step 55 */
+        struct pty *pty;               /* Step 56 */
     };
 };
 
@@ -70,6 +73,10 @@ void file_hold(struct file *f);                                    /* 多一個�
 void file_put(struct file *f);                                     /* 少一個人用；最後一個走了才真的關 */
 int  file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len);   /* 從 off 讀進 kernel 的緩衝區，不動 f->off。讀了幾個，壞了 -1 */
 int  file_screen(struct task *t, struct screeninfo *info, uint8_t *font);   /* Step 52：換成圖形模式，佔一個 fd；回 fd 或 -errno */
+int  file_pty(struct task *t, int fds[2]);                  /* Step 56：一對，佔兩個 fd：終端機那一頭、程式那一頭；0 或 -errno */
+int  file_has_pty(const struct process *p, const struct pty *pty);   /* 它拿著程式那一頭嗎 */
+struct tty *file_tty(const struct process *p);             /* 它的終端機：fd 0、1、2 裡第一個 pty，都不是就是主控台 */
+void file_say(const struct process *p, const char *s);     /* 它在 pty 裡的話，印在那裡；在主控台就什麼都不做 */
 int  file_shm(struct task *t, uint32_t size);               /* Step 55：一塊共用記憶體，佔一個 fd；回 fd 或 -errno */
 int  file_ready(struct task *t, int fd, int want);          /* want 裡哪些現在不用等；沒開著的 fd 是 POLL_BAD（poll.c；Step 55）*/
 int  file_has_screen(const struct process *p);              /* 它拿著畫面嗎：fd 或 mmap（Step 53）*/

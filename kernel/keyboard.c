@@ -30,6 +30,7 @@
 #include "input.h"
 #include "keymap.h"
 #include "poll.h"
+#include "pty.h"
 #include "mouse.h"
 #include "screen.h"
 
@@ -152,7 +153,7 @@ void keyboard_byte(uint8_t sc) {
         tail     = head;                /* 之前打的字都不要了：程式卡住時亂打的，不該變成 shell 的下一行指令 */
         gap_at   = head;                /* 丟掉的可能有 Shift 的放開碼：和緩衝區滿了一樣處理 */
         gap_seen = 1;
-        signal_foreground(SIGINT);
+        signal_group(console_tty.foreground, SIGINT);
         return;                         /* 這個 C 不是字元，不進緩衝區 */
     }
     if (head - tail >= KBD_BUF_SIZE) {

@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 56：視窗裡的 shell</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step55.html">← 前章 Step 55：別的程式的視窗</a>
+  <span class="off">後章 → Step 57：文字編輯器（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 56</span><span class="phase">階段十四 · 圖形畫面（選修）</span></div>
+  <h1>視窗裡的 shell：pty 與終端機</h1>
+  <div class="lede"><p>桌面上最想要的視窗，是一個能打指令的。shell 從第 15 章就有了，可是它只認得鍵盤與螢幕。這一章做一個假的鍵盤與螢幕給它，shell 一行都不用改。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#pty">56.1</a></td><td><code class="new">kernel/pty.h</code></td><td>新檔：<code>struct tty</code> 與 pty</td></tr>
+<tr><td class="num"><a href="#pty">56.1</a></td><td><code class="new">kernel/pty.c</code></td><td>新檔：兩條環，加上一個 tty</td></tr>
+<tr><td class="num"><a href="#pty">56.1</a></td><td><code>kernel/file.h</code>（修改）</td><td>fd 多兩種：pty 的兩頭</td></tr>
+<tr><td class="num"><a href="#pty">56.1</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>47 號 <code>pty</code></td></tr>
+<tr><td class="num"><a href="#pty">56.1</a></td><td><code class="new">user/ptytest.c</code></td><td>新檔：<code>PTYTEST.ELF</code>，測 pty 的規則</td></tr>
+<tr><td class="num"><a href="#pty">56.1</a></td><td><code>user/ulib.h</code>（修改）</td><td>新的 system call</td></tr>
+<tr><td class="num"><a href="#foreground">56.2</a></td><td><code>kernel/signal.h</code>（修改）</td><td>前景搬進 tty；多一個 SIGHUP</td></tr>
+<tr><td class="num"><a href="#foreground">56.2</a></td><td><code>kernel/signal.c</code>（修改）</td><td>同上；送給一組</td></tr>
+<tr><td class="num"><a href="#foreground">56.2</a></td><td><code>kernel/keyboard.c</code>（修改）</td><td>真的鍵盤用主控台的 tty</td></tr>
+<tr><td class="num"><a href="#foreground">56.2</a></td><td><code>kernel/file.c</code>（修改）</td><td>同上；<code>file_tty</code> 找出「我在哪個終端機」</td></tr>
+<tr><td class="num"><a href="#foreground">56.2</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>pty</code>；<code>tcsetpgrp</code> 改的是自己的終端機</td></tr>
+<tr><td class="num"><a href="#term">56.3</a></td><td><code class="new">user/term.c</code></td><td>新檔：<code>TERM.ELF</code></td></tr>
+<tr><td class="num"><a href="#term">56.3</a></td><td><code class="new">tests/term.keys</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#term">56.3</a></td><td><code class="new">tests/term.screen</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#close">56.4</a></td><td><code>user/desk.c</code>（修改）</td><td>一開始就有時鐘與終端機；<kbd>F1</kbd> 再開一個</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>終端機變成一個普通的程式；它和 shell 中間放一個 pty，記得「在這個終端機按 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 要停誰」。</dd>
+<dt>誰和誰互動</dt><dd><code>DESK.ELF</code> 送按鍵、<code>TERM.ELF</code> 換成字、<code>kernel/pty.c</code> 傳字與 signal、shell 在另一頭照常讀寫。</dd>
+<dt>這一章不講</dt><dd>改視窗大小、顏色、游標控制碼、往回捲。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>5afc31e</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step56 5afc31e
+cd ../myvibeos-step56</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step56</code> 收掉。</p>
+</header>
+
+<h2 id="pty"><span class="no">56.1</span>假的鍵盤與螢幕</h2>
+<h3>先跑一次：視窗裡的 shell</h3>
+<div class="cmdblock" data-run="step56/desk"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">scripts/qemu-check.sh -t 110 -k tests/term.keys -l build/serial-term.log tests/term.expect
+python3 scripts/screen-check.py tests/term.screen build/serial-term.log</pre></div>
+<div class="outblock" data-run="step56/desk" data-lines="1-2"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">PASS: 32 行期望全部依序出現（tests/term.expect）
+PASS: 畫面上 20 項都對（tests/term.screen）  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>從畫面的圖裡認字：<code>echo</code>、管線、<code>cd</code>、<code>ping</code>、捲動之後的最後一列，都和預期一樣。</li>
+</ol>
+<figure class="screen" id="s-term"><img src="data:image/png;base64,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BADIr4R3cIAAAAAxBADIr4R3cIAAAAAxBADIr6x94vb5dde+UM96AQAAYmwFgJHnB/Xq1f9WRmuopV4AAIAYAoB69fnrS/sS4xAAACCGS4AgvxLewQECAADEEAAgvxLewQEfDofD4XA4go7wMQA4qYR3AAAAdFPCOwAAALop4R0AAADdlPAOAACAbkp4BwAAQDclvAMAAKCbEt4BAADQTQnvAAAA6KaEdwAAAHRTwjsAAAC6KeEdAAAA3ZS1T9w+v+7aF1KvXr169erVq1evXv349WW0htSrV69evXr16tWrV/+6+tK+BAAAkF0J7wAAAOimhHcAAAB0U8I7AAAAuinhHQAAAN2U8A4AAIBuSngHAABANyW8AwAAoJsS3gEAANBNCe8AAADopoR3AAAAdFPCOwAAALop4R0AAADdlPAOAACAbsraJ26fX3ftC6lXr169evXq1atXr378+jJaQ+rVq1evXr169erVq39dfWlfAgAAyK6EdwAAAHRTwjsAAAC6KeEdAAAA3ZTwDgAAgG5KeAcAAEA3JbwDAACgmxLeAQAA0E0J7wAAAOimhHcAAAB0U8I7AAAAuinhHQAAAN2U8A4AAIBuSngHAABAN2XtE7fPr7v2hdSrV69evXr16tWrVz9+fRmtIfXq1atXr169evXq1b+uvrQvAQAAZFfCOwAAALop4R0AAADdlPAOAACAbkp4BwAAQDclvAMAAKCbEt4BAADQTQnvAAAA6KaEdwAAAHRTwjsAAAC6KeEdAAAA3ZTwDgAAgG5KeAcAAEA3JbwDAACgm7L2idvn1137QurVq1evXr169erVqx+/vozWkHr16tWrV69evXr16l9XX9qXAAAAsivhHQAAAN2U8A4AAIBuSngHAABANyW8AwAAoJsS3gEAANBNCe8AAADopoR3AAAAdFPCOwAAALop4R0AAADdlPAOAACAbkp4BwAAQDclvAMAAKCbEt4BAADQTVn7xO3z6659IfXq1atXr169evXq1Y9fX0ZrSL169erVq1evXr169a+rL+1LAAAA2ZXwDgAAgG5KeAcAAEA3JbwDAACgmxLeAQAA0E0J7wAAAOimhHcAAAB0U8I7AAAAuinhHQAAAN2U8A4AAIBuSngHAABANyW8AwAAoJsS3gEAANBNCe8AAADopqx94vb5dde+kHr16tWrV69evXr16sevL6M1pF69evXq1atXr169+tfVl/YlAACA7Ep4BwAAQDclvAMAAKCbEt4BAADQTQnvAAAA6KaEdwAAAHRTwjsAAAC6KeEdAAAA3ZTwDgAAgG5KeAcAAEA3JbwDAACgmxLeAQAA0E0J7wAAAOimhHcAAAB0U9Y+cfv8umtfSL169erVq1evXr169ePXl9EaUq9evXr16tWrV69e/evqS/sSAABAdiW8AwAAoJsS3gEAANBNCe8AAADopoR3AAAAdFPCOwAAALop4R0AAADdlPAOAACAbkp4BwAAQDclvAMAAKCbEt4BAADQTQnvAAAA6KaEdwAAAHRTwjsAAAC6KWufuH1+3bUvpF69evXq1atXr169+vHry2gNqVevXr169erVq1ev/nX1Ze0L/tf//j/PngsqX9LeXOXezyxyrbUHe+H6ZxYc8IwBADCgUvncz4HyYbh8HjfrfzxgqHF2sZnLOzy54FBnDACAMZXK555n+p+318fNllcM6oYaZwUAAADmUCqf+x4oF8fKyrh5ybjcfolR5ca1h9N+qVLlOqiHBTf7bLyXXY937SELAwAALCqVz9Wn2L2373XgEqP6BNyYE1qaeVjwH1thoHHxSv8t66/VAADAt1L53IFXAC4cPetPez8Pvos3Pi9YWae9mecb115e2Fx/refNx7u2lOkfAICKUvlcfZRcm7Cv6qzxqfT6AP1ceazJvQHg2MotU/7DY7nqAQIA8CZK5XO7AsCup7pbnAwAa5+aIwDUH68MAADAmlL53JkAcP71gcb19z7rvze3NN7d2vC9Kxe19NkScg6cbQAA3kRZ+0TlepKfn3oYTJ9vP2ZxkbXFn9t4XqrS/96WKn88tv5a/5uPt7EfAAD4VsI7AAAAuinhHQAAAN2U8A4AAIBuSngHAABAN2XtE7fPr7v2hdSrV69evXr16tWrVz9+fRmtIfXq1atXr169evXq1b+uvrQvAQAAZFfCOwAAALop4R0AAADdlPAOAACAbkp4BwAAQDclvAMAAKCb/wcAMQ88JdCDnAAAAABJRU5ErkJggg==" alt="桌面上有兩個終端機與一個時鐘。後面的終端機裡打過 echo hello、cat notes.txt 接 wc、loop、cd docs、pwd，印出 /DOCS。前面的終端機裡 pwd 印出根目錄，loop 正在跑"><figcaption>畫面 56.1 — 兩個終端機，各有各的 shell、目錄、正在跑的程式。</figcaption></figure>
+<p>想自己用的話，打 <code>make run-gui</code>，再打 <code>desk</code>。<kbd>F1</kbd> 再開一個終端機，<kbd>F2</kbd> 再開一個時鐘，<kbd>F12</kbd> 離開。</p>
+<h3>兩條 pipe 為什麼不夠</h3>
+<p>shell 讀 fd 0、寫 fd 1。上一章的 pipe 正好就是 fd，那麼用兩條 pipe 把終端機和 shell 接起來，不就好了？</p>
+<p>打字、印字真的會動。可是按 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 沒有反應。它不是一個要給 <code>loop</code> 讀的字，<code>loop</code> 根本不讀。它的意思是「請前景的那一組停下來」，所以中間要有一個人知道前景是誰。pipe 只管搬 byte，不知道這件事。</p>
+<p>所以中間放的不是 pipe，是一個 <strong>pseudo-terminal</strong>，簡稱 pty：</p>
+<!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 300" role="img" aria-label="按一個鍵：桌面把事件給終端機，終端機換成字寫進 pty，shell 讀到。shell 印的字走另一條環回到終端機，終端機畫成像素，桌面疊到螢幕">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="60" width="150" height="190" rx="6"/>
+<text class="s-lbl" x="95" y="152" text-anchor="middle">DESK.ELF</text>
+<text class="s-sm" x="95" y="169" text-anchor="middle">焦點、疊圖</text>
+<rect class="s-box r-asm" x="290" y="60" width="170" height="190" rx="6"/>
+<text class="s-lbl" x="375" y="152" text-anchor="middle">TERM.ELF</text>
+<text class="s-sm" x="375" y="169" text-anchor="middle">鍵變字、字變畫面</text>
+<rect class="s-box r-c" x="590" y="40" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="655" y="67" text-anchor="middle">打的字</text>
+<text class="s-sm" x="655" y="84" text-anchor="middle">256 bytes</text>
+<rect class="s-box r-c" x="590" y="125" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="655" y="152" text-anchor="middle">tty</text>
+<text class="s-sm" x="655" y="169" text-anchor="middle">前景是哪一組</text>
+<rect class="s-box r-c" x="590" y="210" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="655" y="237" text-anchor="middle">要印的字</text>
+<text class="s-sm" x="655" y="254" text-anchor="middle">2048 bytes</text>
+<rect class="s-box r-asm" x="800" y="60" width="90" height="190" rx="6"/>
+<text class="s-lbl" x="845" y="152" text-anchor="middle">shell</text>
+<text class="s-sm" x="845" y="169" text-anchor="middle">fd 0、1、2</text>
+<text class="s-head" x="620" y="26">pty</text>
+<line x1="172" y1="90" x2="286" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="190" y="80">按鍵事件</text>
+<line x1="286" y1="220" x2="176" y2="220" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="196" y="240">像素</text>
+<line x1="462" y1="80" x2="586" y2="72" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="722" y1="72" x2="796" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="796" y1="230" x2="726" y2="238" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="586" y1="238" x2="466" y2="230" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="462" y1="140" x2="586" y2="152" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="480" y="138">Ctrl＋C</text>
+<text class="s-sm" x="20" y="288">shell 那一頭看起來和鍵盤、螢幕一樣，所以 shell 一行都不用改。</text>
+</svg>
+<figcaption>圖 56.1 — pty 是兩條環，加上一個記得前景的 tty。</figcaption>
+</figure>
+<!--/gen:f-path-->
+<table class="t">
+<thead><tr><th></th><th>兩條 pipe</th><th>一個 pty</th></tr></thead>
+<tbody>
+<tr><td>打字、印字</td><td>可以</td><td>可以</td></tr>
+<tr><td><kbd>Ctrl</kbd>＋<kbd>C</kbd></td><td>只是一個奇怪的字</td><td>送 SIGINT 給前景</td></tr>
+<tr><td>一次讀多少</td><td>有多少讀多少</td><td>最多一行</td></tr>
+<tr><td>終端機關了</td><td>讀到檔尾；不讀的不知道</td><td>讀到檔尾，還有 SIGHUP</td></tr>
+<tr><td>fd 幾個</td><td>四個，方向各一對</td><td>兩個，每一個都能讀能寫</td></tr>
+</tbody>
+</table>
+<p>一個 pty 有兩頭。終端機那一頭叫 master，shell 那一頭叫 slave。shell 的 fd 0、1、2 都是 slave，讀寫起來和主控台一樣，包括「一次最多讀一行」。</p>
+<div class="cmdblock" data-run="step56/pty"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf '%s\n' 'waitfor vibeOS&gt; ' 'enter ptytest' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'pty: all as expected' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect
+grep -a '^pty: ' build/x.log | tr -d '\r'</pre></div>
+<div class="outblock" data-run="step56/pty" data-lines="2-12"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">pty: typed two lines: one read gets one line  <span class="mk">①</span>
+pty: printed two lines: one read gets everything
+pty: typing when nobody reads never blocks: 256 kept, then 0  <span class="mk">②</span>
+pty: Ctrl+C throws away what was typed before it
+pty: printing more than fits waits for the terminal
+pty: poll wakes up on both sides
+pty: Ctrl+C stops the foreground of its own terminal only  <span class="mk">③</span>
+pty: the terminal is closed: everyone in it gets signal 1  <span class="mk">④</span>
+pty: the program is gone: end of file, and typing says -32
+pty: the terminal is gone: end of file, and printing says -32
+pty: a bad pointer: -14</pre></div><p class="outnote">節錄：只列出第 2–12 行，完整輸出共 13 行（存檔 docs/_build/runs/step56/pty.txt）。</p>
+<ol class="marks">
+<li><b>①</b>打了兩行，一次只讀到一行。後面那一行可能是下一個程式的。</li>
+<li><b>②</b>沒有人讀的時候一直打字，不會卡住，只是收到 256 個就不收了。</li>
+<li><b>③</b>兩個終端機，<kbd>Ctrl</kbd>＋<kbd>C</kbd> 只停自己那一個的。</li>
+<li><b>④</b>終端機關掉，在裡面的程式全部收到通知。</li>
+</ol>
+<div class="ask"><p class="q">pty 是什麼？ssh 和終端機視窗為什麼需要它，不能用 pipe 嗎？</p>
+<p><strong>pty 是一對裝置，一頭給模擬終端機的程式，一頭對 shell 來說就是真的終端機。pipe 只搬資料；終端機還要有前景行程組、把 Ctrl+C 變成 SIGINT、行編輯、回顯、視窗大小，以及斷線時的 SIGHUP。很多程式也會先問 fd 是不是終端機，不是的話就改成整塊緩衝、不印提示符號。</strong></p>
+<p>myVibeOS：有前景、Ctrl+C、一次一行與 SIGHUP。回顯與退格是 shell 自己做的，沒有視窗大小。</p></div>
+
+<h2 id="foreground"><span class="no">56.2</span>前景屬於終端機</h2>
+<h3>先跑一次：整台機器只有一個前景</h3>
+<p>第 28 章把前景記在 kernel 的一個變數裡。那時候只有一個鍵盤、一個螢幕，沒有問題。現在讓 pty 收到 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 的時候，還是去看那一個變數：</p>
+<div class="cmdblock" data-run="step56/onefg"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/signal_group(p-&gt;tty.foreground, SIGINT);/signal_group(console_tty.foreground, SIGINT);/' kernel/pty.c
+git diff --stat kernel/ | tail -1
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter ptytest' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; ptytest/,$p'
+git checkout -q kernel/</pre></div>
+<div class="outblock" data-run="step56/onefg" data-lines="1-7"><div class="tag">實際輸出（2027-01-02）</div><pre class="out"> 1 file changed, 1 insertion(+), 1 deletion(-)
+vibeOS&gt; ptytest
+pty: typed two lines: one read gets one line
+pty: printed two lines: one read gets everything
+pty: typing when nobody reads never blocks: 256 kept, then 0
+  <span class="mk">①</span>
+vibeOS&gt;</pre></div>
+<ol class="marks">
+<li><b>①</b>測試程式自己不見了。它在 pty 裡按 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，被停掉的卻是文字主控台的前景，也就是它自己。</li>
+</ol>
+<!--gen:f-fg-->
+<figure class="fig" id="f-fg">
+<svg viewBox="0 0 900 280" role="img" aria-label="左邊：整台機器只有一個前景，兩個終端機搶。右邊：每個 tty 各記一個，在哪裡按的就送給哪一個">
+<defs><marker id="f-fg-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一個變數</text>
+<rect class="s-box r-asm" x="20" y="46" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="66" text-anchor="middle">終端機 A</text>
+<text class="s-sm" x="95" y="83" text-anchor="middle">loop</text>
+<rect class="s-box r-asm" x="20" y="110" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="130" text-anchor="middle">終端機 B</text>
+<text class="s-sm" x="95" y="147" text-anchor="middle">ping</text>
+<rect class="s-box r-dev" x="20" y="174" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="194" text-anchor="middle">文字主控台</text>
+<text class="s-sm" x="95" y="211" text-anchor="middle">desk</text>
+<rect class="s-box r-bios" x="270" y="110" width="140" height="46" rx="6"/>
+<text class="s-lbl" x="340" y="130" text-anchor="middle">前景</text>
+<text class="s-sm" x="340" y="147" text-anchor="middle">只記得最後一個</text>
+<line x1="172" y1="69" x2="266" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<line x1="172" y1="133" x2="266" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<line x1="172" y1="197" x2="266" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<text class="s-head" x="480" y="26">每個 tty 一個</text>
+<rect class="s-box r-asm" x="480" y="46" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="555" y="66" text-anchor="middle">終端機 A</text>
+<text class="s-sm" x="555" y="83" text-anchor="middle">loop</text>
+<rect class="s-box r-asm" x="480" y="110" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="555" y="130" text-anchor="middle">終端機 B</text>
+<text class="s-sm" x="555" y="147" text-anchor="middle">ping</text>
+<rect class="s-box r-dev" x="480" y="174" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="555" y="194" text-anchor="middle">文字主控台</text>
+<text class="s-sm" x="555" y="211" text-anchor="middle">desk</text>
+<rect class="s-box r-c" x="730" y="46" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="805" y="73.5" text-anchor="middle">pty A 的前景</text>
+<line x1="632" y1="69" x2="726" y2="69" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<rect class="s-box r-c" x="730" y="110" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="805" y="137.5" text-anchor="middle">pty B 的前景</text>
+<line x1="632" y1="133" x2="726" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<rect class="s-box r-c" x="730" y="174" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="805" y="201.5" text-anchor="middle">主控台的前景</text>
+<line x1="632" y1="197" x2="726" y2="197" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<text class="s-sm" x="20" y="262">Ctrl＋C 從哪一個終端機寫進來，就看那一個的。</text>
+</svg>
+<figcaption>圖 56.2 — 前景屬於終端機，不屬於整台機器。</figcaption>
+</figure>
+<!--/gen:f-fg-->
+<p>換成桌面的話：在視窗裡停 <code>loop</code>，整個桌面會跟著結束，因為桌面是文字主控台的前景。</p>
+<p>改法是把那個變數搬進一個小結構 <code>struct tty</code>，每個終端機一份。真的鍵盤有一份，每個 pty 各有一份。shell 呼叫 <code>tcsetpgrp</code> 的時候，要改哪一份？看它的 fd 0、1、2 接在哪裡：</p>
+<figure class="listing" data-src="kernel/file.c" data-rev="5afc31e" data-lines="579-589"><figcaption>kernel/file.c@5afc31e:579–589 — in_pty 與 file_tty：我在哪一個終端機裡</figcaption><pre><span class="ln" data-n="579"><span class="t-kw">static</span> <span class="t-kw">struct</span> pty *in_pty(<span class="t-kw">const</span> <span class="t-kw">struct</span> process *p) {</span><span class="ln" data-n="580">    <span class="t-kw">for</span> (<span class="t-kw">int</span> fd = <span class="t-num">0</span>; fd &lt;= <span class="t-num">2</span>; fd++) {</span><span class="ln hot" data-n="581">        <span class="t-kw">if</span> (p-&gt;files[fd] &amp;&amp; p-&gt;files[fd]-&gt;kind == FILE_PTY_SLAVE) <span class="t-kw">return</span> p-&gt;files[fd]-&gt;pty;</span><span class="ln" data-n="582">    }</span><span class="ln" data-n="583">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="584">}</span><span class="ln" data-n="585"></span><span class="ln" data-n="586"><span class="t-kw">struct</span> tty *file_tty(<span class="t-kw">const</span> <span class="t-kw">struct</span> process *p) {</span><span class="ln" data-n="587">    <span class="t-kw">struct</span> pty *pty = in_pty(p);</span><span class="ln hot" data-n="588">    <span class="t-kw">return</span> pty ? pty_tty(pty) : &amp;console_tty;</span><span class="ln" data-n="589">}</span></pre></figure>
+<p>為什麼三個都要看？<code>cat notes.txt | wc</code> 裡面，<code>wc</code> 的 fd 0 是 pipe，可是 fd 1 還是終端機。</p>
+<figure class="listing" data-src="kernel/pty.c" data-rev="5afc31e" data-lines="97-115"><figcaption>kernel/pty.c@5afc31e:97–115 — type：終端機寫進來的字</figcaption><pre><span class="ln" data-n="97"><span class="t-kw">static</span> <span class="t-kw">int</span> type(<span class="t-kw">struct</span> pty *p, <span class="t-kw">uint32_t</span> ubuf, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="98">    <span class="t-kw">uint32_t</span> n = <span class="t-num">0</span>;</span><span class="ln" data-n="99">    <span class="t-kw">for</span> (<span class="t-kw">uint8_t</span> c; n &lt; len; n++) {</span><span class="ln" data-n="100">        <span class="t-kw">if</span> (copy_from_user(&amp;c, ubuf + n, <span class="t-num">1</span>) != <span class="t-num">0</span>) {</span><span class="ln" data-n="101">            <span class="t-kw">return</span> n ? (<span class="t-kw">int</span>)n : -EFAULT;</span><span class="ln" data-n="102">        }</span><span class="ln hot" data-n="103">        <span class="t-kw">if</span> (c == CTRL_C) {</span><span class="ln hot" data-n="104">            p-&gt;in.tail = p-&gt;in.head;         <span class="t-cmt">/* 之前打的都不要了（keyboard_byte 也這樣）*/</span></span><span class="ln hot" data-n="105">            signal_group(p-&gt;tty.foreground, SIGINT);</span><span class="ln" data-n="106">        } <span class="t-kw">else</span> <span class="t-kw">if</span> (used(&amp;p-&gt;in) &lt; KEYS) {</span><span class="ln" data-n="107">            p-&gt;keys[p-&gt;in.head++ % KEYS] = c;</span><span class="ln" data-n="108">        } <span class="t-kw">else</span> {</span><span class="ln hot" data-n="109">            <span class="t-kw">break</span>;                           <span class="t-cmt">/* 程式很久沒有讀了：剩下的不收。Ctrl+C 一定要收，卡住的程式正好就是不讀的那一種 */</span></span><span class="ln" data-n="110">        }</span><span class="ln" data-n="111">    }</span><span class="ln" data-n="112">    wake_all(&amp;p-&gt;in.readers);</span><span class="ln" data-n="113">    poll_changed();</span><span class="ln" data-n="114">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)n;</span><span class="ln" data-n="115">}</span></pre></figure>
+<p>按一次 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，完整的路是這樣：</p>
+<ol>
+<li><code>TERM.ELF</code> 收到「<kbd>C</kbd> 按下」，它記得 <kbd>Ctrl</kbd> 還按著，所以換成 3 號字，照樣寫進 pty。它不知道 3 號字有什麼特別。</li>
+<li>pty 看到 3 號字，不放進環，查自己的 tty，送 SIGINT 給前景那一組。</li>
+<li><code>loop</code> 在下一次中斷要回 ring 3 的時候收到 signal，結束了。</li>
+<li>shell 的 <code>wait</code> 醒來，用 <code>tcsetpgrp</code> 把前景改回自己，再印提示符號。</li>
+</ol>
+<p>所以「按鍵變 signal」這件事在 kernel 裡，終端機只負責把字送到。換一個人寫的終端機，這條規矩還是一樣。</p>
+<p>注意順序。先看是不是 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，才看環滿了沒有。反過來寫的話，一個不讀字的程式，打了 256 個字之後就再也停不掉了。會卡住的程式正好就是不讀的那一種，這是測試抓到的。</p>
+<div class="ask"><p class="q">行程組（process group）、session、controlling terminal 的關係是什麼？</p>
+<p><strong>一條管線是一個行程組，signal 可以一次送給整組。一次登入是一個 session，裡面有很多組。session 最多有一個 controlling terminal，它記得哪一組在前景：鍵盤的 Ctrl+C、Ctrl+Z 送給前景組；背景組去讀終端機會收到 SIGTTIN 而停下。session leader 結束或終端機斷線，會送 SIGHUP。</strong></p>
+<p>myVibeOS：有行程組，沒有 session。「屬於哪個終端機」是看 fd，不是記在行程裡。</p></div>
+
+<h2 id="term"><span class="no">56.3</span>終端機是一個程式</h2>
+<h3>先跑一次：每來一個字就畫</h3>
+<p>在視窗裡打 <code>help</code>，看桌面疊了幾次、抄了幾個像素。先是正常的，再改成每收到一個字就畫一次：</p>
+<div class="cmdblock" data-run="step56/each"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">try() {
+    make &gt; /dev/null 2&gt;&amp;1
+    printf '%s\n' 'waitfor vibeOS&gt; ' 'enter desk' 'waitfor desk: ready' 'sleep 1.5' 'sendkey f5' 'waitfor scratch' 'enter help' 'sleep 2' 'sendkey f5' 'waitfor scratch' 'sleep 0.3' 'sendkey f12' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+    echo 'vibeOS&gt; ' &gt; build/x.expect
+    scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+    grep -a '^desk: 2' build/x.log | tr -d '\r'
+}
+try
+sed -i 's/put(buf\[i\]);/{ put(buf[i]); draw(); }/' user/term.c
+git diff --stat user/ | tail -1
+try
+git checkout -q user/</pre></div>
+<div class="outblock" data-run="step56/each" data-lines="1-5"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">desk: 2 windows, front Terminal at 60 200; pointer 512 384; 1881756 pixels in 20 paints; same as drawn from scratch
+desk: 2 windows, front Terminal at 60 200; pointer 512 384; 1056000 pixels in 29 paints; same as drawn from scratch; pages used since the last check: 1  <span class="mk">①</span>
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+desk: 2 windows, front Terminal at 60 200; pointer 512 384; 2373276 pixels in 67 paints; same as drawn from scratch
+desk: 2 windows, front Terminal at 60 200; pointer 512 384; 8439040 pixels in 750 paints; same as drawn from scratch; pages used since the last check: 1  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>正常的：疊 30 次，大約一百萬個像素。</li>
+<li><b>②</b>每個字都畫：疊大約 750 次，抄了八百多萬個像素。印出來的字一模一樣。</li>
+</ol>
+<h3>字變成畫面</h3>
+<p>字要怎麼變成畫面？第 3 章的 <code>vga_putchar</code> 做過一次：換行、退格、<code>\t</code>、到第 80 格就換行、到最下面就捲動。那是 kernel 對著硬體做的。現在同樣的規矩，由 ring 3 的一個程式對著自己的視窗做。</p>
+<figure class="listing" data-src="user/term.c" data-rev="5afc31e" data-lines="111-128"><figcaption>user/term.c@5afc31e:111–128 — TERM.ELF 的主迴圈：等按鍵，也等 shell</figcaption><pre><span class="ln" data-n="111">    <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="112">        draw();</span><span class="ln" data-n="113">        <span class="t-kw">struct</span> pollent p[<span class="t-num">2</span>] = { { tty, POLL_IN, <span class="t-num">0</span> }, { WIN_EVENTS, POLL_IN, <span class="t-num">0</span> } };</span><span class="ln hot" data-n="114">        <span class="t-kw">if</span> (poll(p, <span class="t-num">2</span>, -<span class="t-num">1</span>) &lt; <span class="t-num">0</span>) <span class="t-kw">continue</span>;</span><span class="ln" data-n="115">        <span class="t-kw">if</span> (p[<span class="t-num">1</span>].ready) {</span><span class="ln" data-n="116">            <span class="t-kw">struct</span> event e;</span><span class="ln" data-n="117">            win_event(&amp;e, <span class="t-num">0</span>);</span><span class="ln" data-n="118">            <span class="t-kw">int</span> c = key_char(&amp;keys, &amp;e);</span><span class="ln" data-n="119">            <span class="t-kw">char</span> byte = (<span class="t-kw">char</span>)c;</span><span class="ln" data-n="120">            <span class="t-kw">if</span> (c &gt; <span class="t-num">0</span>) write(tty, &amp;byte, <span class="t-num">1</span>);</span><span class="ln" data-n="121">        }</span><span class="ln hot" data-n="122">        <span class="t-kw">for</span> (<span class="t-kw">int</span> rounds = <span class="t-num">0</span>; p[<span class="t-num">0</span>].ready &amp;&amp; rounds &lt; <span class="t-num">8</span>; rounds++) {   <span class="t-cmt">/* 一直印不停的程式，也要讓按鍵有機會進來 */</span></span><span class="ln" data-n="123">            <span class="t-kw">int</span> n = read(tty, buf, <span class="t-kw">sizeof</span> buf);</span><span class="ln hot" data-n="124">            <span class="t-kw">if</span> (n &lt;= <span class="t-num">0</span>) <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="125">            <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; n; i++) put(buf[i]);</span><span class="ln hot" data-n="126">            poll(p, <span class="t-num">1</span>, <span class="t-num">0</span>);</span><span class="ln" data-n="127">        }</span><span class="ln" data-n="128">    }</span></pre></figure>
+<p>這裡用到了前幾章的東西：<code>poll</code> 同時等兩邊；按鍵事件換成字，用的是第 54 章的 <code>user/keys.c</code>；畫好一塊，<code>win_show</code> 告訴桌面。</p>
+<p>重點在什麼時候畫。shell 印的字先改在一個 80×25 的字元表裡，只記下哪幾列變了；手上的都讀完，才畫一次。捲動也只是把字元表往上搬一列：一口氣印一百列，中間的九十幾次捲動都不用畫，只畫最後的樣子。</p>
+<p>可是也不能無限地讀。有的程式一直印不停，這樣就永遠不會去看按鍵，<kbd>Ctrl</kbd>＋<kbd>C</kbd> 也進不來。所以讀 8 次就回去看一眼。</p>
+<p>把一個 <kbd>A</kbd> 從按下到看見走一遍，會經過四個行程：</p>
+<ol>
+<li>鍵盤中斷把事件放進畫面的佇列，<code>DESK.ELF</code> 讀到，寫進最前面那個視窗的 pipe。</li>
+<li><code>TERM.ELF</code> 讀到事件，查表換成字 <code>a</code>，寫進 pty。</li>
+<li>shell 從 fd 0 讀到 <code>a</code>，記進它的這一行，再印一個 <code>a</code> 出去。</li>
+<li><code>TERM.ELF</code> 從 pty 讀到要印的 <code>a</code>，畫在視窗裡，告訴桌面；桌面疊到螢幕上。</li>
+</ol>
+<p>看到的那個字不是終端機自己畫的，是 shell 印的。這叫回顯。所以密碼不想讓人看到，只要程式不印就好，終端機不用知道。</p>
+<h3>誰可以睡</h3>
+<p>shell 印得比終端機畫得快，環滿了，shell 就睡著等。這和 pipe 一樣。那麼終端機寫打的字，環滿了，也睡著等嗎？</p>
+<!--gen:f-dead-->
+<figure class="fig" id="f-dead">
+<svg viewBox="0 0 900 260" role="img" aria-label="如果終端機寫字也會睡：字滿了，終端機等 shell 來讀；shell 印的字也滿了，shell 等終端機來讀。兩邊互相等">
+<defs><marker id="f-dead-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="40" y="90" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="140" y="122" text-anchor="middle">終端機</text>
+<text class="s-sm" x="140" y="139" text-anchor="middle">睡在「寫打的字」</text>
+<rect class="s-box r-bios" x="660" y="90" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="760" y="122" text-anchor="middle">shell</text>
+<text class="s-sm" x="760" y="139" text-anchor="middle">睡在「寫要印的字」</text>
+<rect class="s-box r-c" x="350" y="40" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="450" y="62" text-anchor="middle">打的字：滿了</text>
+<text class="s-sm" x="450" y="79" text-anchor="middle">等 shell 來讀</text>
+<rect class="s-box r-c" x="350" y="160" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="450" y="182" text-anchor="middle">要印的字：滿了</text>
+<text class="s-sm" x="450" y="199" text-anchor="middle">等終端機來讀</text>
+<line x1="242" y1="110" x2="346" y2="72" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<line x1="552" y1="68" x2="656" y2="106" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<line x1="658" y1="146" x2="554" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<line x1="346" y1="180" x2="244" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<text class="s-sm" x="40" y="242">解法：終端機寫字從來不睡，放不下就少收。真的鍵盤也是這樣。</text>
+</svg>
+<figcaption>圖 56.3 — 兩條環、兩個人，都會睡的話就可能互相等。</figcaption>
+</figure>
+<!--/gen:f-dead-->
+<p>兩邊都睡的話，可能誰也醒不了。所以有一邊要保證不睡。終端機還要顧視窗，就選它。</p>
+<table class="t">
+<thead><tr><th>誰寫</th><th>滿了怎麼辦</th><th>為什麼</th></tr></thead>
+<tbody>
+<tr><td>shell 印字</td><td>睡，等終端機讀</td><td>字不能掉</td></tr>
+<tr><td>終端機寫打的字</td><td>不收，馬上返回</td><td>不能卡住；程式 256 個字都沒有讀，多半不會讀了</td></tr>
+<tr><td><kbd>Ctrl</kbd>＋<kbd>C</kbd></td><td>一定收</td><td>要停的就是不讀的程式</td></tr>
+</tbody>
+</table>
+<div class="ask"><p class="q">兩個行程用一對有限大小的緩衝區互相傳資料，什麼情況會 deadlock？怎麼避免？</p>
+<p><strong>兩邊都用會睡的寫：A 寫滿了等 B 讀，B 也寫滿了等 A 讀，就互相等。典型的例子是父行程把大量輸入寫給子行程，同時不讀它的輸出。避免的方法：至少一邊用不會睡的 I/O 加 poll，兩個方向分給兩條 thread，或限制一次在路上的量。</strong></p>
+<p>myVibeOS：master 的寫從來不睡。</p></div>
+
+<h2 id="close"><span class="no">56.4</span>關掉視窗，裡面的也要結束</h2>
+<h3>先跑一次：手上多留一個 master</h3>
+<p>在桌面的終端機裡跑 <code>loop</code>，按 <kbd>F12</kbd> 離開桌面，回到文字畫面看 <code>ps</code>。先是正常的，再把「<code>fork</code> 之後關掉 master」改成漏關：</p>
+<div class="cmdblock" data-run="step56/left"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">try() {
+    make &gt; /dev/null 2&gt;&amp;1
+    printf '%s\n' 'waitfor vibeOS&gt; ' 'enter desk' 'waitfor desk: ready' 'sleep 1.5' 'enter loop' 'sleep 0.7' 'sendkey f12' 'waitfor vibeOS&gt; ' 'enter ps' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+    echo 'vibeOS&gt; ' &gt; build/x.expect
+    scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+    tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; ps/,$p' | sed '$d'
+}
+try
+sed -i 's/for (int i = 3; i &lt; 32; i++) close(i);/for (int i = 3; i &lt; 32; i++) if (i != p[0]) close(i);/' user/term.c
+git diff --stat user/ | tail -1
+try
+git checkout -q user/</pre></div>
+<div class="outblock" data-run="step56/left" data-lines="1-13"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; ps
+  PID  STATE    CPU  NAME
+    0  ready      -  kernel
+   88  blocked    -  netd
+  120  running    0  SHELL.ELF
+ 1 file changed, 1 insertion(+), 1 deletion(-)  <span class="mk">①</span>
+vibeOS&gt; ps
+  PID  STATE    CPU  NAME
+    0  ready      -  kernel
+   88  blocked    -  netd
+  120  running    0  SHELL.ELF
+  124  blocked    -  SHELL.ELF  <span class="mk">②</span>
+  125  ready      -  LOOP.ELF  <span class="mk">③</span></pre></div>
+<ol class="marks">
+<li><b>①</b>這一行以下是漏關的。</li>
+<li><b>②</b>桌面與終端機都結束了，視窗裡的 shell 還在等人打字。</li>
+<li><b>③</b><code>loop</code> 也還在，一直用著 CPU，而且沒有任何鍵盤管得到它。</li>
+</ol>
+<p>shell 怎麼知道終端機關了？在等打字的那一個，<code>read</code> 會讀到檔尾。可是 <code>loop</code> 不讀也不寫，只能用 signal 通知。這個 signal 叫 <strong>SIGHUP</strong>，hang up，電話掛斷：早年的終端機是用電話線接的。</p>
+<figure class="listing" data-src="kernel/pty.c" data-rev="5afc31e" data-lines="156-170"><figcaption>kernel/pty.c@5afc31e:156–170 — pty_close：這一頭沒有人了</figcaption><pre><span class="ln" data-n="156"><span class="t-kw">void</span> pty_close(<span class="t-kw">struct</span> pty *p, <span class="t-kw">int</span> master) {</span><span class="ln hot" data-n="157">    p-&gt;open[master] = <span class="t-num">0</span>;</span><span class="ln" data-n="158">    wake_all(&amp;p-&gt;in.readers);</span><span class="ln" data-n="159">    wake_all(&amp;p-&gt;out.readers);</span><span class="ln" data-n="160">    wake_all(&amp;p-&gt;out.writers);</span><span class="ln" data-n="161">    poll_changed();</span><span class="ln hot" data-n="162">    <span class="t-kw">if</span> (!p-&gt;open[!master]) {</span><span class="ln" data-n="163">        kfree(p);</span><span class="ln" data-n="164">        <span class="t-kw">return</span>;</span><span class="ln" data-n="165">    }</span><span class="ln hot" data-n="166">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; master &amp;&amp; i &lt; MAX_PROCS; i++) {          <span class="t-cmt">/* 不只前景那一組：背景的、shell 自己，都是在這個終端機裡開的 */</span></span><span class="ln" data-n="167">        <span class="t-kw">struct</span> process *q = process_at(i);</span><span class="ln hot" data-n="168">        <span class="t-kw">if</span> (q &amp;&amp; q-&gt;threads &amp;&amp; file_has_pty(q, p)) signal_send(q, SIGHUP);</span><span class="ln" data-n="169">    }</span><span class="ln" data-n="170">}</span></pre></figure>
+<p>為什麼送給全部的人，不是只送給前景的那一組？一個終端機裡可以有好幾組：shell 自己一組，前景的管線一組，程式也可以把子行程另外放一組。只送給前景的話，其他不讀也不寫的就留下來。不想跟著結束的程式可以忽略 SIGHUP，這就是 <code>nohup</code> 做的事。</p>
+<p>還有一種結束要讓人看得到：程式自己當掉。第 14 章起 kernel 會印一行，可是那一行在文字主控台，圖形模式看不到，視窗裡只會突然回到提示符號。所以 kernel 也往它的 pty 印一行 <code>crashed: Page Fault (#PF)</code>。</p>
+<p>「沒有人了」是看 fd 的人數。<code>fork</code> 會讓子行程也拿到 master。shell 自己手上留著一個 master 的話，這個 pty 就永遠「還有終端機」。這和上一章的檔尾是同一種錯。</p>
+<p>都關對了的話，按視窗右上角的叉叉，會一路收拾下去：</p>
+<ol>
+<li>桌面結束 <code>TERM.ELF</code>。桌面只認得它，不知道裡面還有 shell。</li>
+<li><code>TERM.ELF</code> 的 fd 全部關掉，master 的人數變成 0。</li>
+<li>kernel 送 SIGHUP 給每一個拿著 slave 的行程：shell、<code>loop</code>、管線裡的每一個。</li>
+<li>它們結束，slave 的人數也變成 0，pty 的記憶體還給 heap。</li>
+</ol>
+<p>沒有哪一個程式負責「全部收乾淨」。每一層只顧自己手上的 fd，最後就是乾淨的。</p>
+<p>反過來也要關：終端機自己手上留著 slave 的話，shell 打了 <code>exit</code>，終端機讀不到檔尾，視窗就關不掉。</p>
+
+<h2 id="pitfalls"><span class="no">56.5</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>前景只有一個</h3><dl><dt>症狀</dt><dd>在視窗裡按 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，桌面不見了</dd><dt>後果</dt><dd>送給了別的終端機的前景</dd><dt>正解</dt><dd>每個終端機記自己的（<a href="#foreground">56.2</a>）</dd></dl></div>
+<div class="pit"><h3>先看滿了沒有，才看 Ctrl＋C</h3><dl><dt>症狀</dt><dd>有些程式怎麼按都停不掉</dd><dt>後果</dt><dd>環滿了，連 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 也不收</dd><dt>正解</dt><dd>它不佔位子，先處理（<a href="#foreground">56.2</a>）</dd></dl></div>
+<div class="pit"><h3>子行程拿著 master</h3><dl><dt>症狀</dt><dd>關了視窗，<code>ps</code> 裡還有 shell</dd><dt>後果</dt><dd>沒有人收得到 SIGHUP</dd><dt>正解</dt><dd><code>exec</code> 之前，除了 0、1、2 全部關掉（<a href="#close">56.4</a>）</dd></dl></div>
+<div class="pit"><h3>每來一個字就畫</h3><dl><dt>症狀</dt><dd><code>ls</code> 要看它慢慢印</dd><dt>後果</dt><dd>疊七百多次，本來 30 次就夠</dd><dt>正解</dt><dd>讀完手上的才畫（<a href="#term">56.3</a>）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">56.6</span>小結與下一步</h2>
+<ul>
+<li>pty 是兩條環加上一個 tty；shell 那一頭和真的終端機一樣（<a href="#pty">56.1</a>）。</li>
+<li>前景屬於終端機，<kbd>Ctrl</kbd>＋<kbd>C</kbd> 送給在那裡按的那一個（<a href="#foreground">56.2</a>）。</li>
+<li>終端機是普通的程式，先改字元表，最後才畫（<a href="#term">56.3</a>）。</li>
+<li>兩個方向的緩衝區，至少一邊不能睡（<a href="#term">56.3</a>）。</li>
+<li>終端機關了，裡面的全部收到 SIGHUP（<a href="#close">56.4</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：終端機固定 80×25，沒有顏色，不能往回捲。沒有複製貼上。輸入法與中文字都沒有，字型只有 ASCII。</p>
+<p>階段十四到這裡完成：從點亮一個像素，到視窗裡可以打指令。下一個階段要在這個系統裡面寫程式、編譯程式。</p>
+
+<details class="quiz"><summary>自我測驗 1：在視窗的 shell 裡打 <code>desk</code>，會怎樣？</summary><p>開不起來。畫面一次只能給一個程式，外面的桌面正拿著，所以 <code>gfx</code> 回 -EBUSY，<code>desk</code> 印一行就結束。</p></details>
+<details class="quiz"><summary>自我測驗 2：<kbd>Ctrl</kbd>＋<kbd>C</kbd> 的時候，為什麼要把之前打的字丟掉？</summary><p>那些字是打給被停掉的程式的。留著的話，shell 一回來就把它們當成指令執行。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>cat notes.txt | wc</code> 跑到一半關掉視窗。<code>cat</code> 的 fd 1 是 pipe，會收到 SIGHUP 嗎？</summary><p>會。三個 fd 都看：它的 fd 0 與 fd 2 還是這個終端機。</p></details>
+<details class="quiz"><summary>自我測驗 4：在終端機裡跑一個一直印字的程式，按住視窗的標題列拖。程式會停下來嗎？</summary><p>最多停一下。終端機是另一個行程，桌面忙的時候它照樣讀、照樣畫。只有終端機自己來不及讀的時候，那個程式才會睡在 <code>write</code>。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step55.html">← 前章 Step 55：別的程式的視窗</a>
+  <span class="off">後章 → Step 57：文字編輯器（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>5afc31e</code>（<code>git show 5afc31e:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step56/</code>，實跑日期 2027-01-02，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step56.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

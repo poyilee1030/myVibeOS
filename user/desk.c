@@ -1,11 +1,11 @@
 /* =============================================================================
  * desk.c — DESK.ELF：疊起來的視窗（Step 54）
  * =============================================================================
- *  desk                開一個時鐘
+ *  desk                一個終端機（Step 56）與一個時鐘
  *  desk 程式 程式…     每個程式一個視窗（Step 55）；要參數的寫「名字:參數」，例如 wintest:lie
  *  desk demo           三個示範的視窗，都是桌面自己畫的（Step 54）
  *  打字進最前面的那一個；按住標題列可以拖，右上角關閉
- *  F2 再開一個時鐘；F12 離開；F5 從頭整張重畫一次，和畫面上的比，再把數字寫到標準輸出（給測試看，圖形模式時看不到）
+ *  F1 再開一個終端機，F2 再開一個時鐘；F12 離開；F5 從頭整張重畫一次，和畫面上的比，再把數字寫到標準輸出（給測試看，圖形模式時看不到）
  *
  *  【合成】每個視窗只畫自己的一塊記憶體（in），不知道自己有沒有被蓋住。疊的時候從最後面那個畫到最前面那個，
  *   後畫的蓋掉先畫的，游標最後。先在記憶體裡（back）疊好，再把疊好的抄到畫面上：
@@ -30,6 +30,7 @@
 #define TITLE       20                            /* 標題列多高 */
 #define MAX_WINDOWS 8
 #define MAX_DIRTY   8
+#define KEY_F1      0x3B
 #define KEY_F2      0x3C
 #define KEY_F5      0x3F
 #define KEY_CAPS    0x3A
@@ -67,6 +68,11 @@ static struct window *key_to[256];                /* 每個鍵是誰收到「按
 static int pointer_moved;
 static struct rect dirty[MAX_DIRTY];
 static int dirties, painted, paints;              /* 抄了幾個像素到畫面上、分幾次（F5 之後重新算）*/
+
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
 
 /* ---- 長方形 ---- */
 static int min(int a, int b) { return a < b ? a : b; }
@@ -115,7 +121,7 @@ static void wallpaper(const struct canvas *c, int x, int y) {     /* (x, y)：�
     for (int j = 8 + y; j < c->h; j += 16) {
         for (int i = 8 + x; i < c->w; i += 16) fill(c, i, j, 2, 2, 0x305878);
     }
-    text(c, font, x + 8, y + 744, "F12: leave the desk", 0x80A0C0);
+    text(c, font, x + 8, y + 744, "F1: terminal   F2: clock   F12: leave the desk", 0x80A0C0);
 }
 
 static void frame(const struct canvas *c, int x, int y, const struct window *w, int front) {
@@ -297,11 +303,21 @@ static void become(char *name, int events, int requests, int pixels) {
     exit(1);                                      /* 沒有這個程式：桌面讀到檔尾，視窗就不見了 */
 }
 
-static void launch(const char *name) {
-    static int nth;                               /* 第幾個開的：每個往右下移一點，不要完全蓋住 */
-    int w = 200, h = 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
+static int is_term(const char *name) {            /* 不管大小寫；冒號後面是給它的參數 */
+    for (const char *t = "term"; *t; t++, name++) if ((*name | 32) != *t) return 0;
+    return !*name || *name == ':';
+}
+
+/* 在 (x, y)；x 是負的就自己排：每個往右下移一點，不要完全蓋住，也不要放到畫面外 */
+static void launch(const char *name, int x, int y) {
+    static int nth;                               /* 第幾個開的 */
+    int term = is_term(name), w = term ? 80 * GLYPH_W : 200, h = term ? 25 * GLYPH_H : 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
     int pixels = shm(bytes + FONT_BYTES), at = pixels < 0 ? pixels : mmap(pixels, bytes + FONT_BYTES, MAP_SHARED);
-    struct window *new = at < 0 ? 0 : window_open(name, 60 + nth % 6 * 120, 60 + nth % 6 * 60, w, h, 0xFFFFFF);
+    if (x < 0) {
+        x = min(60 + nth % 6 * 120, screen.w - w - 2);
+        y = min(60 + nth % 6 * 60, screen.h - h - TITLE - 1);
+    }
+    struct window *new = at < 0 ? 0 : window_open(name, x, y, w, h, term ? 0 : 0xFFFFFF);
     if (new && pipe(ev) == 0 && pipe(rq) == 0) {
         nth++;
         new->shared = (struct canvas){ (unsigned *)at, w, h, w };
@@ -464,8 +480,10 @@ static int input(int fd) {
             else      released();
         } else if (e[i].type == EV_KEY && e[i].code == KEY_F12) {
             if (down) return 1;
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_F1) {
+            if (down) launch("term", -1, 0);
         } else if (e[i].type == EV_KEY && e[i].code == KEY_F2) {
-            if (down) launch("clock");
+            if (down) launch("clock", -1, 0);
         } else if (e[i].type == EV_KEY && e[i].code == KEY_F5) {
             if (down) {
                 paint();                          /* 前面的事先畫完，才能比 */
@@ -479,11 +497,6 @@ static int input(int fd) {
     if (pointer_moved && w && w->pid && !dragged && (held || (at_pointer() == w && my >= w->y + TITLE))) tell_pointer(w);
     pointer_moved = 0;
     return n < 0;
-}
-
-static int same(const char *a, const char *b) {
-    while (*a && *a == *b) a++, b++;
-    return *a == *b;
 }
 
 int main(int argc, char **argv) {
@@ -509,8 +522,11 @@ int main(int argc, char **argv) {
             return 1;
         }
     } else {
-        for (int i = 1; i < argc; i++) launch(argv[i]);
-        if (argc == 1) launch("clock");
+        for (int i = 1; i < argc; i++) launch(argv[i], -1, 0);
+        if (argc == 1) {
+            launch("clock", 780, 60);
+            launch("term", 60, 200);              /* 後開的在最前面：一開始就能打字 */
+        }
     }
     paint();
     puts("desk: ready\n");

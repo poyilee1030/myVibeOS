@@ -15,6 +15,7 @@
  * ========================================================================== */
 
 #include "isr.h"
+#include "file.h"
 #include "process.h"
 #include "task.h"
 #include "signal.h"
@@ -122,6 +123,9 @@ void isr_handler(struct regs *r) {
         vga_write(", err ");
         print_hex32(r->err_code);
         vga_write(")\n");
+        file_say(task_current()->proc, "crashed: ");      /* Step 56：在視窗的終端機裡跑的，上面那一行它看不到 */
+        file_say(task_current()->proc, exc_name[r->int_no & 31]);
+        file_say(task_current()->proc, "\n");
         task_exit_with(-1);              /* Step 15：被殺的結束碼是 -1（task_wait 收得到）*/
     }
 
