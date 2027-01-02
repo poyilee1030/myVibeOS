@@ -213,7 +213,7 @@ CHAPTERS = [
          title="視窗裡的 shell：pty 與終端機", rev="a8b59aa", tools=TOOLS_SHIM),
     dict(key="step57", file="step57.html", num="57", badge="STEP 57", phase=PHASE15,
          label="Step 57", short="文字編輯器",
-         title="文字編輯器：控制碼、方向鍵與存檔", rev="f8a6207", tools=TOOLS_SHIM),
+         title="文字編輯器：控制碼、方向鍵與存檔", rev="6d886d2", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
