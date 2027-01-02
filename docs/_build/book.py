@@ -198,11 +198,13 @@ CHAPTERS = [
     dict(key="step52", file="step52.html", num="52", badge="STEP 52", phase=PHASE14,
          label="Step 52", short="圖形模式",
          title="點亮像素：圖形模式與 framebuffer", rev="408d185", tools=TOOLS_SHIM),
+    dict(key="step53", file="step53.html", num="53", badge="STEP 53", phase=PHASE14,
+         label="Step 53", short="滑鼠與事件",
+         title="滑鼠，與按下、放開都看得到的按鍵", rev="0000000", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 53", "Step 53", "滑鼠與按鍵事件"),
     ("STEP 54", "Step 54", "疊起來的視窗"),
     ("STEP 55", "Step 55", "別的程式也能開視窗"),
     ("STEP 56", "Step 56", "視窗裡的 shell"),

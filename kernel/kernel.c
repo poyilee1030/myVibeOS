@@ -2741,6 +2741,14 @@ static void feed3(uint8_t a, uint8_t b, uint8_t c) {
     mouse_byte(c);
 }
 
+/* 請 8042 假裝鍵盤（0xD2）或滑鼠（0xD3）送來一個 byte，再用「另一條線」的 handler 去收：先到的中斷，讀到的可能是別人的 */
+static void other_line(uint8_t command, uint8_t b, uint8_t irq) {
+    struct regs r = { .int_no = 32u + irq };
+    outb(0x64, command);
+    outb(0x60, b);
+    irq_get_handler(irq)(&r);
+}
+
 static int input_selftest(void) {
     uint32_t n, moved = 0, lost = input_dropped();
     struct event e;
@@ -2766,6 +2774,11 @@ static int input_selftest(void) {
     feed3(0x39, 0xFE, 0xFF);                               /* 左鍵按下，往左 2、往下 1 */
     plain &= input_take(&e) && e.type == EV_MOVE && e.x == -2 && e.y == 1;
     plain &= input_take(&e) && e.type == EV_BUTTON && e.code == 0 && e.x == EV_DOWN;
+    feed3(0x18, 0x38, 0);                                  /* 往左 200：一個有號的 byte 放不下，正負號在第一個裡面 */
+    plain &= input_take(&e) && e.type == EV_MOVE && e.x == -200;
+    plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_UP;
+    feed3(0x09, 0, 0);
+    plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_DOWN;
     feed3(0x48, 200, 0);                                   /* 動太多了：不算，可是左鍵放開要算 */
     plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_UP && !input_take(&e);
     mouse_byte(5);                                         /* 掉了第一個：剩下的兩個不像開頭，丟掉 */
@@ -2779,13 +2792,28 @@ static int input_selftest(void) {
     irq = irq_save();
     feed3(0x08, 11, 0);
     lined &= input_take(&e) && e.x == 11 && e.y == 0 && !input_take(&e);
+    int shared = 1;
+    if (irq_get_handler(12)) {                             /* 沒有滑鼠的機器就不試 */
+        other_line(0xD3, 0x08, 1);
+        other_line(0xD3, 2, 1);
+        other_line(0xD3, 0, 1);
+        shared &= input_take(&e) && e.type == EV_MOVE && e.x == 2;
+        other_line(0xD2, 0x1E, 12);
+        other_line(0xD2, 0x9E, 12);
+        shared &= input_take(&e) && e.type == EV_KEY && e.code == 0x1E && e.x == EV_DOWN;
+        shared &= input_take(&e) && e.type == EV_KEY && e.code == 0x1E && e.x == EV_UP;
+        other_line(0xD2, 0xE0, 12);                        /* 方向鍵「上」：號碼不能和數字鍵盤的 8 一樣 */
+        other_line(0xD2, 0x48, 12);
+        shared &= input_take(&e) && e.type == EV_KEY && e.code == 0xC8 && !input_take(&e);
+    }
     keyboard_set_graphic(0);
     feed3(0x08, 5, 3);
     plain &= !input_take(&e);                              /* 文字模式沒有人要 */
     irq_restore(irq);
     vga_write(plain ? "[test] mouse: three bytes make a move, buttons come after it; " : "[test] mouse: three bytes came out WRONG; ");
     vga_write(lined ? "a lost byte spoils one move, not the rest\n" : "a lost byte spoils EVERYTHING after it\n");
-    return merged && pairs && lost && plain && lined;
+    vga_write(shared ? "[test] mouse: either interrupt line takes the other one's bytes\n" : "[test] mouse: a byte on the other interrupt line was LOST\n");
+    return merged && pairs && lost && plain && lined && shared;
 }
 
 #define LOST_IP IP4(10, 0, 2, 99)      /* 這個網段沒有這台機器 */
