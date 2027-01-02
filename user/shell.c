@@ -314,7 +314,7 @@ static int finish(const char *name, int pid, int *code) {
         puts(" (");
         putd(w);
         puts(")\n");
-    } else if (*code >= 128) {
+    } else if (*code < 0 || *code >= 128) {     /* 當掉是 -1，被 signal 結束是 128 加號碼 */
         puts("\033[m");                    /* 不是自己結束的：可能停在反白的中間，替它恢復（Step 57）*/
     }
     return w;

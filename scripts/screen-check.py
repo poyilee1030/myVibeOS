@@ -5,7 +5,7 @@
 
 清單（tests/*.screen）一行一項，# 開頭是註解：
   text  圖檔 [| 文字]           文字模式的畫面，和「把序列埠紀錄印在 80×25 的終端機上」一格一格比。
-                                有「| 文字」的話，只印到紀錄裡出現這段文字為止（從上一項找到的地方往後找；\\n 是換行）
+                                有「| 文字」的話，只印到紀錄裡出現這段文字為止（從上一項找到的地方往後找；\\n 是換行、\\e 是 ESC）
   size  圖檔 寬 高
   pixel 圖檔 x y RRGGBB         這一點的顏色，每一色差 2 以內
   label 圖檔 x y RRGGBB | 字    從 (x, y) 起一格 8×16，這個顏色的點拼出來的字
@@ -16,6 +16,8 @@
 """
 import re
 import sys
+
+from ansi import Screen
 
 
 def ppm(path, cache={}):
@@ -32,20 +34,9 @@ def dot(path, x, y):
 
 
 def terminal(log):
-    """80×25 的終端機印完 log 之後的樣子，與游標在哪（kernel/vga.c 的規則）"""
-    rows, x, y = [[" "] * 80 for _ in range(25)], 0, 0
-    for c in log:
-        if c == "\n": x, y = 0, y + 1
-        elif c == "\r": x = 0
-        elif c == "\b": x = max(x - 1, 0)
-        elif c == "\t": x = (x + 8) & ~7
-        elif c == "\f": rows, x, y = [[" "] * 80 for _ in range(25)], 0, 0
-        else:
-            rows[y][x] = c
-            x += 1
-        if x >= 80: x, y = 0, y + 1
-        if y >= 25: rows, y = rows[1:] + [[" "] * 80], 24
-    return rows, (x, y)
+    """80×25 的終端機印完 log 之後的樣子，與游標在哪（ansi.py：和 kernel/vga.c 一樣的規則）"""
+    s = Screen().feed(log)
+    return s.rows, (s.x, s.y)
 
 
 def near(a, b):
@@ -96,7 +87,7 @@ def main():
             if got != tail:
                 bad.append(f"{line}：看到的是 {got!r}")
         elif what == "text":
-            tail = tail.replace("\\n", "\n")
+            tail = tail.replace("\\n", "\n").replace("\\e", "\033")
             if tail:
                 k = log.find(tail, at)
                 if k < 0:
