@@ -203,7 +203,7 @@ CHAPTERS = [
          title="滑鼠，與按下、放開都看得到的按鍵", rev="b61a706", tools=TOOLS_SHIM),
     dict(key="step54", file="step54.html", num="54", badge="STEP 54", phase=PHASE14,
          label="Step 54", short="疊起來的視窗",
-         title="疊起來的視窗：合成與重畫", rev="0000000", tools=TOOLS_SHIM),
+         title="疊起來的視窗：合成與重畫", rev="71f60a6", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

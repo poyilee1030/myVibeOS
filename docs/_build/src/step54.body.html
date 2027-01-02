@@ -34,6 +34,46 @@ tests/desk.screen | 新檔 | stack
 <p>最直接的做法是每個視窗直接畫在螢幕上。馬上會遇到問題：被蓋住一角的視窗要自己算哪些地方不能畫；上面的視窗移走之後，底下的要重畫，可是它可能已經不記得畫過什麼。</p>
 <p>所以換一個做法。每個視窗有自己的一塊記憶體，一直畫在那裡，不知道自己有沒有被蓋住。另外有一個人，照前後順序把它們疊成一張：</p>
 <!--gen:f-stack-->
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 320" role="img" aria-label="三個視窗各有自己的記憶體。桌面照前後順序，從桌布開始，一個一個疊到 back，最後放游標，再把 back 抄到顯示記憶體">
+<defs><marker id="f-stack-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">每個視窗自己的</text>
+<rect class="s-box r-asm" x="20" y="42" width="220" height="50" rx="6"/>
+<text class="s-lbl" x="130" y="64" text-anchor="middle">Red 的內容</text>
+<text class="s-sm" x="130" y="81" text-anchor="middle">被蓋住一角也不知道</text>
+<rect class="s-box r-asm" x="20" y="108" width="220" height="50" rx="6"/>
+<text class="s-lbl" x="130" y="137.5" text-anchor="middle">Blue 的內容</text>
+<rect class="s-box r-asm" x="20" y="174" width="220" height="50" rx="6"/>
+<text class="s-lbl" x="130" y="196" text-anchor="middle">Green 的內容</text>
+<text class="s-sm" x="130" y="213" text-anchor="middle">在最前面</text>
+<text class="s-head" x="330" y="26">疊的順序</text>
+<rect class="s-box r-c" x="330" y="42" width="150" height="32" rx="6"/>
+<text class="s-lbl" x="405" y="62.5" text-anchor="middle">1 桌布</text>
+<rect class="s-box r-c" x="330" y="82" width="150" height="32" rx="6"/>
+<text class="s-lbl" x="405" y="102.5" text-anchor="middle">2 Red</text>
+<rect class="s-box r-c" x="330" y="122" width="150" height="32" rx="6"/>
+<text class="s-lbl" x="405" y="142.5" text-anchor="middle">3 Blue</text>
+<rect class="s-box r-c" x="330" y="162" width="150" height="32" rx="6"/>
+<text class="s-lbl" x="405" y="182.5" text-anchor="middle">4 Green</text>
+<rect class="s-box r-c" x="330" y="202" width="150" height="32" rx="6"/>
+<text class="s-lbl" x="405" y="222.5" text-anchor="middle">5 游標</text>
+<text class="s-head" x="560" y="26">back（RAM）</text>
+<rect class="s-box r-c" x="560" y="92" width="140" height="84" rx="6"/>
+<text class="s-lbl" x="630" y="131" text-anchor="middle">疊好的一張</text>
+<text class="s-sm" x="630" y="148" text-anchor="middle">一塊一塊補</text>
+<text class="s-head" x="770" y="26">顯示記憶體</text>
+<rect class="s-box r-dev" x="770" y="92" width="110" height="84" rx="6"/>
+<text class="s-lbl" x="825" y="131" text-anchor="middle">螢幕</text>
+<text class="s-sm" x="825" y="148" text-anchor="middle">只看到結果</text>
+<line x1="242" y1="67" x2="326" y2="98" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<line x1="242" y1="133" x2="326" y2="138" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<line x1="242" y1="199" x2="326" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<line x1="482" y1="134" x2="556" y2="134" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<line x1="702" y1="134" x2="766" y2="134" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<text class="s-sm" x="20" y="296">後畫的蓋掉先畫的。中間的過程都在 RAM 裡，螢幕上看不到「先畫後面的、再被蓋掉」。</text>
+</svg>
+<figcaption>@@FIG:f-stack@@ — 合成：每個視窗只管自己，誰在誰上面只有桌面知道。</figcaption>
+</figure>
 <!--/gen:f-stack-->
 @@L path=user/desk.c lines=106-113 hot=107,108,110,112 cap="compose：從桌布開始，後面的先畫，前面的蓋上去"@@
 <p>這件事叫<strong>合成</strong>（compositing）。順序很簡單：<code>order</code> 這個陣列從最後面排到最前面，照著畫一遍就對了。</p>
@@ -53,10 +93,44 @@ tests/desk.screen | 新檔 | stack
 <li>不併：同樣的地方畫了兩次。</li>
 </ol>
 <!--gen:f-dirty-->
+<figure class="fig" id="f-dirty">
+<svg viewBox="0 0 900 300" role="img" aria-label="左邊：視窗往右移一點，舊的與新的位置幾乎疊在一起，併成一個長方形。右邊：移得很遠，兩塊分開，不併">
+<defs><marker id="f-dirty-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">移一點點：併成一個</text>
+<rect class="s-box r-asm" x="40" y="50" width="220" height="130" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="150" y="119.5" text-anchor="middle"></text>
+<rect class="s-box r-asm" x="80" y="50" width="220" height="130" rx="6"/>
+<text class="s-lbl" x="190" y="119.5" text-anchor="middle"></text>
+<rect class="s-box r-bios" x="32" y="42" width="276" height="146" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="170" y="120" text-anchor="middle">舊的　新的</text>
+<text class="s-sm" x="40" y="216">包住兩個的那一塊，比兩塊加起來小</text>
+<text class="s-head" x="460" y="26">移很遠：留兩個</text>
+<rect class="s-box r-asm" x="480" y="50" width="130" height="80" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="545" y="94.5" text-anchor="middle">舊的</text>
+<rect class="s-box r-asm" x="740" y="130" width="130" height="80" rx="6"/>
+<text class="s-lbl" x="805" y="174.5" text-anchor="middle">新的</text>
+<rect class="s-box r-bios" x="472" y="42" width="146" height="96" rx="6" stroke-dasharray="5 4"/>
+<rect class="s-box r-bios" x="732" y="122" width="146" height="96" rx="6" stroke-dasharray="5 4"/>
+<text class="s-sm" x="480" y="246">包住兩個的話，中間一大片沒變過的也要重畫</text>
+<text class="s-sm" x="20" y="282">虛線的橘框是要重畫的地方。整個畫面有 786432 個像素，移 10 點只要畫 68952 個。</text>
+</svg>
+<figcaption>@@FIG:f-dirty@@ — 只重畫變過的地方，還要決定分成幾塊。</figcaption>
+</figure>
 <!--/gen:f-dirty-->
 <p>可是也不能什麼都併。一個在左上、一個在右下，包住兩個的長方形就是整個畫面。所以要比一比：</p>
 @@L path=user/desk.c lines=73-85 hot=74,78,81,84 cap="damage：包住兩個的那一塊，不比兩個加起來大，才併"@@
 <p>併完之後變大了，可能又能和別的併，所以從頭再看一遍。格子只有 8 格，用完的時候就不挑了，全部併成一個：畫多一點沒關係，漏掉才有關係。</p>
+<p>這幾種做法放在一起看：</p>
+<table class="t">
+<thead><tr><th>做法</th><th>拖 10 點要畫</th><th>什麼時候不好</th></tr></thead>
+<tbody>
+<tr><td>整張重畫</td><td>786432 個</td><td>永遠很慢</td></tr>
+<tr><td>每一塊各畫各的</td><td>133676 個</td><td>舊的與新的幾乎一樣，同樣的地方畫兩次</td></tr>
+<tr><td>全部併成一塊</td><td>68952 個</td><td>變的地方離很遠，中間一大片白畫了</td></tr>
+<tr><td>比過面積，划算才併</td><td>68952 個</td><td>每記一次要和已經有的比一遍，最多 8 次</td></tr>
+</tbody>
+</table>
+<p>拖 100 次之後記憶體也沒有變多：長方形放在固定的 8 格裡，疊的地方一開始就要好了，之後一直重複用。</p>
 <h3>疊一小塊，和疊整張是同一個函式</h3>
 <p><code>compose</code> 收一個長方形，只疊那一塊。裁切的程式在哪裡？沒有另外寫。第 52 章的 <code>fill</code> 本來就不畫到畫布外面，所以把「畫布」換成那一小塊，所有的座標跟著減掉它的左上角，超出去的自然就不見了。</p>
 @@L path=user/desk.c lines=115-124 hot=119,120,123 cap="paint：一塊一塊，先疊在 back，再抄到螢幕"@@
@@ -69,13 +143,44 @@ tests/desk.screen | 新檔 | stack
 <h3>先跑一次：少算一個像素</h3>
 <p>把「包住兩個長方形」的那個函式，寬與高各少算 1：</p>
 @@C run=step54/edge@@
-@@O run=step54/edge lines=2-5 marks=2,3@@
+@@O run=step54/edge lines=1-2 marks=2@@
 <ol class="marks">
-<li>一開始畫整張就少了一列、一行。</li>
-<li>拖的時候，每次都在右邊與下面留下一條沒有擦掉的線。</li>
+<li>什麼都還沒拖，就有 5367 個像素不對。開三個視窗，記了四次變化，併了三次，每併一次就少一行、少一列：最右邊三行與最下面三列都沒有畫到。</li>
 </ol>
 <p>這是視窗程式裡最常見的錯。長方形有 x、y、寬、高，右邊界是 <code>x + w</code>，那一行像素算不算它的？兩種想法都可以，但是全部的函式要用同一種：</p>
 <!--gen:f-half-->
+<figure class="fig" id="f-half">
+<svg viewBox="0 0 900 250" role="img" aria-label="一個 x = 2、w = 4 的長方形，包含第 2、3、4、5 個像素，右邊界是 6，不包含。隔壁的長方形從 6 開始，剛好接上">
+<defs><marker id="f-half-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">第幾個像素</text>
+<rect class="s-box" x="60" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="98" y="71.5" text-anchor="middle">0</text>
+<rect class="s-box" x="140" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="178" y="71.5" text-anchor="middle">1</text>
+<rect class="s-box r-asm" x="220" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="258" y="71.5" text-anchor="middle">2</text>
+<rect class="s-box r-asm" x="300" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="338" y="71.5" text-anchor="middle">3</text>
+<rect class="s-box r-asm" x="380" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="418" y="71.5" text-anchor="middle">4</text>
+<rect class="s-box r-asm" x="460" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="498" y="71.5" text-anchor="middle">5</text>
+<rect class="s-box r-c" x="540" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="578" y="71.5" text-anchor="middle">6</text>
+<rect class="s-box r-c" x="620" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="658" y="71.5" text-anchor="middle">7</text>
+<rect class="s-box r-c" x="700" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="738" y="71.5" text-anchor="middle">8</text>
+<rect class="s-box r-c" x="780" y="44" width="76" height="46" rx="6"/>
+<text class="s-lbl" x="818" y="71.5" text-anchor="middle">9</text>
+<text class="s-lbl" x="376" y="122" text-anchor="middle">x = 2，w = 4：到 x + w = 6，不含 6</text>
+<text class="s-lbl" x="696" y="122" text-anchor="middle">隔壁從 6 開始</text>
+<text class="s-sm" x="60" y="176">寬 = 右邊界 − 左邊界，不用加一減一</text>
+<text class="s-sm" x="60" y="200">兩個相鄰的長方形共用一個邊界，不會疊到，也不會有縫</text>
+<text class="s-sm" x="60" y="224">右邊界 ≤ 左邊界，就是空的</text>
+</svg>
+<figcaption>@@FIG:f-half@@ — 右邊與下面的邊界不算在內：全部的函式都要這樣想。</figcaption>
+</figure>
 <!--/gen:f-half-->
 @@L path=user/desk.c lines=52-56 hot=54,55 cap="common：兩個長方形都有的部分"@@
 <p>用「右邊界不含」的想法，寬就是兩個邊界相減，相鄰的兩塊剛好接上，空的就是寬小於等於 0。不用到處加一減一。</p>
