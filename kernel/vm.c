@@ -189,7 +189,17 @@ static int fill_page(struct vm *vm, const struct vm_area *was, uint32_t virt, co
         return VM_NO_MEMORY;                       /* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */
     }
     uint32_t irq = irq_save(), frame = pmm_alloc_promised();
-    if (!frame) {                                  /* 答應過的一定有 */
+    if (!frame && vm_busy(vm)) {                   /* 答應過的一定有，除非另一條也正在補這一頁，先拿走了。等它做完再看 */
+        klock_need();
+        task_stop(vm);
+        task_stop(0);
+        if (pd_lookup(vm->pd, virt) & PG_PRESENT) {
+            irq_restore(irq);
+            return 0;
+        }
+        frame = pmm_alloc_promised();
+    }
+    if (!frame) {
         irq_restore(irq);
         return VM_NO_MEMORY;
     }
@@ -307,15 +317,17 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
             return -ENOMEM;
         }
     }
+    /* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
+     *  Step 50：而且要在登記之前。登記了，別條就能在那裡 #PF，兩顆會同時各配一張 */
+    for (uint32_t v = at; v < at + len; v = (v & ~(LARGE_REGION - 1)) + LARGE_REGION) {
+        if (pd_table(vm->pd, v) != 0) return -ENOMEM;
+    }
     if (vm_add(vm, slot, &a) != 0) {
         return -ENOMEM;
     }
-    /* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
-     * 共用的連頁也現在就配：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
     int e = 0;
-    for (uint32_t v = at; e == 0 && v < at + len; v += PAGE_SIZE) {
-        if (v == at || (v & (LARGE_REGION - 1)) == 0) e = pd_table(vm->pd, v);
-        if (e == 0 && flags) e = vm_fault(vm, v, 1);
+    for (uint32_t v = at; flags && e == 0 && v < at + len; v += PAGE_SIZE) {
+        e = vm_fault(vm, v, 1);                    /* 共用的連頁也現在就配：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
     }
     if (e != 0) {
         vm_munmap(vm, at);

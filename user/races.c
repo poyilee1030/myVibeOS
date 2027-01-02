@@ -121,6 +121,30 @@ static int split(void *arg) {
     return 0;
 }
 
+/* 子行程已經走了，那一頁只剩自己：不用抄，改成可寫就好。兩條同時來，晚到的那一條看到它已經可寫了，不是錯 */
+static int alone(void *arg) {
+    int me = (int)(long)arg;
+    if (!me) fresh();
+    for (int round = 1; round <= 40; round++) {
+        meet(me);
+        if (!me) {
+            for (int i = 0; i < 4; i++) page[i][0] = page[i][1] = 0;
+            int pid = fork();
+            if (pid == 0) exit(0);
+            wait(pid, 0);
+        }
+        for (int i = 0; i < 4; i++) {
+            meet(me);
+            page[i][me] = round;
+            meet(me);
+            bad += page[i][!me] != round;
+        }
+    }
+    meet(me);
+    if (!me) gone();
+    return 0;
+}
+
 /* 一條一直寫，另一條 fork：子行程看到的那一份，從此不會再變 */
 static int snapshot(void *arg) {
     if (arg) {
@@ -289,6 +313,7 @@ int main(int argc, char **argv) {
     say("both touch a new page first: one frame, 320 times", both(touch));
     say("a new page is never seen before it is filled", both(peek));
     say("both write a shared page after fork: one copy, 160 times", both(split));
+    say("both write a page whose other owner is gone, 160 times", both(alone));
     fresh();
     say("one keeps writing while the other forks: no child saw it change", both(snapshot));
     gone();
