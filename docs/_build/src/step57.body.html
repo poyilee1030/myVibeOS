@@ -138,7 +138,7 @@ scripts/crash-test.py | 多了 <code>--edit</code>：存檔到一半斷電 | sav
 <p>中斷處理程式本來就另外記著 <kbd>Ctrl</kbd> 有沒有按著，才認得出 <kbd>Ctrl</kbd>＋<kbd>C</kbd>。所以改成丟掉的那一刻順便抄一份，讀到斷掉的地方時拿它來用，不要猜。</p>
 <h3>Esc 鍵和方向鍵，開頭一樣</h3>
 <p>編輯器讀到 27，這是人按了 <kbd>Esc</kbd>，還是方向鍵的第一個 byte？單看這一個 byte 分不出來。</p>
-@@L path=user/edit.c lines=248-260 hot=252,258 cap="get_key：後面馬上還有東西嗎"@@
+@@L path=user/edit.c lines=252-264 hot=256,262 cap="get_key：後面馬上還有東西嗎"@@
 <p>方向鍵的三個 byte 是一起放進去的，所以讀到 27 的時候，後面的已經在那裡了。用第 55 章的 <code>poll</code> 問一下，等 0 毫秒：沒有就是 <kbd>Esc</kbd>。</p>
 <p>「一起」這件事要有人保證。桌面的終端機是一個程式，它把三個 byte 放在<strong>同一次</strong> <code>write</code> 裡寫進 pty。分成三次寫的話，編輯器可能剛好在第一次和第二次之間醒來，<kbd>↑</kbd> 就變成 <kbd>Esc</kbd>，後面多打出一個 <code>[A</code>。</p>
 <div class="ask"><p class="q">在 ssh 裡用 vim，按 Esc 之後有時候會頓一下，為什麼？</p>
@@ -274,7 +274,7 @@ scripts/crash-test.py | 多了 <code>--edit</code>：存檔到一半斷電 | sav
 </figure>
 <!--/gen:f-save-->
 <p>新的內容先寫到同一個目錄裡的另一個檔案。全部寫好了，才把名字換過去。中間出了任何事，原本的檔案都沒有被碰過，刪掉那個暫存檔就好。</p>
-@@L path=user/edit.c lines=365-381 hot=374,375,377,379 cap="save_as：寫到 E12.TMP，再換成真正的名字"@@
+@@L path=user/edit.c lines=374-394 hot=380,385,386,388 cap="save_as：寫到 E12.TMP，再換成真正的名字"@@
 <p>這需要一個以前沒有的 system call：<code>rename(舊的, 新的)</code>。新的名字已經有檔案的話，就換掉它。在 FAT12 上，檔案的名字、大小、從哪一個 cluster 開始，都在一格 32 bytes 的目錄項裡。所以「換過去」是改兩格：</p>
 @@L path=kernel/fat.c lines=690-706 hot=694,695,697,698 cap="change_name：兩格目錄項，同一批"@@
 <ol>
