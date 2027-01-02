@@ -197,7 +197,7 @@ CHAPTERS = [
          title="futex、鎖與條件變數", rev="363cee4", tools=TOOLS_SHIM),
     dict(key="step52", file="step52.html", num="52", badge="STEP 52", phase=PHASE14,
          label="Step 52", short="圖形模式",
-         title="點亮像素：圖形模式與 framebuffer", rev="88bcc8b", tools=TOOLS_SHIM),
+         title="點亮像素：圖形模式與 framebuffer", rev="cdaacbf", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

@@ -47,8 +47,10 @@ tests/gfx.screen | 新檔 | pixels
 <li>拿著畫面的子行程被殺掉，畫面才換回文字。</li>
 </ol>
 <figure class="screen" id="s-gfx"><img src="@@DATA:figs/step52-gfx.png@@" alt="1024×768 的畫面：左上黑，往右變紅，往下變藍；上面一排紅、綠、藍三個方塊，中間一行黃色的字 Hello from ring 3，右下角一小塊白色"><figcaption>@@SCR:s-gfx@@ — QEMU 的 <code>screendump</code>。右下角的白色方塊有一半以上在畫面外，只畫看得到的那一角。</figcaption></figure>
+<p>怎麼知道畫出來的字是對的？把畫面上那一格 8×16 的點拿去和字型比，看它是哪一個字。字型從哪裡來？程式自己印出來的。那程式讀錯字型怎麼辦？文字模式的畫面是顯示卡自己畫的，用同一份字型認得出那些字，就表示讀對了。</p>
 <p>想自己看的話打 <code>make run-gui</code>，QEMU 會開一個視窗。<code>make run-curses</code> 看不到：它只會畫文字。</p>
 <p>在圖形模式，第 y 列第 x 個像素在「y × 一列幾 bytes ＋ x × 4」，值是 <code>0x00RRGGBB</code>。整個畫面 3 MB，寫一個數字就亮一個點。這塊記憶體叫 <strong>framebuffer</strong>。</p>
+<p>kernel 也為這個階段搬了家：留給 kernel 的空間從 160 KB 加到 224 KB，硬碟上的檔案系統從 264 KB 加到 512 KB。這兩個數字都只寫在 <code>kernel/layout.h</code>，改了之後其他地方自己跟著算。</p>
 <p>「一列幾 bytes」要問顯示卡，不能用寬 × 4 去猜。這張卡剛好一樣，很多卡為了對齊會多留幾個。猜錯的話，每一列都往旁邊偏一點，整張圖是斜的。</p>
 <p>畫之前先確定自己還在畫面裡。記憶體不知道什麼是「右邊界」：多寫幾個像素，就寫到下一列的開頭。</p>
 @@L path=user/draw.c lines=6-14 hot=7,10,11 cap="fill：先把長方形切到畫面裡，再填"@@
@@ -66,6 +68,37 @@ tests/gfx.screen | 新檔 | pixels
 <li>一個 byte 是一列 8 個點，最左邊的點是最高的那個位元。</li>
 </ol>
 <!--gen:f-two-->
+<figure class="fig" id="f-two">
+<svg viewBox="0 0 900 300" role="img" aria-label="上半是文字模式：記憶體裡是字的號碼，顯示卡查字型，變成像素。下半是圖形模式：記憶體裡就是像素，直接送到螢幕，字要程式自己查字型畫">
+<defs><marker id="f-two-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">文字模式</text>
+<rect class="s-box r-c" x="20" y="42" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="135" y="64" text-anchor="middle">0xB8000：字的號碼</text>
+<text class="s-sm" x="135" y="81" text-anchor="middle">80 × 25 格，4000 bytes</text>
+<rect class="s-box r-dev" x="330" y="42" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="445" y="64" text-anchor="middle">顯示卡查字型</text>
+<text class="s-sm" x="445" y="81" text-anchor="middle">'A' → 16 列 8 個點</text>
+<rect class="s-box r-dev" x="640" y="42" width="240" height="50" rx="6"/>
+<text class="s-lbl" x="760" y="64" text-anchor="middle">螢幕</text>
+<text class="s-sm" x="760" y="81" text-anchor="middle">720 × 400 個點</text>
+<line x1="252" y1="67" x2="326" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<line x1="562" y1="67" x2="636" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<text class="s-head" x="20" y="160">圖形模式</text>
+<rect class="s-box r-asm" x="20" y="176" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="135" y="198" text-anchor="middle">程式查字型、填像素</text>
+<text class="s-sm" x="135" y="215" text-anchor="middle">kernel 不畫</text>
+<rect class="s-box r-dev" x="330" y="176" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="445" y="198" text-anchor="middle">framebuffer：像素</text>
+<text class="s-sm" x="445" y="215" text-anchor="middle">1024 × 768 × 4 bytes</text>
+<rect class="s-box r-dev" x="640" y="176" width="240" height="50" rx="6"/>
+<text class="s-lbl" x="760" y="198" text-anchor="middle">螢幕</text>
+<text class="s-sm" x="760" y="215" text-anchor="middle">照抄</text>
+<line x1="252" y1="201" x2="326" y2="201" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<line x1="562" y1="201" x2="636" y2="201" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<text class="s-sm" x="20" y="270">圖形模式少了中間那一步。換來的是什麼都畫得出來，代價是什麼都要自己畫。</text>
+</svg>
+<figcaption>@@FIG:f-two@@ — 字本來就是畫出來的，只是文字模式時由顯示卡畫。</figcaption>
+</figure>
 <!--/gen:f-two-->
 <p>文字模式時我們寫的是「這一格放第 65 號」，顯示卡去查字型，畫出 16 列 8 個點。現在輪到程式自己查：</p>
 @@L path=user/draw.c lines=17-25 hot=19,20,22 cap="glyph：點是 1 才寫，是 0 的地方不動"@@
@@ -82,6 +115,36 @@ tests/gfx.screen | 新檔 | pixels
 <li>只看文字紀錄的測試不會發現，所以這一章要看畫面。</li>
 </ol>
 <!--gen:f-same-->
+<figure class="fig" id="f-same">
+<svg viewBox="0 0 900 330" role="img" aria-label="顯示記憶體 16 MB。文字模式時開頭放著文字與字型，圖形模式時同一個地方放像素，文字與字型就被蓋掉了。進去之前存到 RAM，出來再寫回去">
+<defs><marker id="f-same-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">顯示記憶體的開頭</text>
+<text class="s-lbl" x="20" y="66">文字模式</text>
+<rect class="s-box r-c" x="130" y="42" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="215" y="66.5" text-anchor="middle">文字</text>
+<rect class="s-box r-c" x="308" y="42" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="393" y="66.5" text-anchor="middle">字型</text>
+<rect class="s-box r-dev" x="486" y="42" width="394" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="683" y="66.5" text-anchor="middle">沒有用到</text>
+<text class="s-lbl" x="20" y="126">圖形模式</text>
+<rect class="s-box r-asm" x="130" y="102" width="750" height="40" rx="6"/>
+<text class="s-lbl" x="505" y="126.5" text-anchor="middle">像素：從第 0 列開始，一列一列</text>
+<text class="s-head" x="20" y="196">RAM</text>
+<rect class="s-box r-c" x="130" y="212" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="215" y="234" text-anchor="middle">vga.c 的 cells</text>
+<text class="s-sm" x="215" y="251" text-anchor="middle">一直都有一份</text>
+<rect class="s-box r-c" x="308" y="212" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="393" y="234" text-anchor="middle">screen.c 的 glyphs</text>
+<text class="s-sm" x="393" y="251" text-anchor="middle">進去之前讀出來</text>
+<rect class="s-box r-c" x="486" y="212" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="586" y="234" text-anchor="middle">screen.c 的 regs</text>
+<text class="s-sm" x="586" y="251" text-anchor="middle">39 個暫存器</text>
+<line x1="215" y1="210" x2="215" y2="146" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-same-ar)"/>
+<line x1="393" y1="210" x2="393" y2="146" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-same-ar)"/>
+<text class="s-sm" x="20" y="304">換回文字的時候，這三樣都要寫回去。少一樣，螢幕就是亂的。</text>
+</svg>
+<figcaption>@@FIG:f-same@@ — 兩種模式用的是同一塊記憶體，所以後來的蓋掉先來的。</figcaption>
+</figure>
 <!--/gen:f-same-->
 <p>兩種模式用的是同一塊記憶體。像素從開頭寫起，文字和字型都在那裡。而且打開圖形模式時，顯示卡會順手改掉幾個 VGA 的暫存器，關掉時不會改回來。所以進去之前要把三樣東西留一份：</p>
 <table class="t">
@@ -95,7 +158,19 @@ tests/gfx.screen | 新檔 | pixels
 @@L path=kernel/screen.c lines=101-112 hot=102,103,104,109,110 cap="screen_enter：先存，再換"@@
 @@L path=kernel/screen.c lines=118-128 hot=120,123,124,125 cap="screen_leave：順序反過來"@@
 <p>文字為什麼不也是「換之前讀出來」？因為圖形模式的時候，別的行程還在印字。kernel 平常就寫兩份，圖形模式時只寫 RAM 那一份，換回來時整份畫上去，中途印的字也在。</p>
+<h3>為什麼平常還是文字模式，kernel 也不畫圖</h3>
+<table class="t">
+<thead><tr><th>考量</th><th>這裡的情況</th></tr></thead>
+<tbody>
+<tr><td>看得到嗎</td><td><code>make run-curses</code> 是在終端機裡看畫面，它只會畫文字。一開機就換成圖形的話，這條路就不能用了</td></tr>
+<tr><td>測試要多久</td><td>每一個開機測試都不用畫 3 MB 的像素</td></tr>
+<tr><td>出事的時候</td><td>kernel 印一行字只要寫兩個 byte，越簡單越不會在出事的時候又出事</td></tr>
+<tr><td>畫圖放在哪裡</td><td>放在 ring 3。畫錯了只有那個程式結束，和第 21 章把 shell 搬出去是同一個理由</td></tr>
+</tbody>
+</table>
+<h3>停機的時候也要看得到字</h3>
 <p>還有一種情況一定要換回來：kernel 自己出事了。圖形模式時印「為什麼停機」，沒有人看得到，只看到一張不動的圖。所以每一個停機的地方，印字之前先呼叫 <code>screen_leave</code>。</p>
+<h3>怎麼讀到顯示卡裡的字型</h3>
 <p>讀字型要多做幾步。文字模式的顯示記憶體分成四個平面，平常 CPU 只看得到放字與顏色的那兩個，字型在第 2 個。要先設暫存器把第 2 個平面接到 <code>0xA0000</code>，讀完再設回來：</p>
 @@L path=kernel/screen.c lines=79-92 hot=81,82,83,87,91 cap="font：同一段程式，讀和寫都用它"@@
 <p>QEMU 預設的顯示卡有一組簡單的暫存器：號碼寫進 port <code>0x1CE</code>，值在 <code>0x1CF</code>。寬、高、一個像素幾位元，寫好再打開就行。真的顯示卡沒有這一組。</p>
@@ -109,6 +184,32 @@ tests/gfx.screen | 新檔 | pixels
 @@L path=user/gfx.c lines=26-33 hot=27,29,31 cap="start：打開、接進來。整個程式沒有關掉它的地方"@@
 <p>當掉的程式沒有機會收拾。所以收拾的事要交給 kernel，而 kernel 已經有一個現成的機制：行程不管怎麼結束，開著的 fd 都會關掉。畫面也用一個 fd 代表，就不用另外記「誰在用」。</p>
 <!--gen:f-fd-->
+<figure class="fig" id="f-fd">
+<svg viewBox="0 0 900 300" role="img" aria-label="GFX.ELF 的 fd 3 與它的一段 mmap 都指著同一個開檔物件，子行程的也是，人數是 4。人數到 0 時 screen_leave 換回文字">
+<defs><marker id="f-fd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="56.5" text-anchor="middle">GFX.ELF：fd 3</text>
+<rect class="s-box r-asm" x="20" y="84" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="110.5" text-anchor="middle">GFX.ELF：mmap 的那一段</text>
+<rect class="s-box r-asm" x="20" y="158" width="230" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="135" y="184.5" text-anchor="middle">子行程：fd 3</text>
+<rect class="s-box r-asm" x="20" y="212" width="230" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="135" y="238.5" text-anchor="middle">子行程：mmap 的那一段</text>
+<rect class="s-box r-c" x="380" y="110" width="200" height="66" rx="6"/>
+<text class="s-lbl" x="480" y="140" text-anchor="middle">開檔物件</text>
+<text class="s-sm" x="480" y="157" text-anchor="middle">種類：畫面，refs = 4</text>
+<rect class="s-box r-dev" x="680" y="110" width="200" height="66" rx="6"/>
+<text class="s-lbl" x="780" y="140" text-anchor="middle">screen_leave</text>
+<text class="s-sm" x="780" y="157" text-anchor="middle">refs 到 0 才呼叫</text>
+<line x1="252" y1="52" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="252" y1="106" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="252" y1="180" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="252" y1="234" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="582" y1="143" x2="676" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<text class="s-sm" x="20" y="286">程式不管怎麼結束，kernel 都會關掉它的 fd、拿掉它的映射。所以一定換得回來。</text>
+</svg>
+<figcaption>@@FIG:f-fd@@ — 「誰在用畫面」不用另外記，用的是檔案本來就有的人數。</figcaption>
+</figure>
 <!--/gen:f-fd-->
 @@L path=kernel/file.c lines=542-557 hot=550,555,556 cap="file_screen：和開檔、開 socket 同一個樣子"@@
 <p>映射也算一個人。程式拿到像素之後把 fd 關掉，畫面還在，因為那一段 <code>mmap</code> 還指著它。這和檔案的規矩一樣（第 35 章）。</p>
@@ -154,7 +255,7 @@ tests/gfx.screen | 新檔 | pixels
 <li>用 fd 代表畫面，程式怎麼死都換得回來（@@S:fd@@）。</li>
 <li>裝置的記憶體可以映射，不能配、不能搬、不能還（@@S:device@@）。</li>
 </ul>
-<p><strong>目前限制</strong>：只有 1024×768 一種大小，只認得 QEMU 的這張卡，在真的電腦上會說沒有圖形。同時只准一個程式用。等按鍵還是跟主控台要，所以看不到「放開」，也沒有滑鼠。這些測試看的是 QEMU 存下來的圖檔，不是真的螢幕。</p>
+<p><strong>目前限制</strong>：只有 1024×768 一種大小，只認得 QEMU 的這張卡，在真的電腦上會說沒有圖形。同時只准一個程式用。等按鍵還是跟主控台要，所以看不到「放開」，也沒有滑鼠。這些測試看的是 QEMU 存下來的圖檔，不是真的螢幕；寫這一章的時候，也還沒有人坐在 <code>make run-gui</code> 的視窗前面看過。</p>
 <p>下一章收滑鼠，讓按鍵與滑鼠變成一條事件的佇列。</p>
 
 <details class="quiz"><summary>自我測驗 1：測試為什麼不把整張圖和「正確的圖」比？</summary><p>差一個像素就紅，卻看不出哪裡錯。指定幾個點、指定一行字，紅的時候就知道是哪一件事壞了。</p></details>
