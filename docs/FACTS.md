@@ -545,7 +545,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 49（2027-01-02，替身工具鏈、QEMU 8.2.2）
 
-- payload 156092 bytes（Step 48 是 152892）。system call 多四個：38 thread_create、39 thread_exit、40 thread_join、41 gettid。根目錄 37 個檔案。shell 的 pid 是 113。
+- payload 156348 bytes（Step 48 是 152892）。system call 多四個：38 thread_create、39 thread_exit、40 thread_join、41 gettid。根目錄 37 個檔案。shell 的 pid 是 113。
 - 兩條執行緒的區域變數離 20480 bytes：堆疊 16384，空一頁 4096。
 - 不拿參考就讀 pipe：另一條關掉讀的那一端之後，寫的人收到 SIGPIPE，行程以 141 結束；讀的人還睡著。
 - 等硬碟回來不再看一次：同一頁配兩次；`munmap` 掉的那一段又讀得到，程式讀到 NOTES.TXT 的第一個字元（48）。
