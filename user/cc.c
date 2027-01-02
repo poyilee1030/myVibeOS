@@ -632,6 +632,11 @@ int main(int argc, char **argv) {
         eputs("usage: cc <file.c> <program.elf>\n");
         return 1;
     }
+    int n = strlen(argv[2]);
+    if (n > 2 && argv[2][n - 2] == '.' && (argv[2][n - 1] | 32) == 'c') {         /* 產物的名字寫成原始檔：不能把它蓋掉 */
+        file = argv[2];
+        fail(0, "the last name is the program to write, and this looks like a source file", 0, 0, "");
+    }
     file = argv[1];
     if ((r = load(file)) != 0) {
         fail(0, r == -ENOENT ? "no such file" : r == -ENOMEM ? "not enough memory" : "cannot read it", 0, 0, "");
