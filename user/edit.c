@@ -154,7 +154,7 @@ static void send_goto(int row, int col) {
     send("H", 1);
 }
 
-/* 第 row 列應該是 want_row（後面補空白到 ANSI_COLS - 1 格）：和螢幕上的一樣就不送 */
+/* 第 row 列應該是 text 這 n 個字（後面補空白到 ANSI_COLS - 1 格）：和螢幕上的一樣就不送 */
 static void show_row(int row, char *text, int n, int reverse) {
     int same = 1, end;
     while (n < ANSI_COLS - 1) text[n++] = ' ';

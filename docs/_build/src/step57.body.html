@@ -1,0 +1,322 @@
+<!--LEDE-->
+<p>從這一章開始，要在 myVibeOS 裡面寫程式。第一件要有的東西是文字編輯器。shell 只要會「往下印」就夠了，編輯器要能在整個畫面上到處寫，要認得方向鍵，還要能把改好的東西安全地放回硬碟。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>螢幕與鍵盤之間仍然只有一串 byte，多了幾串 <kbd>Esc</kbd> 開頭的暗號；存檔先寫到另一個檔案，再用一個動作換過去。</dd>
+<dt>誰和誰互動</dt><dd><code>EDIT.ELF</code> 寫控制碼給主控台或終端機，讀按鍵的 byte；存檔時用新的 <code>rename</code>。</dd>
+<dt>這一章不講</dt><dd>復原、複製貼上、語法上色、中文。</dd>
+<!--FILES-->
+kernel/ansi.h | 新檔：看懂控制碼。kernel 與終端機共用 | ansi
+kernel/vga.c | 主控台照控制碼做 | ansi
+user/term.c | 桌面的終端機也照做 | ansi
+kernel/keymap.h | <code>key_text</code>：一個鍵是哪幾個 byte | keys
+kernel/keyboard.c | 方向鍵、<kbd>Ctrl</kbd>；一個鍵好幾個 byte | keys
+user/keys.c | 桌面那邊也用 <code>key_text</code> | keys
+user/edit.c | 新檔：<code>EDIT.ELF</code> | edit
+kernel/fat.c | <code>fat_rename</code> | save
+kernel/file.c | <code>file_rename</code>：開著的不能換 | save
+kernel/syscall_nr.h | 48 號 <code>rename</code> | save
+user/shell.c | 新的指令 <code>mv</code>；不理會方向鍵 | keys
+scripts/edit-test.py | 新檔：隨機按鍵，和另一份編輯器比 | edit
+scripts/crash-test.py | 多了 <code>--edit</code>：存檔到一半斷電 | save
+<!--BODY-->
+<h2 id="ansi">用 byte 指揮螢幕</h2>
+<h3>先跑一次：打開一個檔案，改幾個地方</h3>
+@@C run=step57/edit@@
+@@O run=step57/edit lines=1-2 marks=2@@
+<ol class="marks">
+<li>測試時從 <code>0xB8000</code> 直接讀出 2000 格，和序列埠上印過的東西對照，字、反白、游標都一樣。</li>
+</ol>
+<figure class="screen" id="s-edit"><img src="@@DATA:figs/step57-edit.png@@" alt="編輯器打開 notes.txt。第三列後面加了 changed，第四列是新打的 a new line，游標在它後面。最下面一列反白，寫著檔名、改過、第 4 列共 32 列，以及四個按鍵"><figcaption>@@SCR:s-edit@@ — 24 列文字，最下面一列是狀態列。</figcaption></figure>
+<p>自己試的話，<code>make run</code> 之後打 <code>edit notes.txt</code>。<kbd>Ctrl</kbd>＋<kbd>S</kbd> 存檔，<kbd>Ctrl</kbd>＋<kbd>Q</kbd> 離開。在桌面的終端機裡也一樣用。</p>
+<h3>為什麼不多做幾個 system call</h3>
+<p>編輯器要把游標移到第 5 列、清掉一列、印出反白的字。最直接的想法是替每一件事做一個 system call。這樣做有一個麻煩：程式的輸出不一定接在螢幕上。它可能在桌面的終端機裡，中間是 pty；也可能接在序列埠的另一頭。每多一個 system call，中間的每一層都要跟著轉送。</p>
+<p>1970 年代的終端機是一台獨立的機器，和電腦之間只有一條線，線上只能送 byte。那時候的辦法一直用到今天：<strong>控制碼</strong>。看到 27 號字（<kbd>Esc</kbd>），後面那一串就不是要印的字，是命令。</p>
+<p>在編輯器裡按一次 <kbd>↓</kbd>，再打一個 <code>x</code>，序列埠上實際送出去的是這些（<code>^[</code> 就是 27 號字）：</p>
+@@C run=step57/bytes@@
+@@O run=step57/bytes lines=2-9 marks=2,3,4,6,9@@
+<ol class="marks">
+<li>按 <kbd>↓</kbd>：只送一個「游標到第 2 列第 1 行」。</li>
+<li>打了 <code>x</code>：回到第 2 列開頭，整列重新印一次。</li>
+<li>後面的用「清到這一列的結尾」，不用補空白。</li>
+<li>狀態列反白：<code>7m</code> 打開，印完再用 <code>m</code> 關掉。</li>
+<li>游標放回 <code>x</code> 的後面。</li>
+</ol>
+<table class="t">
+<thead><tr><th>送什麼</th><th>做什麼</th></tr></thead>
+<tbody>
+<tr><td><code>ESC [ 5 ; 1 H</code></td><td>游標移到第 5 列第 1 行，從 1 數起</td></tr>
+<tr><td><code>ESC [ K</code></td><td>從游標清到這一列的結尾</td></tr>
+<tr><td><code>ESC [ 2 J</code></td><td>清掉整個畫面，游標不動</td></tr>
+<tr><td><code>ESC [ 7 m</code>、<code>ESC [ m</code></td><td>之後的字反白、恢復</td></tr>
+</tbody>
+</table>
+<h3>收到一半怎麼辦</h3>
+<p>一串命令有好幾個 byte，但是螢幕一次只收到一個，而且前半和後半可能是兩次 <code>write</code> 送來的。所以看懂控制碼的程式要記得「我現在收到哪裡了」。這種東西叫狀態機：</p>
+<!--gen:f-ansi-->
+<figure class="fig" id="f-ansi">
+<svg viewBox="0 0 900 250" role="img" aria-label="三個狀態：平常、剛收到 ESC、收到 ESC 左中括號。平常收到 ESC 進到第二個，收到左中括號進到第三個，收數字留在第三個，收到字母就做事並回到平常">
+<defs><marker id="f-ansi-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="30" y="90" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="120" y="122" text-anchor="middle">0：平常</text>
+<text class="s-sm" x="120" y="139" text-anchor="middle">字照印</text>
+<rect class="s-box r-c" x="350" y="90" width="180" height="70" rx="6"/>
+<text class="s-lbl" x="440" y="122" text-anchor="middle">1：剛收到 ESC</text>
+<text class="s-sm" x="440" y="139" text-anchor="middle">什麼都不印</text>
+<rect class="s-box r-c" x="670" y="90" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="770" y="122" text-anchor="middle">2：收到 ESC [</text>
+<text class="s-sm" x="770" y="139" text-anchor="middle">收數字，記在 p[0]、p[1]</text>
+<line x1="212" y1="115" x2="346" y2="115" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ansi-ar)"/>
+<text class="s-mono" x="262" y="105">27</text>
+<line x1="532" y1="115" x2="666" y2="115" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ansi-ar)"/>
+<text class="s-mono" x="590" y="105">[</text>
+<path d="M 770 88 C 770 40, 120 40, 120 86" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ansi-ar)"/>
+<text class="s-sm" x="360" y="40">字母（H、K、J、m）：做這件事，回到平常</text>
+<path d="M 440 162 C 440 210, 120 210, 120 164" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-ansi-ar)"/>
+<text class="s-sm" x="190" y="222">不是 [，或來了換行：這一串不算</text>
+<text class="s-sm" x="690" y="190">又來一個 27：回到 1，重新開始</text>
+</svg>
+<figcaption>@@FIG:f-ansi@@ — 一次收一個 byte，靠一個數字記得收到哪裡。</figcaption>
+</figure>
+<!--/gen:f-ansi-->
+@@L path=kernel/ansi.h lines=30-60 hot=31,36,37,42,47 cap="ansi_feed：一次一個 byte，回答畫面要做什麼"@@
+<p>有兩個地方是為了壞掉的資料寫的。命令收到一半又來一個 <kbd>Esc</kbd>，前面那一串不算，從這個重新開始。收到一半來了換行，就當作這一串壞了，換行照做。少了這兩條，<code>cat</code> 一個不是文字的檔案，畫面可能從此什麼都不印。</p>
+<p>數字也不能相信。<code>ESC[999;999H</code> 是合法的寫法，意思是「右下角」，不夾住的話，游標就跑到畫面外面，下一個字會寫到別人的記憶體。</p>
+<p>kernel 的主控台與桌面的終端機都要看懂，而且要一模一樣，不然同一個編輯器在兩邊看起來不同。所以這一段放在標頭檔裡，兩邊各自 <code>#include</code>。它只回答「要做什麼」，真的去動畫面的是各自的程式：</p>
+@@L path=kernel/vga.c lines=147-163 hot=147,148,150,155 cap="vga_putchar：先問它是字還是命令"@@
+<div class="ask"><p class="q">ANSI escape code 是什麼？為什麼到現在終端機程式還在用？</p>
+<p><strong>是夾在輸出裡的控制命令，ESC 開頭，可以移動游標、清畫面、換顏色。程式和終端機之間只有一條 byte 流，把命令放進同一條流，就能穿過 pty、ssh、序列埠，中間的每一層都不用認得它。代價是資料和命令混在一起：把不可信的內容直接印到終端機，內容裡的控制碼也會被執行，所以印之前要過濾。</strong></p>
+<p>myVibeOS：看得懂四種，其他的收完就丟掉。編輯器把檔案裡不能印的 byte 畫成 <code>?</code>。</p></div>
+
+<h2 id="keys">一個鍵，好幾個 byte</h2>
+<h3>先跑一次：看看 read 讀到什麼</h3>
+<p>用一支小程式讀六次鍵盤，把每次讀到的數字印出來。依序按 <kbd>A</kbd>、<kbd>↑</kbd>、<kbd>Delete</kbd>、<kbd>Ctrl</kbd>＋<kbd>A</kbd>、<kbd>S</kbd>、<kbd>Ctrl</kbd>＋<kbd>S</kbd>：</p>
+@@C run=step57/keys@@
+@@O run=step57/keys lines=1-6 marks=2,3,4@@
+<ol class="marks">
+<li><kbd>↑</kbd> 沒有字，給三個 byte：27、<code>[</code>、<code>A</code>。</li>
+<li><kbd>Delete</kbd> 是四個。</li>
+<li><kbd>Ctrl</kbd> 加字母給 1 到 26：<code>A</code> 是 1、<code>S</code> 是 19。</li>
+</ol>
+<p>鍵盤這個方向也是一條 byte 流，所以用同一招：沒有字的鍵，送一串 <kbd>Esc</kbd> 開頭的。之前的驅動把這些鍵直接略過，也不管 <kbd>Ctrl</kbd>。</p>
+<!--gen:f-keys-->
+<figure class="fig" id="f-keys">
+<svg viewBox="0 0 900 220" role="img" aria-label="按向上鍵：鍵盤送 E0 與 48 兩個掃描碼，查表得到三個 byte，第一個馬上給，後面兩個留在 rest 裡等下一次拿">
+<defs><marker id="f-keys-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="70" width="150" height="64" rx="6"/>
+<text class="s-lbl" x="95" y="99" text-anchor="middle">鍵盤</text>
+<text class="s-sm" x="95" y="116" text-anchor="middle">E0 48</text>
+<rect class="s-box r-c" x="250" y="70" width="190" height="64" rx="6"/>
+<text class="s-lbl" x="345" y="99" text-anchor="middle">key_text</text>
+<text class="s-sm" x="345" y="116" text-anchor="middle">查表：ESC [ A</text>
+<rect class="s-box r-c" x="540" y="30" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="605" y="52" text-anchor="middle">27</text>
+<text class="s-sm" x="605" y="69" text-anchor="middle">這一次就給</text>
+<rect class="s-box r-c" x="540" y="110" width="130" height="50" rx="6"/>
+<text class="s-lbl" x="605" y="132" text-anchor="middle">[  A</text>
+<text class="s-sm" x="605" y="149" text-anchor="middle">留在 rest</text>
+<rect class="s-box r-asm" x="760" y="70" width="120" height="64" rx="6"/>
+<text class="s-lbl" x="820" y="99" text-anchor="middle">read</text>
+<text class="s-sm" x="820" y="116" text-anchor="middle">3 個 byte</text>
+<line x1="172" y1="102" x2="246" y2="102" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="442" y1="92" x2="536" y2="58" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="442" y1="112" x2="536" y2="134" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="672" y1="58" x2="756" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<line x1="672" y1="134" x2="756" y2="116" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-keys-ar)"/>
+<text class="s-sm" x="20" y="200">rest 裡還有東西的時候，poll 要說「有」；Ctrl＋C 要把它一起清掉。</text>
+</svg>
+<figcaption>@@FIG:f-keys@@ — 一個鍵變成三個 byte，介面還是一次一個。</figcaption>
+</figure>
+<!--/gen:f-keys-->
+<p>查表的函式一樣放在標頭檔裡，主控台和桌面共用：</p>
+@@L path=kernel/keymap.h lines=32-53 hot=34,35,43,51 cap="key_text：按下一個鍵，打出來的是哪幾個 byte"@@
+<p>麻煩在介面。<code>keyboard_getchar</code> 一次只回一個字，從第 8 章用到現在。現在一個鍵可能有四個，其餘三個先放在一個小陣列裡，下一次來拿：</p>
+@@L path=kernel/keyboard.c lines=252-255 hot=253,254 cap="translate 的最後：第一個馬上給，其餘的留著"@@
+<p>多了這個小陣列，所有問「有沒有字」的地方都要記得它。<code>poll</code> 問鍵盤的時候，掃描碼的緩衝區已經空了，但是陣列裡還有兩個 byte，答案要是「有」。<kbd>Ctrl</kbd>＋<kbd>C</kbd> 把打過的字全部丟掉的時候，它也要一起丟，不然 shell 會收到半個方向鍵。</p>
+<h3>Ctrl 還按著嗎</h3>
+<p>按著 <kbd>Ctrl</kbd> 不放，先按 <kbd>C</kbd>，再按 <kbd>S</kbd>。這很平常，可是第一版的編輯器在這裡打出了一個 <code>s</code>。</p>
+<p>原因在第 9 章留下的規矩。緩衝區裡的東西被丟掉之後，驅動不知道丟掉的是不是「放開 <kbd>Shift</kbd>」，最安全的是當作全部都放開了。真的還按著的話，鍵盤會一直重送那個鍵，狀態馬上就對了。這對 <kbd>Shift</kbd> 勉強說得通，對 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 完全不對：鍵盤只重送<strong>最後</strong>按下的那一個鍵，也就是 <kbd>C</kbd>，不會重送 <kbd>Ctrl</kbd>。</p>
+<p>中斷處理程式本來就另外記著 <kbd>Ctrl</kbd> 有沒有按著，才認得出 <kbd>Ctrl</kbd>＋<kbd>C</kbd>。所以改成丟掉的那一刻順便抄一份，讀到斷掉的地方時拿它來用，不要猜。</p>
+<h3>Esc 鍵和方向鍵，開頭一樣</h3>
+<p>編輯器讀到 27，這是人按了 <kbd>Esc</kbd>，還是方向鍵的第一個 byte？單看這一個 byte 分不出來。</p>
+@@L path=user/edit.c lines=248-260 hot=252,258 cap="get_key：後面馬上還有東西嗎"@@
+<p>方向鍵的三個 byte 是一起放進去的，所以讀到 27 的時候，後面的已經在那裡了。用第 55 章的 <code>poll</code> 問一下，等 0 毫秒：沒有就是 <kbd>Esc</kbd>。</p>
+<p>「一起」這件事要有人保證。桌面的終端機是一個程式，它把三個 byte 放在<strong>同一次</strong> <code>write</code> 裡寫進 pty。分成三次寫的話，編輯器可能剛好在第一次和第二次之間醒來，<kbd>↑</kbd> 就變成 <kbd>Esc</kbd>，後面多打出一個 <code>[A</code>。</p>
+<div class="ask"><p class="q">在 ssh 裡用 vim，按 Esc 之後有時候會頓一下，為什麼？</p>
+<p><strong>因為 Esc 和方向鍵、功能鍵的開頭是同一個 byte。終端程式讀到 ESC 之後，要等一小段時間，看後面有沒有接著的 byte，才能決定是哪一個。在同一台機器上可以等很短；經過網路，一串可能被切開，只好等久一點，通常是幾十到幾百毫秒，這就是感覺到的停頓。</strong></p>
+<p>myVibeOS：鍵盤和程式在同一台機器上，一個鍵的 byte 一定一起到，所以完全不等。</p></div>
+
+<h2 id="edit">編輯的是記憶體裡的一份</h2>
+<h3>先跑一次：每按一個鍵，送多少 byte</h3>
+<p>打 20 個字，數一數送到畫面的 byte。先是正常的，再改成每次都把 25 列全部重印：</p>
+@@C run=step57/redraw@@
+@@O run=step57/redraw lines=1-3 marks=1,3@@
+<ol class="marks">
+<li>正常的：包含一開始的整個畫面，不到三千。</li>
+<li>每次全部重印：三萬四千。畫面看起來一樣，只是在慢的線上會看到它一列一列刷。</li>
+</ol>
+<h3>一列一塊記憶體</h3>
+<p>整個檔案可以放在一大塊記憶體裡。但是在開頭插進一個字，後面的每一個 byte 都要往後挪。所以把它照換行切開，每一列自己一塊，用第 24 章的 <code>malloc</code> 要來。改一列只動那一列，加一列只動那張「每一列在哪裡」的表。</p>
+<!--gen:f-lines-->
+<figure class="fig" id="f-lines">
+<svg viewBox="0 0 900 270" role="img" aria-label="檔案 int a; 換行 換行 b 換行，切成四列：int a;、空的、b、空的。表裡每一格指到自己的一塊記憶體，長度 0 的不用記憶體。接回去是每兩列中間放一個換行">
+<defs><marker id="f-lines-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">檔案</text>
+<rect class="s-box r-dev" x="20" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="37" y="61.5" text-anchor="middle">i</text>
+<rect class="s-box r-dev" x="58" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="75" y="61.5" text-anchor="middle">n</text>
+<rect class="s-box r-dev" x="96" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="113" y="61.5" text-anchor="middle">t</text>
+<rect class="s-box r-dev" x="134" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="151" y="61.5" text-anchor="middle">␣</text>
+<rect class="s-box r-dev" x="172" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="189" y="61.5" text-anchor="middle">a</text>
+<rect class="s-box r-dev" x="210" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="227" y="61.5" text-anchor="middle">;</text>
+<rect class="s-box r-bios" x="248" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="265" y="61.5" text-anchor="middle">\n</text>
+<rect class="s-box r-bios" x="286" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="303" y="61.5" text-anchor="middle">\n</text>
+<rect class="s-box r-dev" x="324" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="341" y="61.5" text-anchor="middle">b</text>
+<rect class="s-box r-bios" x="362" y="40" width="34" height="34" rx="6"/>
+<text class="s-mono" x="379" y="61.5" text-anchor="middle">\n</text>
+<text class="s-head" x="20" y="112">lines</text>
+<rect class="s-box r-asm" x="20" y="126" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="144.5" text-anchor="middle">第 1 列：6 bytes</text>
+<line x1="172" y1="140" x2="236" y2="140" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lines-ar)"/>
+<rect class="s-box r-c" x="240" y="126" width="110" height="28" rx="6"/>
+<text class="s-mono" x="295" y="144.5" text-anchor="middle">int a;</text>
+<rect class="s-box r-asm" x="20" y="160" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="178.5" text-anchor="middle">第 2 列：0 bytes</text>
+<text class="s-sm" x="240" y="179">空的，不用記憶體</text>
+<rect class="s-box r-asm" x="20" y="194" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="212.5" text-anchor="middle">第 3 列：1 bytes</text>
+<line x1="172" y1="208" x2="236" y2="208" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lines-ar)"/>
+<rect class="s-box r-c" x="240" y="194" width="110" height="28" rx="6"/>
+<text class="s-mono" x="295" y="212.5" text-anchor="middle">b</text>
+<rect class="s-box r-asm" x="20" y="228" width="150" height="28" rx="6"/>
+<text class="s-lbl" x="95" y="246.5" text-anchor="middle">第 4 列：0 bytes</text>
+<text class="s-sm" x="240" y="247">空的，不用記憶體</text>
+<text class="s-head" x="480" y="112">接回去</text>
+<text class="s-sm" x="480" y="144">第 1 列 ＋ \n ＋ 第 2 列 ＋ \n ＋ 第 3 列 ＋ \n ＋ 第 4 列</text>
+<text class="s-sm" x="480" y="174">四列，中間三個換行，和檔案裡的三個一樣多。</text>
+<text class="s-sm" x="480" y="204">最後那個空的列，就是檔尾的換行。</text>
+</svg>
+<figcaption>@@FIG:f-lines@@ — 換行不存在任何一列裡，它是列和列的中間。</figcaption>
+</figure>
+<!--/gen:f-lines-->
+<p>切開容易，接回去要一個 byte 都不差。規則是「每<strong>兩列中間</strong>放一個換行」。檔案最後是換行的話，切出來的最後一列是空的，接回去剛好又有那個換行。檔案最後沒有換行，就沒有那個空的列，接回去也不會多。</p>
+<p>很多編輯器會在最後替你加上換行。這裡不加：打開、不改、存檔，檔案應該和原本完全一樣，包括 0 個 byte 的檔案。</p>
+<h3>第幾個 byte，第幾格</h3>
+<p><kbd>Tab</kbd> 在檔案裡是一個 byte，在畫面上佔到下一個 8 的倍數。所以「游標在這一列的第幾個 byte」和「在畫面的第幾格」是兩個數字。編輯器裡只記前者，要畫的時候才換算。上下移動時，想停在同一<strong>格</strong>，所以先換成格，移過去，再換回 byte。</p>
+<p>經過一個很短的列再往下，游標應該回到原來的那一格，而不是留在短的列那裡。所以還要另外記一個「我想待在第幾格」，左右移動或打字之後才重新算。</p>
+<h3>只送變了的列</h3>
+@@L path=user/edit.c lines=157-172 hot=162,165,170 cap="show_row：和螢幕上的一樣，就不送"@@
+<p>編輯器記著螢幕上現在每一列是什麼。每按一個鍵，都把 25 列重新算一次，這只是記憶體裡的事，很快。和記著的比，不一樣的才送。程式不用去想「按了這個鍵，哪幾列會變」，這種事想漏一個，畫面就會留下舊的字。</p>
+<p>右下角那一格不能碰。第 5 章的規矩是寫滿第 80 格就換行，寫滿最後一列就往上捲。狀態列要是真的印滿 80 格，整個畫面就往上跑一列。所以每一列最多印 79 格，最後一格交給「清到結尾」。</p>
+<h3>怎麼知道它是對的</h3>
+<p>編輯器的錯很難用眼睛找，因為情況太多：在空的列上退格、在最後一列刪除、在很長的列中間按 <kbd>Enter</kbd>。這裡的做法是用 Python 另外寫一個很笨的編輯器，整個檔案是一個字串。兩邊給同一串隨機的按鍵，最後的檔案、畫面、游標都要一樣。</p>
+<p>它馬上就抓到一個：按下不認得的鍵，送來 <code>ESC[9;9~</code>，第一版在 <code>;</code> 就停了，把後面的 <code>9~</code> 當成字打進檔案裡。</p>
+<div class="ask"><p class="q">文字編輯器用什麼資料結構存內容？各有什麼取捨？</p>
+<p><strong>一整塊陣列最簡單，插入要搬後面全部。一列一塊：插入只搬一列，找第 n 列很快，遇到一列幾 MB 的檔案就退化。gap buffer：在游標的位置留一段空的，連續打字幾乎不用搬，移動游標才要搬。piece table 與 rope：不動原本的內容，只記「哪幾段接起來」，大檔案和復原都容易，實作比較複雜。</strong></p>
+<p>myVibeOS：一列一塊。要編輯的是原始碼，一列很少超過一百個字。</p></div>
+
+<h2 id="save">存檔：不是全新，就是全舊</h2>
+<h3>先跑一次：硬碟滿了的時候存檔</h3>
+<p>先把硬碟填滿，打開一個 240 列的檔案，多打幾個字，存檔。上面三行是正常的，下面三行改成「直接打開原本的檔案，清空，寫進去」：</p>
+@@C run=step57/trunc@@
+@@O run=step57/trunc lines=1-7 marks=2,3,7@@
+<ol class="marks">
+<li>存不進去，而且說得出原因。</li>
+<li>原本的檔案還在，一個字都沒少。</li>
+<li>直接寫的：一樣說沒有存，可是檔案只剩 238 列。最後兩列已經不見了。</li>
+</ol>
+<p>問題在順序。清空是第一步，寫進去是第二步。第二步失敗的時候，原本的內容已經沒有了。斷電也一樣：停在中間的任何地方，留下的都是半個檔案。</p>
+<h3>先寫好，再換</h3>
+<!--gen:f-save-->
+<figure class="fig" id="f-save">
+<svg viewBox="0 0 900 300" role="img" aria-label="rename 之前：NOTES.TXT 的目錄項指到舊內容，E12.TMP 指到新內容。rename 之後：NOTES.TXT 指到新內容，E12.TMP 標成刪除，舊內容的 cluster 還回去">
+<defs><marker id="f-save-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">rename 之前</text>
+<rect class="s-box r-dev" x="20" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="72" text-anchor="middle">NOTES.TXT</text>
+<text class="s-sm" x="95" y="89" text-anchor="middle">目錄項</text>
+<rect class="s-box r-dev" x="20" y="150" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="95" y="172" text-anchor="middle">E12.TMP</text>
+<text class="s-sm" x="95" y="189" text-anchor="middle">目錄項</text>
+<text class="s-head" x="480" y="26">rename 之後</text>
+<rect class="s-box r-dev" x="480" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="555" y="72" text-anchor="middle">NOTES.TXT</text>
+<text class="s-sm" x="555" y="89" text-anchor="middle">目錄項</text>
+<rect class="s-box r-dev" x="480" y="150" width="150" height="50" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="555" y="172" text-anchor="middle">（刪除）</text>
+<text class="s-sm" x="555" y="189" text-anchor="middle">目錄項</text>
+<rect class="s-box r-c" x="260" y="50" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="335" y="72" text-anchor="middle">舊的內容</text>
+<text class="s-sm" x="335" y="89" text-anchor="middle">一串 cluster</text>
+<rect class="s-box r-asm" x="260" y="150" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="335" y="172" text-anchor="middle">新的內容</text>
+<text class="s-sm" x="335" y="189" text-anchor="middle">一串 cluster</text>
+<line x1="172" y1="75" x2="256" y2="75" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-save-ar)"/>
+<line x1="172" y1="175" x2="256" y2="175" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-save-ar)"/>
+<rect class="s-box r-c" x="730" y="50" width="150" height="50" rx="6" stroke-dasharray="5 4" fill-opacity="0.35"/>
+<text class="s-lbl" x="805" y="72" text-anchor="middle">空的</text>
+<text class="s-sm" x="805" y="89" text-anchor="middle">還回去了</text>
+<rect class="s-box r-asm" x="730" y="150" width="150" height="50" rx="6"/>
+<text class="s-lbl" x="805" y="172" text-anchor="middle">新的內容</text>
+<text class="s-sm" x="805" y="189" text-anchor="middle">一個 byte 都沒有搬</text>
+<line x1="632" y1="80" x2="726" y2="168" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-save-ar)"/>
+<text class="s-sm" x="20" y="250">寫新內容的時候只碰到下面那一格。碰到 NOTES.TXT 的只有最後這一步，而且整步在日誌的同一批裡。</text>
+<text class="s-sm" x="20" y="276">所以任何時候斷電，NOTES.TXT 不是左邊的樣子，就是右邊的樣子。</text>
+</svg>
+<figcaption>@@FIG:f-save@@ — 換過去只改兩格目錄項，內容不用搬。</figcaption>
+</figure>
+<!--/gen:f-save-->
+<p>新的內容先寫到同一個目錄裡的另一個檔案。全部寫好了，才把名字換過去。中間出了任何事，原本的檔案都沒有被碰過，刪掉那個暫存檔就好。</p>
+@@L path=user/edit.c lines=365-381 hot=374,375,377,379 cap="save_as：寫到 E12.TMP，再換成真正的名字"@@
+<p>這需要一個以前沒有的 system call：<code>rename(舊的, 新的)</code>。新的名字已經有檔案的話，就換掉它。在 FAT12 上，檔案的名字、大小、從哪一個 cluster 開始，都在一格 32 bytes 的目錄項裡。所以「換過去」是改兩格：</p>
+@@L path=kernel/fat.c lines=690-706 hot=694,695,697,698 cap="change_name：兩格目錄項，同一批"@@
+<ol>
+<li>真正名字的那一格，改成指到新內容的第一個 cluster，大小也跟著換。</li>
+<li>舊內容的 cluster 全部還回去。</li>
+<li>暫存檔的那一格標成刪除。它的 cluster 已經是別人的了，不能還。</li>
+</ol>
+<p>這三件事會改到兩份 FAT 和一兩個目錄的磁區。單獨看每一次寫入，中間斷電都會壞。但是第 39 章的日誌讓好幾個磁區變成「一批」，要嘛全部都在，要嘛全部都不在。<code>rename</code> 能這麼短，是因為難的部分那時候就做完了。</p>
+@@C run=step57/power@@
+@@O run=step57/power lines=1-5 marks=2,5@@
+<ol class="marks">
+<li>存一次檔是六批寫入。前面五批做完，檔案還是舊的；最後一批做完，直接變成新的。中間沒有第三種樣子。</li>
+<li>在每一次寫入之後斷電再開機，全部都對。</li>
+</ol>
+<p>斷電之後，硬碟上可能會多一個 <code>E12.TMP</code>。它不影響別人，用 <code>rm</code> 刪掉就好。</p>
+<h3>開著的檔案不能換</h3>
+<p><code>open</code> 之後，kernel 是用「哪個目錄的第幾格」認得一個檔案的。換掉之後，那一格是別的內容，正在讀的程式會讀到一半舊、一半新。所以兩邊只要有一邊開著，就回 <code>-EBUSY</code>，和刪除一樣。真正的 Unix 不用這樣，因為那裡的目錄項只指到一個 inode，打開的是 inode，換掉名字不影響已經打開的人。FAT 沒有 inode。</p>
+<div class="ask"><p class="q">怎麼讓「更新一個檔案」變成 atomic？只用 write 可以嗎？</p>
+<p><strong>只用 write 不行：可能只寫了一部分，當機時也不知道哪些已經到硬碟。標準做法是寫到同一個檔案系統裡的暫存檔，fsync 它，再 rename 蓋過去，最後 fsync 目錄。POSIX 保證 rename 蓋掉既有檔案是 atomic 的：別人看到的不是舊的就是新的。少了第一個 fsync，可能名字已經換了，內容還沒有到硬碟。要放在同一個檔案系統，是因為跨檔案系統就不能只改目錄了。</strong></p>
+<p>myVibeOS：每次 write 都等硬碟寫完才回來，所以不用另外 fsync。代價是寫檔比較慢，編輯器因此湊滿 4 KB 才寫一次。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>先清空再寫</h3><dl><dt>症狀</dt><dd>存檔說失敗，打開來看，檔案少了一截</dd><dt>後果</dt><dd>清空成功了，寫入沒有</dd><dt>正解</dt><dd>寫到別的檔案，再 <code>rename</code>（@@S:save@@）</dd></dl></div>
+<div class="pit"><h3>暫存檔的 cluster 也還回去</h3><dl><dt>症狀</dt><dd>存檔之後過一陣子，檔案的內容變成別人的</dd><dt>後果</dt><dd>那些 cluster 已經換了主人，又被當成空的</dd><dt>正解</dt><dd>那一格只標成刪除（@@S:save@@）</dd></dl></div>
+<div class="pit"><h3>畫滿最後一格</h3><dl><dt>症狀</dt><dd>每按一個鍵，畫面往上跑一列</dd><dt>後果</dt><dd>寫滿右下角就換行，換行就捲動</dd><dt>正解</dt><dd>最後一格用「清到結尾」（@@S:edit@@）</dd></dl></div>
+<div class="pit"><h3>沒有接住 Ctrl＋C</h3><dl><dt>症狀</dt><dd>手滑按到，改了半天的東西全部不見</dd><dt>後果</dt><dd>SIGINT 預設是結束</dd><dt>正解</dt><dd>用 <code>signal</code> 接住，在狀態列說一聲（@@S:keys@@）</dd></dl></div>
+<div class="pit"><h3>最後多一個換行</h3><dl><dt>症狀</dt><dd>沒有改過的檔案，存完多了 1 個 byte</dd><dt>後果</dt><dd>「每一列後面」都放了換行</dd><dt>正解</dt><dd>放在「每兩列中間」（@@S:edit@@）</dd></dl></div>
+<div class="pit"><h3>停在反白的時候結束</h3><dl><dt>症狀</dt><dd>某個程式當掉之後，shell 的字全部反白</dd><dt>後果</dt><dd>終端機還記得上一個命令</dd><dt>正解</dt><dd>shell 看到程式不是正常結束，先送一次 <code>ESC[m</code>（@@S:ansi@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>畫面的命令夾在 byte 流裡，<kbd>Esc</kbd> 開頭；一次收一個 byte，所以要記得收到哪裡（@@S:ansi@@）。</li>
+<li>沒有字的鍵也是一串 byte；<kbd>Esc</kbd> 要看後面有沒有東西才知道（@@S:keys@@）。</li>
+<li>編輯的是記憶體裡的一份，一列一塊；畫面只送變了的列（@@S:edit@@）。</li>
+<li>存檔先寫別的地方，再用 <code>rename</code> 一次換過去（@@S:save@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：不能復原，不能選取與複製。中文的每個 byte 會顯示成一個 <code>?</code>，內容不會壞。在桌面關掉終端機的視窗，沒有存的會不見。</p>
+<p>有了編輯器，就可以在 myVibeOS 裡面寫出一份原始碼。可是它還只是文字。下一章做一個編譯器，把它變成跑得起來的程式。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>edit notes.txt | cat</code> 會看到什麼？</summary><p>編輯器照樣把控制碼寫到 fd 1，只是中間多了一條 pipe。<code>cat</code> 原樣印出來，所以畫面看起來還是對的。這就是把命令放在同一條流裡的好處。</p></details>
+<details class="quiz"><summary>自我測驗 2：為什麼暫存檔要放在同一個目錄，不放在根目錄？</summary><p><code>rename</code> 只改目錄項，而這裡的做法只處理同一個目錄。換目錄的話要在另一個目錄裡多做一格，那個目錄可能要再接一個 cluster；目錄搬家還要改它裡面的 <code>..</code>。</p></details>
+<details class="quiz"><summary>自我測驗 3：編輯器開著 <code>hi.c</code> 的時候，另一個終端機可以 <code>cat hi.c</code> 嗎？可以再開一個編輯器嗎？</summary><p>都可以。編輯器讀完就關掉檔案了。兩個編輯器都存檔的話，後存的那一份會蓋掉前一份，沒有人會提醒你。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>ESC[2J</code> 之後接著印一個 <code>A</code>，它會在左上角嗎？</summary><p>不一定。這個命令只清畫面，不動游標，<code>A</code> 會在原來的位置。所以編輯器離開時送的是 <code>ESC[2J</code> 加上 <code>ESC[H</code>。</p></details>
