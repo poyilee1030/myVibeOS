@@ -56,7 +56,9 @@
 #define SYS_FUTEX_WAIT 42 /* futex_wait(addr, val)   *addr 還是 val 就睡，被叫醒回 0；不是了 -EAGAIN（Step 51）*/
 #define SYS_FUTEX_WAKE 43 /* futex_wake(addr, n)     叫醒睡在 addr 上的最多 n 個，回傳叫醒幾個；只限同一個行程 */
 #define SYS_SCREEN_OPEN 44 /* screen_open(&info, font)  換成圖形模式，回傳代表畫面的 fd；mmap 它拿到像素，關掉就換回文字（Step 52）*/
-#define SYS_COUNT   45
+#define SYS_SHM     45     /* shm(size)                 建一塊共用記憶體，回傳代表它的 fd；mmap 它的人看到同一份（Step 55）*/
+#define SYS_POLL    46     /* poll(list, n, ms)         等好幾個 fd，最多 ms 毫秒（負的 = 一直等）；回傳幾個好了，0 = 時間到（Step 55）*/
+#define SYS_COUNT   47
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -153,6 +155,7 @@ struct sysinfo {
     unsigned int syscalls;          /* 呼叫的這一條執行緒叫過幾次 system call，含這一次（Step 51）*/
 };
 
+#define PS_MAX 392                  /* ps 最多幾格：24 個行程、每個 16 條，再加 kernel 自己的 8 條 */
 struct psent {                      /* 一條執行緒一格（Step 49）*/
     unsigned int pid;               /* 哪一個行程 */
     unsigned int tid;               /* 它自己的號碼；行程的第一條和 pid 一樣 */
@@ -172,6 +175,18 @@ struct screeninfo {                 /* 圖形模式的畫面（Step 52）*/
     unsigned int row_bytes;         /* 一列幾個 bytes；不一定是寬 × 4 */
 };
 #define FONT_BYTES  4096            /* 256 個字，每個 16 列，一列 1 byte（最左邊的點是 bit 7）*/
+
+/* poll 的一格（Step 55）*/
+struct pollent {
+    int fd;
+    short want;                     /* 想知道什麼：POLL_IN、POLL_OUT，可以兩個都要 */
+    short ready;                    /* kernel 填：哪些現在做了不用等。0 = 都還沒有 */
+};
+#define POLL_IN     1               /* read 不用等：有東西、到了檔尾、或出錯了 */
+#define POLL_OUT    2               /* write 不用等：pipe 至少有 POLL_ROOM 個空位，或已經沒有人在讀 */
+#define POLL_BAD    4               /* 這個 fd 沒有開著。不用問也會說 */
+#define POLL_MAX    64              /* 一次最多幾格 */
+#define POLL_ROOM   64
 
 /* read(畫面的 fd) 給的事件（Step 53）：一次至少一件，len 至少要放得下一件 */
 struct event {

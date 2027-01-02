@@ -27,6 +27,7 @@
 #include "paging.h"
 #include "pmm.h"
 #include "process.h"
+#include "shm.h"
 #include "swap.h"
 #include "syscall_nr.h"
 #include "task.h"
@@ -317,18 +318,35 @@ static int add_tables(struct vm *vm, uint32_t at, uint32_t len) {
     return 0;
 }
 
-int32_t vm_map_device(struct vm *vm, struct file *f, uint32_t phys, uint32_t len) {
+/* 頁框是別人的：第 i 頁在 frames[i]，沒有表的話是從 phys 起連續的一段 */
+static int32_t map_fixed(struct vm *vm, struct file *f, const uint32_t *frames, uint32_t phys, uint32_t len) {
     int slot;
     uint32_t at = find_place(vm, len, &slot);
     if (!at || add_tables(vm, at, len) != 0) {
         return -ENOMEM;
     }
-    for (uint32_t i = 0; i < PAGE_UP(len); i += PAGE_SIZE) {   /* 先映射、再登記：登記了還沒映射，別條在那裡 #PF 會拿到一頁 RAM */
-        pd_map(vm->pd, at + i, phys + i, PG_USER | PG_WRITE | PG_SHARED | PG_DEVICE);
+    for (uint32_t i = 0; i * PAGE_SIZE < len; i++) {           /* 先映射、再登記：登記了還沒映射，別條在那裡 #PF 會拿到一頁 RAM */
+        pd_map(vm->pd, at + i * PAGE_SIZE, frames ? frames[i] : phys + i * PAGE_SIZE, PG_USER | PG_WRITE | PG_SHARED | PG_DEVICE);
     }
     struct vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | VM_SHARED | VM_DEVICE, .file = f };
     vm_add(vm, slot, &a);                          /* 位子剛找過，答應 0 頁：不會失敗 */
     return (int32_t)at;
+}
+
+int32_t vm_map_device(struct vm *vm, struct file *f, uint32_t phys, uint32_t len) { return map_fixed(vm, f, 0, phys, len); }
+int32_t vm_map_shm(struct vm *vm, struct file *f, uint32_t len)                   { return map_fixed(vm, f, f->shm->frame, 0, len); }
+
+/* 共用的頁不會被搬走。所以只給真的空著的頁框，而且之後還要留一些讓別人的頁輪流用（Step 36）*/
+int vm_room_to_pin(uint32_t pages) {
+    if (pmm_free_count() + swap_free_slots() < pmm_promised() + pages + 2 * PMM_LOW_KEEP) {
+        return VM_NO_MEMORY;                       /* 全部搬走也不夠：先說，不要搬了一大堆才發現 */
+    }
+    while (swap_total() && pmm_free_count() < pages + 2 * PMM_LOW_KEEP) {
+        if (swap_make_room() != 0) {
+            return VM_NO_MEMORY;
+        }
+    }
+    return 0;
 }
 
 int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags) {
@@ -342,14 +360,8 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
     }
     struct vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | (flags ? VM_SHARED : 0),
                          .file = f, .data = at, .data_end = at + (size < len ? size : len), .off = 0 };
-    /* 共用的頁不會被搬走。所以只給真的空著的頁框，而且之後還要留一些讓別人的頁輪流用（Step 36）*/
-    if (flags && pmm_free_count() + swap_free_slots() < pmm_promised() + pages_of(&a) + 2 * PMM_LOW_KEEP) {
-        return -ENOMEM;                            /* 全部搬走也不夠：先說，不要搬了一大堆才發現 */
-    }
-    while (flags && swap_total() && pmm_free_count() < pages_of(&a) + 2 * PMM_LOW_KEEP) {
-        if (swap_make_room() != 0) {
-            return -ENOMEM;
-        }
+    if (flags && vm_room_to_pin(pages_of(&a)) != 0) {
+        return -ENOMEM;
     }
     if (add_tables(vm, at, len) != 0 || vm_add(vm, slot, &a) != 0) {
         return -ENOMEM;

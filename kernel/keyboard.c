@@ -29,6 +29,7 @@
 #include "syscall_nr.h"
 #include "input.h"
 #include "keymap.h"
+#include "poll.h"
 #include "mouse.h"
 #include "screen.h"
 
@@ -163,10 +164,21 @@ void keyboard_byte(uint8_t sc) {
     buf[head & (KBD_BUF_SIZE - 1)] = sc;
     head++;                             /* 先寫資料、再移 head：主迴圈看到 head 前進時資料已經在了 */
     wake_all(&readers);                 /* Step 25：叫醒在等按鍵的人 */
+    poll_changed();
 }
 
 int keyboard_wait(void) {
     return sleep_on_intr(&readers);
+}
+
+/* 緩衝區裡有沒有打得出字的鍵。只有 Shift、放開碼的話，read 還是要等，所以要看內容，不能只看空不空 */
+int keyboard_ready(void) {
+    for (uint32_t i = tail; i != head; i++) {
+        uint8_t sc = buf[i & (KBD_BUF_SIZE - 1)];
+        int after_e0 = i == tail ? extended : buf[(i - 1) & (KBD_BUF_SIZE - 1)] == SC_EXTENDED;
+        if (!after_e0 && !(sc & SC_BREAK) && keymap[sc]) return 1;
+    }
+    return 0;
 }
 
 void keyboard_init(void) {

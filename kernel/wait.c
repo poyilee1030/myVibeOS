@@ -79,14 +79,19 @@ int sleep_on_lock(struct wait_queue *q, struct spinlock *l) {
  *  用多久的話，每醒來一次就重新算起，一直被吵醒的人就永遠等不完。
  *  被叫醒與時間到可能在同一個 tick：先做的那一個把它從 queue 拿掉，後面那一個就看不到它了，所以不會兩個都算。 */
 int sleep_on_until(struct wait_queue *q, uint32_t tick) {
+    return sleep_on_lock_until(q, 0, tick);
+}
+
+int sleep_on_lock_until(struct wait_queue *q, struct spinlock *l, uint32_t tick) {
     struct task *t = task_current();
     if (tick_due(tick)) {
+        if (l) spin_unlock(l);
         return -ETIMEDOUT;             /* 已經過了：不睡。pid 0 也靠這一行知道時間到（它不會真的睡）*/
     }
     t->wake_at = tick;
     t->timed_out = 0;
     t->has_deadline = 1;
-    int e = sleep_on_intr(q);
+    int e = sleep_on_lock(q, l);
     t->has_deadline = 0;
     return e ? e : t->timed_out ? -ETIMEDOUT : 0;
 }

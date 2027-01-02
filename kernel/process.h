@@ -50,7 +50,7 @@ static inline int must_leave(const struct task *t) { return t->proc->ending && t
 struct process *process_new(struct vm *vm);                     /* 一個還沒有 task 的行程：組、目錄和目前這個一樣，其他是空的。refs = 0；heap 不夠回 0 */
 void process_put(struct process *p);                            /* 少一個人指著它；最後一個走了就還掉（vm 不在這裡拆）*/
 struct process *process_at(uint32_t i);                         /* 行程表的第 i 格：使用者行程，含結束了還沒被 wait 的；空的是 0 */
-#define MAX_PROCS 8
+#define MAX_PROCS 24                  /* Step 55 之前是 8：桌面、每個視窗一個程式、終端機裡的 shell 與它的管線 */
 
 /* Step 38 起就是 errno，打不開檔案的原因（-ENOTDIR、-EISDIR、-EIO……）也原樣往上傳 */
 #define PROC_NOT_FOUND  (-ENOENT)     /* 檔案系統裡沒有這個檔案 */

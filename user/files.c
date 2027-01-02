@@ -58,12 +58,16 @@ int main(void) {
     putd(fd2);
     more(", read into the read-only text page = ", read(fd2, (char *)0x40000000, 10));
 
-    puts("files: open three more:");
-    for (int i = 0; i < 3; i++) {
-        puts(" ");
-        putd(open("/notes.txt"));
+    int more_fds = 0, high = 0, now;
+    while ((now = open("/notes.txt")) >= 0) {
+        more_fds++;
+        high = now;
     }
-    more(", then ", open("/notes.txt"));
+    puts("files: open more: ");
+    putd(more_fds);
+    puts(", up to fd ");
+    putd(high);
+    more(", then ", now);
 
     puts("files: close(3) = ");
     putd(close(fd));

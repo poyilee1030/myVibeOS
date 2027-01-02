@@ -2,7 +2,7 @@
  * fork.c — fork 與 exec 的測試（Step 26）
  * =============================================================================
  *  每一段都是「fork、子行程做一件事、結束，父行程 wait 之後再印」，所以誰先印是固定的。
- *  最後一段同時留 7 個子行程，把行程表用滿。結束碼 0 = 全部和預期一樣。
+ *  最後一段同時留 23 個子行程，把行程表用滿。結束碼 0 = 全部和預期一樣。
  * ========================================================================== */
 #include "ulib.h"
 
@@ -83,8 +83,8 @@ int main(void) {
     puts("fork: fork + exec cat readme.txt, exit code "); putd(code); puts("\n");
     check(code == 0);
 
-    int kids[8], k = 0;
-    for (; k < 8; k++) {
+    int kids[24], k = 0;
+    for (; k < 24; k++) {
         kids[k] = fork();
         if (kids[k] == 0) {
             sleep(300);                         /* 睡著：等父行程 fork 到滿 */
@@ -92,11 +92,11 @@ int main(void) {
         }
         if (kids[k] < 0) break;
     }
-    puts("fork: "); putd(k); puts(" children at the same time, then fork() = "); putd(k < 8 ? kids[k] : 0); puts("\n");
-    check(k == 7 && kids[7] == -ENOMEM);
+    puts("fork: "); putd(k); puts(" children at the same time, then fork() = "); putd(k < 24 ? kids[k] : 0); puts("\n");
+    check(k == 23 && kids[23] == -ENOMEM);
     int sum = 0;
     for (int i = 0; i < k; i++) sum += reap(kids[i]);
     puts("fork: collected "); putd(k); puts(", the exit codes add up to "); putd(sum); puts("\n");
-    check(sum == 28);
+    check(sum == 276);
     return ok ? 0 : 1;
 }

@@ -13,6 +13,7 @@
 
 #include "input.h"
 #include "io.h"
+#include "poll.h"
 #include "syscall_nr.h"
 #include "wait.h"
 
@@ -33,6 +34,7 @@ static uint32_t room(void) { return EVENTS - (head - tail); }
 static void push(uint32_t type, uint32_t code, int x, int y) {
     ring[head++ % EVENTS] = (struct event){ (uint16_t)type, (uint16_t)code, (int16_t)x, (int16_t)y };
     wake_all(&readers);
+    poll_changed();
 }
 
 static void press(uint32_t type, uint32_t code, uint32_t slot, int is_down) {
