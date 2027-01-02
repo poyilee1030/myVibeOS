@@ -28,7 +28,7 @@ tests/locks.expect | 新檔 | lost
 @@O run=step51/lost lines=1-3 marks=2,3@@
 <ol class="marks">
 <li>應該是 2000000。每次都少將近一半，而且每次不一樣。</li>
-<li>加了鎖，五次都對。代價也看得到：5 個 tick 變成 145 個。</li>
+<li>加了鎖，五次都對。代價也看得到：5 個 tick 變成 131 個。</li>
 </ol>
 <p>加一看起來是一件事，CPU 做的是三件：讀出來、加一、寫回去。兩顆同時讀到 5，都寫回 6，就少了一次。第 41 章 kernel 自己遇過，用 spinlock 解決：拿不到就一直試。</p>
 <p>程式不能照抄。kernel 拿著 spinlock 時關著中斷，很快就放。程式拿著鎖的時候隨時會被換走，換回來可能是 50 毫秒以後。別條在這段時間空轉，把自己的時間片燒光；只有一顆 CPU 的話，它燒的正是拿鎖的人等著要用的時間。</p>
@@ -70,7 +70,7 @@ tests/locks.expect | 新檔 | lost
 <h2 id="futex">只有搶不到才進 kernel</h2>
 <h3>先跑一次：一萬次，零個 system call</h3>
 @@C run=step51/locks@@
-@@O run=step51/locks lines=1-16 marks=4,5,6,8@@
+@@O run=step51/locks lines=1-17 marks=4,5,6,8@@
 <ol class="marks">
 <li>一個人拿一萬次、放一萬次，再加上叫條件變數、用 semaphore。kernel 數了，一次都沒有進去。</li>
 <li>搶不到的那一條是 <code>blocked</code>，不佔 CPU。</li>
@@ -80,7 +80,7 @@ tests/locks.expect | 新檔 | lost
 <p>這個辦法叫 <strong>futex</strong>（fast userspace mutex）。鎖就是使用者記憶體裡的一個 <code>int</code>，kernel 不知道它的存在。只有要睡的時候才告訴 kernel 那個位址。</p>
 <p>難的是睡下去的那一刻。程式看到「有人拿著」，決定去睡。從決定到真的睡著，中間隔著進 kernel 的那一段路。放鎖的人剛好在這時候放掉、來叫人：沒有人在睡，他就走了。然後我們才睡下去，再也沒有人會來叫。</p>
 <p>這就是第 25 章的 lost wakeup。那時的解法是「檢查和睡著放在同一段裡」。可是這次檢查在 ring 3，睡著在 ring 0，放不到一起。futex 的做法是<strong>請 kernel 再檢查一次</strong>：把看到的值一起交給它。</p>
-@@L path=kernel/futex.c lines=36-52 hot=36,41,44,45,47,51 cap="futex_wait：還是那個值才睡"@@
+@@L path=kernel/futex.c lines=36-53 hot=36,41,44,45,47,51 cap="futex_wait：還是那個值才睡"@@
 <!--gen:f-lost-->
 <figure class="fig" id="f-lost">
 <svg viewBox="0 0 900 360" role="img" aria-label="上半：決定要睡之後，放鎖的人先放掉、來叫，沒有人在睡；接著才睡下去，永遠不醒。下半：kernel 再看一次值，發現變成 0，不睡">
@@ -118,7 +118,7 @@ tests/locks.expect | 新檔 | lost
 <li>第二項就停住了，等了十秒也沒有下一行，只好按 Ctrl+C。兩條都在睡，鎖是空的，沒有人會來叫。</li>
 </ol>
 <p>kernel 用「哪個位址空間加哪個位址」認人。queue 只有 16 條，照位址分，所以不同的鎖可能排在同一條上。每一條執行緒在 PCB 裡記下自己等的是哪一個，叫的時候一個一個對：</p>
-@@L path=kernel/wait.c lines=140-153 hot=140,144,145,147 cap="wake_some：同一條 queue，只叫對的人"@@
+@@L path=kernel/wait.c lines=140-154 hot=140,144,145,148 cap="wake_some：同一條 queue，只叫對的人"@@
 <div class="ask"><p class="q">futex 是什麼？它解決什麼問題？</p>
 <p><strong>一種讓鎖在沒有競爭時不用進 kernel 的機制。鎖的狀態放在使用者記憶體，用原子指令改；只有搶不到時才呼叫 futex(WAIT, 位址, 預期的值)，kernel 確認那個位址還是預期的值，才讓它睡，避免 lost wakeup；放鎖的人發現有人在等，才呼叫 futex(WAKE)。pthread 的 mutex、條件變數都是用它做的。</strong></p>
 <p>myVibeOS：<code>futex_wait</code> 與 <code>futex_wake</code> 就是這兩個。Linux 的還多了期限、行程之間共用、把等的人從一個位址搬到另一個（requeue）、優先權繼承。</p></div>
@@ -148,7 +148,7 @@ tests/locks.expect | 新檔 | lost
 <p><strong>條件變數</strong>等的是一件事，不是一把鎖。例如「佇列裡有東西了」。等的時候要放掉鎖，不然別人沒辦法放東西進來；可是放掉之後、睡著之前，東西可能就來了。所以先記下一個號碼再放鎖，有人叫的話號碼會變，kernel 就不讓我們睡：</p>
 @@L path=user/lock.c lines=34-41 hot=34,35,37,38,39 cap="cond_wait：放掉鎖與睡著，像一次做完"@@
 <p>醒來不代表那件事還在，這就是上面那兩千多次。有人叫我，我要先搶回那把鎖才能往下走；搶的時候，另一條剛好也來拿，它先搶到、先拿走了。所以條件一定要放在 <code>while</code> 裡再看一次：</p>
-@@L path=user/locks.c lines=141-152 hot=141,146,148 cap="消費者：等到有東西，拿一個，說一聲有空位了"@@
+@@L path=user/locks.c lines=185-196 hot=185,190,192 cap="消費者：等到有東西，拿一個，說一聲有空位了"@@
 <p><strong>semaphore</strong> 數的是「還有幾份」。拿的時候減一，是 0 就睡；還的時候加一，有人在等就叫一個。誰都可以還，不用是拿的那個人，所以適合用來說「你可以開始了」。</p>
 <p><code>malloc</code> 也要一把鎖。沒有的話，兩條同時要記憶體會拿到同一塊。這裡有一個解不掉的陷阱：<code>fork</code> 只複製呼叫的那一條，如果別條那時正拿著 <code>malloc</code> 的鎖，子行程裡那把鎖就是「有人拿著」，可是那個人不在了。所以有好幾條執行緒的程式，<code>fork</code> 之後只適合馬上 <code>exec</code>。</p>
 <div class="ask"><p class="q">條件變數為什麼要用 while，不用 if？</p>
@@ -161,7 +161,7 @@ tests/locks.expect | 新檔 | lost
 @@C run=step51/primes@@
 @@O run=step51/primes lines=1-9 marks=2,3,5,8@@
 <ol class="marks">
-<li>一條：31 個 tick，就是 0.31 秒。</li>
+<li>一條：32 個 tick，就是 0.32 秒。</li>
 <li>兩條：一半。答案一樣。</li>
 <li>四條：再少一些，每次跑是 8 到 11 個。主機也只有四顆 CPU，還要分給別的事。</li>
 <li>故意寫壞的版本：每個數字都拿一次鎖。兩條、四條都幾乎沒有變快。</li>
