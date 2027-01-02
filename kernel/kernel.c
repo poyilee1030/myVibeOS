@@ -2777,6 +2777,21 @@ static int switch_selftest(void) {
     return held;
 }
 
+/* 一個鍵好幾個 byte（Step 57）：一次只拿一個的人，中間問「還有嗎」要說有，不然方向鍵看起來像 Esc */
+static int keys_selftest(void) {
+    static const char up[] = "\033[A";
+    int ok = 1;
+    keyboard_byte(0xE0);
+    keyboard_byte(0x48);
+    for (int i = 0; i < 3; i++) ok &= keyboard_ready() && keyboard_getchar() == up[i];
+    ok &= !keyboard_ready();
+    keyboard_byte(0xE0);                                   /* 放開：沒有字 */
+    keyboard_byte(0xC8);
+    ok &= !keyboard_ready() && keyboard_getchar() < 0;
+    vga_write(ok ? "[test] keyboard: an arrow is three bytes, and the last two are not forgotten\n" : "[test] keyboard: part of an arrow key is LOST\n");
+    return ok;
+}
+
 /* 打開滑鼠的時候剛好有人按鍵盤：那個 byte 不能被當成 8042 的回答 */
 static int start_selftest(void) {
     if (!irq_get_handler(12)) {
@@ -2797,7 +2812,7 @@ static int input_selftest(void) {
     uint32_t n, moved = 0, lost = input_dropped();
     struct event e;
     uint32_t irq = irq_save();
-    int held = switch_selftest();
+    int held = keys_selftest() & switch_selftest();
     for (uint32_t i = 0; i < 1000; i++) input_move(3, -2);
     int merged = input_take(&e) && e.type == EV_MOVE && e.x == 3000 && e.y == -2000 && !input_take(&e);
     /* 一千次按下與放開，最多同時按著 8 個，中間夾著移動，都沒有人讀 */

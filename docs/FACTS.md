@@ -603,7 +603,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 57（2027-01-03，替身工具鏈、QEMU 8.2.2）
 
-- payload 178792 bytes。根目錄 49 個檔案（多了 EDIT.ELF，12.8 KB）。system call 多一個：48 rename。
+- payload 179144 bytes。根目錄 49 個檔案（多了 EDIT.ELF，12.8 KB）。system call 多一個：48 rename。
 - 打 20 個字送到畫面 2922 bytes（包含一開始的整個畫面）；每次都重畫全部是 34092。
 - 存一次 notes.txt 是 6 批、52 次寫入、13 次 flush；前 5 批做完還是舊的。
 - QEMU 的 `sendkey ctrl-c-s` 是依序按下 Ctrl、C、S 再一起放開：測「Ctrl 一直按著」用得到。

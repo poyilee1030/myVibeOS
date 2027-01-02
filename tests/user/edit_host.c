@@ -45,6 +45,11 @@ int syscall3(int n, long a, long b, long c) {
     FILE *f;
     switch (n) {
     case SYS_WRITE:
+        if (a == 1 && c > 1000) {                       /* 終端機：滿了又剛好有訊號，只寫一部分，或一個都沒寫 */
+            static int again;
+            if (again ^= 1) return -EINTR;
+            c = 1000;
+        }
         if (a == 1 || a == 2) return (int)fwrite((char *)b, 1, (size_t)c, a == 1 ? stdout : stderr);
         if (disk_left == 0) return -ENOSPC;
         if (disk_left > 0 && c > disk_left) c = disk_left;
@@ -59,6 +64,7 @@ int syscall3(int n, long a, long b, long c) {
     case SYS_UNLINK: return remove((char *)a) == 0 ? 0 : -ENOENT;
     case SYS_RENAME: return !good_name((char *)b) ? -EINVAL : rename((char *)a, (char *)b) == 0 ? 0 : -EISDIR;
     case SYS_OPEN:
+        if (strlen((char *)a) > 64) return -ENAMETOOLONG;
         if (!(f = fopen((char *)a, b & O_CREATE ? "wb" : "rb"))) return -ENOENT;
         for (fd = 3; files[fd]; fd++) { }
         files[fd] = f;

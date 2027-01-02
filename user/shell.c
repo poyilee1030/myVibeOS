@@ -732,10 +732,11 @@ int main(void) {
             }
             if (esc == 2) {                      /* 方向鍵這些是 ESC [ 開頭的一串，到字母或 ~ 為止：這裡用不到，整串不要（Step 57）*/
                 if (c >= '@') esc = 0;
-                continue;
+                if (c != '\n') continue;
             }
             if (c == 27 || (esc && c == '[')) {
-                esc = c == 27 ? 1 : 2;
+                struct pollent p = { 0, POLL_IN, 0 };
+                esc = c == '[' ? 2 : next_key < nkeys || poll(&p, 1, 0) > 0;       /* 後面馬上沒有東西：只是按了 Esc */
                 continue;
             }
             esc = 0;
