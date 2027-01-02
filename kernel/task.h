@@ -18,7 +18,7 @@
 #define TASK_STACK_SIZE 4096u   /* 每個 task 的 kernel 堆疊（從 heap 拿）*/
 #define TASK_SLICE      5u      /* 時間片：幾個 PIT tick（PIT_HZ = 100 → 50 ms）*/
 #define TASK_MAX_NAME   12
-#define TASK_MAX_FILES  8       /* 每個行程的 fd 表：0–7，0、1、2 是主控台（Step 19）*/
+#define TASK_MAX_FILES  32      /* 每個行程的 fd 表：0–31（Step 55 之前到 7；桌面每個視窗要三個），0、1、2 是主控台（Step 19）*/
 
 #define NSIG            16      /* signal 的號碼小於它（Step 28）*/
 

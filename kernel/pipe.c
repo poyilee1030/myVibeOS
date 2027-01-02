@@ -19,6 +19,7 @@
 #include "paging.h"
 #include "signal.h"
 #include "syscall_nr.h"
+#include "poll.h"
 #include "process.h"
 #include "task.h"
 #include "uaccess.h"
@@ -86,6 +87,7 @@ int pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len) {
         }
         spin_unlock(&p->lock);
         wake_all(&p->writers);         /* 有空位了 */
+        poll_changed();
     }
     return (int)done;
 }
@@ -120,8 +122,19 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
         }
         spin_unlock(&p->lock);
         wake_all(&p->readers);         /* 有東西了 */
+        poll_changed();
     }
     return (int)done;
+}
+
+int pipe_ready(struct pipe *p, int write_end) {
+    uint32_t irq = irq_save();
+    spin_lock(&p->lock);
+    uint32_t used = p->head - p->tail;
+    int yes = write_end ? PIPE_SIZE - used >= POLL_ROOM || !p->open[0] : used || !p->open[1];
+    spin_unlock(&p->lock);
+    irq_restore(irq);
+    return yes;
 }
 
 void pipe_close(struct pipe *p, int write_end) {
@@ -133,6 +146,7 @@ void pipe_close(struct pipe *p, int write_end) {
     irq_restore(irq);
     wake_all(&p->readers);
     wake_all(&p->writers);
+    poll_changed();
     if (last) {
         kfree(p);                      /* 兩端都沒有人了，也就不可能有人睡在上面 */
     }

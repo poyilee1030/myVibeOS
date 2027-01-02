@@ -157,6 +157,17 @@ jobs:
             python3 scripts/mem-check.py build/serial-desk-$cpus.log
           done
 
+      # Step 55：共用記憶體與 poll；別的程式的視窗，包含會當掉、亂說、不回答的
+      - name: Windows of other programs
+        run: |
+          for cpus in 1 2; do
+            scripts/qemu-check.sh -t 90 -n none -c $cpus -k tests/poll.keys -l build/serial-poll-$cpus.log tests/poll.expect
+            python3 scripts/mem-check.py build/serial-poll-$cpus.log
+            scripts/qemu-check.sh -t 110 -n none -c $cpus -k tests/clients.keys -l build/serial-clients-$cpus.log tests/clients.expect
+            python3 scripts/screen-check.py tests/clients.screen build/serial-clients-$cpus.log
+            python3 scripts/mem-check.py build/serial-clients-$cpus.log
+          done
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect

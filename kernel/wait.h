@@ -26,6 +26,7 @@ int  sleep_on_intr(struct wait_queue *q);   /* 同上，但收到 signal 也會�
 struct spinlock;
 int  sleep_on_lock(struct wait_queue *q, struct spinlock *l);
 /* 同上，最多睡到 tick 這個時刻：時間到回 -ETIMEDOUT（Step 31）。一個 task 一次只能睡在一條 queue 上，所以「等人叫」和「等時間」要合在一起 */
+int  sleep_on_lock_until(struct wait_queue *q, struct spinlock *l, unsigned tick);   /* 兩個都要（Step 55）*/
 int  sleep_on_until(struct wait_queue *q, unsigned tick);
 void wake_one(struct wait_queue *q);   /* 叫醒最早睡的那一個；沒有人在睡就什麼都不做 */
 void wake_all(struct wait_queue *q);

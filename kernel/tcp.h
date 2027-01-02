@@ -37,6 +37,8 @@ int  tcp_write(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout);   
 void tcp_close(struct tcp *c);         /* 程式不要了。不會睡：reap 也會呼叫它 */
 int  tcp_listen(uint16_t port, uint32_t most, struct listener **out);   /* 從現在起有人連 port，握手由這裡做完；沒有人領的最多 most 條 */
 int  tcp_accept(struct listener *l, struct tcp **out);   /* 領走一條；沒有就睡 */
+int  tcp_waiting(const struct listener *l);   /* 有沒有人可以領（Step 55）*/
+int  tcp_ready(const struct tcp *c, int out); /* 讀（寫）不用等嗎 */
 void tcp_unlisten(struct listener *l); /* 不聽了：還沒有人領的都切掉。不會睡 */
 int  tcp_port_used(uint16_t local);    /* 這個本機的 port 還有連線在用（包括等著消失的）*/
 

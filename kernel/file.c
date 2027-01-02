@@ -24,7 +24,9 @@
 #include "pipe.h"
 #include "socket.h"
 #include "screen.h"
+#include "shm.h"
 #include "input.h"
+#include "keyboard.h"
 #include "paging.h"
 #include "vm.h"
 #include "io.h"
@@ -270,6 +272,10 @@ int file_to_map(struct task *t, int fd, struct file **f, uint32_t *size) {
         *size = screen_bytes();
         return 0;
     }
+    if ((*f)->kind == FILE_SHM) {
+        *size = (*f)->shm->size;
+        return 0;
+    }
     int e = (*f)->kind != FILE_FAT ? -EINVAL : refresh(*f) != 0 ? -EIO : 0;   /* pipe、socket、主控台沒有「第幾個 byte」 */
     if (e) {
         file_put(*f);
@@ -377,6 +383,7 @@ static int read_from(struct file *f, uint32_t ubuf, uint32_t len) {
     case FILE_PIPE_WRITE: return -EBADF;                       /* 寫端不能讀 */
     case FILE_SOCKET:     return sock_read(f->sock, ubuf, len);
     case FILE_SCREEN:     return read_events(ubuf, len);       /* 像素用 mmap 拿 */
+    case FILE_SHM:        return -EINVAL;                      /* 只能 mmap */
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -391,7 +398,8 @@ static int write_to(struct file *f, uint32_t ubuf, uint32_t len) {
     case FILE_PIPE_READ:  return -EBADF;                       /* 讀端不能寫 */
     case FILE_PIPE_WRITE: return pipe_write(f->pipe, ubuf, len);
     case FILE_SOCKET:     return sock_write(f->sock, ubuf, len);
-    case FILE_SCREEN:     return -EINVAL;
+    case FILE_SCREEN:
+    case FILE_SHM:        return -EINVAL;
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -497,6 +505,9 @@ void file_put(struct file *f) {
     case FILE_SCREEN:
         screen_leave();
         break;
+    case FILE_SHM:
+        shm_free(f->shm);
+        break;
     case FILE_FAT:
         irq = irq_save();
         for (struct file **p = &open_files; *p; p = &(*p)->next_open) {
@@ -583,12 +594,50 @@ int file_screen(struct task *t, struct screeninfo *info, uint8_t *font) {
     return install(t, f);
 }
 
+int file_shm(struct task *t, uint32_t size) {
+    if (free_fd(t, 0) < 0) {
+        return -EMFILE;
+    }
+    struct file *f = kmalloc(sizeof *f);
+    if (!f) {
+        return -ENOMEM;
+    }
+    *f = (struct file){ .kind = FILE_SHM, .refs = 1 };
+    int e = shm_create(size, &f->shm);
+    if (e) {
+        kfree(f);
+        return e;
+    }
+    return install(t, f);
+}
+
+static int ready(struct file *f, int out) {
+    switch (f->kind) {
+    case FILE_CONSOLE:    return out || keyboard_ready();
+    case FILE_PIPE_READ:  return out || pipe_ready(f->pipe, 0);  /* 方向反了：馬上拿到 -EBADF，也是不用等 */
+    case FILE_PIPE_WRITE: return !out || pipe_ready(f->pipe, 1);
+    case FILE_SOCKET:     return sock_ready(f->sock, out);
+    case FILE_SCREEN:     return out || input_ready();
+    default:              return 1;                              /* 硬碟上的檔案：讀的時候可能要等硬碟，可是一定等得到 */
+    }
+}
+
+int file_ready(struct task *t, int fd, int want) {
+    struct file *f = grab(t, fd);
+    if (!f) {
+        return POLL_BAD;
+    }
+    int yes = (want & POLL_IN && ready(f, 0) ? POLL_IN : 0) | (want & POLL_OUT && ready(f, 1) ? POLL_OUT : 0);
+    file_put(f);
+    return yes;
+}
+
 int file_has_screen(const struct process *p) {
     for (int fd = 0; fd < (int)TASK_MAX_FILES; fd++) {
         if (p->files[fd] && p->files[fd]->kind == FILE_SCREEN) return 1;
     }
     for (int i = 0; p->vm && i < VM_AREAS; i++) {
-        if (p->vm->area[i].flags & VM_DEVICE) return 1;
+        if (p->vm->area[i].file && p->vm->area[i].file->kind == FILE_SCREEN) return 1;
     }
     return 0;
 }

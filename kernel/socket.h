@@ -20,6 +20,7 @@ int  sock_listen(struct socket *s, uint32_t most);      /* 從現在起有人連
 int  sock_accept(struct socket *s, struct socket **out);   /* 領走一條，變成一個新的 socket；沒有就睡 */
 int  sock_read(struct socket *s, uint32_t ubuf, uint32_t len);
 int  sock_write(struct socket *s, uint32_t ubuf, uint32_t len);
+int  sock_ready(struct socket *s, int out);   /* 現在讀（寫）不用等嗎（Step 55）*/
 void sock_close(struct socket *s);     /* 連同還沒讀的封包一起釋放。不會睡：reap 也會呼叫它 */
 
 /* 收到一個給 local（ping 的識別碼、UDP 的 port）、從 peer 來的封包：抄一份放進它的佇列、叫醒在等的人。沒有這個 socket 就丟掉 */

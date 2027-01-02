@@ -37,6 +37,7 @@
 #include "swap.h"
 #include "futex.h"
 #include "screen.h"
+#include "poll.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -338,15 +339,35 @@ static int32_t sys_mmap(struct regs *r) {
             return e;
         }
     }
-    if (f && f->kind == FILE_SCREEN) {     /* Step 52：這是裝置的記憶體，寫了就在畫面上，所以一定是共用的 */
+    if (f && f->kind != FILE_FAT) {        /* 畫面（Step 52）與 shm（Step 55）：不是自己一份，寫了別人就看到，所以一定要說 MAP_SHARED */
         int32_t at = -EINVAL;
-        if (r->ecx > 0 && r->ecx <= size && r->edx == MAP_SHARED) at = vm_map_device(task_vm(t), f, screen_frame(), r->ecx);
+        if (r->ecx > 0 && r->ecx <= size && r->edx == MAP_SHARED) {
+            at = f->kind == FILE_SCREEN ? vm_map_device(task_vm(t), f, screen_frame(), r->ecx) : vm_map_shm(task_vm(t), f, r->ecx);
+        }
         file_put(f);
         return at;
     }
     int32_t at = task_vm(t) ? vm_mmap(task_vm(t), f, size, r->ecx, r->edx) : -EINVAL;
     if (f) file_put(f);
     return at;
+}
+
+static int32_t sys_shm(struct regs *r) {
+    return file_shm(task_current(), r->ebx);
+}
+
+/* Step 55：清單抄進來，等到有一個好了，再把 ready 抄回去 */
+static int32_t sys_poll(struct regs *r) {
+    struct pollent list[POLL_MAX];     /* 512 bytes：4 KB 的堆疊放得下 */
+    uint32_t n = r->ecx, bytes = n * sizeof list[0];
+    if (n > POLL_MAX) {
+        return -EINVAL;
+    }
+    if (copy_from_user(list, r->ebx, bytes) != 0) {
+        return -EFAULT;
+    }
+    int ready = poll_wait(task_current(), list, n, (int32_t)r->edx);
+    return ready >= 0 && copy_to_user(r->ebx, list, bytes) != 0 ? -EFAULT : ready;
 }
 
 static int32_t sys_munmap(struct regs *r) {
@@ -497,6 +518,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_FUTEX_WAIT] = sys_futex_wait,
     [SYS_FUTEX_WAKE] = sys_futex_wake,
     [SYS_SCREEN_OPEN] = sys_screen_open,
+    [SYS_SHM]    = sys_shm,
+    [SYS_POLL]   = sys_poll,
 };
 
 /* syscall_free（Step 43）：這個 system call 可以不拿大鎖就開始嗎。問的都是自己的東西（自己的 fd 表），所以問的時候也不用鎖 */

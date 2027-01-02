@@ -1,8 +1,11 @@
 /* =============================================================================
  * desk.c — DESK.ELF：疊起來的視窗（Step 54）
  * =============================================================================
- *  desk          開三個示範的視窗。打字進最前面的那一個；按住標題列可以拖，右上角關閉
- *  F12 離開；F5 從頭整張重畫一次，和畫面上的比，再把數字寫到標準輸出（給測試看，圖形模式時看不到）
+ *  desk                開一個時鐘
+ *  desk 程式 程式…     每個程式一個視窗（Step 55）；要參數的寫「名字:參數」，例如 wintest:lie
+ *  desk demo           三個示範的視窗，都是桌面自己畫的（Step 54）
+ *  打字進最前面的那一個；按住標題列可以拖，右上角關閉
+ *  F1 再開一個時鐘；F12 離開；F5 從頭整張重畫一次，和畫面上的比，再把數字寫到標準輸出（給測試看，圖形模式時看不到）
  *
  *  【合成】每個視窗只畫自己的一塊記憶體（in），不知道自己有沒有被蓋住。疊的時候從最後面那個畫到最前面那個，
  *   後畫的蓋掉先畫的，游標最後。先在記憶體裡（back）疊好，再把疊好的抄到畫面上：
@@ -11,15 +14,23 @@
  *  【只畫變過的地方】整張 1024×768 是 3 MB。誰變了就記下那個長方形（damage），所有的事件都看完才畫一次（paint）。
  *   疊一個長方形的做法和疊整張一樣，只是畫布換成那一塊：draw.c 本來就不畫到畫布外面，不用另外寫裁切。
  *
+ *  【別的程式的視窗】（Step 55）約定在 win.h：像素放共用記憶體，事件與要求各走一條 pipe。對方可能當掉、亂說、不回答，所以
+ *    它說「這一塊畫好了」，桌面才把那一塊抄進自己的 in。疊的時候只看 in：它畫到一半，或之後又亂寫，都看不到
+ *    它說的長方形先切到它自己的視窗裡，再拿來用
+ *    它不讀事件，pipe 滿了就把事件丟掉，不等它
+ *    它那一頭的 pipe 關了（結束、當掉、被殺），視窗就拿掉；還在跑的也一起結束
+ *
  *  【長方形】x、y 是左上角，含；x + w、y + h 是右下角，不含。全部的函式都用同一個規矩，才不會多一列、少一列。
  * ========================================================================== */
 #include "draw.h"
 #include "keys.h"
 #include "ulib.h"
+#include "win.h"
 
 #define TITLE       20                            /* 標題列多高 */
 #define MAX_WINDOWS 8
 #define MAX_DIRTY   8
+#define KEY_F1      0x3B
 #define KEY_F5      0x3F
 #define KEY_F12     0x58
 
@@ -31,6 +42,11 @@ struct window {
     unsigned paper;
     int col, row;                                 /* 下一個字打在哪裡 */
     char title[24];
+    int pid;                                      /* 在裡面畫圖的程式；0 = 桌面自己的示範視窗 */
+    int events, requests;                         /* 事件寫到這裡、要求從這裡讀 */
+    struct canvas shared;                         /* 它畫在這裡 */
+    struct request req;                           /* 正在收的要求，收到幾個 byte 了：它可能一次只寫一半 */
+    int have;
 };
 
 static unsigned char font[FONT_BYTES];
@@ -41,6 +57,9 @@ static int count;
 static int mx, my;
 static struct window *dragged;                    /* 正在拖的；grab 是按下去的地方離它的左上角多遠 */
 static int grab_x, grab_y;
+static struct window *held;                       /* 在它的內容上按下去的：放開也要告訴它，不管滑鼠到哪裡了 */
+static struct window *key_to[256];                /* 每個鍵是誰收到「按下」的：「放開」要給同一個，焦點換走了也一樣 */
+static int pointer_moved;
 static struct rect dirty[MAX_DIRTY];
 static int dirties, painted, paints;              /* 抄了幾個像素到畫面上、分幾次（F5 之後重新算）*/
 
@@ -136,6 +155,12 @@ static void raise(struct window *w) {
     damage(outer(w));
 }
 
+static void retitle(struct window *w, const char *title, int most) {
+    int i = 0;
+    for (; i < most && i < (int)sizeof w->title - 1 && title[i]; i++) w->title[i] = title[i];
+    w->title[i] = 0;
+}
+
 static struct window *window_open(const char *title, int x, int y, int w, int h, unsigned paper) {
     struct window *new = windows;
     while (new < windows + MAX_WINDOWS && new->in.at) new++;
@@ -143,7 +168,7 @@ static struct window *window_open(const char *title, int x, int y, int w, int h,
     int at = mmap(-1, w * h * 4, 0);
     if (at < 0) return 0;
     *new = (struct window){ .x = x, .y = y, .in = { (unsigned *)at, w, h, w }, .paper = paper };
-    for (int i = 0; title[i] && i < (int)sizeof new->title - 1; i++) new->title[i] = title[i];
+    retitle(new, title, sizeof new->title);
     fill(&new->in, 0, 0, w, h, paper);
     if (front()) damage(outer(front()));
     order[count++] = new;
@@ -158,6 +183,15 @@ static void window_close(struct window *w) {
     for (count--; i < count; i++) order[i] = order[i + 1];
     if (front()) damage(outer(front()));          /* 換它在最前面 */
     if (dragged == w) dragged = 0;
+    if (held == w) held = 0;
+    for (i = 0; i < 256; i++) key_to[i] = key_to[i] == w ? 0 : key_to[i];
+    if (w->pid) {                                 /* 只拿掉視窗的話，程式還在背景跑 */
+        close(w->events);
+        close(w->requests);
+        kill(w->pid, SIGKILL);
+        wait(w->pid, 0);
+        munmap((int)w->shared.at);
+    }
     munmap((int)w->in.at);
     w->in.at = 0;
 }
@@ -188,6 +222,98 @@ static void type(struct window *w, int c) {
     }
 }
 
+/* ---- 別的程式（Step 55）---- */
+
+/* 給它一件事。pipe 滿了（它很久沒有讀）就丟掉：一個程式卡住，不能讓整個桌面等它 */
+static void tell(struct window *w, int type, int code, int x, int y) {
+    struct event e = { (unsigned short)type, (unsigned short)code, (short)x, (short)y };
+    struct pollent p = { w->events, POLL_OUT, 0 };
+    if (w->pid && poll(&p, 1, 0) == 1) write(w->events, (char *)&e, sizeof e);
+}
+
+static void tell_pointer(struct window *w) { tell(w, EV_MOVE, 0, mx - w->x - 1, my - w->y - TITLE); }
+
+/* 子行程：三個 fd 搬到約定的號碼，其他的全部關掉。別的視窗的 pipe 沒關的話，那個程式結束了，我們也等不到檔尾。
+ *  先搬到後面再搬回來：現在的號碼可能剛好就是 3、4、5 */
+static void become(char *name, int events, int requests, int pixels) {
+    char path[16] = "/", *args[3] = { name, 0, 0 };
+    int n = 1;
+    for (char *s = name; *s; s++) {
+        if (*s == ':') {
+            *s = 0;
+            args[1] = s + 1;
+            break;
+        }
+        if (n < 9) path[n++] = *s >= 'a' && *s <= 'z' ? (char)(*s - 32) : *s;
+    }
+    for (int i = 0; i < 5; i++) path[n + i] = ".ELF"[i];
+    dup2(events, 29);
+    dup2(requests, 30);
+    dup2(pixels, 31);
+    for (int fd = 3; fd < 29; fd++) close(fd);
+    for (int i = 0; i < 3; i++) {
+        dup2(29 + i, 3 + i);
+        close(29 + i);
+    }
+    signal(SIGPIPE, SIG_DFL);
+    execv(path, args);
+    exit(1);                                      /* 沒有這個程式：桌面讀到檔尾，視窗就不見了 */
+}
+
+static void launch(const char *name) {
+    static int nth;                               /* 第幾個開的：每個往右下移一點，不要完全蓋住 */
+    int w = 200, h = 160, bytes = w * h * 4, ev[2], rq[2];
+    int pixels = shm(bytes + FONT_BYTES), at = pixels < 0 ? pixels : mmap(pixels, bytes + FONT_BYTES, MAP_SHARED);
+    struct window *new = at < 0 ? 0 : window_open(name, 60 + nth % 6 * 120, 60 + nth % 6 * 60, w, h, 0xFFFFFF);
+    if (new && pipe(ev) == 0 && pipe(rq) == 0) {
+        nth++;
+        new->shared = (struct canvas){ (unsigned *)at, w, h, w };
+        for (int i = 0; i < FONT_BYTES; i++) ((unsigned char *)at)[bytes + i] = font[i];
+        new->events = ev[1];
+        new->requests = rq[0];
+        new->pid = fork();
+        if (new->pid == 0) {
+            char mine[32];
+            int i = 0;
+            for (; name[i] && i < (int)sizeof mine - 1; i++) mine[i] = name[i];
+            mine[i] = 0;
+            become(mine, ev[0], rq[1], pixels);
+        }
+        close(ev[0]);                             /* 給它的那一端，自己手上不能留：留著就永遠等不到檔尾 */
+        close(rq[1]);
+        close(pixels);                            /* 映射還在 */
+        if (new->pid > 0) tell(new, EV_SIZE, 0, w, h);
+        else              new->pid = -1;          /* fork 不出來：和程式一開始就結束一樣，等一下讀到檔尾就拿掉 */
+        return;
+    }
+    puts("desk: cannot open another window\n");
+    if (new) window_close(new);
+    if (at >= 0) munmap(at);
+    if (pixels >= 0) close(pixels);
+}
+
+static void serve(struct window *w) {
+    int n = read(w->requests, (char *)&w->req + w->have, sizeof w->req - w->have);
+    if (n <= 0) {
+        window_close(w);
+        return;
+    }
+    w->have += n;
+    if (w->have < (int)sizeof w->req) return;
+    w->have = 0;
+    const struct request *q = &w->req;
+    if (q->type == REQ_SHOW) {
+        struct rect r = common((struct rect){ q->x, q->y, q->w, q->h }, (struct rect){ 0, 0, w->in.w, w->in.h });   /* 它說什麼都好，只抄它自己視窗裡的 */
+        if (!r.w) return;
+        copy(&(struct canvas){ w->in.at + r.y * w->in.row + r.x, r.w, r.h, w->in.row }, 0, 0,
+             &(struct canvas){ w->shared.at + r.y * w->shared.row + r.x, r.w, r.h, w->shared.row });
+        damage((struct rect){ w->x + 1 + r.x, w->y + TITLE + r.y, r.w, r.h });
+    } else if (q->type == REQ_TITLE) {
+        retitle(w, q->title, sizeof q->title);    /* 不一定有結尾的 0 */
+        damage(outer(w));
+    }
+}
+
 /* ---- 事件 ---- */
 static void moved(int dx, int dy) {
     damage(pointed());
@@ -200,6 +326,7 @@ static void moved(int dx, int dy) {
         dragged->y = my - grab_y;
         damage(outer(dragged));
     }
+    pointer_moved = 1;
 }
 
 static void pressed(void) {
@@ -212,7 +339,29 @@ static void pressed(void) {
         dragged = w;
         grab_x = mx - w->x;
         grab_y = my - w->y;
+    } else if (w->pid) {
+        held = w;
+        tell_pointer(w);                          /* 先說在哪裡，再說按下去了 */
+        tell(w, EV_BUTTON, 0, EV_DOWN, 0);
     }
+}
+
+static void released(void) {
+    dragged = 0;
+    if (held) {
+        tell_pointer(held);
+        tell(held, EV_BUTTON, 0, EV_UP, 0);
+    }
+    held = 0;
+}
+
+/* 按下與重送給最前面的；放開給當初收到按下的那一個 */
+static void key(const struct event *e, int c) {
+    struct window *w = e->x == EV_DOWN ? front() : key_to[e->code & 255];
+    key_to[e->code & 255] = e->x == EV_UP ? 0 : w;
+    if (!w) return;
+    if (w->pid)     tell(w, EV_KEY, e->code, e->x, 0);
+    else if (c > 0) type(w, c);
 }
 
 static void number(const char *before, int v) {
@@ -257,9 +406,43 @@ static void check(void) {
     painted = paints = 0;
 }
 
-int main(void) {
-    struct screeninfo info;
+/* 先看按鍵與滑鼠，全部看完；拖的時候排了十次移動，只要最後的位置。回 1 = 要離開了 */
+static int input(int fd, struct keys *keys) {
     struct event e[16];
+    int n = read(fd, (char *)e, sizeof e);
+    for (int i = 0; i < n / (int)sizeof e[0]; i++) {
+        int c = key_char(keys, &e[i]), down = e[i].x == EV_DOWN;
+        if (e[i].type == EV_MOVE) {
+            moved(e[i].x, e[i].y);
+        } else if (e[i].type == EV_BUTTON && e[i].code == 0) {
+            if (down) pressed();
+            else      released();
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_F12) {
+            if (down) return 1;
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_F1) {
+            if (down) launch("clock");
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_F5) {
+            if (down) {
+                paint();                          /* 前面的事先畫完，才能比 */
+                check();
+            }
+        } else if (e[i].type == EV_KEY) {
+            key(&e[i], c);
+        }
+    }
+    struct window *w = held ? held : front();
+    if (pointer_moved && w && w->pid && !dragged && (held || (at_pointer() == w && my >= w->y + TITLE))) tell_pointer(w);
+    pointer_moved = 0;
+    return n < 0;
+}
+
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+int main(int argc, char **argv) {
+    struct screeninfo info;
     struct keys keys = { 0, 0, 0 };
     int fd = screen_open(&info, font), bytes = (int)(info.height * info.row_bytes);
     int at = fd < 0 ? fd : mmap(fd, bytes, MAP_SHARED), at2 = at < 0 ? at : mmap(-1, bytes, 0);
@@ -268,36 +451,38 @@ int main(void) {
         puts("\n");
         return 1;
     }
+    signal(SIGPIPE, SIG_IGN);                     /* 寫給剛剛結束的程式：拿到 -EPIPE 就好，不要跟著死 */
     screen = (struct canvas){ (unsigned *)at, (int)info.width, (int)info.height, (int)info.row_bytes / 4 };
     back = screen;
     back.at = (unsigned *)at2;
     mx = screen.w / 2;
     my = screen.h / 2;
-    window_open("Red", 100, 100, 300, 200, 0xE08080);
-    window_open("Green", 250, 200, 300, 200, 0x80D080);
-    window_open("Blue", 400, 300, 300, 200, 0x80A0F0);
     damage((struct rect){ 0, 0, screen.w, screen.h });
+    if (argc > 1 && same(argv[1], "demo")) {
+        window_open("Red", 100, 100, 300, 200, 0xE08080);
+        window_open("Green", 250, 200, 300, 200, 0x80D080);
+        window_open("Blue", 400, 300, 300, 200, 0x80A0F0);
+    } else {
+        for (int i = 1; i < argc; i++) launch(argv[i]);
+        if (argc == 1) launch("clock");
+    }
     paint();
     puts("desk: ready\n");
-    for (;;) {
-        int n = read(fd, (char *)e, sizeof e);
-        if (n < 0) return 1;
-        for (int i = 0; i < n / (int)sizeof e[0]; i++) {
-            int c = key_char(&keys, &e[i]), down = e[i].x == EV_DOWN;
-            if (e[i].type == EV_MOVE) {
-                moved(e[i].x, e[i].y);
-            } else if (e[i].type == EV_BUTTON && e[i].code == 0) {
-                if (down) pressed();
-                else      dragged = 0;
-            } else if (e[i].type == EV_KEY && down && e[i].code == KEY_F12) {
-                return 0;
-            } else if (e[i].type == EV_KEY && down && e[i].code == KEY_F5) {
-                paint();                          /* 前面的事先畫完，才能比 */
-                check();
-            } else if (c > 0 && front()) {
-                type(front(), c);
-            }
+    for (int leave = 0; !leave; paint()) {        /* 全部看完才畫 */
+        struct pollent p[1 + MAX_WINDOWS] = { { fd, POLL_IN, 0 } };
+        struct window *who[1 + MAX_WINDOWS];
+        int n = 1;
+        for (struct window *w = windows; w < windows + MAX_WINDOWS; w++) {
+            if (!w->in.at || !w->pid) continue;
+            who[n] = w;
+            p[n++] = (struct pollent){ w->requests, POLL_IN, 0 };
         }
-        paint();                                  /* 全部看完才畫：拖的時候排了十次移動，只要畫最後的位置 */
+        if (poll(p, n, -1) < 0) continue;
+        for (int i = 1; i < n; i++) {             /* 先看程式的，再看鍵盤滑鼠的：反過來的話，鍵盤剛關掉的視窗還在清單裡 */
+            if (p[i].ready) serve(who[i]);
+        }
+        if (p[0].ready) leave = input(fd, &keys);
     }
+    while (count) window_close(front());
+    return 0;
 }

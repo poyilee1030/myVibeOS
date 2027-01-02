@@ -17,6 +17,7 @@ struct pipe;
 struct pipe *pipe_create(void);                                      /* 兩端都開著；heap 不夠回 0 */
 int  pipe_read(struct pipe *p, uint32_t ubuf, uint32_t len);         /* ubuf 是使用者的位址；中斷要關著 */
 int  pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len);
+int  pipe_ready(struct pipe *p, int write_end);                      /* 現在讀（寫）不用等嗎；讀到檔尾、寫給沒有人讀的也不用等（Step 55）*/
 void pipe_close(struct pipe *p, int write_end);                      /* 關掉一端、叫醒另一端；兩端都關了就釋放 */
 
 #endif /* PIPE_H */

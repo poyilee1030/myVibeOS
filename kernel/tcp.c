@@ -41,6 +41,7 @@
 #include "net.h"
 #include "paging.h"
 #include "pit.h"
+#include "poll.h"
 #include "signal.h"
 #include "syscall_nr.h"
 #include "process.h"
@@ -178,6 +179,12 @@ static void send_ack(struct tcp *c) {
 
 static int all_sent(const struct tcp *c) {
     return c->snd_nxt == c->snd_end + (uint32_t)c->fin;
+}
+
+/* 這條連線有變化：在等它的、與同時等好幾個 fd 的（Step 55）都叫醒 */
+static void tell(struct tcp *c) {
+    wake_all(&c->changed);
+    poll_changed();
 }
 
 static void arm(struct tcp *c, uint32_t ticks);
@@ -324,7 +331,7 @@ static void enter(struct tcp *c, enum state s) {
     if (s == CLOSED) c->timed = 0;
     if (s == TIME_WAIT) arm(c, TIME_WAIT_TICKS);
     if (s == FIN_WAIT_2) arm(c, FIN_WAIT_2_TICKS);
-    wake_all(&c->changed);
+    tell(c);
 }
 
 /* 我們要切掉：說一聲，就當作沒有這條連線了 */
@@ -445,7 +452,10 @@ static void opened(struct tcp *c) {
     c->ssthresh = BUF;
     c->tries = 0;
     enter(c, ESTABLISHED);
-    if (c->from) wake_all(&c->from->comers);
+    if (c->from) {
+        wake_all(&c->from->comers);
+        poll_changed();
+    }
 }
 
 static void process_syn_sent(struct tcp *c, const struct seg *s) {
@@ -490,7 +500,7 @@ static int process_ack(struct tcp *c, const struct seg *s) {
                 c->cwnd += c->cwnd >= c->ssthresh ? c->mss * c->mss / c->cwnd : more < c->mss ? more : c->mss;
             }
         }
-        wake_all(&c->changed);
+        tell(c);
     } else if (s->ack == c->snd_una && s->len == 0 && s->window == c->snd_wnd && c->snd_max != c->snd_una) {
         /* 一樣的 ACK：後面的到了，前面的沒到。一兩個可能只是先後顛倒，三個就是掉了 */
         if (++c->dups == 3 && !c->mending && (int32_t)(c->snd_una - c->recover) >= 0) {
@@ -562,7 +572,7 @@ static void take(struct tcp *c, uint32_t seq, const uint8_t *data, uint32_t len)
             c->later[i].from = c->later[i].to = 0;
         }
     }
-    wake_all(&c->changed);
+    tell(c);
 }
 
 /* 照 RFC 9293 3.10.7 的順序：序號 → RST → SYN → ACK → 資料 → FIN */
@@ -707,6 +717,13 @@ int tcp_accept(struct listener *l, struct tcp **out) {
     }
 }
 
+int tcp_waiting(const struct listener *l) {
+    for (int i = 0; i < TCP_MAX; i++) {
+        if (table[i].from == l && table[i].opened) return 1;
+    }
+    return 0;
+}
+
 void tcp_unlisten(struct listener *l) {
     uint32_t flags = irq_save();
     for (int i = 0; i < TCP_MAX; i++) {
@@ -814,6 +831,13 @@ static int connecting(const struct tcp *c) {
 }
 
 /* 和 pipe 一樣（Step 27、35）：使用者的頁先準備好，再看環，中間就沒有會睡的事。有多少拿多少，空的才等 */
+/* 和 tcp_read、tcp_write 決定「要不要睡」的條件一樣。斷了、說完了都不用等 */
+int tcp_ready(const struct tcp *c, int out) {
+    if (connecting(c)) return 0;
+    if (out) return (c->state != ESTABLISHED && c->state != CLOSE_WAIT) || c->snd_end - c->snd_una < BUF;
+    return c->ended || c->state == CLOSED || c->rcv_nxt != c->rcv_read;
+}
+
 int tcp_read(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
     uint32_t done = 0, give_up = pit_ticks() + timeout;
     while (done < len) {

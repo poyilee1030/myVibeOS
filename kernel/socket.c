@@ -18,6 +18,7 @@
 #include "ip.h"
 #include "paging.h"
 #include "pit.h"
+#include "poll.h"
 #include "syscall_nr.h"
 #include "tcp.h"
 #include "uaccess.h"
@@ -209,6 +210,13 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
     return e ? e : (int)n;
 }
 
+/* 沒連上的、聽的也要答得出來：讀了馬上拿到錯誤，也是「不用等」*/
+int sock_ready(struct socket *s, int out) {
+    if (s->listener) return out || tcp_waiting(s->listener);
+    if (s->kind == SOCK_TCP) return !s->tcp || tcp_ready(s->tcp, out);
+    return out || s->head || !s->peer;
+}
+
 void sock_close(struct socket *s) {
     struct socket **link = &all;
     while (*link != s) {
@@ -242,6 +250,7 @@ void sock_deliver(int kind, uint16_t local, uint32_t peer, uint16_t peer_port, c
             s->tail = p;
             s->queued++;
             wake_all(&s->readers);
+            poll_changed();
         }
     }
     irq_restore(flags);

@@ -18,7 +18,7 @@
 #define VM_WRITE     1u          /* 可寫 */
 #define VM_SHARED    2u          /* fork 之後父子看到同一份；登記時就全部配好（Step 35）*/
 
-#define VM_DEVICE    4u          /* 裝置的記憶體（Step 52）：登記時就映射好，不算進答應的頁，也不會被搬走 */
+#define VM_DEVICE    4u          /* 頁框是別人的：裝置的記憶體（Step 52）、shm 的（Step 55）。登記時就映射好，不算進答應的頁，也不會被搬走 */
 
 #define VM_HEAP      0           /* 固定的格子：heap（終點就是 break）、堆疊，再來是每個 ELF 段一格 */
 #define VM_STACK     1
@@ -56,6 +56,8 @@ int  vm_fault(struct vm *vm, uint32_t virt, int write);   /* 碰到還沒有頁�
 int32_t vm_sbrk(struct vm *vm, uint32_t n);     /* break 往上推 n bytes：只答應，不配。回傳原本的 break，或 -ENOMEM（什麼都沒變）*/
 int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags);   /* f = 0：空的記憶體；size 是檔案的大小。回傳位址或 -errno */
 int32_t vm_map_device(struct vm *vm, struct file *f, uint32_t phys, uint32_t len);   /* 裝置的記憶體，從 phys 起；f 是代表那個裝置的 fd（Step 52）*/
+int32_t vm_map_shm(struct vm *vm, struct file *f, uint32_t len);                     /* f 是 shm 的 fd（Step 55）*/
+int  vm_room_to_pin(uint32_t pages);            /* 騰得出 pages 個不會再被搬走的頁框嗎：0 或 VM_NO_MEMORY（Step 55）*/
 int32_t vm_munmap(struct vm *vm, uint32_t addr);   /* addr 是 mmap 給的起點：整段拿掉。0 或 -EINVAL */
 struct vm *vm_fork(struct vm *from);      /* 抄一份：頁框共用（COW），可寫的每一頁再答應一次；不夠回 0 */
 void vm_close_files(struct vm *vm);             /* 行程結束了，不會再讀檔案：對到的檔案現在就放開，不等 wait（Step 35）*/

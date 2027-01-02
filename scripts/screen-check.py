@@ -9,6 +9,7 @@
   size  圖檔 寬 高
   pixel 圖檔 x y RRGGBB         這一點的顏色，每一色差 2 以內
   label 圖檔 x y RRGGBB | 字    從 (x, y) 起一格 8×16，這個顏色的點拼出來的字
+  same  圖檔 圖檔 x y 寬 高     兩張圖的這一塊一模一樣；differ 是至少有一點不一樣（有東西在動）
 
 字型從紀錄裡拿：GFX.ELF font 印的「font 」開頭那 95 行。文字模式的畫面是顯示卡自己用字型畫的，
 認得出來就表示那份字型是對的。只用標準函式庫。
@@ -84,6 +85,11 @@ def main():
             got = dot(path, int(args[0]), int(args[1]))
             if not near(got, rgb(args[2])):
                 bad.append(f"{line}：是 {bytes(got).hex() if got else '畫面外'}")
+        elif what in ("same", "differ"):
+            x, y, w, h = map(int, args[1:])
+            n_diff = sum(dot(path, x + i, y + j) != dot(args[0], x + i, y + j) for j in range(h) for i in range(w))
+            if (n_diff == 0) != (what == "same"):
+                bad.append(f"{line}：{n_diff} 個點不一樣")
         elif what == "label":
             x, y, color = int(args[0]), int(args[1]), rgb(args[2])
             got = "".join(shape.get(read_cell(path, x + 8 * i, y, lambda p: near(p, color)), "?") for i in range(len(tail)))
