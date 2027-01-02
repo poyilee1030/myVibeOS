@@ -279,6 +279,7 @@ int main(int argc, char **argv) {
         say("two threads write the same pages while they are moved to the disk and back", both(press));
         return failed;
     }
+    touch_all();                                 /* 自己的程式與資料先弄進來：下面搶的才只有測試的那一頁 */
     shared = (volatile int *)(long)mmap(-1, PAGE, MAP_SHARED);
     notes = open("/NOTES.TXT");
     say("both touch a new page first: one frame, 320 times", both(touch));
