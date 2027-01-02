@@ -200,7 +200,7 @@ CHAPTERS = [
          title="點亮像素：圖形模式與 framebuffer", rev="408d185", tools=TOOLS_SHIM),
     dict(key="step53", file="step53.html", num="53", badge="STEP 53", phase=PHASE14,
          label="Step 53", short="滑鼠與事件",
-         title="滑鼠，與按下、放開都看得到的按鍵", rev="b61a706", tools=TOOLS_SHIM),
+         title="滑鼠，與按下、放開都看得到的按鍵", rev="3a242ed", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

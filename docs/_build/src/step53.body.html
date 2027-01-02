@@ -68,7 +68,7 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 </tbody>
 </table>
 <p>正負號不在數字自己裡面，在第一個 byte 裡，所以一個方向有 9 個位元。常見的寫法是直接把第二個 byte 當成有號的 8 位元，動得慢的時候剛好都對，動得快就反過來跑。</p>
-@@L path=kernel/mouse.c lines=65-73 hot=66,67,68,71 cap="mouse_byte 的後半：三個到齊了，變成事件"@@
+@@L path=kernel/mouse.c lines=67-76 hot=68,71,72,74 cap="mouse_byte 的後半：三個到齊了，變成事件"@@
 <div class="ask"><p class="q">PS/2 的滑鼠和 USB 的滑鼠，把資料交給電腦的方式有什麼不同？</p>
 <p><strong>PS/2 的裝置自己決定什麼時候送，送一個 byte 就一次中斷，CPU 去讀 port。USB 的裝置不能主動說話，控制器每隔固定時間（例如 8 ms 或 1 ms）去問它一次，問到的資料用 DMA 放進記憶體，再送一個中斷。USB 的報告格式由裝置自己描述（HID descriptor），PS/2 是固定的三或四個 byte。</strong></p>
 <p>myVibeOS：只有 PS/2。很多電腦的韌體會把 USB 的鍵盤滑鼠假裝成 PS/2，可是不能靠它。</p></div>
@@ -121,14 +121,15 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 </figure>
 <!--/gen:f-path-->
 <p>第 5 章的鍵盤 handler 看到滑鼠的 byte，會讀掉、丟掉。那時候沒有滑鼠，丟掉是對的。現在不行了：IRQ 1 進來的時候，排在最前面的可能是滑鼠的。所以兩條線共用一個 handler，先讀，再看狀態的 bit 5 是誰的：</p>
-@@L path=kernel/keyboard.c lines=144-155 hot=148,151,152,153 cap="keyboard_irq：IRQ 1 與 IRQ 12 都進這裡"@@
+@@L path=kernel/keyboard.c lines=137-148 hot=141,144,145,146 cap="keyboard_irq：IRQ 1 與 IRQ 12 都進這裡"@@
 <h3>打開滑鼠</h3>
-<p>開機時第二個埠是關著的，滑鼠也不會自己說話。要先跟 8042 說打開那個埠、打開 IRQ 12，再跟滑鼠說「動了就回報」。這一段是一問一答，所以有兩件事要小心：</p>
+<p>開機時第二個埠是關著的，滑鼠也不會自己說話。要先跟 8042 說打開那個埠、打開 IRQ 12，再跟滑鼠說「動了就回報」。這一段是一問一答，所以有三件事要小心：</p>
 <ul>
 <li>中斷要先關著。不然回答會被鍵盤的 handler 先讀走。</li>
+<li>鍵盤也要先停下來。8042 自己的回答，和鍵盤送來的按鍵碼長得一樣，分不出來。剛好有人在開機時按了 <kbd>A</kbd>，就會把 <code>0x1E</code> 當成設定檔，改一個位元寫回去，鍵盤的中斷與翻譯就全部關掉了。</li>
 <li>等的時候要有上限。沒有這顆晶片的機器，狀態讀到的是 <code>0xFF</code>，一直等下去就開不了機。</li>
 </ul>
-@@L path=kernel/mouse.c lines=111-121 hot=112,115,116,118 cap="mouse_init 的後半：設定檔讀出來改一個位元，其他的照原樣"@@
+@@L path=kernel/mouse.c lines=125-134 hot=126,127,128,132 cap="mouse_start 的中間：先停鍵盤，再問設定檔，改一個位元，其他的照原樣"@@
 <p>設定檔裡也有鍵盤的東西：IRQ 1 開不開、按鍵碼要不要翻譯。整個蓋掉的話，滑鼠會動了，鍵盤卻不見了。</p>
 
 <h2 id="lost">少一個 byte 就全部錯位</h2>
@@ -197,8 +198,8 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 </figure>
 <!--/gen:f-three-->
 <p>只數「這是第幾個」的話，少一個就永遠錯下去：把 x 當成旗標，游標到處亂跳，還會按下沒有人按的按鈕。辦法有兩個，一起用：</p>
-@@L path=kernel/mouse.c lines=49-60 hot=51,53,56 cap="mouse_byte 的前半：隔太久就從頭開始；不像開頭的就丟掉"@@
-<p>三個 byte 是連著送的。上一個已經過了 30 ms 還沒湊滿，就表示剛才那一組少了。另一個辦法是看 bit 3：開頭的那一個一定是 1，不是 1 的就不是開頭。只靠 bit 3 不夠，因為 x 與 y 的 bit 3 也可能剛好是 1。</p>
+@@L path=kernel/mouse.c lines=55-65 hot=57,59,62 cap="mouse_byte 的前半：隔太久就從頭開始；不像開頭的就丟掉"@@
+<p>三個 byte 是連著送的。上一個已經過了 30 ms 還沒湊滿，就表示剛才那一組少了。另一個辦法是看開頭像不像開頭：bit 3 一定是 1，bit 6 與 7 不會同時是 1。</p>
 
 <h2 id="queue">排成一條佇列</h2>
 <h3>先跑一次：滿了就丟</h3>
@@ -258,7 +259,7 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <tr><td>放開</td><td>程式以為一直按著</td><td>不能丟：收下「按下」的時候就先留一格給它</td></tr>
 </tbody>
 </table>
-@@L path=kernel/input.c lines=36-53 hot=38,46,48 cap="press：owed 是還欠幾個放開"@@
+@@L path=kernel/input.c lines=38-62 hot=45,53,55,57 cap="press：owed 是還欠幾個放開"@@
 <p>程式用 <code>read</code> 讀畫面的那個 fd，就拿到事件。沒有事的時候睡著，和讀鍵盤一樣；有的話，一次最多拿 16 件。一次拿很多有好處：看完再畫一次，不用每動一點就重畫。</p>
 <div class="ask"><p class="q">圖形介面的程式怎麼知道使用者按了什麼？從硬體中斷到程式，中間經過哪些地方？</p>
 <p><strong>硬體中斷進驅動程式，驅動程式把它變成統一格式的事件（Linux 是 <code>/dev/input/event*</code>，一件有時間、種類、號碼、值）。視窗系統（X server 或 Wayland compositor）讀這些事件，算出游標在哪裡、是哪個視窗，再把事件送給那個程式。程式在事件迴圈裡等，收到就呼叫對應的函式。</strong></p>
@@ -275,8 +276,8 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 @@L path=kernel/screen.c lines=125-130 hot=128 cap="screen_kill：不是只結束打開它的那一個"@@
 <p>結束的是每一個拿著畫面的行程。上一章說過，<code>fork</code> 出來的也拿著畫面，少結束一個就換不回文字。送的是 SIGKILL，程式擋不掉。</p>
 <h3>換模式的時候，有的鍵正按著</h3>
-<p>在 shell 打 <code>paint</code> 再按 <kbd>Enter</kbd>。程式打開畫面的時候，<kbd>Enter</kbd> 可能還按著，之後的「放開」就到了圖形程式那裡：一個沒按過的鍵放開了。反過來也會：在文字模式按住 <kbd>Shift</kbd>，到了圖形模式才放開，回來之後主控台以為 <kbd>Shift</kbd> 還按著，每個字都是大寫。</p>
-@@L path=kernel/keyboard.c lines=113-118 hot=115,116 cap="keyboard_set_graphic：換模式的時候，兩邊都當成沒有鍵按著"@@
+<p>在 shell 打 <code>paint</code> 再按 <kbd>Enter</kbd>。程式打開畫面的時候，<kbd>Enter</kbd> 可能還按著。鍵盤會一直重送，程式就以為有人剛按下 <kbd>Enter</kbd>；之後又收到一個沒按過的「放開」。所以文字模式的時候，<code>input.c</code> 也要記得哪些鍵按著，換過去之後，那些鍵要等放開、再按，才算數。反過來也會：在文字模式按住 <kbd>Shift</kbd>，到了圖形模式才放開，回來之後主控台以為 <kbd>Shift</kbd> 還按著，每個字都是大寫。</p>
+@@L path=kernel/keyboard.c lines=112-117 hot=114,115 cap="keyboard_set_graphic：換模式的時候，兩邊都當成沒有鍵按著"@@
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
@@ -302,4 +303,4 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <details class="quiz"><summary>自我測驗 1：測試一開始為什麼要先往左上動很多？</summary><p>不知道游標現在在哪裡。往左上動得夠多，一定會停在 (0, 0)，之後的位置才算得準。</p></details>
 <details class="quiz"><summary>自我測驗 2：「按下」丟掉了，為什麼它的「放開」也不能說？</summary><p>程式會看到一個沒按過的鍵放開。有的程式在放開的時候做事，例如按鈕，就會多做一次。</p></details>
 <details class="quiz"><summary>自我測驗 3：先回報移動，再回報按鈕。反過來會怎樣？</summary><p>滑鼠一邊動一邊按下的時候，三個 byte 裡兩件事都有。先說按下的話，程式會以為是在移動之前的位置按的，點到旁邊的東西。</p></details>
-<details class="quiz"><summary>自我測驗 4：bit 3 不是 1 就丟掉，為什麼還要看時間？</summary><p>x 與 y 的 bit 3 也可能是 1，例如動了 8。錯位的時候剛好每一個都像開頭，只看 bit 3 就一直發現不了。</p></details>
+<details class="quiz"><summary>自我測驗 4：滑鼠一直慢慢往左，掉了一個開頭。只看 bit 3 的話會怎樣？</summary><p>−1 是 <code>0xFF</code>，bit 3 也是 1，就被當成開頭：三個鍵都按下了。下一組又是 <code>0xFF</code> 開頭，只要滑鼠不停就一直錯下去。所以還要看 bit 6 與 7，<code>0xFF</code> 兩個都是 1，不可能是開頭。</p></details>
