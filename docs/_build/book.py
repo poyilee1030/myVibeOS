@@ -219,7 +219,7 @@ CHAPTERS = [
          title="編譯器的骨架：從原始碼到 ELF", rev="e71d112", tools=TOOLS_SHIM),
     dict(key="step59", file="step59.html", num="59", badge="STEP 59", phase=PHASE15,
          label="Step 59", short="夠用的編譯器",
-         title="夠用的編譯器：在 myVibeOS 裡寫、編、跑", rev="76e1fae", tools=TOOLS_SHIM),
+         title="夠用的編譯器：在 myVibeOS 裡寫、編、跑", rev="8c277d0", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

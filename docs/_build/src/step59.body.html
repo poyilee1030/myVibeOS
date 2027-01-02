@@ -52,7 +52,7 @@ tests/cc-reboot.keys | 新檔：重開機之後再跑一次 | test
 <!--/gen:f-files-->
 <p>真的 C 把每個 <code>.c</code> 分開編成目的檔，最後由連結器接起來。分開編的時候看不到別的檔案，所以要有標頭檔，說「別的地方有這些函式，參數是這樣」。</p>
 <p>這裡沒有連結器，也沒有標頭檔。<code>cc</code> 依序讀每一個檔案，名字都放進同一張表，讀到後面的時候，前面的都已經認得了。整件事在主程式裡只是一個迴圈：</p>
-@@L path=user/cc.c lines=1252-1256 hot=1252,1254,1255 cap="main：一個檔案接一個檔案"@@
+@@L path=user/cc.c lines=1248-1252 hot=1248,1250,1251 cap="main：一個檔案接一個檔案"@@
 <p>代價是每次都要重新編整個函式庫。<code>LIB.C</code> 一百多行，而在 QEMU 裡編五百行也不到 0.1 秒，感覺不出來。程式有幾十萬行的時候就不行了，這就是為什麼大家還是要分開編。</p>
 <h3>函式庫不是魔法</h3>
 @@L path=user/lib.c lines=53-54 hot=53 cap="LIB.C：puts 是用同一種語言寫的"@@
@@ -127,12 +127,12 @@ tests/cc-reboot.keys | 新檔：重開機之後再跑一次 | test
 <li><strong>加 1 走多遠</strong>：看它指到的東西有多大。<code>p[i]</code> 就是 <code>*(p + i)</code>，用的是同一條規則。</li>
 <li><strong>能不能放在一起</strong>：把 <code>int</code> 放進指標，八成是少寫了 <code>&amp;</code> 或多寫了 <code>*</code>，所以直接說錯。真的想這樣做，就寫轉型。</li>
 </ul>
-@@L path=user/cc.c lines=723-744 hot=728,729,730,733,739 cap="apply 的前半：有指標的加與減"@@
+@@L path=user/cc.c lines=724-745 hot=729,730,731,734,740 cap="apply 的前半：有指標的加與減"@@
 <p>兩個指標相減，得到的是「中間有幾個」，所以要除回去。<code>p + 3 - p</code> 是 3，不是 12。</p>
 <h3>陣列的名字</h3>
 <p><code>int a[10];</code> 之後，<code>a</code> 是什麼？它不是一個放著位址的變數，記憶體裡沒有任何地方存著「a 在哪裡」。它就是那十個 <code>int</code> 本身。在式子裡寫 <code>a</code>，得到的是第一個的位址。</p>
 <p>在編譯器裡，差別只有一個地方。普通的變數，算出位址之後還要去拿內容；陣列算出位址就停下來：</p>
-@@L path=user/cc.c lines=654-659 hot=658,659 cap="名字在式子裡：陣列算出位址就停"@@
+@@L path=user/cc.c lines=655-660 hot=659,660 cap="名字在式子裡：陣列算出位址就停"@@
 <p>這也說明了為什麼不能寫 <code>a = 別的</code>：沒有地方可以寫。</p>
 <div class="ask"><p class="q">陣列和指標一樣嗎？<code>a[i]</code> 和 <code>i[a]</code> 呢？</p>
 <p><strong>不一樣。陣列是一塊連續的記憶體，指標是一個存著位址的變數。陣列的名字在大部分的式子裡會變成第一個元素的位址，這叫 decay；例外是 sizeof 與 &，sizeof a 是整個陣列的大小，sizeof p 是一個指標的大小。當成函式參數的陣列其實就是指標，所以在函式裡對它用 sizeof 是常見的錯。a[i] 的定義是 *(a + i)，加法可以交換，所以 i[a] 也合法。</strong></p>
@@ -149,7 +149,7 @@ tests/cc-reboot.keys | 新檔：重開機之後再跑一次 | test
 </ol>
 <h3>拿出來就變成 int</h3>
 <p>C 的規矩是：比 <code>int</code> 小的，放進式子裡就先變成 <code>int</code>。所以一個 <code>char</code> 從記憶體出來的那一刻就要延伸成 32 位元，之後的加減乘除都不用管它原本多大。</p>
-@@L path=user/cc.c lines=497-509 hot=499,500,506,507 cap="value 與 store：只有這兩個地方知道 char 是一個 byte"@@
+@@L path=user/cc.c lines=498-510 hot=500,501,507,508 cap="value 與 store：只有這兩個地方知道 char 是一個 byte"@@
 <p>延伸有兩種。<code>movsbl</code> 看最高的那一位，是 1 就在前面全部補 1，所以 <code>0xFF</code> 變成 -1。<code>movzbl</code> 永遠補 0，變成 255。C 沒有規定 <code>char</code> 有沒有負的，x86 上的 gcc 當作有，這裡跟它一樣。</p>
 <p>寫回去也有一個小地方。<code>c = 300</code> 只放得下低的 8 位元，而整個式子的值是<strong>放進去之後</strong>的 44，不是 300。所以先截短、延伸，再寫。</p>
 <h3>a++ 是哪一個值</h3>
@@ -205,7 +205,7 @@ tests/cc-reboot.keys | 新檔：重開機之後再跑一次 | test
 <!--/gen:f-for-->
 <p>只讀一遍的麻煩在這裡最明顯。第三格 <code>n++</code> 寫在身體前面，卻要在身體後面做。有語法樹的編譯器先把它記著，等身體吐完再吐。這裡沒有地方記，只能照讀到的順序吐出來，再用跳躍把執行的順序接回去。每一圈因此多兩個 <code>jmp</code>。</p>
 <h3>break 與 continue</h3>
-@@L path=user/cc.c lines=834-846 hot=837,840,842,843 cap="loop：while 與 for 共用。進去之前先記住外面那一層"@@
+@@L path=user/cc.c lines=838-850 hot=841,844,846,847 cap="loop：while 與 for 共用。進去之前先記住外面那一層"@@
 <p><code>continue</code> 往回跳，目的地已經知道。在 <code>for</code> 裡，它要跳到第三格，不是跳回條件；跳錯的話 <code>n++</code> 沒有做，就永遠停不下來。</p>
 <p><code>break</code> 往前跳，而且一個迴圈裡可以有好幾個。用的是上一章「還沒寫的函式」那一招：洞裡放著上一個洞的位置，串成一串，迴圈結束再一次填完。迴圈裡還有迴圈的時候，進去之前把外面的那一串記著，出來再還回去。</p>
 
