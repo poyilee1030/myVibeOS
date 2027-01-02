@@ -34,6 +34,12 @@ static int free_pages(void) {
     return (int)i.free_frames;
 }
 
+static int now(void) {
+    struct sysinfo i;
+    sysinfo(&i);
+    return (int)i.ticks;
+}
+
 static void test_shm(void) {
     int size = 300 * 1000, code = -1;              /* 不是一頁的倍數 */
     int fd = shm(size);
@@ -159,8 +165,9 @@ static void test_race(void) {
     }
     int met = 0;
     while (met < ROUNDS && lost < 5) {             /* 壞了的話，每一次都要等一秒：五次就夠了 */
+        int from = now();
         *go = ++met;
-        lost += poll(list, POLL_MAX, 1000) != 1;
+        lost += poll(list, POLL_MAX, 1000) != 1 || now() - from >= 90;   /* 落空了還是會回 1：時間到的時候會再看一次。要看等了多久 */
         read(p[0], &c, 1);
     }
     if (met < ROUNDS) kill(pid, SIGKILL);
