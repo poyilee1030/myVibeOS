@@ -94,7 +94,7 @@ struct thread *thread_start(int (*fn)(void *), void *arg);/* 開不起來回 0 *
 /* Step 51：user/lock.c。全部填 0 就是剛開始的樣子（沒有人拿著、沒有人在等、0 份）。沒有人搶就不進 kernel */
 struct mutex { volatile int state; };
 struct cond  { volatile int turn, waiting; };
-struct sem   { volatile int count, waiting; };
+struct sem   { volatile unsigned value; };               /* 低 16 位元：還有幾份（最多 65535）；高 16 位元：幾個人在等 */
 void mutex_lock(struct mutex *m);
 void mutex_unlock(struct mutex *m);
 void cond_wait(struct cond *c, struct mutex *m);          /* 拿著 m 呼叫；等的條件要放在 while 裡，醒來再看一次 */

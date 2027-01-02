@@ -49,22 +49,29 @@ static void wake(struct cond *c, int n) {
 void cond_signal(struct cond *c)    { wake(c, 1); }
 void cond_broadcast(struct cond *c) { wake(c, 1 << 30); }
 
-/* semaphore：還有幾份。拿一份，沒有就睡；還一份，有人在睡才進 kernel */
+/* semaphore：還有幾份。拿一份，沒有就睡；還一份，有人在等才進 kernel。
+ *  「幾份」與「幾個人在等」放在同一個數字裡，sem_up 加一的那一條指令就同時看到兩個。分成兩個的話，加完一還要再看另一個：
+ *  這時候別條可能已經拿走、用完、把 semaphore 的記憶體還掉了。放掉之後就不能再看它一眼，只能拿位址去叫人 */
+#define WAITER 0x10000u
+#define COUNT  0x0FFFFu
+
+static int take_one(struct sem *s, unsigned me) {      /* me：已經說過「我在等」的話是 WAITER，拿到的同時一起減掉 */
+    unsigned v;
+    while ((v = s->value) & COUNT) {
+        if (__sync_bool_compare_and_swap(&s->value, v, v - 1 - me)) return 1;
+    }
+    return 0;
+}
+
 void sem_down(struct sem *s) {
-    for (;;) {
-        int n = s->count;
-        while (n > 0) {
-            int was = __sync_val_compare_and_swap(&s->count, n, n - 1);
-            if (was == n) return;
-            n = was;
-        }
-        __sync_fetch_and_add(&s->waiting, 1);          /* 先說我要睡了，再請 kernel 看一次是不是還是 0 */
-        futex_wait(&s->count, 0);
-        __sync_fetch_and_sub(&s->waiting, 1);
+    if (take_one(s, 0)) return;
+    __sync_fetch_and_add(&s->value, WAITER);           /* 先說我在等，再睡 */
+    while (!take_one(s, WAITER)) {
+        unsigned v = s->value;
+        if (!(v & COUNT)) futex_wait((volatile int *)&s->value, (int)v);   /* 中間有人還了一份，數字就變了，不會睡 */
     }
 }
 
 void sem_up(struct sem *s) {
-    __sync_fetch_and_add(&s->count, 1);                /* 先放上去，再看有沒有人在睡：和上面的順序相反，兩邊至少有一邊看得到對方 */
-    if (s->waiting) futex_wake(&s->count, 1);
+    if (__sync_fetch_and_add(&s->value, 1) >= WAITER) futex_wake((volatile int *)&s->value, 1);
 }

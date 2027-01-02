@@ -48,7 +48,8 @@ int32_t futex_wait(uint32_t addr, uint32_t val) {
     }
     race_window();
     task_current()->futex = addr;
-    return sleep_on_lock(&b->q, &b->lock);
+    sleep_on_lock(&b->q, &b->lock);          /* 不用它的結果：被叫醒之後、還沒跑之前可能又來一個 signal。叫的人已經算了這一個，說成 signal 的話就少醒一個 */
+    return task_current()->futex ? -EINTR : 0;
 }
 
 int32_t futex_wake(uint32_t addr, uint32_t n) {

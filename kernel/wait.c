@@ -144,6 +144,7 @@ int wake_some(struct wait_queue *q, unsigned futex, unsigned n) {
         next = t->wait_next;           /* 拿掉之後就看不到下一個了 */
         if (t->futex == futex && t->proc == task_current()->proc) {
             wait_remove(t);
+            t->futex = 0;              /* 是被叫醒的，不是 signal（futex_wait 看這個）*/
             task_ready(t);
             woken++;
         }

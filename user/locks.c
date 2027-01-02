@@ -18,6 +18,27 @@ static void say(const char *what, int ok) {
 
 static void label(const char *what) { puts("locks: "); puts(what); }
 
+/* 開不出執行緒：說清楚再走，不然看起來像卡住 */
+static struct thread *start(int (*fn)(void *), void *arg) {
+    struct thread *t = thread_start(fn, arg);
+    if (!t) { puts("locks: cannot start a thread\n"); exit(1); }
+    return t;
+}
+
+/* 等到 pid 有 n 條在睡（tid 不是 0 的話只看那一條）。主機忙的時候要等多久不一定，所以看 ps，不是睡一段固定的時間 */
+static int asleep_now(int pid, int tid, int n) {
+    static struct psent list[40];
+    for (int tries = 0, twice = 0; tries < 500; tries++) {
+        int found = 0;
+        for (int i = ps(list, 40); i-- > 0; )
+            found += list[i].pid == (unsigned)pid && (!tid || list[i].tid == (unsigned)tid) && list[i].state[0] == 'b';
+        twice = found == n ? twice + 1 : 0;
+        if (twice == 2) return 1;                      /* 連看兩次：不是剛好在等別的東西 */
+        sleep(10);
+    }
+    return 0;
+}
+
 static unsigned syscalls(void) { struct sysinfo s; sysinfo(&s); return s.syscalls; }
 
 /* ------------------------------------------------------------ 兩條各加很多次 */
@@ -28,7 +49,7 @@ static int locked(void *arg) { (void)arg; meet(); for (int i = 0; i < ADDS; i++)
 
 static int both(int (*fn)(void *)) {
     counter = here = 0;
-    struct thread *t = thread_start(fn, 0);
+    struct thread *t = start(fn, 0);
     fn(0);
     thread_end(t, 0);
     return counter;
@@ -45,7 +66,7 @@ static void adding(void) {
 
 static void quiet(void) {
     struct cond c = { 0, 0 };
-    struct sem s = { 0, 0 };
+    struct sem s = { 0 };
     unsigned before = syscalls();
     for (int i = 0; i < 10000; i++) {
         mutex_lock(&m);
@@ -65,17 +86,15 @@ static void quiet(void) {
 static int want(void *arg) { (void)arg; mutex_lock(&m); counter = 1; mutex_unlock(&m); return (int)syscalls(); }
 
 static void asleep(void) {
-    static struct psent list[40];
-    int v = 0, state = 0;
+    int v = 0;
     counter = 0;
     mutex_lock(&m);
-    struct thread *t = thread_start(want, 0);
-    sleep(200);
-    for (int i = ps(list, 40); i-- > 0; ) if (t && list[i].tid == (unsigned)t->tid) state = list[i].state[0];
+    struct thread *t = start(want, 0);
+    int blocked = asleep_now(getpid(), t->tid, 1);
     int early = counter;
     mutex_unlock(&m);
     thread_end(t, &v);
-    say("waiting for a mutex: blocked, not running", state == 'b' && !early && counter == 1);
+    say("waiting for a mutex: blocked, not running", blocked && !early && counter == 1);
     label("it took ");
     putd(v - 1);                                      /* 減掉它自己的 sysinfo */
     puts(" system calls: one to sleep, one to wake the next\n");
@@ -92,6 +111,29 @@ static int napper(void *arg) {
 }
 static void handler(int sig) { (void)sig; }
 
+/* 叫醒一條，緊接著送一個 signal。處理 signal 的時候同一種先擋著，所以第二個只能給剛被叫醒、還沒跑的那一條：
+ *  它是被叫醒的，要回 0。回 -EINTR 的話，這一次叫醒就沒有人認帳了 */
+static volatile int first;
+static void wake_then_signal(int sig) {
+    if (!first) return;
+    first = 0;
+    words[3] = futex_wake(&words[2], 1);
+    kill(getpid(), sig);
+}
+static void both_at_once(void) {
+    int v = -1;
+    struct thread *t = start(napper, (void *)&words[2]);
+    asleep_now(getpid(), t->tid, 1);
+    first = 1;
+    signal(SIGTERM, wake_then_signal);
+    kill(getpid(), SIGTERM);
+    thread_end(t, &v);
+    signal(SIGTERM, SIG_DFL);
+    label("woken, and a signal at the same time: ");
+    putd(v);
+    puts(words[3] == 1 ? "\n" : ", and not woken\n");
+}
+
 static void raw(void) {
     label("another value ");
     putd(futex_wait(&words[0], 7));
@@ -105,12 +147,14 @@ static void raw(void) {
     /* words[0] 與 words[16] 排在 kernel 的同一條 queue 上；叫一個，另一個不能醒 */
     struct thread *t[4];
     up = 0;
-    for (int i = 0; i < 4; i++) t[i] = thread_start(napper, (void *)&words[i == 0 ? 16 : 0]);
-    sleep(50);
+    for (int i = 0; i < 4; i++) t[i] = start(napper, (void *)&words[i == 0 ? 16 : 0]);
+    asleep_now(getpid(), 0, 4);
     int woke = futex_wake(&words[0], 2);
-    sleep(50);
+    while (up < 2) sleep(10);
+    sleep(50);                                        /* 有不該醒的，也讓它醒完 */
     int after = up;
     woke = woke * 10 + futex_wake(&words[0], 9);
+    while (up < 3) sleep(10);
     sleep(50);
     label("four sleep on two words of one queue: woke ");
     putd(woke);
@@ -123,7 +167,7 @@ static void raw(void) {
         signal(SIGTERM, handler);
         exit(-futex_wait(&words[1], 0));
     }
-    sleep(50);
+    asleep_now(pid, 0, 1);
     label("asleep on the same address in another process: woke ");
     putd(futex_wake(&words[1], 9));
     kill(pid, SIGTERM);
@@ -152,7 +196,7 @@ static int consumer(void *arg) {
 }
 static void line(void) {
     int bad = -1;
-    struct thread *t = thread_start(consumer, 0);
+    struct thread *t = start(consumer, 0);
     for (int i = 0; i < ITEMS; i++) {
         mutex_lock(&m);
         while (in - out == ROOM) cond_wait(&not_full, &m);
@@ -179,7 +223,7 @@ static int taker(void *arg) {
     return 0;
 }
 static void turns(void) {
-    struct thread *t = thread_start(taker, (void *)1);
+    struct thread *t = start(taker, (void *)1);
     taker(0);
     thread_end(t, 0);
     say("two take turns with a condition variable, 20000 times each", whose == 0);
@@ -199,7 +243,7 @@ static int visitor(void *arg) {
 static void crowd(void) {
     struct thread *t[5];
     counter = 0;
-    for (int i = 0; i < 5; i++) t[i] = thread_start(visitor, 0);
+    for (int i = 0; i < 5; i++) t[i] = start(visitor, 0);
     sleep(100);
     mutex_lock(&m);
     opened = 1;
@@ -215,10 +259,10 @@ static int answer(void *arg) { (void)arg; for (int i = 0; i < 5000; i++) { sem_d
 static void rally(void) {
     counter = 0;
     int ok = 1;
-    struct thread *t = thread_start(answer, 0);
+    struct thread *t = start(answer, 0);
     for (int i = 0; i < 5000; i++) { sem_up(&ping); sem_down(&pong); ok &= counter == i + 1; }
     thread_end(t, 0);
-    say("two semaphores, 5000 times back and forth", ok && ping.count == 0 && pong.count == 0);
+    say("two semaphores, 5000 times back and forth", ok && ping.value == 0 && pong.value == 0);
 }
 
 /* ------------------------------------------------------------ malloc */
@@ -242,7 +286,7 @@ static int hoarder(void *arg) {
 }
 static void heap(void) {
     int v = -1;
-    struct thread *t = thread_start(hoarder, (void *)1);
+    struct thread *t = start(hoarder, (void *)1);
     int mine = hoarder(0);
     thread_end(t, &v);
     int before = sbrk(0);
@@ -259,6 +303,7 @@ int main(void) {
     quiet();
     asleep();
     raw();
+    both_at_once();
     line();
     turns();
     crowd();
