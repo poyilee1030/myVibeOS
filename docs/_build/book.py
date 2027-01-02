@@ -187,13 +187,13 @@ CHAPTERS = [
          title="讓瀏覽器打開 myVibeOS 的網頁", rev="2219ab1", tools=TOOLS_SHIM),
     dict(key="step49", file="step49.html", num="49", badge="STEP 49", phase=PHASE13,
          label="Step 49", short="執行緒",
-         title="一個行程，兩條執行緒", rev="aeb2fe4", tools=TOOLS_SHIM),
+         title="一個行程，兩條執行緒", rev="a4f94e5", tools=TOOLS_SHIM),
     dict(key="step50", file="step50.html", num="50", badge="STEP 50", phase=PHASE13,
          label="Step 50", short="兩條同時跑",
-         title="同一個行程在兩顆 CPU 上一起跑", rev="235b583", tools=TOOLS_SHIM),
+         title="同一個行程在兩顆 CPU 上一起跑", rev="bbf522a", tools=TOOLS_SHIM),
     dict(key="step51", file="step51.html", num="51", badge="STEP 51", phase=PHASE13,
          label="Step 51", short="futex 與鎖",
-         title="futex、鎖與條件變數", rev="a147a4b", tools=TOOLS_SHIM),
+         title="futex、鎖與條件變數", rev="363cee4", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
