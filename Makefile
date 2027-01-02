@@ -243,8 +243,10 @@ run-again:
 #   -nographic 把終端機接到「序列埠」：你打的字進的是 COM1，不是 PS/2 鍵盤，kernel 收不到。
 #   -display curses 用終端機畫出 VGA 文字畫面，你按的鍵會變成 PS/2 鍵盤的 scancode 送進去。
 #   離開：先按 Esc 再按 2 切到 QEMU monitor，打 quit 按 Enter。
+#   每次都是一顆新的硬碟。要留著上一次寫的程式（Step 59），加 KEEP=1：make run-curses KEEP=1，run-gui 也一樣
+KEEP ?=
 run-curses: $(OS_IMG)
-	cp $(OS_IMG) build/disk.img
+	$(if $(KEEP),test -f build/disk.img,cp $(OS_IMG) build/disk.img)
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -display curses
 
 # 看圖形畫面用這個（Step 52）：QEMU 自己開一個視窗，按鍵也是打在那個視窗裡。shell 裡打 gfx
@@ -252,7 +254,7 @@ run-curses: $(OS_IMG)
 #   make run-curses 只畫得出文字：換成圖形模式時，它只顯示一行「1024 x 768 Graphic mode」
 SHOW ?=
 run-gui: $(OS_IMG)
-	cp $(OS_IMG) build/disk.img
+	$(if $(KEEP),test -f build/disk.img,cp $(OS_IMG) build/disk.img)
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) $(SHOW)
 
 # 讓主機的瀏覽器連進來（Step 48）：開好之後在 shell 打 httpd，再用瀏覽器打開 http://127.0.0.1:8080/
