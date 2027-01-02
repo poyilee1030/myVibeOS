@@ -186,6 +186,8 @@ static void merge_with_next(struct block *b) {
     }
 }
 
+uint32_t kfree_refused;
+
 static void heap_free(void *p) {
     if (!p) {
         return;
@@ -200,18 +202,21 @@ static void heap_free(void *p) {
         vga_write("kfree: ");
         print_hex32((uint32_t)p);
         vga_write(" is not a heap block, ignored\n");
+        kfree_refused++;
         return;
     }
     if (!block_ok(b)) {
         vga_write("kfree: header of ");        /* 位置對，標頭卻被蓋掉了：多半是前一塊寫超過 */
         print_hex32((uint32_t)p);
         vga_write(" is corrupted, ignored\n");
+        kfree_refused++;
         return;
     }
     if (b->magic == HEAP_FREE) {
         vga_write("kfree: double free of ");
         print_hex32((uint32_t)p);
         vga_write(", ignored\n");
+        kfree_refused++;
         return;
     }
     b->magic = HEAP_FREE;

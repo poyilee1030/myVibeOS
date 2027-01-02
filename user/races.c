@@ -121,6 +121,30 @@ static int split(void *arg) {
     return 0;
 }
 
+/* 子行程已經走了，那一頁只剩自己：不用抄，改成可寫就好。兩條同時來，晚到的那一條看到它已經可寫了，不是錯 */
+static int alone(void *arg) {
+    int me = (int)(long)arg;
+    if (!me) fresh();
+    for (int round = 1; round <= 40; round++) {
+        meet(me);
+        if (!me) {
+            for (int i = 0; i < 4; i++) page[i][0] = page[i][1] = 0;
+            int pid = fork();
+            if (pid == 0) exit(0);
+            wait(pid, 0);
+        }
+        for (int i = 0; i < 4; i++) {
+            meet(me);
+            page[i][me] = round;
+            meet(me);
+            bad += page[i][!me] != round;
+        }
+    }
+    meet(me);
+    if (!me) gone();
+    return 0;
+}
+
 /* 一條一直寫，另一條 fork：子行程看到的那一份，從此不會再變 */
 static int snapshot(void *arg) {
     if (arg) {
@@ -229,7 +253,11 @@ static int refill(void *arg) {
     for (int i = 0; i < 150; i++) {
         int pid = fork();
         if (pid == 0) exit(0);
+        for (volatile int wait = i * 100; wait; wait--) { }   /* 過一下再一次，每次隔得不一樣久：總有幾次剛好在它弄好第一頁的時候 */
+        int next = fork();
+        if (next == 0) exit(0);
         wait(pid, 0);
+        wait(next, 0);
     }
     stop = 1;
     return 0;
@@ -279,11 +307,13 @@ int main(int argc, char **argv) {
         say("two threads write the same pages while they are moved to the disk and back", both(press));
         return failed;
     }
+    touch_all();                                 /* 自己的程式與資料先弄進來：下面搶的才只有測試的那一頁 */
     shared = (volatile int *)(long)mmap(-1, PAGE, MAP_SHARED);
     notes = open("/NOTES.TXT");
     say("both touch a new page first: one frame, 320 times", both(touch));
     say("a new page is never seen before it is filled", both(peek));
     say("both write a shared page after fork: one copy, 160 times", both(split));
+    say("both write a page whose other owner is gone, 160 times", both(alone));
     fresh();
     say("one keeps writing while the other forks: no child saw it change", both(snapshot));
     gone();

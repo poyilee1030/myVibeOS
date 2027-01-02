@@ -171,6 +171,7 @@ int user_pages_in(uint32_t addr, uint32_t len, int write) {
     for (int tries = 0; tries < 8; tries++) {
         for (uint32_t v = first; v <= last; v += PAGE_SIZE) {
             if (user_page_in(v, write) != 0) return -1;
+            race_window();
         }
         /* 剛才都弄進來了，而且沒有人為了後面的頁被搬走。Step 50：也沒有在等大鎖的時候又變回唯讀（別條執行緒 fork 了）*/
         if (pages_ready(pd, first, last, write)) return 0;
@@ -446,8 +447,16 @@ int cow_break(uint32_t virt) {
     }
     struct vm *vm = task_vm(task_current());
     uint32_t flags = irq_save(), pd = read_cr3(), pte = pd_lookup(pd, virt);
-    int r = IS_COW(pte) ? COW_AGAIN : -1, stop = 0;
-    if (IS_COW(pte) && pmm_low()) {
+    int r = COW_AGAIN, stop = 0;
+    if (!IS_COW(pte)) {
+        /* 已經可寫了：別條剛弄好。自己的 TLB 可能還記得唯讀的，清掉再做一次（只是變寬，所以它沒有通知我）。
+         *  kernel 正在寫使用者的頁時也會走到這裡，那時手上可能有 pipe 的鎖，所以在拿任何鎖之前就回去 */
+        int fine = (pte & (PG_PRESENT | PG_USER | PG_WRITE)) == (PG_PRESENT | PG_USER | PG_WRITE);
+        if (fine) __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+        irq_restore(flags);
+        return fine ? COW_AGAIN : -1;
+    }
+    if (pmm_low()) {
         pmm_make_room();                               /* 可能要等大鎖，等的時候手上不能有別的鎖。等完這一頁可能也被搬走了 */
         pte = pd_lookup(pd, virt);
     }
@@ -482,6 +491,7 @@ static int fix_page(uint32_t virt, int write) {
         if (!write || !(pte & PG_COW)) {
             return page_allowed(pd, virt & 0xFFFFF000u, write) ? 0 : -1;
         }
+        race_window();
         int r = cow_break(virt);
         if (r != COW_AGAIN) {
             return r;
@@ -533,7 +543,7 @@ static int page_fault(struct regs *r) {
     } else if ((r->err_code & (PF_PRESENT | PF_WRITE)) == (PF_PRESENT | PF_WRITE)) {
         bad = cow_break(addr);             /* kernel 直接寫到共用的頁（Step 26 的測試）*/
         if (bad == COW_AGAIN) {
-            bad = fix_page(addr, 1);       /* 騰位子的時候，剛好把這一頁搬走了：讀回來 */
+            bad = fix_page(addr, 1);       /* 騰位子的時候，剛好把這一頁搬走了：讀回來。或別條剛改成可寫（Step 50）*/
         }
     }
     if (bad == 0) {

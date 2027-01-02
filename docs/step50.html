@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 50：兩條同時跑</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step49.html">← 前章 Step 49：執行緒</a>
+  <span class="off">後章 → Step 51：futex、鎖與條件變數（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 50</span><span class="phase">階段十三 · 執行緒（選修）</span></div>
+  <h1>同一個行程在兩顆 CPU 上一起跑</h1>
+  <div class="lede"><p>上一章的執行緒輪流跑，有兩顆 CPU 也一樣。這一章讓它們真的同時跑。要拿掉的只有一行，要補的是「只有自己在用」這句話省掉的每一把鎖。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code>kernel/task.c</code>（修改）</td><td>拿掉「不准同時跑」；結束的時候叫醒別顆</td></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>開機測試：不只一顆 CPU 時跑兩次</td></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code class="new">user/races.c</code></td><td>新檔：<code>RACES.ELF</code>，十一種搶法</td></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code>user/threads.c</code>（修改）</td><td>同時跑幾條的那一項改了</td></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code>user/append.c</code>（修改）</td><td>硬碟上的程式多了，寫滿的門檻降低</td></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code class="new">tests/races-swap.keys</code></td><td>新檔：記憶體只有 8 MB 的時候</td></tr>
+<tr><td class="num"><a href="#why">50.1</a></td><td><code class="new">tests/races-swap.expect</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#fill">50.2</a></td><td><code>kernel/lock.h</code>（修改）</td><td>多一級：位址空間的鎖；測試用的 <code>race_window</code></td></tr>
+<tr><td class="num"><a href="#fill">50.2</a></td><td><code>kernel/lock.c</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#fill">50.2</a></td><td><code>kernel/vm.h</code>（修改）</td><td><code>struct vm</code> 多一把鎖、<code>vm_busy</code></td></tr>
+<tr><td class="num"><a href="#fill">50.2</a></td><td><code>kernel/vm.c</code>（修改）</td><td>補頁、長 heap、<code>munmap</code>、<code>fork</code></td></tr>
+<tr><td class="num"><a href="#fill">50.2</a></td><td><code>kernel/paging.h</code>（修改）</td><td>每顆 CPU 一個窗口</td></tr>
+<tr><td class="num"><a href="#fill">50.2</a></td><td><code>kernel/swap.c</code>（修改）</td><td>它的窗口搬去和大家放在一起</td></tr>
+<tr><td class="num"><a href="#stale">50.3</a></td><td><code>kernel/paging.c</code>（修改）</td><td>窗口；換頁框之前叫別顆停</td></tr>
+<tr><td class="num"><a href="#others">50.4</a></td><td><code>kernel/process.h</code>（修改）</td><td>fd 表的鎖</td></tr>
+<tr><td class="num"><a href="#others">50.4</a></td><td><code>kernel/file.c</code>（修改）</td><td>查 fd 與多算一個人要一次做完；<code>dup2</code> 一次換過去</td></tr>
+<tr><td class="num"><a href="#others">50.4</a></td><td><code>kernel/file.h</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#others">50.4</a></td><td><code>kernel/signal.c</code>（修改）</td><td>等到鎖之後再看一次還有沒有</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>補一頁、長 heap，拿位址空間自己的一把小鎖。拿走或換掉一頁，還要叫別顆 CPU 忘掉舊的翻譯。</dd>
+<dt>誰和誰互動</dt><dd><code>vm.c</code>、<code>paging.c</code> 改表；<code>task_stop</code>（第 42 章）讓別條執行緒停在門外。</dd>
+<dt>這一章不講</dt><dd>給程式用的鎖：兩條同時寫同一個變數還是會亂，那是第 51 章。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>235b583</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step50 235b583
+cd ../myvibeos-step50</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step50</code> 收掉。</p>
+</header>
+
+<h2 id="why"><span class="no">50.1</span>假設變了</h2>
+<h3>先跑一次：兩條在兩顆 CPU 上</h3>
+<p>開兩條空轉的執行緒，再看 <code>ps</code>。接著跑 <code>run races</code>，它讓兩條在同一刻搶同一件事：</p>
+<div class="cmdblock" data-run="step50/ok"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+
+static volatile int stop;
+static int spin(void *arg) { (void)arg; while (!stop) { } return 0; }
+
+int main(void) {
+    static struct psent list[136];
+    struct thread *t[2];
+    for (int i = 0; i &lt; 2; i++) t[i] = thread_start(spin, 0);
+    sleep(300);
+    int n = ps(list, 136);
+    stop = 1;
+    for (int i = 0; i &lt; 2; i++) thread_end(t[i], 0);
+    for (int i = 0; i &lt; n; i++) {
+        if (list[i].pid != (unsigned)getpid()) continue;
+        puts("pid "); putd((int)list[i].pid); puts(", thread "); putd((int)list[i].tid); puts(", "); puts(list[i].state);
+        if (list[i].cpu &gt;= 0) { puts(" on CPU "); putd(list[i].cpu); }
+        puts("\n");
+    }
+    puts("that is all\n");
+    return 0;
+}
+C
+echo 'build/loop.elf: build/user_thread.o' &gt;&gt; Makefile
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor that is all' 'waitfor vibeOS&gt; ' 'enter run races' 'waitfor races exited' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo '[test] PASS: parallel' &gt; build/x.expect
+scripts/qemu-check.sh -t 120 -n none -c 4 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,/^races exited/p' | grep -v '^#PF\|^ring 3 fault'
+git checkout -q user/ Makefile</pre></div>
+<div class="outblock" data-run="step50/ok" data-lines="1-19"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+pid 7287, thread 7287, running on CPU 0
+pid 7287, thread 7288, running on CPU 2  <span class="mk">①</span>
+pid 7287, thread 7289, running on CPU 1
+that is all
+vibeOS&gt; run races
+races: both touch a new page first: one frame, 320 times  <span class="mk">②</span>
+races: a new page is never seen before it is filled
+races: both write a shared page after fork: one copy, 160 times
+races: both write a page whose other owner is gone, 160 times
+races: one keeps writing while the other forks: no child saw it change  <span class="mk">③</span>
+races: one unmaps a page the other keeps writing: page fault, 5 times  <span class="mk">④</span>
+races: both grow the heap: every block once
+races: both map and unmap
+races: one closes or replaces the pipe the other is using
+races: one reads a pipe into two pages while the other forks
+races: 300 signals, two threads at the door: each handled once
+races: all as expected
+races exited with code 0</pre></div>
+<ol class="marks">
+<li><b>①</b>同一個 pid，三個號碼，在三顆不同的 CPU 上。上一章這裡只會有一條 <code>running</code>。</li>
+<li><b>②</b>兩條同時第一次碰同一頁，只能配一個頁框。</li>
+<li><b>③</b>一條一直寫，另一條 <code>fork</code>。子行程看到的那一份不能再變。</li>
+<li><b>④</b>一條一直寫，另一條把那一頁拿掉。寫的那條要馬上 page fault。</li>
+</ol>
+<p>第 43 章讓 page fault、<code>sbrk</code> 和讀寫 pipe 都不拿大鎖，理由是「自己的位址空間只有自己在用」。那是一個<strong>假設</strong>。行程只有一條執行緒的時候，它自動成立，所以沒有人會去檢查它。</p>
+<p>上一章多了執行緒，我們加了一個條件讓它暫時還成立：同一個行程的不准同時跑。現在把那個條件拿掉，靠它省掉的鎖，一把一把都要還回來。</p>
+<!--gen:f-assume-->
+<figure class="fig" id="f-assume">
+<svg viewBox="0 0 900 250" role="img" aria-label="三個時期：Step 43 一個行程一條，自己的東西只有自己用；Step 49 有好幾條但不准同時跑；Step 50 同時跑，要自己的鎖">
+<defs><marker id="f-assume-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="28">第 43 章</text>
+<rect class="s-box r-asm" x="20" y="42" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="155" y="68.5" text-anchor="middle">一個行程只有一條</text>
+<rect class="s-box" x="20" y="96" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="155" y="122.5" text-anchor="middle">「只有自己在用」自動成立</text>
+<rect class="s-box" x="20" y="150" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="155" y="176.5" text-anchor="middle">不用鎖</text>
+<text class="s-head" x="310" y="28">第 49 章</text>
+<rect class="s-box r-asm" x="310" y="42" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="445" y="68.5" text-anchor="middle">好幾條，不准同時跑</text>
+<rect class="s-box" x="310" y="96" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="445" y="122.5" text-anchor="middle">排程替它保證</text>
+<rect class="s-box" x="310" y="150" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="445" y="176.5" text-anchor="middle">不用鎖</text>
+<text class="s-head" x="600" y="28">這一章</text>
+<rect class="s-box r-dev" x="600" y="42" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="735" y="68.5" text-anchor="middle">好幾條，同時跑</text>
+<rect class="s-box r-bios" x="600" y="96" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="735" y="122.5" text-anchor="middle">不成立了</text>
+<rect class="s-box r-c" x="600" y="150" width="270" height="44" rx="6"/>
+<text class="s-lbl" x="735" y="176.5" text-anchor="middle">vm-&gt;lock、files_lock、task_stop</text>
+<text class="s-sm" x="20" y="224">中間那一格是「為什麼可以不拿鎖」。它變了，最下面那一格就要跟著變。</text>
+</svg>
+<figcaption>圖 50.1 — 省掉的鎖不是不需要，是靠一句話換來的。那句話要寫下來，才知道什麼時候要還。</figcaption>
+</figure>
+<!--/gen:f-assume-->
+<h3>怎麼找出每一處</h3>
+<p>這種錯跑一次多半不會壞。兩件事要剛好撞在一起，中間可能只有幾個指令的空隙。「跑了一次沒事」不是證據。</p>
+<p>所以測試做兩件事。第一，兩條先在 <code>meet</code> 對齊，空轉等對方，都到了才一起動手，重複幾百次。第二，kernel 裡每一個「看完」與「照看到的去做」之間放一個 <code>race_window()</code>。平常它是 0，什麼都不做；開機測試把它設大，空隙就變成幾百倍長，幾乎每次都撞得到。</p>
+<figure class="listing" data-src="kernel/lock.h" data-rev="235b583" data-lines="60-62"><figcaption>kernel/lock.h@235b583:60–62 — race_window：把空隙拉長</figcaption><pre><span class="ln hot" data-n="60"><span class="t-kw">static</span> <span class="t-kw">inline</span> <span class="t-kw">void</span> race_window(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="61">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = race_spin; i; i--) <span class="t-kw">__asm__</span> <span class="t-kw">volatile</span> (<span class="t-str">"pause"</span>);</span><span class="ln" data-n="62">}</span></pre></figure>
+
+<h2 id="fill"><span class="no">50.2</span>多出一頁：先填好，再放上去</h2>
+<h3>先跑一次：不再看一次</h3>
+<p>兩條同時碰同一頁。兩顆 CPU 都 page fault，都看到表裡是空的，都去拿一個頁框：</p>
+<div class="cmdblock" data-run="step50/twice"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+static volatile int here[2], lost, stop;
+static volatile int *page[32];
+static void meet(int me) { here[me]++; while (here[!me] &lt; here[me]) { } }
+static void fresh(void) {
+    int at = mmap(-1, 32 * 4096, 0);
+    for (int i = 0; i &lt; 32; i++) page[i] = (volatile int *)(long)(at + i * 4096);
+}
+static void both(int (*fn)(void *)) {
+    struct thread *t = thread_start(fn, (void *)1);
+    fn(0);
+    thread_end(t, 0);
+}
+static int touch(void *arg) {
+    int me = (int)(long)arg;
+    for (int round = 0; round &lt; 10; round++) {
+        if (!me) fresh();
+        for (int i = 0; i &lt; 32; i++) {
+            meet(me);
+            page[i][me] = 1;
+            meet(me);
+            if (!me) lost += !page[i][0] + !page[i][1];
+        }
+    }
+    return 0;
+}
+int main(void) {
+    touch_all();
+    mmap(-1, 1000 * 4096, 0);          /* 多答應一些：配兩次會多用掉答應過的 */
+    both(touch);
+    puts("320 pages, two writes each: "); putd(lost); puts(" writes are gone\n");
+    return 0;
+}
+C
+echo 'build/loop.elf: build/user_thread.o' &gt;&gt; Makefile
+python3 - &lt;&lt;'PY'
+s = open('kernel/vm.c').read()
+old = 'int mine = still_missing(vm, virt, was);'
+assert s.count(old) == 1
+open('kernel/vm.c', 'w').write(s.replace(old, 'int mine = 1;'))      # 實驗：放上去之前不再看一次
+s = open('kernel/kernel.c').read()
+old = '        int slow_ok = run_checked("RACES.ELF");\n        race_spin = 0;\n'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, '        int slow_ok = 1;\n'))      # 實驗：開機時不跑 RACES.ELF，空隙之後一直都拉長
+s = open('kernel/kernel.c').read()
+old = 'run_checked("RACES.ELF") &amp;&amp; slow_ok'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, 'slow_ok'))      # 實驗：同上
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,$p' | sed '$d'
+git checkout -q kernel/ user/ Makefile</pre></div>
+<div class="outblock" data-run="step50/twice" data-lines="1-2"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+320 pages, two writes each: 319 writes are gone  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>320 頁、每頁兩條各寫一次，少了 319 次。後放上去的蓋掉先放的，先寫的那一條，字寫在被蓋掉的那一頁上。那個頁框也沒有人會還。</li>
+</ol>
+<h3>先跑一次：先放上去，再填</h3>
+<p>第二種錯更難看出來。以前是先把新的頁框映射好，再經過那個位址把它清成 0，中間關著中斷。關中斷只擋得住自己這一顆：</p>
+<div class="cmdblock" data-run="step50/early"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+static volatile int here[2], lost, stop;
+static volatile int *page[32];
+static void meet(int me) { here[me]++; while (here[!me] &lt; here[me]) { } }
+static void fresh(void) {
+    int at = mmap(-1, 32 * 4096, 0);
+    for (int i = 0; i &lt; 32; i++) page[i] = (volatile int *)(long)(at + i * 4096);
+}
+static void both(int (*fn)(void *)) {
+    struct thread *t = thread_start(fn, (void *)1);
+    fn(0);
+    thread_end(t, 0);
+}
+static int peek(void *arg) {
+    int me = (int)(long)arg;
+    for (int round = 0; round &lt; 10; round++) {
+        if (!me) {
+            fresh();
+            for (int i = 0; i &lt; 32; i++) for (int j = 0; j &lt; 1024; j++) page[i][j] = 1234;
+            munmap((int)(long)page[0]);
+            fresh();
+        }
+        for (int i = 0; i &lt; 32; i++) {
+            meet(me);
+            if (!me) page[i][0] = 1; else for (int j = 1023; j &gt; 800; j--) lost += page[i][j] == 1234;
+        }
+        meet(me);
+    }
+    return 0;
+}
+int main(void) {
+    touch_all();
+    mmap(-1, 1000 * 4096, 0);
+    both(peek);
+    puts("320 new pages: read 1234 from them "); putd(lost); puts(" times\n");
+    return 0;
+}
+C
+echo 'build/loop.elf: build/user_thread.o' &gt;&gt; Makefile
+python3 - &lt;&lt;'PY'
+s = open('kernel/vm.c').read()
+old = '    uint32_t *w = paging_window(frame);\n'
+assert s.count(old) == 1
+open('kernel/vm.c', 'w').write(s.replace(old, '    pd_map(vm-&gt;pd, virt, frame, prot_of(was));\n    race_window();\n    uint32_t *w = paging_window(frame);\n'))      # 實驗：先放上去，再填
+s = open('kernel/vm.c').read()
+old = 'int mine = still_missing(vm, virt, was);'
+assert s.count(old) == 1
+open('kernel/vm.c', 'w').write(s.replace(old, 'int mine = 1;'))      # 實驗：放上去之前不再看一次
+s = open('kernel/kernel.c').read()
+old = '        int slow_ok = run_checked("RACES.ELF");\n        race_spin = 0;\n'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, '        int slow_ok = 1;\n'))      # 實驗：開機時不跑 RACES.ELF，空隙之後一直都拉長
+s = open('kernel/kernel.c').read()
+old = 'run_checked("RACES.ELF") &amp;&amp; slow_ok'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, 'slow_ok'))      # 實驗：同上
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,$p' | sed '$d'
+git checkout -q kernel/ user/ Makefile</pre></div>
+<div class="outblock" data-run="step50/early" data-lines="1-2"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+320 new pages: read 1234 from them 7582 times  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>頁框上次被寫滿 1234，還掉之後又拿到。另一條讀到還沒清掉的內容七千多次。這裡是自己以前寫的，換成別的行程留下來的，可能就是它的密碼。</li>
+</ol>
+<p>兩件事一起解決。新的頁框先接到 kernel 自己的一個<strong>窗口</strong>，在那裡填好。窗口是每顆 CPU 自己一頁的虛擬位址，別人不會用到。填好之後才拿鎖、再看一次表，還是空的才寫進去：</p>
+<!--gen:f-fill-->
+<figure class="fig" id="f-fill">
+<svg viewBox="0 0 900 330" role="img" aria-label="兩條同時碰同一頁：各自在自己的窗口填好一頁。第一條拿鎖，看到空的，放上去；第二條拿到鎖，看到已經有了，把自己的還回去">
+<defs><marker id="f-fill-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">時間往右</text>
+<text class="s-key" x="20" y="71">第一條</text>
+<text class="s-key" x="20" y="241">第二條</text>
+<rect class="s-box r-asm" x="90" y="46" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="165" y="70.5" text-anchor="middle">拿一個頁框</text>
+<rect class="s-box r-asm" x="248" y="46" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="333" y="70.5" text-anchor="middle">在窗口 1 填好</text>
+<rect class="s-box r-c" x="426" y="46" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="531" y="70.5" text-anchor="middle">拿鎖：空的，放上去</text>
+<rect class="s-box r-dev" x="90" y="216" width="150" height="40" rx="6"/>
+<text class="s-lbl" x="165" y="240.5" text-anchor="middle">拿一個頁框</text>
+<rect class="s-box r-dev" x="248" y="216" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="333" y="240.5" text-anchor="middle">在窗口 2 填好</text>
+<rect class="s-box r-dev" x="426" y="216" width="210" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="531" y="240.5" text-anchor="middle">等鎖</text>
+<rect class="s-box r-c" x="644" y="216" width="226" height="40" rx="6"/>
+<text class="s-lbl" x="757" y="240.5" text-anchor="middle">拿到：已經有了，還回去</text>
+<rect class="s-box" x="426" y="130" width="444" height="44" rx="6"/>
+<text class="s-lbl" x="648" y="156.5" text-anchor="middle">page table 的那一格：空的 → 第一條的頁框</text>
+<line x1="530" y1="88" x2="530" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fill-ar)"/>
+<line x1="757" y1="214" x2="757" y2="178" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fill-ar)"/>
+<text class="s-sm" x="20" y="296">填的時候沒有鎖，兩邊可以同時做。拿著鎖的時間很短：看一眼，寫一個數字。</text>
+</svg>
+<figcaption>圖 50.2 — 第一次看是提示，鎖裡面那一次才算。別條從來看不到填到一半的頁。</figcaption>
+</figure>
+<!--/gen:f-fill-->
+<figure class="listing" data-src="kernel/vm.c" data-rev="235b583" data-lines="187-216"><figcaption>kernel/vm.c@235b583:187–216 — fill_page：在看不到的地方填，最後才放</figcaption><pre><span class="ln hot" data-n="187"><span class="t-kw">static</span> <span class="t-kw">int</span> fill_page(<span class="t-kw">struct</span> vm *vm, <span class="t-kw">const</span> <span class="t-kw">struct</span> vm_area *was, <span class="t-kw">uint32_t</span> virt, <span class="t-kw">const</span> <span class="t-kw">uint32_t</span> *from) {</span><span class="ln" data-n="188">    <span class="t-kw">if</span> (pd_table(vm-&gt;pd, virt) != <span class="t-num">0</span>) {             <span class="t-cmt">/* 程式、heap 與堆疊在同一個 4 MB，載入時就配好了；mmap 的在 vm_mmap 就配好了。所以兩條同時走到這裡時，它一定已經有了 */</span></span><span class="ln" data-n="189">        <span class="t-kw">return</span> VM_NO_MEMORY;                       <span class="t-cmt">/* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */</span></span><span class="ln" data-n="190">    }</span><span class="ln hot" data-n="191">    <span class="t-kw">uint32_t</span> irq = irq_save(), frame = pmm_alloc_promised();</span><span class="ln" data-n="192">    <span class="t-kw">if</span> (!frame &amp;&amp; vm_busy(vm)) {                   <span class="t-cmt">/* 答應過的一定有，除非另一條也正在補這一頁，先拿走了。等它做完再看 */</span></span><span class="ln" data-n="193">        klock_need();</span><span class="ln" data-n="194">        task_stop(vm);</span><span class="ln" data-n="195">        task_stop(<span class="t-num">0</span>);</span><span class="ln" data-n="196">        <span class="t-kw">if</span> (pd_lookup(vm-&gt;pd, virt) &amp; PG_PRESENT) {</span><span class="ln" data-n="197">            irq_restore(irq);</span><span class="ln" data-n="198">            <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="199">        }</span><span class="ln" data-n="200">        frame = pmm_alloc_promised();</span><span class="ln" data-n="201">    }</span><span class="ln" data-n="202">    <span class="t-kw">if</span> (!frame) {</span><span class="ln" data-n="203">        irq_restore(irq);</span><span class="ln" data-n="204">        <span class="t-kw">return</span> VM_NO_MEMORY;</span><span class="ln" data-n="205">    }</span><span class="ln hot" data-n="206">    <span class="t-kw">uint32_t</span> *w = paging_window(frame);</span><span class="ln" data-n="207">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_SIZE / <span class="t-num">4</span>; i++) w[i] = from ? from[i] : <span class="t-num">0</span>;   <span class="t-cmt">/* 不清的話，上一個行程留在裡面的東西就給人看到了 */</span></span><span class="ln" data-n="208">    race_window();</span><span class="ln hot" data-n="209">    spin_lock(&amp;vm-&gt;lock);</span><span class="ln hot" data-n="210">    <span class="t-kw">int</span> mine = still_missing(vm, virt, was);</span><span class="ln hot" data-n="211">    <span class="t-kw">if</span> (mine) pd_map(vm-&gt;pd, virt, frame, prot_of(was));</span><span class="ln" data-n="212">    spin_unlock(&amp;vm-&gt;lock);</span><span class="ln hot" data-n="213">    <span class="t-kw">if</span> (!mine) pmm_put_back(frame);</span><span class="ln" data-n="214">    irq_restore(irq);</span><span class="ln" data-n="215">    <span class="t-kw">return</span> <span class="t-num">0</span>;</span><span class="ln" data-n="216">}</span></pre></figure>
+<p>填的時候沒有拿鎖，所以兩條可能都填了一頁。晚到的那一條看到已經有了，就把自己的還回去，白做一次而已。反過來，拿著鎖填的話，另一條要一直等，而且拿頁框的時候可能要騰位子、要等大鎖，手上就不能有這一把小鎖。</p>
+<p><code>sbrk</code> 是同一種：</p>
+<div class="cmdblock" data-run="step50/grow"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+static volatile int here[2], lost, stop;
+static volatile int *page[32];
+static void meet(int me) { here[me]++; while (here[!me] &lt; here[me]) { } }
+static void fresh(void) {
+    int at = mmap(-1, 32 * 4096, 0);
+    for (int i = 0; i &lt; 32; i++) page[i] = (volatile int *)(long)(at + i * 4096);
+}
+static void both(int (*fn)(void *)) {
+    struct thread *t = thread_start(fn, (void *)1);
+    fn(0);
+    thread_end(t, 0);
+}
+static int got[2][200];
+static int grow(void *arg) {
+    int me = (int)(long)arg;
+    meet(me);
+    for (int i = 0; i &lt; 200; i++) got[me][i] = sbrk(4096);
+    return 0;
+}
+int main(void) {
+    touch_all();
+    both(grow);
+    for (int i = 0; i &lt; 200; i++) for (int j = 0; j &lt; 200; j++) lost += got[0][i] == got[1][j];
+    puts("400 blocks: "); putd(lost); puts(" given to both\n");
+    return 0;
+}
+C
+echo 'build/loop.elf: build/user_thread.o' &gt;&gt; Makefile
+python3 - &lt;&lt;'PY'
+s = open('kernel/vm.c').read()
+old = 'int same = h-&gt;end == old;'
+assert s.count(old) == 1
+open('kernel/vm.c', 'w').write(s.replace(old, 'int same = 1;'))      # 實驗：長 heap 不再看一次
+s = open('kernel/kernel.c').read()
+old = '        int slow_ok = run_checked("RACES.ELF");\n        race_spin = 0;\n'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, '        int slow_ok = 1;\n'))      # 實驗：開機時不跑 RACES.ELF，空隙之後一直都拉長
+s = open('kernel/kernel.c').read()
+old = 'run_checked("RACES.ELF") &amp;&amp; slow_ok'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, 'slow_ok'))      # 實驗：同上
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,$p' | sed '$d'
+git checkout -q kernel/ user/ Makefile</pre></div>
+<div class="outblock" data-run="step50/grow" data-lines="1-2"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+400 blocks: 177 given to both  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b>兩條各要 200 塊，有 177 塊給了兩個人。兩條都看到 break 在同一個地方，都從那裡往上長。</li>
+</ol>
+<figure class="listing" data-src="kernel/vm.c" data-rev="235b583" data-lines="359-376"><figcaption>kernel/vm.c@235b583:359–376 — vm_sbrk：答應好了再拿鎖，位置變了就重來</figcaption><pre><span class="ln hot" data-n="359">int32_t vm_sbrk(<span class="t-kw">struct</span> vm *vm, <span class="t-kw">uint32_t</span> n) {</span><span class="ln" data-n="360">    <span class="t-kw">struct</span> vm_area *h = &amp;vm-&gt;area[VM_HEAP];</span><span class="ln" data-n="361">    <span class="t-kw">for</span> (;;) {</span><span class="ln" data-n="362">        <span class="t-kw">uint32_t</span> old = h-&gt;end, need = (PAGE_UP(old + n) - PAGE_UP(old)) / PAGE_SIZE;</span><span class="ln hot" data-n="363">        <span class="t-kw">if</span> (n &gt; USER_HEAP_LIMIT - old || pmm_promise(need) != <span class="t-num">0</span>) {   <span class="t-cmt">/* 答應的時候可能要等大鎖，所以在拿 vm-&gt;lock 之前 */</span></span><span class="ln" data-n="364">            <span class="t-kw">return</span> -ENOMEM;</span><span class="ln" data-n="365">        }</span><span class="ln" data-n="366">        race_window();</span><span class="ln" data-n="367">        <span class="t-kw">uint32_t</span> irq = hold(vm);</span><span class="ln hot" data-n="368">        <span class="t-kw">int</span> same = h-&gt;end == old;                  <span class="t-cmt">/* Step 50：別條也在長的話，從它長完的地方再來一次 */</span></span><span class="ln hot" data-n="369">        <span class="t-kw">if</span> (same) h-&gt;end = old + n;</span><span class="ln" data-n="370">        let_go(vm, irq);</span><span class="ln" data-n="371">        <span class="t-kw">if</span> (same) {</span><span class="ln" data-n="372">            <span class="t-kw">return</span> (int32_t)old;</span><span class="ln" data-n="373">        }</span><span class="ln hot" data-n="374">        pmm_unpromise(need);</span><span class="ln" data-n="375">    }</span><span class="ln" data-n="376">}</span></pre></figure>
+<div class="ask"><p class="q">兩顆 CPU 同時對同一頁 page fault，kernel 要怎麼處理？</p>
+<p><strong>兩邊都當成正常的事。各自準備好一頁，拿鎖之後再看一次 PTE：還是空的就放上去，已經有了就把自己的那一頁還掉，直接返回，重做那條指令。重點是「拿到鎖之後再看一次」，因為第一次看的時候還沒有鎖。</strong></p>
+<p>myVibeOS：<code>fill_page</code> 就是這樣。Linux 也是，<code>do_anonymous_page</code> 先配好、清好一頁，拿到 page table 的鎖之後看 PTE 還是不是空的，不是就把頁還掉。它的鎖更細，每一張 page table 一把。</p></div>
+
+<h2 id="stale"><span class="no">50.3</span>拿走一頁：別顆還記得</h2>
+<h3>先跑一次：只清自己的 TLB</h3>
+<p>CPU 查過的翻譯會記在自己的 TLB 裡。改了 page table，別顆不會知道。把這一章加的三處通知都拿掉：</p>
+<div class="cmdblock" data-run="step50/stale"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+static volatile int here[2], lost, stop;
+static volatile int *page[32];
+static void meet(int me) { here[me]++; while (here[!me] &lt; here[me]) { } }
+static void fresh(void) {
+    int at = mmap(-1, 32 * 4096, 0);
+    for (int i = 0; i &lt; 32; i++) page[i] = (volatile int *)(long)(at + i * 4096);
+}
+static void both(int (*fn)(void *)) {
+    struct thread *t = thread_start(fn, (void *)1);
+    fn(0);
+    thread_end(t, 0);
+}
+static volatile int done;
+static int writer(void *arg) { (void)arg; while (!stop) { page[0][0]++; done++; } return 0; }
+static int split(void *arg) {
+    static volatile int *go;
+    int me = (int)(long)arg, pid = 0;
+    if (!me) go = (volatile int *)(long)mmap(-1, 4096, MAP_SHARED);
+    for (int round = 1; round &lt;= 40; round++) {
+        meet(me);
+        if (!me) {
+            go[0] = 0;
+            pid = fork();
+            if (pid == 0) { while (!go[0]) sleep(10); exit(0); }
+        }
+        for (int i = 0; i &lt; 4; i++) {
+            (void)page[i][0];
+            meet(me);
+            if (!me) page[i][0] = round;
+            meet(me);
+            if (me) lost += page[i][0] != round;
+        }
+        if (!me) { go[0] = 1; wait(pid, 0); }
+    }
+    return 0;
+}
+int main(void) {
+    touch_all();
+    fresh();
+    struct thread *t = thread_start(writer, 0);
+    int changed = 0, code;
+    for (int i = 0; i &lt; 20; i++) {
+        int pid = fork();
+        if (pid == 0) { int was = page[0][0]; sleep(20); exit(was != page[0][0]); }
+        wait(pid, &amp;code);
+        changed += code != 0;
+    }
+    stop = 1;
+    thread_end(t, 0);
+    puts("fork: "); putd(changed); puts(" of 20 children saw the parent write\n");
+    both(split);
+    puts("copy-on-write: "); putd(lost); puts(" of 160 writes are not seen by the other thread\n");
+    int pid = fork();
+    if (pid == 0) {
+        stop = 0;
+        thread_start(writer, 0);
+        sleep(30);
+        munmap((int)(long)page[0]);
+        int from = done;
+        for (volatile int i = 0; i &lt; 1000000; i++) { }
+        puts("munmap: after it, the other thread wrote there "); putd(done - from); puts(" more times\n");
+        exit(0);
+    }
+    wait(pid, &amp;code);
+    return 0;
+}
+C
+echo 'build/loop.elf: build/user_thread.o' &gt;&gt; Makefile
+python3 - &lt;&lt;'PY'
+s = open('kernel/vm.c').read()
+old = 'if (vm_busy(vm)) task_stop(vm); '
+assert s.count(old) == 1
+open('kernel/vm.c', 'w').write(s.replace(old, ''))      # 實驗：munmap 不通知別顆
+s = open('kernel/vm.c').read()
+old = '    if (vm_busy(from)) task_stop(from);\n'
+assert s.count(old) == 1
+open('kernel/vm.c', 'w').write(s.replace(old, ''))      # 實驗：fork 不通知別顆
+s = open('kernel/paging.c').read()
+old = '        task_stop(vm);\n        stop = 1;'
+assert s.count(old) == 1
+open('kernel/paging.c', 'w').write(s.replace(old, '        stop = 1;'))      # 實驗：換頁框不通知別顆
+s = open('kernel/kernel.c').read()
+old = '        int slow_ok = run_checked("RACES.ELF");\n        race_spin = 0;\n'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, '        int slow_ok = 1;\n'))      # 實驗：開機時不跑 RACES.ELF，空隙之後一直都拉長
+s = open('kernel/kernel.c').read()
+old = 'run_checked("RACES.ELF") &amp;&amp; slow_ok'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, 'slow_ok'))      # 實驗：同上
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,$p' | sed '$d'
+git checkout -q kernel/ user/ Makefile</pre></div>
+<div class="outblock" data-run="step50/stale" data-lines="1-4"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+fork: 19 of 20 children saw the parent write  <span class="mk">①</span>
+copy-on-write: 117 of 160 writes are not seen by the other thread  <span class="mk">②</span>
+munmap: after it, the other thread wrote there 928083 more times  <span class="mk">③</span></pre></div>
+<ol class="marks">
+<li><b>①</b>寫的那條，TLB 裡記的還是「可寫」。它繼續寫進和子行程共用的頁框，20 個子行程有 19 個看得到。</li>
+<li><b>②</b>一條寫了，頁框換成新的一份。另一條的 TLB 還指著舊的，讀到的還是以前的數字。</li>
+<li><b>③</b>那一頁已經拿掉、頁框也還了，另一條又寫了九十多萬次，不知道寫到誰的。</li>
+</ol>
+<p>這叫 <strong>TLB shootdown</strong>。不同的行程不會遇到，因為換行程時寫 CR3 會清掉整個 TLB。兩條執行緒用的是同一份表，沒有人會寫 CR3。</p>
+<!--gen:f-stale-->
+<figure class="fig" id="f-stale">
+<svg viewBox="0 0 900 380" role="img" aria-label="上半：只清自己的 TLB，第二顆還記得舊的翻譯，寫進已經給了別人的頁框。下半：先叫第二顆停在門外，改表、還頁框，放它進來時先清 TLB">
+<defs><marker id="f-stale-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">只清自己這一顆</text>
+<rect class="s-box r-asm" x="20" y="42" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="120" y="68.5" text-anchor="middle">CPU 0：清掉 PTE</text>
+<rect class="s-box r-asm" x="228" y="42" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="328" y="68.5" text-anchor="middle">CPU 0：還頁框</text>
+<rect class="s-box" x="436" y="42" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="536" y="68.5" text-anchor="middle">別的行程拿到它</text>
+<rect class="s-box r-dev" x="20" y="104" width="616" height="44" rx="6"/>
+<text class="s-lbl" x="328" y="130.5" text-anchor="middle">CPU 1：TLB 記得舊的，一直寫</text>
+<rect class="s-box r-bios" x="660" y="104" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="770" y="130.5" text-anchor="middle">寫進別人的頁</text>
+<line x1="638" y1="126" x2="658" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<text class="s-head" x="20" y="196">先叫它停</text>
+<rect class="s-box r-asm" x="20" y="212" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="100" y="238.5" text-anchor="middle">CPU 0：送中斷</text>
+<rect class="s-box r-c" x="188" y="212" width="250" height="44" rx="6"/>
+<text class="s-lbl" x="313" y="238.5" text-anchor="middle">清掉 PTE、還頁框</text>
+<rect class="s-box r-asm" x="446" y="212" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="521" y="238.5" text-anchor="middle">放掉大鎖</text>
+<rect class="s-box r-dev" x="20" y="284" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="75" y="310.5" text-anchor="middle">CPU 1：寫</text>
+<rect class="s-box r-c" x="138" y="284" width="458" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="367" y="310.5" text-anchor="middle">停在大鎖外面</text>
+<rect class="s-box r-dev" x="604" y="284" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="664" y="310.5" text-anchor="middle">清 TLB</text>
+<rect class="s-box r-dev" x="732" y="284" width="148" height="44" rx="6"/>
+<text class="s-lbl" x="806" y="310.5" text-anchor="middle">再寫：#PF</text>
+<line x1="100" y1="258" x2="136" y2="282" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<line x1="560" y1="258" x2="602" y2="282" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stale-ar)"/>
+<text class="s-sm" x="20" y="360">紫色的那一段，整個位址空間只有 CPU 0 在用，所以連小鎖都不用拿。</text>
+</svg>
+<figcaption>圖 50.3 — 頁框要等每一顆都忘掉舊的翻譯，才能給別人。</figcaption>
+</figure>
+<!--/gen:f-stale-->
+<p>順序很重要：先改 PTE，再讓每一顆忘掉舊的，<strong>最後</strong>才能把頁框還出去。還早了，別人拿去用，這邊還寫得進去。</p>
+<p>工具第 42 章就有了。<code>task_stop</code> 送中斷給正在跑這個位址空間的每一顆，它們會停在大鎖外面；我們放掉大鎖，它們進來的第一件事是清 TLB。當初是為了 swap 寫的，現在 <code>munmap</code>、<code>fork</code> 與 copy-on-write 都用它：</p>
+<figure class="listing" data-src="kernel/vm.c" data-rev="235b583" data-lines="345-350"><figcaption>kernel/vm.c@235b583:345–350 — vm_munmap：停下來、拿掉、放它們走</figcaption><pre><span class="ln hot" data-n="345">            <span class="t-kw">if</span> (f) file_hold(f);                   <span class="t-cmt">/* 真的關檔案留到最後：那時別條都停著，不能做別的事 */</span></span><span class="ln hot" data-n="346">            <span class="t-kw">if</span> (vm_busy(vm)) task_stop(vm);        <span class="t-cmt">/* 頁框還掉之後，別顆的 TLB 還記得它的話，就寫得進別人的頁（Step 50）*/</span></span><span class="ln hot" data-n="347">            forget(a, drop_pages(vm, a));</span><span class="ln hot" data-n="348">            task_stop(<span class="t-num">0</span>);</span><span class="ln" data-n="349">            irq_restore(irq);</span><span class="ln" data-n="350">            <span class="t-kw">if</span> (f) file_put(f);</span></pre></figure>
+<p>代價是要拿大鎖，還要等別顆停下來。所以先問 <code>vm_busy</code>：只有一條執行緒的行程，表只有自己在用，照舊走快的那條路。</p>
+<table class="t">
+<thead><tr><th>做什麼</th><th>別顆記得舊的會怎樣</th><th>要通知嗎</th></tr></thead>
+<tbody>
+<tr><td>補一頁（空的 → 有）</td><td>空的不會記在 TLB 裡</td><td>不用，拿小鎖就好</td></tr>
+<tr><td>唯讀 → 可寫，頁框不變</td><td>寫的時候多一次 page fault，看一眼表就好了</td><td>不用</td></tr>
+<tr><td><code>fork</code>：可寫 → 唯讀</td><td>繼續寫，子行程看得到</td><td>要</td></tr>
+<tr><td>copy-on-write：換一個頁框</td><td>一直讀到舊的那一頁</td><td>要</td></tr>
+<tr><td><code>munmap</code>、搬到硬碟</td><td>寫進已經是別人的頁框</td><td>要</td></tr>
+</tbody>
+</table>
+<p>看得出規則：權限<strong>變寬</strong>不用通知，<strong>變窄</strong>或換地方就要。</p>
+<p>「多一次 page fault」不只發生在 ring 3。kernel 替 <code>read</code> 把資料寫進使用者的頁，也可能用到自己記得的舊翻譯，所以 kernel 自己 page fault 的時候，也要先看一眼表，不能直接當成 kernel 壞了。QEMU 遇到權限不夠會自己重查一次表，所以這一種在這裡試不出來。</p>
+<figure class="listing" data-src="kernel/paging.c" data-rev="235b583" data-lines="463-477"><figcaption>kernel/paging.c@235b583:463–477 — cow_break：要換頁框才叫別顆停</figcaption><pre><span class="ln hot" data-n="463">    <span class="t-kw">if</span> (IS_COW(pte) &amp;&amp; vm_busy(vm) &amp;&amp; pmm_frame_shared(FRAME(pte))) {</span><span class="ln hot" data-n="464">        klock_need();</span><span class="ln hot" data-n="465">        task_stop(vm);</span><span class="ln" data-n="466">        stop = <span class="t-num">1</span>;</span><span class="ln" data-n="467">    }</span><span class="ln" data-n="468">    race_window();</span><span class="ln hot" data-n="469">    <span class="t-kw">if</span> (vm) spin_lock(&amp;vm-&gt;lock);</span><span class="ln hot" data-n="470">    pte = pd_lookup(pd, virt);                         <span class="t-cmt">/* 上面看到的都不算數了：可能等過大鎖，也可能別條先分好了 */</span></span><span class="ln" data-n="471">    <span class="t-kw">if</span> (IS_COW(pte)) {</span><span class="ln" data-n="472">        spin_lock(cow_lock(FRAME(pte)));               <span class="t-cmt">/* 從「還有沒有別人」到做完，都拿著：答應的頁框只多一個，不能兩個人都去拿 */</span></span><span class="ln hot" data-n="473">        <span class="t-kw">if</span> (stop || !vm_busy(vm) || !pmm_frame_shared(FRAME(pte))) r = split(pd, virt, pte);</span><span class="ln" data-n="474">        spin_unlock(cow_lock(FRAME(pte)));</span><span class="ln" data-n="475">    }</span><span class="ln" data-n="476">    <span class="t-kw">if</span> (vm) spin_unlock(&amp;vm-&gt;lock);</span><span class="ln" data-n="477">    <span class="t-kw">if</span> (stop) task_stop(<span class="t-num">0</span>);</span></pre></figure>
+<div class="ask"><p class="q">什麼是 TLB shootdown？為什麼它很貴？</p>
+<p><strong>一顆 CPU 改了 page table，而別顆的 TLB 可能還記得舊的翻譯，所以要送中斷請它們清掉，並且等它們都做完，才能重用那個頁框。貴在「等」：每一顆都要放下手上的事進 kernel 一趟，CPU 越多越久。常見的省法是一次清一批，或只通知真的跑過這個位址空間的那幾顆。</strong></p>
+<p>myVibeOS：只通知正在跑這個位址空間的。它們進來之後要等大鎖，比真的系統更貴。Linux 用 <code>mm_cpumask</code> 記著哪幾顆跑過，<code>munmap</code> 把要清的存成一批再送一次。</p></div>
+
+<h2 id="others"><span class="no">50.4</span>不是記憶體的也要看</h2>
+<h3>先跑一次：dup2 中間的空隙</h3>
+<p>讀寫 pipe 也不拿大鎖，所以那條路上碰到的東西都要重看一遍。第一個是測試抓到的，事先沒有想到。一條一直讀同一個 fd，另一條一直用 <code>dup2</code> 把它換成另一條 pipe。那個號碼從頭到尾都應該開著：</p>
+<div class="cmdblock" data-run="step50/hole"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+static volatile int here[2], lost, stop;
+static volatile int *page[32];
+static void meet(int me) { here[me]++; while (here[!me] &lt; here[me]) { } }
+static void fresh(void) {
+    int at = mmap(-1, 32 * 4096, 0);
+    for (int i = 0; i &lt; 32; i++) page[i] = (volatile int *)(long)(at + i * 4096);
+}
+static void both(int (*fn)(void *)) {
+    struct thread *t = thread_start(fn, (void *)1);
+    fn(0);
+    thread_end(t, 0);
+}
+static int ends[2], more[2];
+static int swapper(void *arg) {
+    char c;
+    meet((int)(long)arg);
+    if (!arg) { for (int i = 0; i &lt; 2000; i++) dup2(more[0], ends[0]); stop = 1; }
+    else while (!stop) lost += read(ends[0], &amp;c, 0) == -EBADF;
+    return 0;
+}
+int main(void) {
+    touch_all();
+    pipe(ends);
+    pipe(more);
+    both(swapper);
+    puts("2000 times dup2: the other thread was told \"no such fd\" "); putd(lost); puts(" times\n");
+    return 0;
+}
+C
+echo 'build/loop.elf: build/user_thread.o' &gt;&gt; Makefile
+python3 - &lt;&lt;'PY'
+s = open('kernel/file.c').read()
+old = '        f = swap_fd(t, to, f);'
+assert s.count(old) == 1
+open('kernel/file.c', 'w').write(s.replace(old, '        file_close(t, to);\n        race_window();\n        f = swap_fd(t, to, f);'))      # 實驗：先關再放，和以前一樣
+s = open('kernel/kernel.c').read()
+old = '        int slow_ok = run_checked("RACES.ELF");\n        race_spin = 0;\n'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, '        int slow_ok = 1;\n'))      # 實驗：開機時不跑 RACES.ELF，空隙之後一直都拉長
+s = open('kernel/kernel.c').read()
+old = 'run_checked("RACES.ELF") &amp;&amp; slow_ok'
+assert s.count(old) == 1
+open('kernel/kernel.c', 'w').write(s.replace(old, 'slow_ok'))      # 實驗：同上
+PY
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,$p' | sed '$d'
+git checkout -q kernel/ user/ Makefile</pre></div>
+<div class="outblock" data-run="step50/hole" data-lines="1-2"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+2000 times dup2: the other thread was told "no such fd" 51 times  <span class="mk">①</span></pre></div>
+<ol class="marks">
+<li><b>①</b><code>dup2</code> 以前是先關掉舊的、再放新的。中間有一下那個號碼是空的。</li>
+</ol>
+<p>POSIX 說 <code>dup2</code> 要一次換過去，現在是了。其他三件事也是同一種：</p>
+<p><strong>fd 表。</strong>從表裡拿到開檔物件、把人數加一，是兩個動作。別條剛好在中間 <code>close</code>，人數變成 0，物件還掉了，接著我們加一的是別人的記憶體。所以兩個動作放在同一把鎖裡：</p>
+<figure class="listing" data-src="kernel/file.c" data-rev="235b583" data-lines="42-51"><figcaption>kernel/file.c@235b583:42–51 — grab：看到它、算進自己，一次做完</figcaption><pre><span class="ln hot" data-n="42"><span class="t-kw">static</span> <span class="t-kw">struct</span> file *grab(<span class="t-kw">struct</span> task *t, <span class="t-kw">int</span> fd) {</span><span class="ln" data-n="43">    <span class="t-kw">uint32_t</span> irq = irq_save();</span><span class="ln hot" data-n="44">    spin_lock(&amp;t-&gt;proc-&gt;files_lock);   <span class="t-cmt">/* Step 50：看到它、還沒算進自己的時候，別條在別顆上把它關掉，就是已經還掉的記憶體了 */</span></span><span class="ln hot" data-n="45">    <span class="t-kw">struct</span> file *f = lookup(t, fd);</span><span class="ln" data-n="46">    race_window();</span><span class="ln hot" data-n="47">    <span class="t-kw">if</span> (f) file_hold(f);</span><span class="ln hot" data-n="48">    spin_unlock(&amp;t-&gt;proc-&gt;files_lock);</span><span class="ln" data-n="49">    irq_restore(irq);</span><span class="ln" data-n="50">    <span class="t-kw">return</span> f;</span><span class="ln" data-n="51">}</span></pre></figure>
+<p><strong>進門時看到的。</strong>system call 一進來先看 fd 是不是 pipe，是就不拿大鎖。等真的拿到手，別條可能已經用 <code>dup2</code> 把它換成一個檔案了。所以拿到手之後再看一次是哪一種，不是 pipe 就補拿大鎖。</p>
+<p><strong>signal。</strong>一個 signal 送給行程，兩條同時走到回 ring 3 的門口，都看到「有一個要處理」，都去等大鎖。第一條拿走了，第二條等到之後要再看一次還有沒有：</p>
+<figure class="listing" data-src="kernel/signal.c" data-rev="235b583" data-lines="173-179"><figcaption>kernel/signal.c@235b583:173–179 — signal_deliver：等到鎖之後再看一次</figcaption><pre><span class="ln hot" data-n="173">    sched_lock();                      <span class="t-cmt">/* Step 50：別條可能正在送（SIGPIPE 不拿大鎖），或等大鎖的時候別條先拿走了 */</span></span><span class="ln hot" data-n="174">    <span class="t-kw">uint32_t</span> ready = p-&gt;pending &amp; ~t-&gt;blocked;</span><span class="ln" data-n="175">    <span class="t-kw">int</span> sig = SIGKILL;</span><span class="ln hot" data-n="176">    <span class="t-kw">if</span> (!ready) {</span><span class="ln" data-n="177">        sched_unlock();</span><span class="ln" data-n="178">        <span class="t-kw">return</span>;</span><span class="ln" data-n="179">    }</span></pre></figure>
+<p>這幾件事的樣子都一樣：看了一眼，等了一下，然後照剛才看到的去做。上一章的等是<strong>睡著</strong>，這一章的等是<strong>搶鎖</strong>，道理沒有變。</p>
+<div class="ask"><p class="q">什麼是 TOCTOU？舉一個例子。</p>
+<p><strong>Time of check to time of use：檢查的時候是對的，用的時候已經變了。例如先檢查檔案的權限、再打開它，中間有人把檔名換成指向別的檔案。解法是把檢查和使用放在同一把鎖裡，或拿到鎖之後再檢查一次，或改用一個不會變的東西，例如已經打開的 fd。</strong></p>
+<p>myVibeOS：<code>user_range_ok</code> 檢查過的位址，別條可能馬上 <code>munmap</code> 掉。讀寫 pipe 時不會出事，因為 <code>munmap</code> 要等我們停在門外，而我們抄完才會走到門口。</p></div>
+
+<h2 id="cost"><span class="no">50.5</span>有沒有變慢</h2>
+<p>只有一條執行緒的程式，多做的是拿一把沒有人搶的鎖。第 43 章的 <code>BUSY.ELF</code> 是兩個行程同時跑，每一種動作重複很多次，量要幾個 tick（10 毫秒）。同一台機器，Step 49 與這一章的 kernel 輪流各跑三次，取中間的：</p>
+<table class="t">
+<thead><tr><th>動作</th><th>Step 49</th><th>這一章</th></tr></thead>
+<tbody>
+<tr><td>要記憶體、還記憶體</td><td>24</td><td>21</td></tr>
+<tr><td>長 heap</td><td>21</td><td>19</td></tr>
+<tr><td><code>fork</code></td><td>22</td><td>22</td></tr>
+<tr><td>pipe 來回</td><td>14</td><td>14</td></tr>
+<tr><td><code>getpid</code></td><td>19</td><td>20</td></tr>
+</tbody>
+</table>
+<p>補頁反而快了一點：以前要寫兩次 PTE（先可寫、填好再換成真正的權限），現在只寫一次。</p>
+<p>copy-on-write 本來也想改用窗口。量了之後 <code>fork</code> 慢了約一成，就沒有改：換頁框的時候別條都停著，先換再抄沒有人看得到，不需要窗口。</p>
+
+<h2 id="pitfalls"><span class="no">50.6</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>以為關中斷就沒有人插得進來</h3><dl><dt>症狀</dt><dd>一顆 CPU 上怎麼跑都對，兩顆偶爾讀到怪東西</dd><dt>後果</dt><dd>別條看到填到一半的頁（<a href="#fill">50.2</a>）</dd><dt>正解</dt><dd>在別人看不到的地方做完，最後一步才放上去</dd></dl></div>
+<div class="pit"><h3>拿到鎖之後沒有再看一次</h3><dl><dt>症狀</dt><dd>偶爾少一筆寫入、頁框慢慢變少</dd><dt>後果</dt><dd>同一頁配兩次、同一塊給兩個人</dd><dt>正解</dt><dd>鎖外面看到的只是提示，鎖裡面看到的才算</dd></dl></div>
+<div class="pit"><h3>只在自己這一顆 <code>invlpg</code></h3><dl><dt>症狀</dt><dd>已經還掉的頁，另一條還寫得進去</dd><dt>後果</dt><dd>寫壞別的行程的記憶體</dd><dt>正解</dt><dd>通知每一顆，等它們停了，才還頁框（<a href="#stale">50.3</a>）</dd></dl></div>
+<div class="pit"><h3>拿著小鎖去等別顆停</h3><dl><dt>症狀</dt><dd>兩顆都不動了</dd><dt>後果</dt><dd>它正在等我手上的這一把，我在等它走到門口</dd><dt>正解</dt><dd>先叫它停，再拿小鎖。<code>klock_stop</code> 會檢查，手上有別的鎖就停機</dd></dl></div>
+<div class="pit"><h3>跑了一次沒壞，就說修好了</h3><dl><dt>症狀</dt><dd>過了一個月才出一次事，重現不了</dd><dt>後果</dt><dd>不知道是哪一個空隙</dd><dt>正解</dt><dd>先讓測試穩定地紅，再修（<a href="#why">50.1</a>）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">50.7</span>小結與下一步</h2>
+<ul>
+<li>「只有自己在用」是假設。假設變了，靠它省掉的鎖都要還（<a href="#why">50.1</a>）。</li>
+<li>多出一頁：先在窗口填好，拿鎖、再看一次、放上去（<a href="#fill">50.2</a>）。</li>
+<li>權限變窄、換頁框、拿走一頁：別顆要忘掉舊的，之後才還頁框（<a href="#stale">50.3</a>）。</li>
+<li>看了一眼、等了一下，就要再看一次。fd 與 signal 也一樣（<a href="#others">50.4</a>）。</li>
+<li>只有一條執行緒的程式沒有變慢（<a href="#cost">50.5</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：好幾條執行緒的行程做 <code>munmap</code>、<code>fork</code> 或寫共用的頁，都要拿大鎖、等別顆停下來，很慢。只在 QEMU 裡試過；真的 CPU 會把更多東西記在 TLB 裡，這裡沒有試。</p>
+<p>現在兩條可以同時跑了，可是它們還沒有辦法好好合作：同時把一個變數加一，會少。下一章做給程式用的鎖，再寫一個真的快一倍的程式。</p>
+
+<details class="quiz"><summary>自我測驗 1：為什麼「空的 → 有一頁」不用通知別顆？</summary><p>TLB 只記查得到的翻譯，空的不會記。別顆下次碰到那一頁會重新查表，看到的就是新的。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>fill_page</code> 為什麼不從頭到尾拿著 <code>vm->lock</code>？那樣就不會兩條都填一頁了。</summary><p>拿頁框的時候可能要把別的頁搬到硬碟，那要大鎖。鎖的順序是大鎖在前面，拿著小鎖去等大鎖，另一顆可能正拿著大鎖、等這把小鎖，兩邊都等不到。</p></details>
+<details class="quiz"><summary>自我測驗 3：一條執行緒睡著了，它上次跑的那顆 CPU 的 TLB 會不會還記得這個行程的頁？</summary><p>那一顆如果換去跑別的行程，寫 CR3 的時候就清掉了。如果換成同一個行程的另一條，沒有清，可是 <code>task_stop</code> 看的是「現在正在跑這個位址空間的」，所以還是會通知到它。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>exit</code> 的時候，別條正在另一顆的 ring 3 裡空轉。怎麼讓它停？</summary><p>先記下「整個行程不做了」，再送一個中斷過去。中斷讓它進 kernel，回 ring 3 之前在門口看到那個記號，就自己走出去。不送的話，它要等到下一個時鐘中斷，最多 10 毫秒。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step49.html">← 前章 Step 49：執行緒</a>
+  <span class="off">後章 → Step 51：futex、鎖與條件變數（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>235b583</code>（<code>git show 235b583:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step50/</code>，實跑日期 2027-01-02，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step50.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
