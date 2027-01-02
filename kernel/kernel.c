@@ -9,6 +9,7 @@
  *    heap_init()                  Step 11：heap 放在 0xE0000000，kmalloc / kfree
  *    task_init()                  Step 13：kernel_main 變成 pid 0，之後 task_create 的 task 輪流跑
  *    gdt_init()                   Step 14：ring 3 的段與 TSS
+ *    mouse_init()                 Step 53：同一顆 8042 上的滑鼠（IRQ12）
  *    syscall_init()               Step 15：int 0x80（DPL 3 的門）
  *    ata_init() / disk_init()     Step 22：ATA PIO 硬碟驅動；檔案系統留在硬碟上（Step 16–21 是 Stage 1 讀進來的 RAM disk）
  *    fat_mount()                  Step 16：FAT12（Step 23 起可以寫：fatw_selftest）
@@ -58,6 +59,8 @@
 #include "swap.h"
 #include "pci.h"
 #include "screen.h"
+#include "input.h"
+#include "mouse.h"
 #include "e1000.h"
 #include "net.h"
 #include "arp.h"
@@ -2712,6 +2715,79 @@ static int deadline_selftest(void) {
     return nap[0] == 0 && nap[1] == -ETIMEDOUT && took >= PIT_HZ * 3 / 10 && took < PIT_HZ;
 }
 
+/* input_selftest（Step 53）：事件的佇列與滑鼠的三個 byte。不換成圖形，只讓按鍵與滑鼠走事件那條路。
+ *  佇列滿了、少收一個 byte，用真的鍵盤與滑鼠很難剛好碰到，所以直接餵 */
+static int drain_pairs(uint32_t *events, uint32_t *moved) {
+    static uint8_t held[256];
+    struct event e;
+    int ok = 1;
+    for (*events = 0; input_take(&e); ++*events) {
+        if (e.type == EV_MOVE) {
+            *moved += (uint32_t)e.x;
+        } else if (e.x == EV_AGAIN) {
+            ok &= held[e.code];
+        } else {
+            ok &= held[e.code] == (e.x == EV_UP);          /* 按下之前是放開的，放開之前是按著的 */
+            held[e.code] = e.x == EV_DOWN;
+        }
+    }
+    for (int i = 0; i < 256; i++) ok &= !held[i];          /* 全部放開了 */
+    return ok;
+}
+
+static void feed3(uint8_t a, uint8_t b, uint8_t c) {
+    mouse_byte(a);
+    mouse_byte(b);
+    mouse_byte(c);
+}
+
+static int input_selftest(void) {
+    uint32_t n, moved = 0, lost = input_dropped();
+    struct event e;
+    uint32_t irq = irq_save();
+    keyboard_set_graphic(1);
+    for (uint32_t i = 0; i < 1000; i++) input_move(3, -2);
+    int merged = input_take(&e) && e.type == EV_MOVE && e.x == 3000 && e.y == -2000 && !input_take(&e);
+    /* 一千次按下與放開，最多同時按著 8 個，中間夾著移動，都沒有人讀 */
+    for (uint32_t i = 0; i < 1000; i++) {
+        input_key(i * 7 % 101, 1);
+        input_move(1, 0);
+        if (i >= 8) input_key((i - 8) * 7 % 101, 0);
+        if (i % 5 == 0) input_key(i * 7 % 101, 1);         /* 重送 */
+    }
+    for (uint32_t i = 992; i < 1000; i++) input_key(i * 7 % 101, 0);
+    int pairs = drain_pairs(&n, &moved);
+    lost = input_dropped() - lost;
+    vga_write(merged ? "[test] input: 1000 moves nobody read became one; " : "[test] input: moves were NOT merged; ");
+    vga_write(pairs && lost && n == 256 ? "a full queue dropped some, and every key that went down came up\n" : "a full queue left a key DOWN\n");
+
+    feed3(0x08, 5, 3);                                     /* 往右 5、往上 3 */
+    int plain = input_take(&e) && e.x == 5 && e.y == -3;
+    feed3(0x39, 0xFE, 0xFF);                               /* 左鍵按下，往左 2、往下 1 */
+    plain &= input_take(&e) && e.type == EV_MOVE && e.x == -2 && e.y == 1;
+    plain &= input_take(&e) && e.type == EV_BUTTON && e.code == 0 && e.x == EV_DOWN;
+    feed3(0x48, 200, 0);                                   /* 動太多了：不算，可是左鍵放開要算 */
+    plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_UP && !input_take(&e);
+    mouse_byte(5);                                         /* 掉了第一個：剩下的兩個不像開頭，丟掉 */
+    mouse_byte(3);
+    feed3(0x08, 7, 0);
+    int lined = input_take(&e) && e.x == 7 && e.y == 0 && !input_take(&e);
+    mouse_byte(0x08);                                      /* 掉了最後一個：等一下之後，從頭開始 */
+    mouse_byte(9);
+    irq_restore(irq);
+    run_others(6);
+    irq = irq_save();
+    feed3(0x08, 11, 0);
+    lined &= input_take(&e) && e.x == 11 && e.y == 0 && !input_take(&e);
+    keyboard_set_graphic(0);
+    feed3(0x08, 5, 3);
+    plain &= !input_take(&e);                              /* 文字模式沒有人要 */
+    irq_restore(irq);
+    vga_write(plain ? "[test] mouse: three bytes make a move, buttons come after it; " : "[test] mouse: three bytes came out WRONG; ");
+    vga_write(lined ? "a lost byte spoils one move, not the rest\n" : "a lost byte spoils EVERYTHING after it\n");
+    return merged && pairs && lost && plain && lined;
+}
+
 #define LOST_IP IP4(10, 0, 2, 99)      /* 這個網段沒有這台機器 */
 static volatile int lost_code[2];
 static volatile uint32_t lost_runs;
@@ -3133,6 +3209,7 @@ void kernel_main(void) {
     vga_write(" Hz, IRQ0 handler hooked & unmasked.\n");
 
     keyboard_init();
+    mouse_init();                       /* Step 53：同一顆 8042 的第二個埠 */
     vga_write("kbd: PS/2 keyboard on IRQ1 (scancode set 1), ring buffer ");
     print_dec(KBD_BUF_SIZE);
     vga_write(" bytes.\n");
@@ -3201,6 +3278,7 @@ void kernel_main(void) {
     pci_init();                         /* Step 29：匯流排 0 上有哪些裝置 */
     print_result("pci", pci_selftest());
     screen_init();                      /* Step 52：有沒有能畫像素的顯示卡。換模式要等有人開 */
+    print_result("input", input_selftest());   /* Step 53 */
     int refuses = e1000_refuses();
     uint32_t before_nic = pmm_free_count();
     e1000_init();                       /* Step 30：映射暫存器、架環、開中斷 */

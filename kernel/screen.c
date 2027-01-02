@@ -17,9 +17,13 @@
  * ========================================================================== */
 
 #include "screen.h"
+#include "file.h"
 #include "io.h"
+#include "keyboard.h"
 #include "pci.h"
 #include "print.h"
+#include "process.h"
+#include "signal.h"
 #include "syscall_nr.h"
 #include "vga.h"
 
@@ -101,6 +105,7 @@ int screen_enter(struct screeninfo *info, uint8_t *to) {
     uint32_t irq = irq_save();
     save_regs();
     font(0);
+    keyboard_set_graphic(1);
     vga_hide(1);                               /* 從這裡起印字只寫 RAM 那一份（與序列埠）*/
     vbe_write(VBE_ENABLE, 0);                  /* 開著的時候不能改大小 */
     vbe_write(VBE_WIDTH, WIDTH);
@@ -115,6 +120,14 @@ int screen_enter(struct screeninfo *info, uint8_t *to) {
     return 0;
 }
 
+/* 不是只結束打開它的那一個：fork 出來的也拿著，少一個就換不回來 */
+void screen_kill(void) {
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        struct process *p = process_at(i);
+        if (p && p->threads && file_has_screen(p)) signal_send(p, SIGKILL);
+    }
+}
+
 void screen_leave(void) {
     uint32_t irq = irq_save();
     if (on) {
@@ -123,6 +136,7 @@ void screen_leave(void) {
         load_regs();
         font(1);
         vga_hide(0);
+        keyboard_set_graphic(0);
     }
     irq_restore(irq);
 }

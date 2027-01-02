@@ -11,6 +11,8 @@
 
 #include "types.h"
 
+struct regs;
+
 #define KBD_BUF_SIZE 64   /* 環狀緩衝區大小（2 的次方，取餘數可以用 & 代替 %）*/
 
 /* 統計數字，給驗收與教學用（keyboard_stats 填）*/
@@ -23,6 +25,10 @@ struct kbd_stats {
 };
 
 void keyboard_init(void);          /* 清掉控制器裡殘留的 byte、掛上 IRQ1（要先 irq_install）*/
+void keyboard_irq(struct regs *r); /* IRQ1 與 IRQ12 共用：把 8042 裡等著的都讀完，分給鍵盤或滑鼠（Step 53）*/
+void keyboard_byte(uint8_t sc);    /* 鍵盤送來的一個 byte */
+void keyboard_set_graphic(int on); /* 1 = 圖形模式：按鍵變成事件（input.c），不進主控台，Ctrl+C 也不是 signal（Step 53）*/
+int  keyboard_graphic(void);
 int  keyboard_getchar(void);       /* 取下一個字元；緩衝區裡已經沒有能變成字元的 scancode 時回 -1 */
 int  keyboard_wait(void);          /* 睡到 IRQ1 再收到 scancode（中斷要關著；Step 25）；被 signal 打斷 -EINTR */
 void keyboard_stats(struct kbd_stats *out);

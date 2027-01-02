@@ -3,7 +3,7 @@
  * =============================================================================
  *  gfx         畫完等一個鍵，結束。畫面自己換回文字
  *  gfx font    把字型印出來（主機上的 scripts/screen-check.py 用它認畫面上的字）
- *  gfx loop    畫完就空轉，不結束：拿來按 Ctrl+C
+ *  gfx loop    畫完就空轉，不結束：Ctrl+C 沒有用，要按 Ctrl+Alt+Backspace（Step 53）
  *  gfx crash   畫完寫壞指標：被結束之後也要回到文字
  *  gfx test    其他的：第二個人開、fork 之後兩邊都能畫、不合理的 mmap、kill
  * ========================================================================== */
@@ -125,7 +125,9 @@ int main(int argc, char **argv) {
     puts("gfx: drawn\n");                          /* 圖形模式時看不到，換回文字之後才在畫面上 */
     if (same(what, "crash")) *(volatile int *)16 = 1;
     while (same(what, "loop")) { }
-    char c;
-    read(0, &c, 1);
+    struct event e;
+    do {                                           /* Step 53：圖形模式時按鍵不進主控台，變成事件 */
+        if (read(fd, (char *)&e, sizeof e) < 0) return 1;
+    } while (e.type != EV_KEY || e.x != EV_DOWN);
     return 0;
 }

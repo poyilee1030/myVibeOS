@@ -12,6 +12,7 @@ struct screeninfo;
 
 void     screen_init(void);                         /* 找顯示卡。要在 pci_init 之後 */
 int      screen_enter(struct screeninfo *info, uint8_t *font);   /* 換成圖形。0、-ENODEV 沒有這張卡、-EBUSY 有人在用。font 是 4096 bytes */
+void     screen_kill(void);                         /* 結束每一個拿著畫面的行程（Ctrl+Alt+Backspace；Step 53）*/
 void     screen_leave(void);                        /* 換回文字；本來就是文字的話什麼都不做 */
 uint32_t screen_frame(void);                        /* 顯示記憶體的實體位址 */
 uint32_t screen_bytes(void);                        /* 整個畫面幾個 bytes */

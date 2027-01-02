@@ -24,6 +24,9 @@
 #include "pipe.h"
 #include "socket.h"
 #include "screen.h"
+#include "input.h"
+#include "paging.h"
+#include "vm.h"
 #include "io.h"
 #include "lock.h"
 
@@ -343,13 +346,37 @@ static int do_write(struct file *f, uint32_t ubuf, uint32_t len) {
     return (int)done;
 }
 
+/* Step 53：圖形模式的輸入。至少等到一件，之後有幾件拿幾件。和 console_read 一樣，先確定放得下才從佇列拿 */
+static int read_events(uint32_t ubuf, uint32_t len) {
+    struct event e[16];
+    uint32_t most = len / sizeof e[0], n = 0;
+    if (most == 0) {
+        return -EINVAL;
+    }
+    if (most > 16) {
+        most = 16;
+    }
+    for (;;) {
+        if (user_pages_in(ubuf, most * sizeof e[0], 1) != 0) {
+            return -EFAULT;
+        }
+        while (n < most && input_take(&e[n])) n++;
+        if (n) {
+            return copy_to_user(ubuf, e, n * sizeof e[0]) == 0 ? (int)(n * sizeof e[0]) : -EFAULT;
+        }
+        if (input_wait() != 0) {
+            return -EINTR;
+        }
+    }
+}
+
 static int read_from(struct file *f, uint32_t ubuf, uint32_t len) {
     switch (f->kind) {                  /* Step 32：每一種自己一條路，不再把「不是檔案」都當成 pipe */
     case FILE_CONSOLE:    return console_read(ubuf, len);
     case FILE_PIPE_READ:  return pipe_read(f->pipe, ubuf, len);
     case FILE_PIPE_WRITE: return -EBADF;                       /* 寫端不能讀 */
     case FILE_SOCKET:     return sock_read(f->sock, ubuf, len);
-    case FILE_SCREEN:     return -EINVAL;                      /* 像素用 mmap 拿 */
+    case FILE_SCREEN:     return read_events(ubuf, len);       /* 像素用 mmap 拿 */
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -554,6 +581,16 @@ int file_screen(struct task *t, struct screeninfo *info, uint8_t *font) {
     }
     *f = (struct file){ .kind = FILE_SCREEN, .refs = 1 };
     return install(t, f);
+}
+
+int file_has_screen(const struct process *p) {
+    for (int fd = 0; fd < (int)TASK_MAX_FILES; fd++) {
+        if (p->files[fd] && p->files[fd]->kind == FILE_SCREEN) return 1;
+    }
+    for (int i = 0; p->vm && i < VM_AREAS; i++) {
+        if (p->vm->area[i].flags & VM_DEVICE) return 1;
+    }
+    return 0;
 }
 
 int file_socket(struct task *t, int kind, uint32_t timeout_ms) {

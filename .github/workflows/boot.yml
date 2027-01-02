@@ -138,6 +138,16 @@ jobs:
           done
           scripts/qemu-check.sh -t 60 -n none -g none -k tests/no-vga.keys -l build/serial-no-vga.log tests/no-vga.expect
 
+      # Step 53：滑鼠畫線、邊動邊打字、組合鍵結束不理人的圖形程式；沒有滑鼠（連 8042 都沒有）也要開得了機
+      - name: Draw with the mouse
+        run: |
+          for cpus in 1 2; do
+            scripts/qemu-check.sh -t 90 -n none -c $cpus -k tests/paint.keys -l build/serial-paint-$cpus.log tests/paint.expect
+            python3 scripts/screen-check.py tests/paint.screen build/serial-paint-$cpus.log
+            python3 scripts/mem-check.py build/serial-paint-$cpus.log
+          done
+          scripts/qemu-check.sh -t 60 -n none -M pc,i8042=off -k tests/until-init.keys -l build/serial-no-mouse.log tests/no-mouse.expect
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
