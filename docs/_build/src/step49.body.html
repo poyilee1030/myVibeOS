@@ -1,0 +1,340 @@
+<!--LEDE-->
+<p>到現在為止，一個程式只有一條路在走：一行做完才做下一行。這一章讓同一個程式有好幾條路。它們看到的是同一份記憶體，各自有自己的堆疊，輪流跑。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>行程是「擁有東西的人」，執行緒是「在跑的人」。<code>thread_create</code> 多一個在跑的，東西一樣都不用抄。</dd>
+<dt>誰和誰互動</dt><dd><code>user/thread.c</code> 用 <code>mmap</code> 要一段堆疊，<code>task_thread</code> 建一個新的 task、讓它指著同一個 <code>struct process</code>。</dd>
+<dt>這一章不講</dt><dd>兩條同時在兩顆 CPU 上跑（第 50 章）、給程式用的鎖（第 51 章）。</dd>
+<!--FILES-->
+kernel/process.h | <code>struct process</code>：從 PCB 拆出來的那一半 | split
+kernel/process.c | 行程表、<code>wait</code> 等到最後一條、<code>exec</code> 先讓別條走 | split
+kernel/task.h | PCB 只剩「在跑」要用的 | split
+kernel/task.c | 開一條新的、兩種結束、挑下一個的時候多看一眼 | born
+kernel/syscall_nr.h | 38 到 41 號，<code>EAGAIN</code> | born
+kernel/syscall.c | 四個新的 system call | born
+user/ulib.h | 它們的包裝、<code>struct thread</code> | born
+user/thread.c | 新檔：要堆疊、還堆疊 | born
+kernel/signal.c | 送給行程，由一條去處理；<code>exit</code> 的時候別條從這裡走 | leave
+kernel/signal.h | 同上 | leave
+kernel/file.c | 會睡的 system call 自己拿一份參考 | asleep
+kernel/file.h | 同上 | asleep
+kernel/vm.c | 等硬碟回來再看一次；每段之間空一頁 | asleep
+kernel/vm.h | VMA 表加大 | asleep
+kernel/paging.c | <code>vm_fault</code> 回來再看一次 | asleep
+kernel/kernel.c | 開機測試：讀硬碟會睡的時候，兩條碰同一頁 | asleep
+user/threads.c | 新檔：<code>THREADS.ELF</code> | why
+user/shell.c | <code>ps</code> 標出第一條以外的 | why
+tests/thread.keys | 新檔 | why
+tests/thread.expect | 新檔 | why
+<!--BODY-->
+<h2 id="why">同一份記憶體，兩個人在用</h2>
+<h3>先跑一次：THREADS.ELF</h3>
+<p>開機之後在 shell 打 <code>run threads</code>。它每試一件事就印一行：</p>
+@@C run=step49/share@@
+@@O run=step49/share lines=1-9 marks=3,4,5,6,8@@
+<ol class="marks">
+<li>一條寫偶數格、一條寫奇數格，輪流寫同一個陣列。沒有用 pipe，也沒有用 <code>mmap</code> 的共用頁。</li>
+<li>同一個全域變數，位址一樣。區域變數各有一份，離了 20480 bytes：一段堆疊 16 KB，中間再空一頁。</li>
+<li><code>getpid</code> 是行程的號碼，大家一樣。<code>gettid</code> 是自己的。</li>
+<li>函式 <code>return</code> 什麼，<code>join</code> 的人就拿到什麼。收過的不能再收，等自己也不行。</li>
+<li>有幾顆 CPU 都一樣，同一個時間只有一條在跑。這是這一章故意加的規定，理由在 @@S:one@@。</li>
+</ol>
+<p>以前要兩個人合作，得 fork 出兩個行程。記憶體各自一份，資料要寫進 pipe、抄進 kernel、再抄出來。執行緒不用傳，因為東西本來就在那裡：</p>
+<!--gen:f-share-->
+<figure class="fig" id="f-share">
+<svg viewBox="0 0 900 320" role="img" aria-label="左邊兩個行程各有一份位址空間與 fd 表，資料經過 kernel 的 pipe；右邊一個行程裡兩條執行緒，共用同一份位址空間與 fd 表，各有自己的暫存器與堆疊">
+<defs><marker id="f-share-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">兩個行程</text>
+<rect class="s-box" x="20" y="40" width="180" height="170" rx="6"/>
+<text class="s-key" x="110" y="60" text-anchor="middle">行程 A</text>
+<rect class="s-box r-asm" x="35" y="72" width="150" height="36" rx="6"/>
+<text class="s-lbl" x="110" y="94.5" text-anchor="middle">暫存器、堆疊</text>
+<rect class="s-box" x="35" y="116" width="150" height="36" rx="6"/>
+<text class="s-lbl" x="110" y="138.5" text-anchor="middle">全域變數、heap</text>
+<rect class="s-box" x="35" y="160" width="150" height="36" rx="6"/>
+<text class="s-lbl" x="110" y="182.5" text-anchor="middle">fd 表、目前目錄</text>
+<rect class="s-box" x="220" y="40" width="180" height="170" rx="6"/>
+<text class="s-key" x="310" y="60" text-anchor="middle">行程 B</text>
+<rect class="s-box r-dev" x="235" y="72" width="150" height="36" rx="6"/>
+<text class="s-lbl" x="310" y="94.5" text-anchor="middle">暫存器、堆疊</text>
+<rect class="s-box" x="235" y="116" width="150" height="36" rx="6"/>
+<text class="s-lbl" x="310" y="138.5" text-anchor="middle">全域變數、heap</text>
+<rect class="s-box" x="235" y="160" width="150" height="36" rx="6"/>
+<text class="s-lbl" x="310" y="182.5" text-anchor="middle">fd 表、目前目錄</text>
+<rect class="s-box r-c" x="120" y="232" width="180" height="36" rx="6"/>
+<text class="s-lbl" x="210" y="254.5" text-anchor="middle">kernel 的 pipe</text>
+<line x1="110" y1="212" x2="150" y2="230" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-share-ar)"/>
+<line x1="270" y1="230" x2="310" y2="212" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-share-ar)"/>
+<text class="s-head" x="480" y="26">一個行程，兩條執行緒</text>
+<rect class="s-box" x="480" y="40" width="400" height="170" rx="6"/>
+<rect class="s-box r-asm" x="500" y="72" width="170" height="36" rx="6"/>
+<text class="s-lbl" x="585" y="94.5" text-anchor="middle">第一條：暫存器、堆疊</text>
+<rect class="s-box r-dev" x="690" y="72" width="170" height="36" rx="6"/>
+<text class="s-lbl" x="775" y="94.5" text-anchor="middle">第二條：暫存器、堆疊</text>
+<rect class="s-box" x="500" y="116" width="360" height="36" rx="6"/>
+<text class="s-lbl" x="680" y="138.5" text-anchor="middle">全域變數、heap</text>
+<rect class="s-box" x="500" y="160" width="360" height="36" rx="6"/>
+<text class="s-lbl" x="680" y="182.5" text-anchor="middle">fd 表、目前目錄</text>
+<text class="s-sm" x="680" y="60" text-anchor="middle">同一份 page directory，CR3 一樣</text>
+<text class="s-sm" x="20" y="296">左邊要傳一個數字：寫進 pipe、抄進 kernel、再抄出來。右邊直接寫進變數，另一條就看得到。</text>
+</svg>
+<figcaption>@@FIG:f-share@@ — 沒有顏色的框是共用的。執行緒沒有「傳資料」這件事，只有「約好誰先誰後」。</figcaption>
+</figure>
+<!--/gen:f-share-->
+<p>共用是好處，也是麻煩的開始。行程之間有一道牆，一個寫壞了，另一個不受影響。執行緒之間沒有，一條寫壞了，大家一起壞。</p>
+<div class="ask"><p class="q">行程和執行緒差在哪裡？</p>
+<p><strong>行程是資源的單位：位址空間、開著的檔案、目前的目錄、怎麼處理 signal。執行緒是排程的單位：暫存器、堆疊、目前的狀態。同一個行程的執行緒共用前面那些，所以建立比較便宜、切換的時候不用換 CR3、傳資料不用抄。代價是沒有隔離：一條寫壞記憶體，全部受影響；共用的資料要自己上鎖。</strong></p>
+<p>myVibeOS：<code>struct process</code> 與 <code>struct task</code> 就照這句話分。Linux 沒有分成兩種東西，每一條都是 <code>task_struct</code>，裡面用指標指向可以共用的部分（<code>mm</code>、<code>files</code>），<code>clone</code> 的旗標決定哪些要共用。</p></div>
+
+<h2 id="split">先搬家：把行程從 PCB 拆出來</h2>
+<h3>先跑一次：看 ps</h3>
+<p>三條執行緒一起按 Ctrl+C 停掉之後，<code>ps</code> 裡什麼都沒有留下。<code>ps</code> 列的是 task，所以一條一列：</p>
+@@C run=step49/stuck@@
+@@O run=step49/stuck lines=1-9 marks=2,3@@
+<ol class="marks">
+<li>一條在空轉、一條睡在讀鍵盤、一條在 <code>sleep</code>。</li>
+<li>按一次 Ctrl+C，三條一起停。下面的表裡只剩原本就有的三個。</li>
+</ol>
+<p>Step 13 起，PCB 裡什麼都有：堆疊、狀態，還有後來一章一章加進去的 fd 表、目前目錄、signal 的處理函式。那時一個行程剛好一條，放在一起沒有差別。現在要分成兩半：</p>
+<table class="t">
+<thead><tr><th>屬於行程（<code>struct process</code>）</th><th>屬於執行緒（<code>struct task</code>）</th></tr></thead>
+<tbody>
+<tr><td>位址空間、CR3</td><td>暫存器、兩個堆疊</td></tr>
+<tr><td>fd 表、目前的目錄</td><td>狀態：在跑、等輪到它、睡著、結束了</td></tr>
+<tr><td>signal 怎麼處理、收到還沒處理的</td><td>暫時不想收哪些 signal</td></tr>
+<tr><td>父行程是誰、整個行程的結束碼</td><td>睡在哪一條 wait queue、自己的結束值</td></tr>
+</tbody>
+</table>
+@@L path=kernel/process.h lines=22-42 hot=23,24,25,33,34 cap="struct process：擁有東西的人"@@
+<p>分的時候有一個簡單的問法：「多開一條執行緒，這個東西要不要多一份？」要的留在 PCB，不要的搬走。</p>
+<p>搬家本身不該改變任何行為，所以分成兩步走。先搬，跑一次原本全部的測試，確定什麼都沒變；再加新的功能。兩件事混在一起做的話，測試變紅的時候，不知道要怪哪一件。</p>
+<p>kernel 自己的 task（例如 netd）也各有一個行程。它們沒有位址空間，但還是有 fd 表與目前目錄，這樣就不用到處問「它有沒有行程」。</p>
+
+<h2 id="born">新的一條從哪裡開始</h2>
+<h3>先跑一次：最常見的錯</h3>
+<p>開三條，告訴它們各自是第幾個。迴圈裡都傳 <code>&amp;i</code>：</p>
+@@C run=step49/loop@@
+@@O run=step49/loop lines=1-2 marks=2@@
+<ol class="marks">
+<li>本來想給 0、1、2。三條拿到的是同一個位址，等它們去看的時候，迴圈已經跑完了。</li>
+</ol>
+<p>參數是一個指標，kernel 只負責把這個數字交過去，不管它指到哪裡。<code>THREADS.ELF</code> 把數字本身當成指標傳，就沒有這個問題。同一種錯還有一個樣子：把區域變數的位址交出去，自己先 <code>return</code> 了，那塊堆疊接著被別的函式拿去用。</p>
+<p>接著看它怎麼開始。執行緒要有兩個堆疊，kernel 的那 4 KB 由 kernel 配，使用者的由程式自己準備：</p>
+@@L path=user/thread.c lines=18-45 hot=20,21,22,27,31,35 cap="thread_start：要一段記憶體，從最上面開始用"@@
+<!--gen:f-stack-->
+<figure class="fig" id="f-stack">
+<svg viewBox="0 0 900 330" role="img" aria-label="mmap 區：每一條執行緒的堆疊各 16 KB，中間空一頁。一段裡由高到低是 struct thread、參數、返回位址 0、往下長的堆疊">
+<defs><marker id="f-stack-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">位址由低到高，往右</text>
+<rect class="s-box r-bios" x="20" y="42" width="70" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="55" y="61" text-anchor="middle">空</text>
+<text class="s-sm" x="55" y="78" text-anchor="middle">4 KB</text>
+<rect class="s-box r-asm" x="98" y="42" width="290" height="44" rx="6"/>
+<text class="s-lbl" x="243" y="61" text-anchor="middle">第二條的堆疊</text>
+<text class="s-sm" x="243" y="78" text-anchor="middle">16 KB</text>
+<rect class="s-box r-bios" x="396" y="42" width="70" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="431" y="61" text-anchor="middle">空</text>
+<text class="s-sm" x="431" y="78" text-anchor="middle">4 KB</text>
+<rect class="s-box r-dev" x="474" y="42" width="290" height="44" rx="6"/>
+<text class="s-lbl" x="619" y="61" text-anchor="middle">第三條的堆疊</text>
+<text class="s-sm" x="619" y="78" text-anchor="middle">16 KB</text>
+<rect class="s-box r-bios" x="772" y="42" width="70" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="807" y="61" text-anchor="middle">空</text>
+<text class="s-sm" x="807" y="78" text-anchor="middle">4 KB</text>
+<line x1="98" y1="90" x2="20" y2="138" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<line x1="388" y1="90" x2="870" y2="138" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text class="s-head" x="20" y="128">把一段放大</text>
+<rect class="s-box r-asm" x="20" y="142" width="470" height="50" rx="6"/>
+<text class="s-lbl" x="255" y="171.5" text-anchor="middle">堆疊往這邊長（往左，位址變小）</text>
+<line x1="420" y1="212" x2="300" y2="212" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-stack-ar)"/>
+<rect class="s-box r-c" x="498" y="142" width="110" height="50" rx="6"/>
+<text class="s-lbl" x="553" y="164" text-anchor="middle">0</text>
+<text class="s-sm" x="553" y="181" text-anchor="middle">返回位址</text>
+<rect class="s-box r-c" x="616" y="142" width="110" height="50" rx="6"/>
+<text class="s-lbl" x="671" y="164" text-anchor="middle">t</text>
+<text class="s-sm" x="671" y="181" text-anchor="middle">first 的參數</text>
+<rect class="s-box" x="734" y="142" width="136" height="50" rx="6"/>
+<text class="s-lbl" x="802" y="164" text-anchor="middle">struct thread</text>
+<text class="s-sm" x="802" y="181" text-anchor="middle">fn、arg、號碼</text>
+<text class="s-sm" x="553" y="212" text-anchor="middle">esp 從這裡開始</text>
+<text class="s-sm" x="20" y="250">紫色的兩格由 kernel 放：看起來就像有人用一個參數呼叫了 first。返回位址是 0，因為 first 不會返回。</text>
+<text class="s-sm" x="20" y="272">struct thread 就放在這一段的最上面，不用另外一張表，所以兩條同時開新的也不會搶。</text>
+<text class="s-sm" x="20" y="294">堆疊用超過 16 KB，碰到左邊空的那一頁，當場 page fault。</text>
+</svg>
+<figcaption>@@FIG:f-stack@@ — 橘色的頁不在任何一段 VMA 裡，碰到的人整個行程結束，旁邊的堆疊不會被寫壞。</figcaption>
+</figure>
+<!--/gen:f-stack-->
+<p>執行緒的函式最後會 <code>ret</code>，<code>ret</code> 會從堆疊上拿一個位址跳過去。新的堆疊是空的，那裡沒有位址。所以 <code>thread_start</code> 不直接從使用者的函式開始，而是從自己的 <code>first</code> 開始。<code>first</code> 呼叫那個函式，它回來之後就呼叫 <code>thread_exit</code>，把回傳值交出去。</p>
+<p>kernel 這一邊和 fork 幾乎一樣，差別是什麼都不用抄：</p>
+@@L path=kernel/task.c lines=@TT@ hot=@TTH@ cap="task_thread：多一個在跑的人"@@
+<p>第一次被換進來的時候，它走的是 fork 的子行程那一條路（Step 26）：kernel 堆疊頂端有一份做好的現場，還原暫存器、<code>iret</code>，就到了 <code>fn</code>。CR3 不用換，因為行程是同一個。</p>
+<p>堆疊那一段要由別人還。執行緒結束的時候還站在上面，自己把它 <code>munmap</code> 掉的話，下一個 <code>push</code> 就沒有地方放。所以 <code>thread_end</code> 先等它結束，再還。</p>
+<div class="ask"><p class="q">執行緒的堆疊用超過會怎樣？</p>
+<p><strong>要看底下是什麼。如果緊接著就是別條的堆疊，會安靜地寫壞別人，很久以後才在不相干的地方當掉。所以每個堆疊底下都留一頁不映射，叫 guard page，碰到就 page fault，當場死在犯錯的那一行。函式裡有很大的陣列時還是可能一步跨過那一頁，編譯器有選項（-fstack-clash-protection）會讓它一頁一頁碰過去。</strong></p>
+<p>myVibeOS：<code>mmap</code> 的每一段之間都空一頁，所以不用另外做。上面那一行「a stack that is too deep -1」就是這樣來的，旁邊那條的堆疊沒有被碰到。</p></div>
+
+<h2 id="leave">兩種結束</h2>
+<h3>先跑一次：誰結束了什麼</h3>
+@@O run=step49/share lines=14-26 marks=14,17,18,19,22,23,24@@
+<ol class="marks">
+<li>另一條呼叫 <code>exit(5)</code>，整個行程以 5 結束。<code>main</code> 返回也一樣，還在睡的那條一起走。</li>
+<li>一條寫壞指標，整個行程結束，<code>wait</code> 拿到 -1。</li>
+<li>第一條呼叫 <code>thread_exit</code>，只有它走。剩下的那條照樣跑。</li>
+<li>最後一條走了，行程才算結束。</li>
+<li>堆疊用超過，碰到空的那一頁。</li>
+<li>四個人都在睡，signal 只吵醒一個，處理函式只跑一次。</li>
+<li>沒有人醒著的時候一樣停得掉。</li>
+</ol>
+<p><code>thread_exit</code> 簡單：這一條變成 zombie，等人來 <code>join</code>。麻煩的是 <code>exit</code>。別條可能睡在 pipe 上，可能正拿著一把 mutex，不能直接把它們從環上拔掉。這個問題 Step 28 遇過，答案也一樣：只做記號，讓它們自己走到門口。</p>
+<!--gen:f-leave-->
+<figure class="fig" id="f-leave">
+<svg viewBox="0 0 900 360" role="img" aria-label="第二條呼叫 exit：記下 ending、叫醒睡著的。第一條從 read 醒來拿到 EINTR，走到門口結束；第三條在 ring 3 空轉，下一個 tick 進 kernel，走到門口結束。最後一條關檔案、叫醒父行程">
+<defs><marker id="f-leave-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">時間往右</text>
+<text class="s-key" x="20" y="71">第一條</text>
+<text class="s-key" x="20" y="151">第二條</text>
+<text class="s-key" x="20" y="231">第三條</text>
+<rect class="s-box r-asm" x="100" y="46" width="230" height="40" rx="6"/>
+<text class="s-lbl" x="215" y="70.5" text-anchor="middle">睡在 read</text>
+<rect class="s-box r-dev" x="100" y="126" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="155" y="150.5" text-anchor="middle">exit(5)</text>
+<rect class="s-box r-c" x="218" y="126" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="303" y="150.5" text-anchor="middle">記下 ending 和 5</text>
+<rect class="s-box r-c" x="396" y="126" width="110" height="40" rx="6"/>
+<text class="s-lbl" x="451" y="150.5" text-anchor="middle">自己先走</text>
+<rect class="s-box r-asm" x="100" y="206" width="420" height="40" rx="6"/>
+<text class="s-lbl" x="310" y="230.5" text-anchor="middle">在 ring 3 空轉</text>
+<line x1="300" y1="124" x2="340" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leave-ar)"/>
+<rect class="s-box r-c" x="342" y="46" width="190" height="40" rx="6"/>
+<text class="s-lbl" x="437" y="70.5" text-anchor="middle">醒來，read 回 -EINTR</text>
+<rect class="s-box r-c" x="540" y="46" width="130" height="40" rx="6"/>
+<text class="s-lbl" x="605" y="70.5" text-anchor="middle">門口：走</text>
+<rect class="s-box r-c" x="528" y="206" width="142" height="40" rx="6"/>
+<text class="s-lbl" x="599" y="230.5" text-anchor="middle">tick 進 kernel</text>
+<rect class="s-box r-c" x="678" y="206" width="192" height="40" rx="6"/>
+<text class="s-lbl" x="774" y="230.5" text-anchor="middle">門口：走。我是最後一條</text>
+<line x1="774" y1="248" x2="774" y2="284" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-leave-ar)"/>
+<rect class="s-box r-bios" x="620" y="286" width="250" height="40" rx="6"/>
+<text class="s-lbl" x="745" y="310.5" text-anchor="middle">關檔案、叫醒父行程</text>
+<text class="s-sm" x="20" y="300">「門口」就是回 ring 3 之前的 signal_deliver。</text>
+<text class="s-sm" x="20" y="322">走到那裡的時候，手上沒有鎖、沒有做到一半的事。</text>
+</svg>
+<figcaption>@@FIG:f-leave@@ — 沒有人去拔掉別人。每一條都是自己走出去的，和收到 SIGKILL 一樣。</figcaption>
+</figure>
+<!--/gen:f-leave-->
+@@L path=kernel/signal.c lines=@SD@ hot=@SDH@ cap="signal_deliver：回 ring 3 的門口"@@
+<p>最後走的那一條負責收拾：關檔案、把子行程交給 pid 0、叫醒父行程。在那之前什麼都不能拆，因為別條可能還在用。</p>
+@@L path=kernel/task.c lines=@TE@ hot=@TEH@ cap="task_exit：最後一條走的人關燈"@@
+<p>其他幾件和「整個行程」有關的事，也要想清楚是誰：</p>
+<table class="t">
+<thead><tr><th>做什麼</th><th>結果</th></tr></thead>
+<tbody>
+<tr><td><code>fork</code></td><td>子行程只有呼叫的那一條。別條的堆疊還是會抄過去，只是沒有人在上面</td></tr>
+<tr><td><code>exec</code></td><td>新的程式載好之後，先讓別條都走，再換。剩下的這一條變成第一條</td></tr>
+<tr><td><code>wait</code></td><td>子行程是整個行程的，哪一條都能等。兩條等同一個，只有一條拿得到</td></tr>
+<tr><td>signal</td><td>送給行程。有人醒著就等他走到門口，都睡著才叫醒一條</td></tr>
+</tbody>
+</table>
+
+<h2 id="asleep">睡著的時候，別條動了手腳</h2>
+<h3>先跑一次：不拿參考</h3>
+<p>一條睡在 <code>read</code> 裡，另一條把那個 fd 關掉。把這一章加的參考拿掉，就會這樣：</p>
+@@C run=step49/noref@@
+@@O run=step49/noref lines=1-3 marks=3@@
+<ol class="marks">
+<li>@NOREF@</li>
+</ol>
+<p>以前 <code>sock_close</code> 的註解寫著「沒有 fd 指著它了，也就不可能有人睡在上面」。一個行程一條的時候這是對的，因為睡著的人沒辦法自己去關。現在關的人和睡的人不是同一條。</p>
+<!--gen:f-ref-->
+<figure class="fig" id="f-ref">
+<svg viewBox="0 0 900 300" role="img" aria-label="睡著的 read 自己也算一個使用的人：refs 是 2。另一條 close 之後剩 1，東西還在；read 做完放手才變 0，真的關掉">
+<defs><marker id="f-ref-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">開檔物件有幾個人在用</text>
+<rect class="s-box r-asm" x="20" y="42" width="196" height="46" rx="6"/>
+<text class="s-lbl" x="118" y="62" text-anchor="middle">read 開始</text>
+<text class="s-sm" x="118" y="79" text-anchor="middle">fd 表、read 自己</text>
+<rect class="s-box" x="83" y="104" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="118" y="128.5" text-anchor="middle">2</text>
+<line x1="218" y1="65" x2="236" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ref-ar)"/>
+<rect class="s-box r-dev" x="238" y="42" width="196" height="46" rx="6"/>
+<text class="s-lbl" x="336" y="62" text-anchor="middle">另一條 close</text>
+<text class="s-sm" x="336" y="79" text-anchor="middle">read 自己</text>
+<rect class="s-box" x="301" y="104" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="336" y="128.5" text-anchor="middle">1</text>
+<line x1="436" y1="65" x2="454" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ref-ar)"/>
+<rect class="s-box r-asm" x="456" y="42" width="196" height="46" rx="6"/>
+<text class="s-lbl" x="554" y="62" text-anchor="middle">資料來了，read 醒來</text>
+<text class="s-sm" x="554" y="79" text-anchor="middle">read 自己</text>
+<rect class="s-box" x="519" y="104" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="554" y="128.5" text-anchor="middle">1</text>
+<line x1="654" y1="65" x2="672" y2="65" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ref-ar)"/>
+<rect class="s-box r-asm" x="674" y="42" width="196" height="46" rx="6"/>
+<text class="s-lbl" x="772" y="62" text-anchor="middle">read 做完</text>
+<text class="s-sm" x="772" y="79" text-anchor="middle">沒有人</text>
+<rect class="s-box r-c" x="737" y="104" width="70" height="40" rx="6"/>
+<text class="s-lbl" x="772" y="128.5" text-anchor="middle">0</text>
+<text class="s-sm" x="772" y="168" text-anchor="middle">現在才真的關</text>
+<text class="s-head" x="20" y="206">沒有拿參考的話</text>
+<rect class="s-box" x="20" y="220" width="196" height="40" rx="6"/>
+<text class="s-lbl" x="118" y="244.5" text-anchor="middle">read 開始：1</text>
+<line x1="218" y1="240" x2="236" y2="240" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ref-ar)"/>
+<rect class="s-box r-bios" x="238" y="220" width="196" height="40" rx="6"/>
+<text class="s-lbl" x="336" y="244.5" text-anchor="middle">close：0，馬上還掉</text>
+<line x1="436" y1="240" x2="454" y2="240" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ref-ar)"/>
+<rect class="s-box r-bios" x="456" y="220" width="196" height="40" rx="6"/>
+<text class="s-lbl" x="554" y="244.5" text-anchor="middle">別人拿去用</text>
+<line x1="654" y1="240" x2="672" y2="240" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-ref-ar)"/>
+<rect class="s-box r-bios" x="674" y="220" width="196" height="40" rx="6"/>
+<text class="s-lbl" x="772" y="244.5" text-anchor="middle">read 醒來，碰到它</text>
+</svg>
+<figcaption>@@FIG:f-ref@@ — 關掉的是號碼，不是東西。最後一個用的人走了，東西才還。</figcaption>
+</figure>
+<!--/gen:f-ref-->
+@@L path=kernel/file.c lines=@GR@ hot=@GRH@ cap="grab：睡之前先抓住"@@
+<p>所以每一個會睡的 system call，從查到那個 fd 起，到做完為止，自己都算一個使用的人。別條關掉的只是號碼，東西還在。加減人數要用 <code>lock</code> 開頭的指令，因為讀寫 pipe 的路不拿大鎖（Step 43），兩個行程可以同時在兩顆 CPU 上加減同一個數字。</p>
+<h3>先跑一次：等硬碟的時候，那一頁沒了</h3>
+<p>第二個地方是 page fault。程式的內容是用到才從檔案讀的（Step 35），讀的時候會睡。開機測試讓每讀一個磁區就換人，再把「醒來再看一次」拿掉：</p>
+@@C run=step49/page@@
+@@O run=step49/page lines=1-3 marks=1,2,3@@
+<ol class="marks">
+<li>@PAGE1@</li>
+<li>@PAGE2@</li>
+<li>@PAGE3@</li>
+</ol>
+@@L path=kernel/vm.c lines=@VF@ hot=@VFH@ cap="vm_fault：檔案的一頁"@@
+<p>睡一覺起來，三件事都可能變了：別條已經把這一頁弄進來、別條把這一段拿掉、連檔案都關了。所以睡之前抄下「我要的是哪一段」，自己拿一份檔案的參考；醒來拿抄下的去比，不對就什麼都不做，回去重做那條指令。該 page fault 的就再 page fault 一次，這次看到的是新的樣子。</p>
+<p>這是一條通用的規矩：<strong>睡之前看到的東西，醒來都不算數。</strong>fd 的空號也是這樣，<code>open</code> 要等檔案開好了才去找空號，先找好再睡的話，兩條會拿到同一個。</p>
+
+<h2 id="one">先不准同時跑</h2>
+<h3>先跑一次：兩條空轉的</h3>
+<p>@@S:why@@ 的最後一行，兩條都在空轉，機器有兩顆、四顆 CPU 也一樣，同一個時間只有一條在跑。做法是排程挑下一個的時候多看一眼：</p>
+@@L path=kernel/task.c lines=@EW@ hot=@EWH@ cap="elsewhere：它有別條正在別顆上嗎"@@
+<p>為什麼要這樣？Step 43 讓 page fault、<code>sbrk</code> 和 pipe 都不拿大鎖，理由寫著「自己的位址空間只有自己在用」。現在這句話不對了。不過只要同一個行程的不會同時跑，它就暫時又對了：這一條在 kernel 裡的時候，別條都停著。</p>
+<p>這和 Step 41 的大鎖是同一招：先讓它對，再讓它快。這一章只要處理「睡著的時候換人」，下一章才處理「真的同時」。</p>
+<div class="ask"><p class="q">只有一顆 CPU，開執行緒有用嗎？</p>
+<p><strong>有。一條在等硬碟或網路的時候，另一條可以繼續算，或繼續回應使用者；程式也比較好寫，每件事各自從頭寫到尾。純計算不會變快，還會多一點切換的成本。要變快，得有兩顆以上的 CPU，而且工作要真的切得開。</strong></p>
+<p>myVibeOS：到這一章為止，就算有兩顆 CPU，也只有上面說的前兩個好處。</p></div>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>每一條都傳 &amp;i</h3><dl><dt>症狀</dt><dd>三條都做了同一份工作，有的沒人做</dd><dt>後果</dt><dd>有時候剛好對，換一台機器就錯</dd><dt>正解</dt><dd>每條給自己的一格，或直接傳數字（@@S:born@@）</dd></dl></div>
+<div class="pit"><h3>函式直接 ret</h3><dl><dt>症狀</dt><dd>工作做完了，然後整個行程死掉</dd><dt>後果</dt><dd>從空的堆疊拿到亂七八糟的返回位址</dd><dt>正解</dt><dd>從一個小函式開始，它會呼叫 <code>thread_exit</code></dd></dl></div>
+<div class="pit"><h3>自己還自己的堆疊</h3><dl><dt>症狀</dt><dd><code>munmap</code> 之後的下一條指令就 page fault</dd><dt>後果</dt><dd>整個行程結束</dd><dt>正解</dt><dd>由 <code>join</code> 的人還</dd></dl></div>
+<div class="pit"><h3>system call 裡只查一次 fd</h3><dl><dt>症狀</dt><dd>平常都好，有人剛好在這時關掉就停機</dd><dt>後果</dt><dd>碰到已經還掉的記憶體</dd><dt>正解</dt><dd>自己拿一份參考，做完才放（@@S:asleep@@）</dd></dl></div>
+<div class="pit"><h3>第一條走了就當成行程結束</h3><dl><dt>症狀</dt><dd>父行程太早醒來，位址空間被拆掉</dd><dt>後果</dt><dd>還在跑的那一條踩在空的頁上</dd><dt>正解</dt><dd>數還剩幾條，到 0 才算（@@S:leave@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結與下一步</h2>
+<ul>
+<li>行程擁有東西，執行緒在跑。多一條只多一份堆疊與暫存器（@@S:split@@）。</li>
+<li>使用者的堆疊由程式自己準備，底下空一頁；第一個函式不能直接 <code>ret</code>（@@S:born@@）。</li>
+<li><code>thread_exit</code> 是一條，<code>exit</code> 是全部；別條自己走到門口，最後一條收拾（@@S:leave@@）。</li>
+<li>睡之前看到的，醒來都要再看一次（@@S:asleep@@）。</li>
+<li>這一章還不准同一個行程在兩顆上一起跑（@@S:one@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：一個行程最多 16 條，堆疊固定 16 KB。沒有給程式用的鎖，所以兩條同時 <code>malloc</code> 會出事。一條關掉 fd，不會叫醒正睡在上面的另一條；<code>accept</code> 沒有期限，那樣就要等到行程結束。只在 QEMU 裡試過。</p>
+<p>下一章把 <code>elsewhere</code> 那一行拿掉，讓兩條真的同時跑。那時 Step 43 省掉的鎖都要還回來。</p>
+
+<details class="quiz"><summary>自我測驗 1：切換到同一個行程的另一條執行緒，比切換到別的行程便宜在哪裡？</summary><p>不用換 CR3，所以 TLB 裡的翻譯都還能用。換行程的話，寫 CR3 會把它們清掉，接下來每一頁第一次碰都要重新查表。</p></details>
+<details class="quiz"><summary>自我測驗 2：兩條執行緒共用同一個 fd，各自 <code>read</code> 同一個檔案。會讀到一樣的東西嗎？</summary><p>不會。位移在開檔物件裡，大家共用一個。一次 <code>read</code> 從頭到尾拿著那個檔案的鎖（Step 35），所以各拿到不同的一段，合起來剛好是整個檔案。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>exit</code> 為什麼不直接把別條從環上拿掉？那樣不是比較快？</summary><p>它可能正睡在 kernel 裡，手上拿著一把 mutex、或多算了一個開檔物件的人數。拿掉之後，那把鎖永遠不會放，那個檔案永遠不會關。走到回 ring 3 的門口時，手上一定什麼都沒有。</p></details>
+<details class="quiz"><summary>自我測驗 4：<code>exec</code> 為什麼等新的程式整個載好了，才叫別條走？</summary><p>載入可能失敗，例如檔名打錯。那時要回一個錯誤，讓原本的程式繼續跑。先把別條趕走的話，就算回了錯誤，也已經少了幾個人。</p></details>

@@ -280,8 +280,6 @@ void task_reap(void) {
     }
 }
 
-/* pick（Step 41）：第 n 顆 CPU 的下一個。從 prev 的下一個找起；prev 不在環上（是 idle）就從頭。沒有回 0。
- *  正在別顆上跑的是 RUNNING，不會挑到。pid 0 只在第 0 顆上跑：它就是那一顆的 idle，讓別顆拿走的話，第 0 顆沒事做時就沒有東西可以跑 */
 /* elsewhere（Step 49）：這個行程有一條正在別顆上跑。那時它的其他條先不跑：#PF、sbrk 與 pipe 不拿大鎖，靠的是「自己的位址空間只有自己在用」*/
 static int elsewhere(const struct task *t, uint32_t n) {
     for (uint32_t i = 0; t->proc->threads > 1 && i < MAX_CPUS; i++) {
@@ -290,6 +288,8 @@ static int elsewhere(const struct task *t, uint32_t n) {
     return 0;
 }
 
+/* pick（Step 41）：第 n 顆 CPU 的下一個。從 prev 的下一個找起；prev 不在環上（是 idle）就從頭。沒有回 0。
+ *  正在別顆上跑的是 RUNNING，不會挑到。pid 0 只在第 0 顆上跑：它就是那一顆的 idle，讓別顆拿走的話，第 0 顆沒事做時就沒有東西可以跑 */
 static struct task *pick(uint32_t n, struct task *prev) {
     struct task *first = prev->next ? prev->next : &task0, *t = first;
     do {

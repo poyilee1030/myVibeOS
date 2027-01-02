@@ -49,7 +49,7 @@ int signal_pending(const struct task *t) {
     return must_leave(t) || (t->proc->pending & ~t->blocked) != 0;
 }
 
-/* 送給行程，由其中一個 task 去處理（Step 49）。有人醒著就等他自己走到門口；大家都睡著才叫醒一個，叫醒全部的話，沒有處理到的也會白白回 -EINTR。
+/* 送給行程，由其中一個 task 去處理（Step 49）。有人醒著就等他自己走到門口；大家都睡著才叫醒一個，叫醒全部的話，還沒有人處理之前，醒來的都會白白回 -EINTR。
  *  「醒著」的那個可能正要睡下去：他睡之前會先看一次（wait.c），看得到剛記下的這一個 */
 void signal_send(struct process *p, int sig) {
     uint32_t flags = irq_save();
