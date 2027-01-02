@@ -262,7 +262,7 @@ static void become(char *name, int events, int requests, int pixels) {
 
 static void launch(const char *name) {
     static int nth;                               /* 第幾個開的：每個往右下移一點，不要完全蓋住 */
-    int w = 200, h = 160, bytes = w * h * 4, ev[2], rq[2];
+    int w = 200, h = 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
     int pixels = shm(bytes + FONT_BYTES), at = pixels < 0 ? pixels : mmap(pixels, bytes + FONT_BYTES, MAP_SHARED);
     struct window *new = at < 0 ? 0 : window_open(name, 60 + nth % 6 * 120, 60 + nth % 6 * 60, w, h, 0xFFFFFF);
     if (new && pipe(ev) == 0 && pipe(rq) == 0) {
@@ -288,6 +288,8 @@ static void launch(const char *name) {
     }
     puts("desk: cannot open another window\n");
     if (new) window_close(new);
+    close(ev[0]);                                 /* 只開成一條的話。還沒開的是 -1：-EBADF，沒關係 */
+    close(ev[1]);
     if (at >= 0) munmap(at);
     if (pixels >= 0) close(pixels);
 }
