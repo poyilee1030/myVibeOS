@@ -537,6 +537,8 @@ void task_exit(void) {
             vm_close_files(p->vm);       /* Step 35：對到記憶體裡的也是，不然父行程 wait 之前都刪不掉 */
         }
         process_exited(p->pid);          /* Step 20：還沒結束的子行程交給 pid 0 */
+    } else if (p->pending) {
+        signal_pass(current);            /* 剛才送來的時候以為我會走到門口，所以沒有叫醒別人：現在叫 */
     }
     current->state = TASK_ZOMBIE;
     wake_all(&current->exited);          /* Step 25：叫醒在等它的人 */

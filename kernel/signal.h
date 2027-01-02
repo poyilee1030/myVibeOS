@@ -15,6 +15,7 @@ struct regs;
 
 int  signal_pending(const struct task *t);             /* 有沒有現在就該處理的 signal：睡著的人醒來先看這個 */
 void signal_send(struct process *p, int sig);          /* 記下來、叫醒；中斷 handler 裡也能用 */
+void signal_pass(const struct task *leaving);      /* 一條執行緒要結束了、行程還在：收到還沒處理的，叫別條去處理（Step 49）*/
 void signal_foreground(int sig);                       /* 送給前景那一組（鍵盤的 IRQ1 用）*/
 void signal_deliver(struct regs *r);                   /* 三個中斷入口的最後呼叫；r 不是要回 ring 3 就什麼都不做 */
 void signal_exec(struct task *t);                      /* exec：處理函式的位址在新程式裡沒有意義，改回預設 */

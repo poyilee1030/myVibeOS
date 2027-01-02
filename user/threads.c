@@ -77,14 +77,20 @@ static void belongings(void) {
 static volatile int stop;
 static int busy(void *arg) { (void)arg; while (!stop) { } return 0; }
 
+static struct psent list[136];
+static int rows_of(int pid) {
+    int n = ps(list, 136), rows = 0;
+    for (int i = 0; i < n; i++) rows += list[i].pid == (unsigned)pid;
+    return rows;
+}
+
 /* 兩條都不讓出、不呼叫 kernel；幾顆 CPU 都一樣，同一個時間只有一條在跑 */
 static void one_at_a_time(void) {
-    static struct psent list[32];
     struct thread *t[2];
     int most = 0;
     for (int i = 0; i < 2; i++) t[i] = thread_start(busy, 0);
     for (int k = 0; k < 20; k++) {
-        int n = ps(list, 32), on = 0;
+        int n = ps(list, 136), on = 0;
         for (int i = 0; i < n; i++) on += list[i].pid == (unsigned)getpid() && list[i].cpu >= 0;
         if (on > most) most = on;
         sleep(10);
@@ -271,10 +277,7 @@ static void endings(void) {
 
 /* ------------------------------------------------------------ fork、exec、wait、signal */
 static int count_me(void) {
-    static struct psent list[32];
-    int n = ps(list, 32), mine = 0;
-    for (int i = 0; i < n; i++) mine += list[i].pid == (unsigned)getpid();
-    return mine;
+    return rows_of(getpid());
 }
 
 static int forker(void *arg) {
@@ -325,6 +328,54 @@ static volatile int calls, broken;
 static void handler(int sig) { (void)sig; calls++; }
 static int napper(void *arg) { (void)arg; if (sleep(300) != 0) broken++; return 0; }
 static void all_asleep(void) { thread_start(sleeper, 0); sleep(60000); }
+
+/* 送的人看到有一條醒著，就不叫醒睡著的；可是那一條正要走，不會再到門口。兩顆 CPU 才撞得到：它在大鎖外面等我送完 */
+static volatile int *shared;
+static int goer(void *arg) { (void)arg; shared[0] = 1; while (!shared[1]) { } return 0; }
+static void one_leaves(void) { thread_start(goer, 0); sleep(2000); exit(77); }
+
+static void leaving(void) {
+    int good = 0;
+    shared = (volatile int *)(long)mmap(-1, 4096, MAP_SHARED);
+    for (int i = 0; i < 10; i++) {
+        int code = -99;
+        shared[0] = shared[1] = 0;
+        int pid = fork();
+        if (pid == 0) one_leaves();
+        while (!shared[0]) { }
+        sleep(10);
+        struct sysinfo then, now;
+        sysinfo(&then);
+        shared[1] = 1;
+        kill(pid, SIGTERM);
+        wait(pid, &code);
+        sysinfo(&now);
+        good += code == 128 + SIGTERM && now.ticks - then.ticks < now.hz;   /* 沒有人叫醒它的話，要等它自己睡醒 */
+    }
+    munmap((int)(long)shared);
+    label("a signal while one thread leaves and the other sleeps: ");
+    putd(good);
+    puts(" of 10 stopped at once\n");
+}
+
+/* 兩個行程各 16 條：ps 要全部列得出來 */
+static void fill(void) { for (int i = 0; i < 15; i++) thread_start(sleeper, 0); }
+static void crowd(void) {
+    int pid = fork();
+    if (pid == 0) { fill(); sleep(60000); }
+    int other = fork();
+    if (other == 0) { fill(); sleep(60000); }
+    sleep(100);
+    label("ps shows ");
+    putd(rows_of(pid));
+    puts(" and ");
+    putd(rows_of(other));
+    puts(" threads of two full processes\n");
+    kill(pid, SIGKILL);
+    kill(other, SIGKILL);
+    wait(pid, 0);
+    wait(other, 0);
+}
 
 static void signals(void) {
     signal(SIGTERM, handler);
@@ -448,6 +499,25 @@ static int slow_disk(void) {
 static int spin(void *arg) { (void)arg; for (;;) { } return 0; }
 static int typist(void *arg) { (void)arg; return read(0, got, 1); }
 
+/* 一條在等鍵盤，另一條把它要放字的地方 munmap 掉：那個字要留給下一個讀的人 */
+static int page_reader(void *arg) { return read(0, arg, 1); }
+static int typed(void) {
+    int at = mmap(-1, 4096, 0), v = 0;
+    struct thread *t = thread_start(page_reader, (void *)(long)at);
+    sleep(50);
+    munmap(at);
+    puts("threads: nowhere to put it, type x\n");
+    thread_end(t, &v);
+    label("that read returned ");
+    putd(v);
+    int n = read(0, got, 1);
+    got[1] = 0;
+    puts(", the next one got ");
+    puts(n == 1 ? got : "NOTHING");
+    puts("\n");
+    return 0;
+}
+
 static int same(const char *a, const char *b) {
     while (*a && *a == *b) a++, b++;
     return *a == *b;
@@ -457,6 +527,7 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         if (same(argv[1], "alone")) return count_me() == 1 && gettid() == getpid() ? 1 : 99;
         if (same(argv[1], "slow")) return slow_disk();
+        if (same(argv[1], "typed")) return typed();
         thread_start(spin, 0);
         thread_start(typist, 0);
         puts("threads: three of them, press Ctrl+C\n");
@@ -470,6 +541,8 @@ int main(int argc, char **argv) {
     many_fds();
     endings();
     signals();
+    leaving();
+    crowd();
     many();
     families();
     puts(failed ? "threads: FAILED\n" : "threads: all as expected\n");

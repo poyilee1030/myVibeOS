@@ -51,27 +51,40 @@ int signal_pending(const struct task *t) {
 
 /* 送給行程，由其中一個 task 去處理（Step 49）。有人醒著就等他自己走到門口；大家都睡著才叫醒一個，叫醒全部的話，還沒有人處理之前，醒來的都會白白回 -EINTR。
  *  「醒著」的那個可能正要睡下去：他睡之前會先看一次（wait.c），看得到剛記下的這一個 */
+static void find_someone(const struct process *p, int sig, const struct task *leaving) {
+    struct task *sleeper = 0;
+    for (struct task *t = task_first()->next; t != task_first(); t = t->next) {
+        if (t->proc != p || t == leaving || t->state == TASK_ZOMBIE || (t->blocked & BIT(sig))) {
+            continue;
+        }
+        if (t->state != TASK_BLOCKED || !t->interruptible) {
+            return;                    /* 醒著 */
+        }
+        sleeper = sleeper ? sleeper : t;
+    }
+    if (sleeper) {
+        wait_remove(sleeper);
+        task_ready(sleeper);
+    }
+}
+
 void signal_send(struct process *p, int sig) {
     uint32_t flags = irq_save();
-    struct task *sleeper = 0;
-    int awake = 0;
     sched_lock();                      /* Step 43：和「看有沒有、再睡下去」（wait.c）用同一把，中間插不進來 */
     if (p->handler[sig] != SIG_IGN) {  /* 忽略的連記都不記，也不把它吵醒 */
         p->pending |= BIT(sig);
-        for (struct task *t = task_first()->next; t != task_first(); t = t->next) {
-            if (t->proc != p || t->state == TASK_ZOMBIE || (t->blocked & BIT(sig))) {
-                continue;
-            }
-            if (t->state == TASK_BLOCKED && t->interruptible) {
-                sleeper = sleeper ? sleeper : t;
-            } else {
-                awake = 1;
-            }
-        }
-        if (sleeper && !awake) {
-            wait_remove(sleeper);
-            task_ready(sleeper);
-        }
+        find_someone(p, sig, 0);
+    }
+    sched_unlock();
+    irq_restore(flags);
+}
+
+/* 這一條要結束了，不會再走到門口。送 signal 的人可能正是看到它醒著，才沒有叫醒別人：換它去叫 */
+void signal_pass(const struct task *leaving) {
+    uint32_t flags = irq_save();
+    sched_lock();
+    for (int sig = 1; sig < NSIG; sig++) {
+        if (leaving->proc->pending & BIT(sig)) find_someone(leaving->proc, sig, leaving);
     }
     sched_unlock();
     irq_restore(flags);

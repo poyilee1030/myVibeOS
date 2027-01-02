@@ -193,6 +193,9 @@ int sock_read(struct socket *s, uint32_t ubuf, uint32_t len) {
         if (e && !s->head) {           /* 時間到的同一刻也可能剛好有東西來 */
             return e;
         }
+        if (user_pages_in(ubuf, len, 1) != 0) {
+            return -EFAULT;            /* 等的時候別條執行緒把這一塊 munmap 掉了（Step 49）：封包留給下一個人。這裡可能又睡過，所以回去再看有沒有 */
+        }
     }
     struct packet *p = s->head;
     uint32_t n = p->len < len ? p->len : len;

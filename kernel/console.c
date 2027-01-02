@@ -55,7 +55,13 @@ int console_read(uint32_t ubuf, uint32_t len) {
         return 0;
     }
     int c;
-    while ((c = keyboard_getchar()) < 0) {
+    for (;;) {
+        if (user_pages_in(ubuf, most, 1) != 0) {
+            return -EFAULT;            /* 每次醒來都再看：睡著的時候，別條執行緒可能把這一塊 munmap 掉了（Step 49）*/
+        }
+        if ((c = keyboard_getchar()) >= 0) {
+            break;
+        }
         if (keyboard_wait() != 0) {
             return -EINTR;             /* Step 28 */
         }

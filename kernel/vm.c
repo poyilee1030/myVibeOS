@@ -227,7 +227,7 @@ static uint32_t find_gap(const struct vm *vm, uint32_t len) {
     uint32_t at = USER_MMAP_LOW;
     for (int i = 0; i < VM_AREAS; i++) {
         const struct vm_area *a = &vm->area[i];
-        if (len > USER_SPACE_END - at) {
+        if (at >= USER_SPACE_END || len > USER_SPACE_END - at) {   /* 最後一段貼著尾巴的話，空一頁就超過了 */
             return 0;
         }
         if (at < PAGE_UP(a->end) + PAGE_SIZE && a->start < at + len + PAGE_SIZE) {

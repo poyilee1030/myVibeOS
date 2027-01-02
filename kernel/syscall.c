@@ -247,7 +247,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
-#define PS_MAX 32
+#define PS_MAX (MAX_PROCS * THREAD_MAX + 8)   /* 一條一格（Step 49），再加 kernel 自己的。放在 heap：4 KB 的堆疊放不下 */
 static int32_t sys_ps(struct regs *r) {
     uint32_t ubuf = r->ebx, max = r->ecx;
     if ((int32_t)max < 0) {
@@ -259,9 +259,13 @@ static int32_t sys_ps(struct regs *r) {
     if (!user_range_ok(ubuf, max * sizeof(struct psent), 1)) {
         return -EFAULT;                /* 先確定整段放得下，不要抄到一半才失敗 */
     }
-    struct task_info info[PS_MAX];
+    struct task_info *info = kmalloc((max + 1) * sizeof *info);
+    if (!info) {
+        return -ENOMEM;
+    }
     uint32_t n = task_snapshot(info, max);
-    for (uint32_t i = 0; i < n; i++) {
+    int bad = 0;
+    for (uint32_t i = 0; i < n && !bad; i++) {
         struct psent e;
         zero(&e, sizeof e);
         e.pid = info[i].pid;
@@ -269,11 +273,10 @@ static int32_t sys_ps(struct regs *r) {
         e.cpu = info[i].state == TASK_RUNNING ? (int)info[i].cpu : -1;
         copy_name(e.state, task_state_name(info[i].state), sizeof e.state);
         copy_name(e.name, info[i].name, sizeof e.name);
-        if (copy_to_user(ubuf + i * sizeof e, &e, sizeof e) != 0) {
-            return -EFAULT;            /* 位址看過了，但是那一頁可能在硬碟上、讀不出來 */
-        }
+        bad = copy_to_user(ubuf + i * sizeof e, &e, sizeof e) != 0;   /* 位址看過了，但是那一頁可能在硬碟上、讀不出來 */
     }
-    return (int32_t)n;
+    kfree(info);
+    return bad ? -EFAULT : (int32_t)n;
 }
 
 /* Step 23：刪檔。檔名先抄進 kernel，和 open 一樣 */

@@ -2,8 +2,8 @@
  * task.h — 多工：task（PCB）、context switch、round-robin 排程（Step 13）
  * =============================================================================
  *  task = 一條可以被暫停、之後從停下的地方接著跑的執行流。Step 13 的 task 都是 kernel thread：
- *  全部共用 kernel 的位址空間，各自有一塊 kernel 堆疊。Step 17 起 task 可以帶自己的 page directory
- *  （cr3），schedule 換 task 時一起換 CR3。
+ *  全部共用 kernel 的位址空間，各自有一塊 kernel 堆疊。Step 17 起 task 可以有自己的位址空間，
+ *  schedule 換 task 時一起換 CR3（Step 49 起它屬於行程：task_pd）。
  *
  *  換 task 的時機只有兩個：
  *    task_yield()  自願讓出（合作式）
