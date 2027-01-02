@@ -85,7 +85,7 @@ FS_FILES   = $(shell find fs)
 
 OS_IMG     = build/os.img
 
-.PHONY: all run run-again run-curses run-gui run-web clean user-test tcp-test edit-test
+.PHONY: all run run-again run-curses run-gui run-web clean user-test tcp-test edit-test cc-test
 
 all: $(OS_IMG)
 
@@ -141,7 +141,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf build/threads.elf build/races.elf build/locks.elf build/primes.elf build/gfx.elf build/paint.elf build/desk.elf build/poll.elf build/clock.elf build/wintest.elf build/term.elf build/ptytest.elf build/edit.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf build/threads.elf build/races.elf build/locks.elf build/primes.elf build/gfx.elf build/paint.elf build/desk.elf build/poll.elf build/clock.elf build/wintest.elf build/term.elf build/ptytest.elf build/edit.elf build/cc.elf
 
 build/user_%.o: user/%.c user/ulib.h user/draw.h user/keys.h user/win.h kernel/ansi.h kernel/keymap.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -172,7 +172,7 @@ build/locks.elf: build/user_malloc.o
 # Step 52：畫像素的程式多連一個 draw.o
 build/gfx.elf build/paint.elf build/desk.elf: build/user_draw.o
 build/desk.elf build/term.elf: build/user_keys.o
-build/edit.elf: build/user_malloc.o build/user_lock.o
+build/edit.elf build/cc.elf: build/user_malloc.o build/user_lock.o
 build/clock.elf build/wintest.elf build/term.elf: build/user_win.o build/user_draw.o
 
 # loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF、兩段擠在同一頁的 SHARE.ELF（scripts/badelf.py）
@@ -214,7 +214,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf RACES.ELF=build/races.elf LOCKS.ELF=build/locks.elf PRIMES.ELF=build/primes.elf GFX.ELF=build/gfx.elf PAINT.ELF=build/paint.elf DESK.ELF=build/desk.elf POLL.ELF=build/poll.elf CLOCK.ELF=build/clock.elf WINTEST.ELF=build/wintest.elf TERM.ELF=build/term.elf PTYTEST.ELF=build/ptytest.elf EDIT.ELF=build/edit.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf RACES.ELF=build/races.elf LOCKS.ELF=build/locks.elf PRIMES.ELF=build/primes.elf GFX.ELF=build/gfx.elf PAINT.ELF=build/paint.elf DESK.ELF=build/desk.elf POLL.ELF=build/poll.elf CLOCK.ELF=build/clock.elf WINTEST.ELF=build/wintest.elf TERM.ELF=build/term.elf PTYTEST.ELF=build/ptytest.elf EDIT.ELF=build/edit.elf CC.ELF=build/cc.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
@@ -282,6 +282,34 @@ edit-test:
 	$(HOST_USER) -g -fsanitize=address,undefined -fno-sanitize-recover -Dmain=edit_main -Dmalloc=test_malloc -o build/host/edit.o user/edit.c
 	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -o build/host/edit_host tests/user/edit_host.c build/host/edit.o
 	ASAN_OPTIONS=detect_leaks=0 python3 scripts/edit-test.py build/host/edit_host
+
+# Step 58：在主機上測編譯器：範例、寫錯的程式、亂數產生的程式（scripts/cc-test.py）
+cc-test:
+	@mkdir -p build/host
+	$(HOST_USER) -g -fsanitize=address,undefined -fno-sanitize-recover -Dmain=cc_main -o build/host/cc.o user/cc.c
+	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -o build/host/cc_host tests/user/cc_host.c build/host/cc.o
+	python3 scripts/cc-test.py build/host/cc_host
+
+# Step 58：myVibeOS 裡的測試要用的。tests/cc 的每個程式用 Step 0 的 gcc 也編一份，和 CC 編的比；CCTEST.ELF 一個一個跑。
+#  不放進 os.img，scripts/cc-disk.py 另外做一份硬碟。gcc 不喜歡把字串當成 int 傳，所以關掉那個警告
+CC_TESTS = $(patsubst tests/cc/%.c,build/cc/%.elf,$(filter-out tests/cc/cctest.c,$(wildcard tests/cc/*.c)))
+build/cc/%.c: tests/cc/lib.inc tests/cc/%.c
+	@mkdir -p build/cc
+	cat $^ > $@
+build/cc/%.o: build/cc/%.c
+	$(CC) $(UCFLAGS) -Wno-int-conversion -c -o $@ $<
+build/cc/syscall.o: tests/cc/syscall.S
+	@mkdir -p build/cc
+	$(AS) -o $@ $<
+build/cc/%.elf: build/crt0.o build/cc/%.o build/cc/syscall.o user/elf.ld
+	$(LD) $(LDFLAGS) -n -T user/elf.ld -o $@ $(filter %.o,$^)
+build/cctest.elf: build/crt0.o build/user_cctest.o
+	$(LD) $(LDFLAGS) -n -T user/elf.ld -o $@ $(filter %.o,$^)
+build/user_cctest.o: tests/cc/cctest.c user/ulib.h kernel/syscall_nr.h
+	$(CC) $(UCFLAGS) -Iuser -c -o $@ $<
+build/cc.img: $(OS_IMG) $(CC_TESTS) build/cctest.elf scripts/cc-disk.py scripts/cc_gen.py
+	python3 scripts/cc-disk.py $@
+.PRECIOUS: build/cc/%.c build/cc/%.o
 
 # Step 44：在主機上跑 kernel/tcp.c，對手與時鐘都是假的（tests/net/test_tcp.c）：QEMU 太守規矩，很多路走不到
 tcp-test:
