@@ -33,6 +33,7 @@ static inline uint32_t cpu_id(void) {
     __asm__ volatile ("str %0" : "=r"(tr));
     return tr < TSS_SEL ? 0 : (uint32_t)(tr - TSS_SEL) / 8;
 }
+void     smp_halt_others(void);          /* 停機之前：別顆都停下來。不會再回來（Step 52）*/
 uint32_t smp_count(void);             /* 起來了幾顆，含第 0 顆 */
 const struct cpu *smp_cpu(uint32_t n);
 

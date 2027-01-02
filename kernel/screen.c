@@ -24,6 +24,7 @@
 #include "print.h"
 #include "process.h"
 #include "signal.h"
+#include "smp.h"
 #include "syscall_nr.h"
 #include "vga.h"
 
@@ -126,6 +127,12 @@ void screen_kill(void) {
         struct process *p = process_at(i);
         if (p && p->threads && file_has_screen(p)) signal_send(p, SIGKILL);
     }
+}
+
+/* 停機之前叫這一個：別顆的程式可能還在畫（smp.c）*/
+void screen_halt(void) {
+    if (on) smp_halt_others();
+    screen_leave();
 }
 
 void screen_leave(void) {
