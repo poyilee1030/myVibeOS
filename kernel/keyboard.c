@@ -18,6 +18,7 @@
  *  - IRQ1 handler（中斷裡）：只讀 port 0x60、放進環狀緩衝區。中斷期間其他中斷都被擋住，
  *    越短越好；查表、追蹤修飾鍵、印字都不在這裡做。
  *  - keyboard_getchar()（主迴圈裡）：從緩衝區取 scancode、更新 Shift/Caps 狀態、查表成 ASCII。
+ *  方向鍵、Home、Delete 這些一次是好幾個 byte（Step 57；哪幾個見 keymap.h）：第一個馬上給，其餘的先留在 rest，下一次給。
  *  修飾鍵的狀態只有主迴圈這一半在讀寫，所以不必和中斷共用、不必 volatile。
  * ========================================================================== */
 
@@ -73,6 +74,9 @@ static int lshift, rshift;          /* 左右 Shift 各自記：按著右 Shift 
 static int capslock;                /* Caps Lock 是切換鍵：每「按下」一次翻轉一次 */
 static int capslock_down;           /* Caps Lock 現在是否按著：長按時鍵盤會一直重送 make（typematic）*/
 static int extended;                /* 上一個 byte 是 0xE0，這一個是延伸鍵 */
+static int ctrl;                    /* bit 0 = 左 Ctrl 按著、bit 1 = 右 Ctrl（Step 57）*/
+static char rest[KEY_TEXT_MAX];     /* 一個鍵好幾個 byte：還沒交出去的（Ctrl+C 在中斷裡把它清掉）*/
+static int rest_at, rest_len;
 static struct kbd_stats stats;
 static uint8_t  trace[KBD_TRACE_MAX];
 
@@ -86,16 +90,25 @@ static void caps(int is_down) {
  *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。
  *  文字與圖形模式都要呼叫：兩種模式之間按著的鍵才記得對。 */
 enum { CTRL_C = 1, CTRL_ALT_BACKSPACE };
+static int ctrl_now;                    /* bit 0 = 左邊的按著、bit 1 = 右邊的（前面有 0xE0）*/
+static int gap_ctrl;                    /* 資料流最近一次斷掉的時候，ctrl_now 是多少（Step 57）*/
 static int combo(uint8_t sc, int right) {
-    static int ctrl, alt;               /* bit 0 = 左邊的按著、bit 1 = 右邊的（前面有 0xE0）*/
+    static int alt;
     int bit = right ? 2 : 1;
-    int *held = (sc & ~SC_BREAK) == SC_CTRL ? &ctrl : (sc & ~SC_BREAK) == SC_ALT ? &alt : 0;
+    int *held = (sc & ~SC_BREAK) == SC_CTRL ? &ctrl_now : (sc & ~SC_BREAK) == SC_ALT ? &alt : 0;
     if (held) *held = sc & SC_BREAK ? *held & ~bit : *held | bit;
     if (right) return 0;
-    return ctrl && sc == SC_C ? CTRL_C : ctrl && alt && sc == SC_BACKSPACE ? CTRL_ALT_BACKSPACE : 0;
+    return ctrl_now && sc == SC_C ? CTRL_C : ctrl_now && alt && sc == SC_BACKSPACE ? CTRL_ALT_BACKSPACE : 0;
 }
 
 static int graphic;
+
+/* 資料流在這裡斷了：有些 byte 主控台看不到。讀到這個位置時 resync_if_gap 會處理 */
+static void gap(void) {
+    gap_at   = head;
+    gap_ctrl = ctrl_now;
+    gap_seen = 1;
+}
 
 void keyboard_set_graphic(int on) {
     graphic = on;
@@ -104,8 +117,7 @@ void keyboard_set_graphic(int on) {
         input_key(SC_CAPSLOCK, 1);
         input_key(SC_CAPSLOCK, 0);
     }
-    gap_at = head;                      /* 在一種模式按下 Shift、在另一種放開：主控台沒有看到放開，就和丟過 byte 一樣處理 */
-    gap_seen = 1;
+    gap();                              /* 在一種模式按下 Shift、在另一種放開：主控台沒有看到放開，就和丟過 byte 一樣處理 */
 }
 
 /* 圖形模式：一個鍵一件事。0xE0 開頭的鍵（方向鍵、右 Ctrl…）號碼加 0x80，不和別的鍵混在一起 */
@@ -151,15 +163,14 @@ void keyboard_byte(uint8_t sc) {
     }
     if (what == CTRL_C) {                /* 在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了 */
         tail     = head;                /* 之前打的字都不要了：程式卡住時亂打的，不該變成 shell 的下一行指令 */
-        gap_at   = head;                /* 丟掉的可能有 Shift 的放開碼：和緩衝區滿了一樣處理 */
-        gap_seen = 1;
+        rest_at  = rest_len;            /* 方向鍵給了一半的，也不要了 */
+        gap();                          /* 丟掉的可能有 Shift 的放開碼：和緩衝區滿了一樣處理 */
         signal_group(console_tty.foreground, SIGINT);
         return;                         /* 這個 C 不是字元，不進緩衝區 */
     }
     if (head - tail >= KBD_BUF_SIZE) {
         dropped++;                      /* 滿了：丟掉新的，不覆蓋還沒讀的舊資料 */
-        gap_at   = head;                /* 記下斷在哪：主迴圈讀到這個位置時，丟掉的 byte 本來在這裡 */
-        gap_seen = 1;
+        gap();                          /* 記下斷在哪：主迴圈讀到這個位置時，丟掉的 byte 本來在這裡 */
         return;
     }
     buf[head & (KBD_BUF_SIZE - 1)] = sc;
@@ -174,10 +185,12 @@ int keyboard_wait(void) {
 
 /* 緩衝區裡有沒有打得出字的鍵。只有 Shift、放開碼的話，read 還是要等，所以要看內容，不能只看空不空 */
 int keyboard_ready(void) {
+    char text[KEY_TEXT_MAX];
+    if (rest_at < rest_len) return 1;
     for (uint32_t i = tail; i != head; i++) {
         uint8_t sc = buf[i & (KBD_BUF_SIZE - 1)];
         int after_e0 = i == tail ? extended : buf[(i - 1) & (KBD_BUF_SIZE - 1)] == SC_EXTENDED;
-        if (!after_e0 && !(sc & SC_BREAK) && keymap[sc]) return 1;
+        if (!(sc & SC_BREAK) && key_text(sc | (after_e0 ? 0x80 : 0), 0, 0, 0, text)) return 1;
     }
     return 0;
 }
@@ -203,25 +216,29 @@ static void resync_if_gap(void) {
         lshift = rshift = 0;
         capslock_down = 0;
         extended = 0;
+        ctrl = gap_ctrl;                /* Ctrl 不能當成放開了：Ctrl+C 之後它還按著，而鍵盤只會重送「最後按的那一個」，不會重送它 */
         stats.resyncs++;
     }
     irq_restore(flags);
 }
 
-/* translate：一個 scancode → 一個字元（-1 = 這個 scancode 不產生字元）。主迴圈這一半。 */
+/* translate：一個 scancode → 一個字元（-1 = 這個 scancode 不產生字元）；好幾個 byte 的鍵，後面的放在 rest。主迴圈這一半。 */
 static int translate(uint8_t sc) {
     if (sc == SC_EXTENDED) {            /* 前綴：下一個 byte 才是鍵 */
         extended = 1;
         return -1;
     }
-    if (extended) {                     /* 延伸鍵（方向鍵、右 Ctrl…）：這一步先略過 */
-        extended = 0;
-        return -1;
-    }
-
+    int after_e0 = extended;
+    extended = 0;
     int     released = sc & SC_BREAK;   /* bit 7 = 1：放開 */
     uint8_t code     = sc & ~SC_BREAK;  /* 去掉 bit 7，得到這個鍵的 make code */
 
+    if (code == SC_CTRL) {
+        int bit = after_e0 ? 2 : 1;
+        ctrl = released ? ctrl & ~bit : ctrl | bit;
+        return -1;
+    }
+    if (after_e0) code |= 0x80;         /* 0xE0 0x2A 不是左 Shift：鍵盤在某些鍵前後自己加的 */
     if (code == SC_LSHIFT) { lshift = !released; return -1; }
     if (code == SC_RSHIFT) { rshift = !released; return -1; }
     if (code == SC_CAPSLOCK) {
@@ -232,17 +249,9 @@ static int translate(uint8_t sc) {
         return -1;                      /* 其他鍵的 break code：不產生字元（否則每個字會出現兩次）*/
     }
 
-    int  shift = lshift || rshift;
-    char c     = keymap[code];
-    if (c >= 'a' && c <= 'z') {
-        /* 字母：Shift 和 Caps Lock 各翻一次大小寫，兩個都開就抵銷（Caps 開著按 Shift 打出小寫）*/
-        if (shift != capslock) {
-            c = keymap_shift[code];
-        }
-    } else if (shift) {
-        c = keymap_shift[code];         /* 數字與符號：只看 Shift，Caps Lock 不影響 */
-    }
-    return c ? c : -1;
+    rest_at  = 0;
+    rest_len = key_text(code, lshift || rshift, capslock, ctrl, rest);
+    return rest_len ? rest[rest_at++] : -1;
 }
 
 /* Step 20：可能有兩個 task 同時要字元（例如 shell 與某個也在 read(0) 的使用者程式），
@@ -258,6 +267,7 @@ int keyboard_getchar(void) {
 }
 
 static int getchar_locked(void) {
+    if (rest_at < rest_len) return rest[rest_at++];
     /* 一直取到「拿到一個字元」或「緩衝區空了」為止：Shift 的 make/break 這類不產生字元的
      * scancode 在這裡就消化掉，呼叫的人只會看到字元。 */
     while (tail != head) {

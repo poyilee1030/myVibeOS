@@ -47,6 +47,7 @@ int  file_open(struct task *t, const char *name, uint32_t flags); /* name 已經
 int  file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len);   /* ubuf 是使用者的位址 */
 int  file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len);  /* Step 23：寫穿到硬碟 */
 int  file_lseek(struct task *t, int fd, int32_t off, uint32_t whence);  /* Step 37：移動位移；回新的位移 */
+int  file_rename(const char *from, const char *to);         /* 換名字；兩邊有一邊開著就 -EBUSY（Step 57）*/
 int  file_unlink(const char *name);                                     /* Step 23：開著的不准刪（-EBUSY）*/
 int  file_mkdir(const char *path);                                      /* Step 38：目錄 */
 int  file_rmdir(const char *path);                                      /* 有人的目前目錄在這裡：-EBUSY */

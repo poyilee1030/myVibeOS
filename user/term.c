@@ -10,21 +10,28 @@
  *  【關掉】shell 結束：read 讀到檔尾，這個程式也結束，桌面就拿掉視窗。
  *   視窗先關掉：這個程式被結束，pty 的這一頭沒有人了，shell 與它開的程式收到 SIGHUP（kernel/pty.c）。
  * ========================================================================== */
+#include "ansi.h"
 #include "keys.h"
 #include "win.h"
 
-#define COLS 80
-#define ROWS 25
+#define COLS ANSI_COLS
+#define ROWS ANSI_ROWS
+#define REVERSE 0x100                             /* cells 的這個位元：那一格反白（Step 57）*/
 #define PAPER 0x101418
 #define INK   0xD0D8D0
 
 static struct win w;
-static char cells[ROWS][COLS];
+static unsigned short cells[ROWS][COLS];
+static struct ansi ansi;
 static int cx, cy;
 static unsigned changed;                          /* 第 n 個位元：第 n 列要重畫 */
 
-static void clear_row(int y) {
-    for (int x = 0; x < COLS; x++) cells[y][x] = ' ';
+static int cell(char c) {
+    return (unsigned char)c | (ansi.reverse ? REVERSE : 0);
+}
+
+static void clear_row(int y, int x) {
+    for (; x < COLS; x++) cells[y][x] = (unsigned short)cell(' ');
     changed |= 1u << y;
 }
 
@@ -37,24 +44,33 @@ static void newline(void) {
     for (int y = 0; y < ROWS - 1; y++) {
         for (int x = 0; x < COLS; x++) cells[y][x] = cells[y + 1][x];
     }
-    clear_row(ROWS - 1);
+    clear_row(ROWS - 1, 0);
     changed = ~0u;
 }
 
-/* 和 kernel/vga.c 的 vga_putchar 一樣的規矩：打到第 80 格就換行 */
+/* 和 kernel/vga.c 的 vga_putchar 一樣的規矩：打到第 80 格就換行；ESC 開頭的一串是命令（kernel/ansi.h）*/
 static void put(char c) {
+    int what = ansi_feed(&ansi, c);
     changed |= 1u << cy;                          /* 游標原本在這一列 */
+    if (what == ANSI_MOVE) {
+        cy = ansi.row;
+        cx = ansi.col;
+        changed |= 1u << cy;
+    }
+    if (what == ANSI_CLEAR_LINE) clear_row(cy, cx);
+    for (int y = 0; what == ANSI_CLEAR_ALL && y < ROWS; y++) clear_row(y, 0);
+    if (what != ANSI_PRINT) return;
     switch (c) {
     case '\n': newline(); break;
     case '\r': cx = 0; break;
     case '\b': if (cx > 0) cx--; break;
     case '\t': cx = (cx + 8) & ~7; if (cx >= COLS) newline(); break;
     case '\f':
-        for (int y = 0; y < ROWS; y++) clear_row(y);
+        for (int y = 0; y < ROWS; y++) clear_row(y, 0);
         cx = cy = 0;
         break;
     default:
-        cells[cy][cx++] = c;
+        cells[cy][cx++] = (unsigned short)cell(c);
         if (cx == COLS) newline();
     }
     changed |= 1u << cy;
@@ -66,12 +82,15 @@ static void draw(void) {
     while (!(changed >> top & 1)) top++;
     while (!(changed >> bottom & 1)) bottom--;
     for (int y = top; y <= bottom; y++) {
-        char line[COLS + 1];
         if (!(changed >> y & 1)) continue;
-        for (int x = 0; x < COLS; x++) line[x] = cells[y][x] ? cells[y][x] : ' ';
-        line[COLS] = 0;
-        fill(&w.in, 0, y * GLYPH_H, COLS * GLYPH_W, GLYPH_H, PAPER);
-        text(&w.in, w.font, 0, y * GLYPH_H, line, INK);
+        for (int x = 0, n; x < COLS; x += n) {    /* 一次畫顏色一樣的一段 */
+            char line[COLS + 1];
+            int reverse = cells[y][x] & REVERSE;
+            for (n = 0; x + n < COLS && (cells[y][x + n] & REVERSE) == reverse; n++) line[n] = cells[y][x + n] & 255 ? (char)cells[y][x + n] : ' ';
+            line[n] = 0;
+            fill(&w.in, x * GLYPH_W, y * GLYPH_H, n * GLYPH_W, GLYPH_H, reverse ? INK : PAPER);
+            text(&w.in, w.font, x * GLYPH_W, y * GLYPH_H, line, reverse ? PAPER : INK);
+        }
     }
     fill(&w.in, cx * GLYPH_W, cy * GLYPH_H + GLYPH_H - 2, GLYPH_W, 2, 0xFFFFFF);   /* 游標 */
     win_show(&w, 0, top * GLYPH_H, COLS * GLYPH_W, (bottom - top + 1) * GLYPH_H);
@@ -104,7 +123,7 @@ int main(void) {
         return 1;
     }
     if (w.in.w < COLS * GLYPH_W || w.in.h < ROWS * GLYPH_H) return 1;      /* 桌面給的比 80×25 小：畫下去會寫到外面 */
-    for (int y = 0; y < ROWS; y++) clear_row(y);
+    for (int y = 0; y < ROWS; y++) clear_row(y, 0);
     if (start_shell(&tty) < 0) {
         return 1;
     }
@@ -115,9 +134,9 @@ int main(void) {
         if (p[1].ready) {
             struct event e;
             win_event(&e, 0);
-            int c = key_char(&keys, &e);
-            char byte = (char)c;
-            if (c > 0) write(tty, &byte, 1);
+            char bytes[KEY_BYTES];
+            int n = key_bytes(&keys, &e, bytes);
+            if (n > 0) write(tty, bytes, n);      /* 一個鍵的幾個 byte 一起寫：分開寫的話，讀的人可能只拿到 ESC */
         }
         for (int rounds = 0; p[0].ready && rounds < 8; rounds++) {   /* 一直印不停的程式，也要讓按鍵有機會進來 */
             int n = read(tty, buf, sizeof buf);

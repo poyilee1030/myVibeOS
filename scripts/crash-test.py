@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """crash-test.py — 在每一個寫入點「斷電」一次，檔案系統都不能壞（Step 39）
 
-用法：python3 scripts/crash-test.py [-j 幾個一起跑] [--keep] [--no-journal]        先跑 make
+用法：python3 scripts/crash-test.py [-j 幾個一起跑] [--keep] [--no-journal] [--edit]        先跑 make
 
 【怎麼假裝斷電】
   直接殺掉 QEMU 不算：主機的快取還在，寫過的都在。QEMU 的 blklogwrites 會把 guest 送出的每一次寫入與 flush
@@ -16,6 +16,9 @@
     fsck.py 要通過；目錄樹與每個檔案的內容，不是這個動作之前的、就是之後的，不能是別的樣子；
     日誌的標記已經 flush 過，就一定要是之後的；標記還沒寫，就一定要是之前的。
   開機時重做的那幾次寫入也錄下來，在中間再斷電一次、再開機，結果要一樣。
+
+【--edit】Step 57：不跑 CRASH.ELF，改成用編輯器打開 notes.txt、改一個字、存檔。除了上面那些，
+  不管斷在哪裡，NOTES.TXT 都要是完整的舊的或完整的新的。
 """
 import argparse
 import hashlib
@@ -108,6 +111,7 @@ def main():
     ap.add_argument("-j", type=int, default=os.cpu_count() or 2)
     ap.add_argument("--no-journal", action="store_true", help="沒有日誌的 kernel：只看 fsck.py（看它壞成什麼樣子用的）")
     ap.add_argument("--keep", action="store_true", help="留著暫存的映像檔")
+    ap.add_argument("--edit", action="store_true", help="錄編輯器存檔，不是 CRASH.ELF")
     opt = ap.parse_args()
     tmp = tempfile.mkdtemp(prefix="crash.")
     try:
@@ -123,9 +127,12 @@ def run(tmp, opt):
     base = bytearray(open(disk, "rb").read())
     fs = fsck.find_fs(base)
     size = struct.unpack("<H", base[fs * SECTOR + 19:fs * SECTOR + 21])[0]
-    text, mark = record(disk, f"{tmp}/log", f"{tmp}/serial", ("vibeOS> ", ["c", "r", "a", "s", "h", "ret"]), "crash: done", 90)
-    if "crash: done" not in text or "FAILED" in text[text.index("vibeOS> "):]:
-        sys.exit("FAIL: CRASH.ELF 沒有做完：\n" + text[-1500:])
+    keys, last = ["c", "r", "a", "s", "h", "ret"], "crash: done"
+    if opt.edit:
+        keys, last = [*"edit", "spc", *"notes", "dot", *"txt", "ret", "x", "ctrl-s"], "saved, bytes: 1601"
+    text, mark = record(disk, f"{tmp}/log", f"{tmp}/serial", ("vibeOS> ", keys), last, 90)
+    if last not in text or "FAILED" in text[text.index("vibeOS> "):]:
+        sys.exit("FAIL: 沒有做完：\n" + text[-1500:])
     for w in entries(f"{tmp}/log")[0:mark]:             # 開機測試的寫入：全部算數，這是一開始的硬碟
         if w:
             put(base, w)
@@ -140,6 +147,12 @@ def run(tmp, opt):
             put(img, w)
         if i in clears:
             trees.append(fsck.tree(img))
+    if opt.edit:
+        old = trees[0]["NOTES.TXT"]
+        kinds = [{old: "舊", b"x" + old: "新"}.get(t.get("NOTES.TXT"), "壞") for t in trees]
+        print(f"crash: 每一批做完之後的 NOTES.TXT：{''.join(kinds)}")
+        if "壞" in kinds or kinds[-1] != "新":
+            sys.exit("FAIL: 存檔的中間有一段時間，NOTES.TXT 不是舊的也不是新的")
     has_log = not opt.no_journal
     if has_log and not clears:
         sys.exit("FAIL: 沒有錄到日誌的標記：kernel 沒有照日誌寫")

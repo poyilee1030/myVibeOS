@@ -48,7 +48,12 @@ int main(void) {
     fd = creat("b.txt");
     did("write another file", write(fd, text, 512) == 512);
     close(fd);
-    did("unlink", unlink("b.txt") == 0);
+    did("rename to a new name", rename("b.txt", "c.txt") == 0);       /* Step 57 */
+    fd = creat("grow");
+    did("write a new version", write(fd, text, 600) == 600);
+    close(fd);
+    did("rename over a file", rename("grow", "c.txt") == 0);          /* 兩個目錄項在不同的磁區，舊的那條鏈也要還 */
+    did("unlink", unlink("c.txt") == 0);
     did("rmdir", rmdir("inner") == 0);
     puts(bad ? "crash: SOMETHING FAILED\n" : "crash: done\n");
     return bad;

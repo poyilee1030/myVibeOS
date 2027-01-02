@@ -286,6 +286,14 @@ static int32_t sys_ps(struct regs *r) {
     return bad ? -EFAULT : (int32_t)n;
 }
 
+/* Step 57：換名字。兩個名字都先抄進 kernel */
+static int32_t sys_rename(struct regs *r) {
+    char from[PATH_MAX + 1], to[PATH_MAX + 1];
+    int n = copy_str_from_user(from, r->ebx, sizeof from);
+    if (n >= 0) n = copy_str_from_user(to, r->ecx, sizeof to);
+    return n < 0 ? n : file_rename(from, to);
+}
+
 /* Step 23：刪檔。檔名先抄進 kernel，和 open 一樣 */
 static int32_t sys_unlink(struct regs *r) {
     char name[PATH_MAX + 1];
@@ -491,6 +499,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_PS]     = sys_ps,
     [SYS_REBOOT] = sys_reboot,
     [SYS_UNLINK] = sys_unlink,
+    [SYS_RENAME] = sys_rename,
     [SYS_MKDIR] = sys_mkdir,
     [SYS_RMDIR] = sys_rmdir,
     [SYS_CHDIR] = sys_chdir,

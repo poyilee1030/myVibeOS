@@ -37,6 +37,7 @@ static inline int creat(const char *name)                 { return syscall3(SYS_
 static inline int append(const char *name)                { return syscall3(SYS_OPEN, (long)name, O_CREATE | O_APPEND, 0); }
 static inline int lseek(int fd, int off, int whence)      { return syscall3(SYS_LSEEK, fd, off, whence); }
 static inline int unlink(const char *name)                { return syscall3(SYS_UNLINK, (long)name, 0, 0); }
+static inline int rename(const char *from, const char *to) { return syscall3(SYS_RENAME, (long)from, (long)to, 0); }   /* Step 57 */
 /* Step 38：目錄。每個收檔名的地方都可以給路徑：「/」開頭從根目錄走起，不然從目前的目錄 */
 static inline int mkdir(const char *path)                 { return syscall3(SYS_MKDIR, (long)path, 0, 0); }
 static inline int rmdir(const char *path)                 { return syscall3(SYS_RMDIR, (long)path, 0, 0); }

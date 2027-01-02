@@ -47,6 +47,7 @@ int      fat_rmdir(uint16_t cwd, const char *path);        /* 刪掉一個空的
 int      fat_write(struct fat_file *f, uint32_t off, const void *buf, uint32_t len);
                                                            /* 從 off（≤ 大小）起寫 len bytes，需要就配 cluster。回傳寫了幾個；一個都沒寫成 -1 */
 int      fat_unlink(uint16_t cwd, const char *path);       /* 刪檔：目錄項標成刪除、cluster 還回去 */
+int      fat_rename(uint16_t cwd, const char *from, const char *to);   /* 同一個目錄裡換名字；to 已經是檔案就換掉它（Step 57）*/
 int      fat_refresh(struct fat_file *f);                  /* 從目錄項重新讀大小與第一個 cluster（別的 fd 可能改過）*/
 uint32_t fat_cluster_bytes(void);                          /* 一個 cluster 幾個 bytes */
 int      fat_copies_agree(void);                           /* 硬碟上每一份 FAT 都和記憶體裡的一樣：1 */

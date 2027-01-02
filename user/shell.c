@@ -90,6 +90,21 @@ static void cmd_rm(int argc, char **argv) {
     }
 }
 
+/* mv：同一個目錄裡換名字（Step 57）。新的名字已經有檔案就換掉它 */
+static void cmd_mv(int argc, char **argv) {
+    if (argc != 3) {
+        eputs("usage: mv <old name> <new name>\n");
+        return;
+    }
+    int r = rename(argv[1], argv[2]);
+    if (r < 0) {
+        eputs("mv: ");
+        eputs(argv[1]);
+        eputs(r == -ENOENT ? ": no such file\n" : r == -EBUSY ? ": one of the files is open\n" : r == -EXDEV ? ": only inside one directory\n" :
+              r == -EISDIR || r == -ENOTDIR ? ": one is a directory, the other a file\n" : ": cannot rename\n");
+    }
+}
+
 /* Step 38：目錄的指令共用的錯誤訊息："cd: nosuch: no such file or directory" */
 static void path_error(const char *cmd, const char *path, int r) {
     eputs(cmd);
@@ -299,6 +314,8 @@ static int finish(const char *name, int pid, int *code) {
         puts(" (");
         putd(w);
         puts(")\n");
+    } else if (*code >= 128) {
+        puts("\033[m");                    /* 不是自己結束的：可能停在反白的中間，替它恢復（Step 57）*/
     }
     return w;
 }
@@ -453,6 +470,7 @@ static const struct command commands[] = {
     { "rmdir",  "delete an empty directory",       cmd_rmdir },
     { "reboot", "reset the machine",               cmd_reboot },
     { "rm",     "delete a file (rm hello.txt)",    cmd_rm },
+    { "mv",     "rename a file (mv a.txt b.txt)",  cmd_mv },
     { "exit",   "leave the shell (init starts a new one)", cmd_exit },
 };
 #define NCOMMANDS ((int)(sizeof(commands) / sizeof(commands[0])))
@@ -693,7 +711,7 @@ int main(void) {
     }
     puts("shell: type help for a list of commands.\n");
     while (!want_exit) {
-        int len = 0;
+        int len = 0, esc = 0;
         interrupted = 0;
         puts(PROMPT);
         for (;;) {
@@ -712,6 +730,15 @@ int main(void) {
                 puts(")\n");
                 return 1;
             }
+            if (esc == 2) {                      /* 方向鍵這些是 ESC [ 開頭的一串，到字母或 ~ 為止：這裡用不到，整串不要（Step 57）*/
+                if (c >= '@') esc = 0;
+                continue;
+            }
+            if (c == 27 || (esc && c == '[')) {
+                esc = c == 27 ? 1 : 2;
+                continue;
+            }
+            esc = 0;
             if (c == '\n') {
                 putc('\n');
                 break;
