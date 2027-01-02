@@ -27,3 +27,20 @@ static void glyph(const struct canvas *c, const unsigned char *rows, int x, int 
 void text(const struct canvas *c, const unsigned char *font, int x, int y, const char *s, unsigned color) {
     for (; *s; s++, x += GLYPH_W) glyph(c, font + (unsigned char)*s * GLYPH_H, x, y, color);
 }
+
+void copy(const struct canvas *to, int x, int y, const struct canvas *from) {
+    int i0 = x < 0 ? -x : 0, i1 = x + from->w < to->w ? from->w : to->w - x;
+    for (int j = y < 0 ? -y : 0; j < from->h && y + j < to->h; j++) {
+        unsigned *p = to->at + (y + j) * to->row + x, *q = from->at + j * from->row;
+        for (int i = i0; i < i1; i++) p[i] = q[i];
+    }
+}
+
+void pointer(const struct canvas *c, int x, int y) {
+    static const unsigned char arrow[POINTER_H] = { 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xF0, 0xD8, 0x98, 0x0C, 0x0C };
+    for (int j = 0; j < POINTER_H; j++) {
+        for (int i = 0; i < POINTER_W; i++) {
+            if (arrow[j] & 0x80 >> i) fill(c, x + i, y + j, 1, 1, 0xFFFFFF);
+        }
+    }
+}

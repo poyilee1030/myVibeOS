@@ -14,23 +14,17 @@ static unsigned char font[FONT_BYTES];
 static struct canvas screen;
 static int mx, my;                                 /* 游標的尖端 */
 
-#define CURSOR_W 8
-#define CURSOR_H 12
-static const unsigned char arrow[CURSOR_H] = { 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xF0, 0xD8, 0x98, 0x0C, 0x0C };
-static unsigned under[CURSOR_H][CURSOR_W];
+static unsigned under[POINTER_H][POINTER_W];
 
 static void cursor(int show) {
-    for (int j = 0; j < CURSOR_H && my + j < screen.h; j++) {
-        for (int i = 0; i < CURSOR_W && mx + i < screen.w; i++) {
+    for (int j = 0; j < POINTER_H && my + j < screen.h; j++) {
+        for (int i = 0; i < POINTER_W && mx + i < screen.w; i++) {
             unsigned *p = &screen.at[(my + j) * screen.row + mx + i];
-            if (!show) {
-                *p = under[j][i];
-            } else {
-                under[j][i] = *p;
-                if (arrow[j] & 0x80 >> i) *p = 0xFFFFFF;
-            }
+            if (show) under[j][i] = *p;
+            else      *p = under[j][i];
         }
     }
+    if (show) pointer(&screen, mx, my);
 }
 
 static int clamp(int v, int most) { return v < 0 ? 0 : v > most ? most : v; }

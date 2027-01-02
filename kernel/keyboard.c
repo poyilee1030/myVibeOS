@@ -28,6 +28,7 @@
 #include "signal.h"
 #include "syscall_nr.h"
 #include "input.h"
+#include "keymap.h"
 #include "mouse.h"
 #include "screen.h"
 
@@ -72,27 +73,6 @@ static int capslock_down;           /* Caps Lock 現在是否按著：長按時�
 static int extended;                /* 上一個 byte 是 0xE0，這一個是延伸鍵 */
 static struct kbd_stats stats;
 static uint8_t  trace[KBD_TRACE_MAX];
-
-/* -----------------------------------------------------------------------------
- * scancode → ASCII 對照表（美式鍵盤）。一列 16 格，列首註解是那一列第一格的 scancode，
- * 所以 scancode 0x1E 在「0x10 那一列」的第 0xE 格 = 'a'。0 = 這個鍵不產生字元
- * （修飾鍵、F1–F10、方向鍵…）。陣列開 128 格：任何 make code（0x00–0x7F）都不會讀出界。
- * --------------------------------------------------------------------------- */
-static const char keymap[128] = {
-/* 0x00 */  0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
-/* 0x10 */ 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0, 'a', 's',
-/* 0x20 */ 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v',
-/* 0x30 */ 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' ', 0,
-};
-/*   0x1D = 左 Ctrl、0x2A = 左 Shift、0x36 = 右 Shift、0x38 = 左 Alt、0x3A = Caps Lock：表裡都是 0 */
-
-/* 按著 Shift 時的對照表：同一個位置換成鍵帽上面那個符號 */
-static const char keymap_shift[128] = {
-/* 0x00 */  0,  27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b', '\t',
-/* 0x10 */ 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0, 'A', 'S',
-/* 0x20 */ 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V',
-/* 0x30 */ 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0,
-};
 
 /* combo（Step 28；Step 53 多了 Alt）：這個 scancode 按下之後，是不是湊成一個 kernel 要認得的組合。只給中斷用，自己記 Ctrl、Alt 與 0xE0。
  *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。

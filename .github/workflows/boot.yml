@@ -148,6 +148,15 @@ jobs:
           done
           scripts/qemu-check.sh -t 60 -n none -M pc,i8042=off -k tests/until-init.keys -l build/serial-no-mouse.log tests/no-mouse.expect
 
+      # Step 54：三個視窗疊起來、拖、關。每一步都和「從頭整張重畫」比，一個像素都不能差
+      - name: Drag windows
+        run: |
+          for cpus in 1 2; do
+            scripts/qemu-check.sh -t 110 -n none -c $cpus -k tests/desk.keys -l build/serial-desk-$cpus.log tests/desk.expect
+            python3 scripts/screen-check.py tests/desk.screen build/serial-desk-$cpus.log
+            python3 scripts/mem-check.py build/serial-desk-$cpus.log
+          done
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
