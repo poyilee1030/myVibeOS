@@ -58,10 +58,67 @@ tests/poll.keys | 新檔 | poll
 <p>最直接的想法是用 pipe 把像素送過去。一個 200×160 的視窗是 128 KB，時鐘一秒畫十次，每次都要抄進 kernel 再抄出來，而且 pipe 一次只放得下 512 bytes。</p>
 <p>所以大的與小的分開走：</p>
 <!--gen:f-wires-->
+<figure class="fig" id="f-wires">
+<svg viewBox="0 0 900 340" role="img" aria-label="桌面與時鐘之間有三條線：事件的 pipe、要求的 pipe，和一塊共用記憶體。時鐘先畫在自己的記憶體，抄到共用的，說一聲，桌面再抄進自己的">
+<defs><marker id="f-wires-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">CLOCK.ELF</text>
+<rect class="s-box r-asm" x="20" y="42" width="190" height="50" rx="6"/>
+<text class="s-lbl" x="115" y="64" text-anchor="middle">自己畫的地方</text>
+<text class="s-sm" x="115" y="81" text-anchor="middle">畫到一半也沒關係</text>
+<rect class="s-box r-asm" x="20" y="152" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="115" y="178.5" text-anchor="middle">fd 5：像素</text>
+<rect class="s-box r-asm" x="20" y="212" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="115" y="231" text-anchor="middle">fd 4：要求</text>
+<text class="s-sm" x="115" y="248" text-anchor="middle">「這一塊畫好了」</text>
+<rect class="s-box r-asm" x="20" y="272" width="190" height="44" rx="6"/>
+<text class="s-lbl" x="115" y="291" text-anchor="middle">fd 3：事件</text>
+<text class="s-sm" x="115" y="308" text-anchor="middle">按鍵、滑鼠</text>
+<text class="s-head" x="330" y="26">中間</text>
+<rect class="s-box r-dev" x="330" y="152" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="440" y="171" text-anchor="middle">共用的頁框</text>
+<text class="s-sm" x="440" y="188" text-anchor="middle">200 × 160 × 4 bytes</text>
+<rect class="s-box r-c" x="330" y="212" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="440" y="231" text-anchor="middle">pipe</text>
+<text class="s-sm" x="440" y="248" text-anchor="middle">一次 32 bytes</text>
+<rect class="s-box r-c" x="330" y="272" width="220" height="44" rx="6"/>
+<text class="s-lbl" x="440" y="291" text-anchor="middle">pipe</text>
+<text class="s-sm" x="440" y="308" text-anchor="middle">一件 8 bytes</text>
+<text class="s-head" x="670" y="26">DESK.ELF</text>
+<rect class="s-box r-c" x="670" y="42" width="210" height="50" rx="6"/>
+<text class="s-lbl" x="775" y="64" text-anchor="middle">視窗的內容</text>
+<text class="s-sm" x="775" y="81" text-anchor="middle">疊的時候只看這一份</text>
+<rect class="s-box r-c" x="670" y="152" width="210" height="44" rx="6"/>
+<text class="s-lbl" x="775" y="178.5" text-anchor="middle">看得到同一塊</text>
+<rect class="s-box r-c" x="670" y="212" width="210" height="44" rx="6"/>
+<text class="s-lbl" x="775" y="238.5" text-anchor="middle">讀：哪裡變了</text>
+<rect class="s-box r-c" x="670" y="272" width="210" height="44" rx="6"/>
+<text class="s-lbl" x="775" y="298.5" text-anchor="middle">寫：發生了什麼事</text>
+<line x1="115" y1="94" x2="115" y2="148" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<text class="s-sm" x="125" y="126">1 抄過去</text>
+<line x1="212" y1="174" x2="326" y2="174" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<line x1="552" y1="174" x2="666" y2="174" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<line x1="212" y1="234" x2="326" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<line x1="552" y1="234" x2="666" y2="234" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<line x1="666" y1="294" x2="556" y2="294" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<line x1="326" y1="294" x2="216" y2="294" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<text class="s-sm" x="236" y="226">2 說一聲</text>
+<line x1="775" y1="150" x2="775" y2="98" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-wires-ar)"/>
+<text class="s-sm" x="785" y="126">3 抄進來</text>
+</svg>
+<figcaption>@@FIG:f-wires@@ — 大的資料放共用記憶體，pipe 上只走「哪裡變了」。</figcaption>
+</figure>
 <!--/gen:f-wires-->
 <p>桌面開程式的時候，先把三個 fd 接好，再 <code>exec</code>。程式不用知道桌面是誰，只要記得約定：3 是事件、4 是要求、5 是像素。這和 shell 接管線是同一招（第 27 章），只是多了兩個號碼。</p>
 <p>程式那一邊包成三個函式。時鐘整個迴圈就是：算指針、畫、<code>win_show</code>、等十分之一秒。</p>
 @@L path=user/win.c lines=23-32 hot=30,31 cap="win_show：先抄到共用的那一塊，再說一聲"@@
+<p>時鐘走一格，中間經過這些事：</p>
+<ol>
+<li>時鐘等 <code>poll</code> 等到 0.1 秒的期限，在自己的記憶體畫好新的針。</li>
+<li>把那一塊抄到共用的，往 fd 4 寫一個要求：「從 (0, 0) 起、200×160 這一塊變了」。</li>
+<li>桌面睡在 <code>poll</code>，因為那條 pipe 有東西了而醒來。</li>
+<li>桌面把那一塊抄進自己的那一份，記成一塊「變過的地方」，接下來就和上一章一樣，疊好、抄到螢幕。</li>
+</ol>
+<p>整個過程進出 kernel 的只有 32 個 byte。像素抄了兩次，可是都是在 ring 3 直接抄，不用經過 kernel。</p>
 <p>為什麼要先畫在自己的記憶體，再抄過去？時鐘畫一次，要先把整塊塗白，再畫刻度，再畫三根針。直接畫在共用的那一塊，桌面剛好在塗白之後來抄，就會看到一個沒有針的時鐘。</p>
 
 <h2 id="shm">共用記憶體：頁框跟著 fd 走</h2>
@@ -75,6 +132,32 @@ tests/poll.keys | 新檔 | poll
 <p>第 35 章的 <code>MAP_SHARED</code> 已經能讓父子共用記憶體，為什麼不夠？那些頁框記在位址空間裡，<code>exec</code> 換掉整個位址空間，就找不到了。時鐘是另一個程式，一定要 <code>exec</code>。</p>
 <p>會跟著過 <code>exec</code> 的是 fd。所以讓一個 fd 代表一塊記憶體：<code>shm(大小)</code> 建一個物件，裡面記著每一頁在哪個頁框；<code>mmap</code> 這個 fd 的人，看到的都是同一批。</p>
 <!--gen:f-refs-->
+<figure class="fig" id="f-refs">
+<svg viewBox="0 0 900 290" role="img" aria-label="共用記憶體的物件記著頁框，有四個人拿著它：桌面的映射、時鐘的 fd 5、時鐘的映射。全部放掉才還頁框">
+<defs><marker id="f-refs-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-c" x="20" y="40" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="140" y="66.5" text-anchor="middle">桌面：mmap 的那一段</text>
+<rect class="s-box r-c" x="20" y="100" width="240" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="140" y="126.5" text-anchor="middle">桌面：fd（映射之後就關了）</text>
+<rect class="s-box r-asm" x="20" y="160" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="140" y="186.5" text-anchor="middle">時鐘：fd 5</text>
+<rect class="s-box r-asm" x="20" y="220" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="140" y="246.5" text-anchor="middle">時鐘：mmap 的那一段</text>
+<rect class="s-box r-dev" x="400" y="110" width="200" height="66" rx="6"/>
+<text class="s-lbl" x="500" y="140" text-anchor="middle">shm 物件</text>
+<text class="s-sm" x="500" y="157" text-anchor="middle">refs = 3</text>
+<rect class="s-box r-dev" x="700" y="110" width="180" height="66" rx="6"/>
+<text class="s-lbl" x="790" y="140" text-anchor="middle">33 個頁框</text>
+<text class="s-sm" x="790" y="157" text-anchor="middle">建的時候就配好</text>
+<line x1="262" y1="62" x2="396" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<line x1="262" y1="182" x2="396" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<line x1="262" y1="242" x2="396" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<line x1="262" y1="122" x2="396" y2="143" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-refs-ar)"/>
+<line x1="602" y1="143" x2="696" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-refs-ar)"/>
+<text class="s-sm" x="400" y="220">exec 換掉了位址空間，fd 還在，所以物件也還在</text>
+</svg>
+<figcaption>@@FIG:f-refs@@ — 頁框跟著物件走，不跟著哪一個行程走。</figcaption>
+</figure>
 <!--/gen:f-refs-->
 <p>頁框什麼時候還？和檔案一樣數人數：每個 fd 算一個，每段映射也算一個。有一邊當掉，它的那幾個人走了，另一邊還在用，頁框就還在。</p>
 @@L path=kernel/vm.c lines=322-334 hot=328,329,331 cap="map_fixed：和顯示記憶體用同一條路"@@
@@ -87,15 +170,46 @@ tests/poll.keys | 新檔 | poll
 <h3>先跑一次：叫醒落空</h3>
 <p>桌面要等的有：鍵盤滑鼠，加上每個視窗的要求。<code>read</code> 一次只能等一個；等時鐘的時候，滑鼠就不會動了。所以要有一個 system call 說「這幾個，哪一個先好就叫我」。</p>
 <p>一個 task 一次只能睡在一條 wait queue 上，可是每個 fd 各有各的。這裡用最簡單的辦法：多放一條大家共用的，任何一個 fd 有變化，就把睡在上面的全部叫醒，各自把清單重看一遍。</p>
-<p>這樣有一條縫。下面把補縫的那個判斷拿掉，在四顆 CPU 上讓一邊寫、一邊等，三千次：</p>
+<p>這樣有一條縫。下面把補縫的那個判斷拿掉，在四顆 CPU 上讓一個人寫、一個人等。寫的人每一次都晚一點點，落空五次就停：</p>
 @@C run=step55/lost@@
 @@O run=step55/lost lines=1-2 marks=2@@
 <ol class="marks">
-<li>有幾次叫醒落空了，等的人一直睡到一秒的期限。</li>
+<li>不到三十次就落空了五次，每次都一直睡到一秒的期限。正常的做三千次，一次都沒有。</li>
 </ol>
 <!--gen:f-lost-->
+<figure class="fig" id="f-lost">
+<svg viewBox="0 0 900 300" role="img" aria-label="上面：桌面看完清單，都沒有東西。這時候另一顆 CPU 寫了 pipe，叫醒落空，桌面才睡下去。下面：睡之前再看一次號碼，不一樣就不睡">
+<defs><marker id="f-lost-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">漏掉</text>
+<rect class="s-box r-c" x="20" y="42" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="110" y="68.5" text-anchor="middle">看清單：都是空的</text>
+<rect class="s-box r-asm" x="330" y="42" width="180" height="44" rx="6"/>
+<text class="s-lbl" x="420" y="61" text-anchor="middle">寫 pipe、叫醒大家</text>
+<text class="s-sm" x="420" y="78" text-anchor="middle">queue 上沒有人</text>
+<rect class="s-box r-bios" x="640" y="42" width="240" height="44" rx="6"/>
+<text class="s-lbl" x="760" y="61" text-anchor="middle">睡下去</text>
+<text class="s-sm" x="760" y="78" text-anchor="middle">東西已經到了，沒有人再叫</text>
+<line x1="202" y1="64" x2="326" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<line x1="512" y1="64" x2="636" y2="64" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<text class="s-head" x="20" y="156">多一個號碼</text>
+<rect class="s-box r-c" x="20" y="172" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="110" y="195" text-anchor="middle">記下號碼 7</text>
+<text class="s-sm" x="110" y="212" text-anchor="middle">看清單：都是空的</text>
+<rect class="s-box r-asm" x="330" y="172" width="180" height="52" rx="6"/>
+<text class="s-lbl" x="420" y="195" text-anchor="middle">寫 pipe，號碼變 8</text>
+<text class="s-sm" x="420" y="212" text-anchor="middle">叫醒大家</text>
+<rect class="s-box r-c" x="640" y="172" width="240" height="52" rx="6"/>
+<text class="s-lbl" x="760" y="195" text-anchor="middle">要睡的時候看到 8</text>
+<text class="s-sm" x="760" y="212" text-anchor="middle">和記下的不一樣：回去重看</text>
+<line x1="202" y1="198" x2="326" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<line x1="512" y1="198" x2="636" y2="198" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-lost-ar)"/>
+<text class="s-sm" x="20" y="270">「再看一次號碼」和「排進 queue」拿著同一把鎖，所以這兩步之間插不進人。</text>
+</svg>
+<figcaption>@@FIG:f-lost@@ — 看完清單到睡著之間有一條縫，兩顆 CPU 才撞得到。</figcaption>
+</figure>
 <!--/gen:f-lost-->
 @@L path=kernel/poll.c lines=54-68 hot=55,56,62,63 cap="poll_wait：睡之前再看一次號碼"@@
+<p>期限也要小心。時間到了，和有東西了，可能同時發生，所以醒來不先看是為什麼醒的，一律先把清單重看一遍；真的都沒有，才回 0。</p>
 <p>第 25 章在一顆 CPU 上講過同一個問題，那時關中斷就好。第 43 章起 pipe 不拿大鎖，別顆 CPU 隨時可以寫，所以要靠鎖：改號碼的人要拿它，「再看一次號碼、排進 queue」的人也拿著它。</p>
 <h3>怎樣算「好了」</h3>
 <p>「好了」的意思是<strong>現在去讀，不用等</strong>。所以有東西可讀、讀到檔尾、會馬上拿到錯誤，都算好了。漏掉檔尾的話，桌面就永遠不知道時鐘結束了。</p>

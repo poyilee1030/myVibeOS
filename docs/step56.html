@@ -518,6 +518,14 @@ vibeOS&gt; ps
 <figure class="listing" data-src="kernel/pty.c" data-rev="5001f8e" data-lines="150-164"><figcaption>kernel/pty.c@5001f8e:150–164 — pty_close：這一頭沒有人了</figcaption><pre><span class="ln" data-n="150"><span class="t-kw">void</span> pty_close(<span class="t-kw">struct</span> pty *p, <span class="t-kw">int</span> master) {</span><span class="ln hot" data-n="151">    p-&gt;open[master] = <span class="t-num">0</span>;</span><span class="ln" data-n="152">    wake_all(&amp;p-&gt;in.readers);</span><span class="ln" data-n="153">    wake_all(&amp;p-&gt;out.readers);</span><span class="ln" data-n="154">    wake_all(&amp;p-&gt;out.writers);</span><span class="ln" data-n="155">    poll_changed();</span><span class="ln hot" data-n="156">    <span class="t-kw">if</span> (!p-&gt;open[!master]) {</span><span class="ln" data-n="157">        kfree(p);</span><span class="ln" data-n="158">        <span class="t-kw">return</span>;</span><span class="ln" data-n="159">    }</span><span class="ln hot" data-n="160">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; master &amp;&amp; i &lt; MAX_PROCS; i++) {          <span class="t-cmt">/* 不只前景那一組：背景的、shell 自己，都是在這個終端機裡開的 */</span></span><span class="ln" data-n="161">        <span class="t-kw">struct</span> process *q = process_at(i);</span><span class="ln hot" data-n="162">        <span class="t-kw">if</span> (q &amp;&amp; q-&gt;threads &amp;&amp; file_has_pty(q, p)) signal_send(q, SIGHUP);</span><span class="ln" data-n="163">    }</span><span class="ln" data-n="164">}</span></pre></figure>
 <p>為什麼送給全部的人，不是只送給前景的那一組？一個終端機裡可以有好幾組：shell 自己一組，前景的管線一組，程式也可以把子行程另外放一組。只送給前景的話，其他不讀也不寫的就留下來。不想跟著結束的程式可以忽略 SIGHUP，這就是 <code>nohup</code> 做的事。</p>
 <p>「沒有人了」是看 fd 的人數。<code>fork</code> 會讓子行程也拿到 master。shell 自己手上留著一個 master 的話，這個 pty 就永遠「還有終端機」。這和上一章的檔尾是同一種錯。</p>
+<p>都關對了的話，按視窗右上角的叉叉，會一路收拾下去：</p>
+<ol>
+<li>桌面結束 <code>TERM.ELF</code>。桌面只認得它，不知道裡面還有 shell。</li>
+<li><code>TERM.ELF</code> 的 fd 全部關掉，master 的人數變成 0。</li>
+<li>kernel 送 SIGHUP 給每一個拿著 slave 的行程：shell、<code>loop</code>、管線裡的每一個。</li>
+<li>它們結束，slave 的人數也變成 0，pty 的記憶體還給 heap。</li>
+</ol>
+<p>沒有哪一個程式負責「全部收乾淨」。每一層只顧自己手上的 fd，最後就是乾淨的。</p>
 <p>反過來也要關：終端機自己手上留著 slave 的話，shell 打了 <code>exit</code>，終端機讀不到檔尾，視窗就關不掉。</p>
 
 <h2 id="pitfalls"><span class="no">56.5</span>常見錯誤</h2>
