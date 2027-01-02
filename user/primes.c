@@ -3,7 +3,7 @@
  * =============================================================================
  *  工作怎麼分：前後各半的話，後半的數字比較大、比較慢，前半那條做完就在等。所以切成很多小段，誰有空誰去拿下一段。
  *  拿一段是一條原子指令。每一條自己數自己的，最後才加起來：每數到一個就去搶同一個變數的話，兩條比一條還慢。
- *  用法：primes [N]
+ *  用法：primes [N [shared]]；shared = 故意每數到一個就搶一次同一個變數
  * ========================================================================== */
 #include "ulib.h"
 
@@ -35,19 +35,20 @@ static unsigned ticks(void) { struct sysinfo s; sysinfo(&s); return s.ticks; }
 static int run(int threads, unsigned *took) {
     struct thread *t[4];
     int sum = limit > 2;                              /* 2 是唯一的偶數，上面只看奇數 */
-    next = 0;
+    next = together = 0;
     unsigned from = ticks();
     for (int i = 1; i < threads; i++) t[i] = thread_start(count, 0);
     sum += count(0);
     for (int i = 1; i < threads; i++) { int v = 0; if (t[i]) thread_end(t[i], &v); sum += v; }
     *took = ticks() - from;
-    return sum;
+    return sum + together;
 }
 
 int main(int argc, char **argv) {
     struct sysinfo s;
     sysinfo(&s);
     if (argc > 1) for (limit = 0; *argv[1] >= '0' && *argv[1] <= '9' && limit < 100000000; argv[1]++) limit = limit * 10 + *argv[1] - '0';
+    share = argc > 2;
     unsigned one, took;
     int all = run(1, &one), bad = 0;
     puts("primes: "); putd(all); puts(" below "); putd(limit); puts("; 1 thread took "); putd((int)one); puts(" ticks\n");
