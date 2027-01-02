@@ -221,4 +221,7 @@ def program(rnd):
             code = main.run(env, {})
         except Bad:
             continue
+        if rnd.random() < 0.5:                                # 先宣告、後面才寫：呼叫的時候還不知道它在哪裡
+            parts = [p[:p.index(")") + 1] + ";\n" for p in parts] + [f"\nint main() {main.show('')}\n"] + parts
+            return LIB + "".join(parts), "".join(s + "\n" for s in env.out), code & 255
         return LIB + "\n".join(parts) + f"\nint main() {main.show('')}\n", "".join(s + "\n" for s in env.out), code & 255

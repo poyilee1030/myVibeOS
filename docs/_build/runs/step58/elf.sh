@@ -11,5 +11,5 @@ C
 build/host/cc_host /tmp/h.c /tmp/h.elf
 readelf -hW /tmp/h.elf | grep 'Type:\|Machine:\|Entry\|Number of prog'
 readelf -lW /tmp/h.elf | grep 'Type \|LOAD'
-xxd -s -8 /tmp/h.elf
+tail -c 7 /tmp/h.elf | od -An -c
 ls -l /tmp/h.elf | cut -d' ' -f5

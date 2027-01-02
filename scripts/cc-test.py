@@ -21,13 +21,13 @@ CC = None
 ENV = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0"}
 
 
-def compile_(d, source, name="t.c"):
+def compile_(d, source, name="t.c", **more):
     """回傳（結束碼, 錯誤訊息, 產物或 None）"""
     with open(f"{d}/{name}", "wb") as f:
         f.write(source if isinstance(source, bytes) else source.encode())
     if os.path.exists(f"{d}/t.elf"):
         os.remove(f"{d}/t.elf")
-    r = subprocess.run([CC, name, "t.elf"], cwd=d, capture_output=True, timeout=30, env=ENV)
+    r = subprocess.run([CC, name, "t.elf"], cwd=d, capture_output=True, timeout=30, env={**ENV, **more})
     err = r.stderr.decode("utf-8", "replace")
     if r.returncode not in (0, 1) or r.stdout:
         raise AssertionError(f"編譯器當掉了（{r.returncode}）：{err[:2000]}")
@@ -150,6 +150,28 @@ def wrong(d):
     return len(WRONG)
 
 
+# 小程式與它的結束碼：亂數程式不會寫的寫法
+RIGHT = [
+    ("int f() { }\nint main() {\n    7;\n    return f();\n}\n", 0),                          # 走到最後都沒有 return：回 0
+    ("int main() { return \"a\" \"b\" == \"ab\"; }\n", 0),                                 # 兩個字串，兩個地方
+    ("int f(int);\n", None),                                                             # 參數要有名字
+]
+
+
+def special(d):
+    for source, want in RIGHT:
+        code, err, elf = compile_(d, source)
+        assert (code == 0) == (want is not None), f"{source!r}：{err}"
+        assert want is None or execute(d, elf)[0] == want, f"{source!r}：結束碼 {execute(d, elf)[0]}，應該 {want}"
+    source = "int main() {\n" + "    syscall(1, 1, \"hello\", 5);\n" * 300 + "}\n"
+    size = len(compile_(d, source)[2])
+    assert size > 8192, size
+    for left in (0, 50, 4096, size - 1):                      # 硬碟在一半滿了：要說，寫了一半的產物不能留著（compile_ 會看）
+        code, err, _ = compile_(d, source, CC_DISK=str(left))
+        assert code == 1 and err == "t.elf: the disk is full\n", f"硬碟剩 {left}：{err!r}"
+    assert compile_(d, source, CC_DISK=str(size))[0] == 0
+
+
 def one(seed, cc):
     global CC
     CC = cc
@@ -189,6 +211,7 @@ def main():
     rounds, first = int(sys.argv[2]) if len(sys.argv) > 2 else 400, int(sys.argv[3]) if len(sys.argv) > 3 else 1
     with tempfile.TemporaryDirectory() as d:
         n_samples, n_wrong = samples(d), wrong(d)
+        special(d)
     with ProcessPoolExecutor(os.cpu_count() or 2) as ex:      # 不能用執行緒：別條正在 fork 的話，剛寫好的執行檔還有人開著，跑不起來
         bad = [b for b in ex.map(one, range(first, first + rounds), [CC] * rounds) if b]
     for b in bad[:2]:
