@@ -2,7 +2,7 @@
  * wintest.c — WINTEST.ELF：不乖的視窗（Step 55）。桌面不能因為它們壞掉
  * =============================================================================
  *  desk wintest        好的：把收到的最後一件事寫在視窗裡
- *  desk wintest:lie    說的長方形是亂的、種類不認得、一次只寫半個要求，最後才正常畫一次
+ *  desk wintest:lie    說的長方形是亂的、種類不認得、一次只寫半個要求，正常畫一次之後又偷改，再把事件的那一端關掉
  *  desk wintest:deaf   從來不讀事件
  *  desk wintest:crash  畫到一半就當掉
  *  desk wintest:hide   關掉要求的那一端，自己還在跑
@@ -71,9 +71,12 @@ int main(int argc, char **argv) {
         sleep(100);
         write(WIN_REQUESTS, (char *)&r + 7, sizeof r - 7);
         line(&w, "still here");
+        sleep(100);
+        fill(&w.shared, 0, 0, w.in.w, w.in.h, 0xFF0000);       /* 說過「畫好了」之後又偷改：桌面不看，就不會出現 */
+        close(WIN_EVENTS);                                     /* 桌面再寫事件給它，會拿到 -EPIPE */
     }
     if (same(how, "hide")) close(WIN_REQUESTS);
-    while (same(how, "deaf") || same(how, "hide")) sleep(1000);
+    while (same(how, "deaf") || same(how, "hide") || same(how, "lie")) sleep(1000);
     for (;;) {
         struct event e;
         char s[40];

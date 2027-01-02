@@ -14,9 +14,17 @@ static void say(const char *what, int ok) {
     wrong |= !ok;
 }
 
-static int one(int fd, int want, int ms) {         /* 只等一個 fd；回它好了什麼 */
+static int now(void) {
+    struct sysinfo i;
+    sysinfo(&i);
+    return (int)i.ticks;
+}
+
+/* 只等一個 fd；回它好了什麼。沒有人叫醒的話，時間到的時候還會再看一次、回 1：所以也要看等了多久，差不多用光了算錯 */
+static int one(int fd, int want, int ms) {
     struct pollent p = { fd, (short)want, 99 };
-    int n = poll(&p, 1, ms);
+    int from = now(), n = poll(&p, 1, ms), ticks = now() - from;
+    if (n > 0 && ms >= 1000 && ticks >= ms / 10 * 9 / 10) return 98;
     return n < 0 ? n : n == (p.ready != 0) ? p.ready : 99;
 }
 
@@ -32,12 +40,6 @@ static int free_pages(void) {
     struct sysinfo i;
     sysinfo(&i);
     return (int)i.free_frames;
-}
-
-static int now(void) {
-    struct sysinfo i;
-    sysinfo(&i);
-    return (int)i.ticks;
 }
 
 static void test_shm(void) {
