@@ -171,6 +171,7 @@ int user_pages_in(uint32_t addr, uint32_t len, int write) {
     for (int tries = 0; tries < 8; tries++) {
         for (uint32_t v = first; v <= last; v += PAGE_SIZE) {
             if (user_page_in(v, write) != 0) return -1;
+            race_window();
         }
         /* 剛才都弄進來了，而且沒有人為了後面的頁被搬走。Step 50：也沒有在等大鎖的時候又變回唯讀（別條執行緒 fork 了）*/
         if (pages_ready(pd, first, last, write)) return 0;

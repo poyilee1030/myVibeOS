@@ -18,6 +18,7 @@
 void  heap_init(void);             /* 映射第一頁，整頁當成一個空區塊 */
 void *kmalloc(uint32_t size);      /* 失敗回 0 */
 void  kfree(void *p);              /* 0 什麼都不做；重複釋放、不是區塊開頭的指標：印警告、忽略 */
+extern uint32_t kfree_refused;      /* 還了不該還的，印一行、不理它的次數（測試看有沒有多；Step 50）*/
 
 /* 走過全部區塊：區塊數、空區塊數、空著的 bytes、heap 映射了幾頁；
  * 回 0 = 結構完好；-1 = 標頭被改壞（magic、size、前後鏈接不對），停在那裡；-2 = 有兩個空塊相鄰（沒合併）*/
