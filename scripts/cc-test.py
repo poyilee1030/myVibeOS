@@ -144,6 +144,11 @@ WRONG = [
     ("void f() {\n    return 1;\n}\nint main() { return 0; }\n", 2, "a void function cannot return a value"),
     ("int f() {\n    return;\n}\nint main() { return 0; }\n", 2, "this function has to return a value"),
     ("int main() {\n    void a;\n}\n", 2, "a variable cannot be void: 'a'"),
+    ("int f(void *p int n) { return n; }\nint main() { return 0; }\n", 1, "expected ',' or ')', found 'int'"),
+    ("int f(void *p, ) { return 3; }\nint main() { return 0; }\n", 1, "expected a type, found ')'"),
+    ("int f(void, int a) { return a; }\nint main() { return 0; }\n", 1, "expected a name, found ','"),
+    ("int f(int n) {\n    int n = 3;\n    return n;\n}\nint main() { return 0; }\n", 2, "there is already a variable 'n' here"),
+    ("int main() {\n    int a = 1;\n    return " + "a||a&&a|a^a&a==a<a<<a+a*(" * 95 + "a" + ")" * 95 + ";\n}\n", 3, "the expression is too deep"),
     # 陣列與全域變數
     ("int a[3] = { 1, 2, 3, 4 };\nint main() { return 0; }\n", 1, "more values than the array has room for: 'a'"),
     ("char a[3] = \"abcd\";\nint main() { return 0; }\n", 1, "more values than the array has room for: 'a'"),
@@ -211,6 +216,7 @@ RIGHT = [
     ("int f() { }\nint main() {\n    7;\n    return f();\n}\n", 0),                          # 走到最後都沒有 return：回 0
     ("int main() { return \"a\" \"b\" == \"ab\"; }\n", 0),                                 # 兩個字串，兩個地方
     ('int main() { return "\\033[2J" == 0; }\n', 0),
+    ("int f(void *p[], int n) { return p[n] == 0; }\nvoid *a[2];\nint main(void) { return f(a, 1); }\n", 1),
     ("int f(int);\n", None),                                                             # 參數要有名字
 ]
 

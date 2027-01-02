@@ -37,7 +37,7 @@ int strcmp(char *a, char *b) {
         a++;
         b++;
     }
-    return *a - *b;
+    return (*a & 255) - (*b & 255);
 }
 
 int atoi(char *s) {
@@ -67,12 +67,12 @@ void putd(int n) {
     write(1, digits + i, 12 - i);
 }
 
-/* ---- the keyboard: one key; the arrows come as 27 '[' 'A' and so on */
+/* ---- the keyboard: one key, or -1 when there is no more; the arrows come as 27 '[' 'A' and so on */
 
 int getc() {
     char c;
     if (read(0, &c, 1) != 1) return -1;
-    return c;
+    return c & 255;
 }
 
 /* one line without the newline; shows what is typed. returns its length */

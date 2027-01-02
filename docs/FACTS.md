@@ -622,5 +622,5 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 179144 bytes，kernel 沒有改。CC.ELF 31.1 KB；根目錄 51 個檔案、3 個目錄（多了 LIB.C 與 /SRC）；開機後空的 cluster 約 350 個。
 - CC 編的程式四段：程式 0x40000000、字串 0x40100000、有初始值的 0x40180000、沒有初始值的 0x40200000；標頭 180 bytes。
 - 範例連函式庫編出來 2.8 到 3.9 KB；自己編的 wc 3580 bytes，gcc 的 WC.ELF 2284。
-- 484 行、13.7 KB 的原始碼在 QEMU（TCG）裡編 50 到 70 ms；27 個程式一共 0.8 到 1 秒。
+- 484 行、13.7 KB 的原始碼在 QEMU（TCG）裡編 50 到 70 ms；28 個程式一共 0.7 到 1 秒。
 - `char` 當作有負號的，和 x86 的 gcc 一樣。

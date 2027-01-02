@@ -39,6 +39,9 @@ def main():
         nest = "(" * 90 + "1" + " + 1)" * 90                 # 巢狀很深：編譯器在 64 KB 的堆疊上遞迴，不能撞到底
         add("T/NEST.C", cc_gen.LIB + "int main() {\n    putn(" + nest + ");\n    " + "{" * 90 + "putn(7);" + "}" * 90 + "\n}\n")
         add("T/NEST.TXT", "0\n917")
+        mixed = "0||a&&a|a^a&a==a<a<<a+a*(" * 36 + "a" + ")" * 36       # 每一層括號都等著十個運算：差一點就到 CHAIN_MAX
+        add("T/NEST2.C", cc_gen.LIB + "int main() {\n    int a = 1;\n    putn(" + mixed + ");\n}\n")
+        add("T/NEST2.TXT", "0\n1")
         # 指標寫壞的程式：只能害到自己（tests/cc.keys 自己跑它們）
         add("X/WILD.C", "int main() {\n    int *p = (int *)1234;\n    return *p;\n}\n")
         add("X/CONST.C", "int main() {\n    char *s = \"abc\";\n    s[0] = 'x';\n    return 0;\n}\n")

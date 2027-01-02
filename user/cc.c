@@ -30,6 +30,7 @@
 #define PART_MAX  0x7F000                 /* 每一段最多快要 512 KB：加上標頭也不能碰到下一段 */
 #define FRAME_MAX 48000                   /* 一個函式的區域變數：堆疊一共只有 64 KB */
 #define DEEP_MAX  100                     /* 括號與大括號最多幾層：這個編譯器自己也是遞迴的，堆疊只有 64 KB */
+#define CHAIN_MAX 400                     /* 等著右邊的運算最多幾個：a || a && a | a ( … 每一層括號可以有十個 */
 
 static const char *file;                  /* 正在讀的原始檔，錯誤訊息用 */
 
@@ -753,10 +754,12 @@ static void apply(int i, int left, int left_zero, int from) {
 
 /* 讀一個「裡面的運算都至少有 level 那麼優先」的式子。同一級的從左邊開始算：迴圈每轉一次，左邊就是到目前為止的結果 */
 static void binary(int level) {
+    static int waiting;
+    if (++waiting > CHAIN_MAX) fail(word_line, "the expression is too deep", 0, 0, "");
     unary();
     for (;;) {
         int i = find_binary(token), from = word_line, left, left_zero;
-        if (i == NBINARIES || binaries[i].level < level) return;
+        if (i == NBINARIES || binaries[i].level < level) break;
         value();
         next();
         if (!binaries[i].code) {                         /* && 與 ||：左邊就決定了的話，右邊不能算 */
@@ -779,6 +782,7 @@ static void binary(int level) {
         value();
         apply(i, left, left_zero, from);
     }
+    waiting--;
 }
 
 /* a = b = 1：右邊先算，所以這裡是自己叫自己，不是迴圈 */
@@ -811,7 +815,7 @@ static void assign(void) {
 static int returns;                                      /* 正在寫的函式回傳什麼型別 */
 static int breaks, continue_to;                          /* 最裡面的迴圈：break 的洞串成一串；continue 跳回哪裡，-1 = 不在迴圈裡 */
 
-static void block(void);
+static void block(int names);
 static void statement(void);
 
 /* 條件不成立就跳走。回傳洞 */
@@ -908,7 +912,7 @@ static void for_loop(void) {
 static void statement(void) {
     if (++deep > DEEP_MAX) fail(word_line, "too many ( or { inside each other", 0, 0, "");
     if (token == '{') {
-        block();
+        block(nlocals);
     } else if (token == T_IF) {
         int no = condition();
         statement();
@@ -954,10 +958,11 @@ static void statement(void) {
     deep--;
 }
 
-static void block(void) {
+/* names：不能和第幾個以後的同名。函式最外面那一層是 0，連參數也算 */
+static void block(int names) {
     int outer = block_start, n = nlocals, was = frame;
     expect('{', "'{'");
-    block_start = nlocals;
+    block_start = names;
     while (token != '}') {
         if (token == T_END) expect('}', "'}'");
         if (is_type(token)) variables();
@@ -978,21 +983,12 @@ static void function(int returned, const char *name, int len, int from) {
     struct function *f, n = { name, len, returned, 0, { 0 }, -1, -1, 0, 0 };
     next();
     nlocals = block_start = frame = frame_most = 0;
-    if (token == T_VOID && at < end) {                   /* f(void)，或 f(void *p) */
-        base_type();
-        if (token != ')') {
-            int t = stars(VOID);
-            if (token != T_NAME) expect(T_NAME, "a name");
-            add_local(word, word_len, t, 0, 0);
-            n.types[n.params++] = t;
-            next();
-            if (token == ',') next();
-        }
-    }
-    while (token != ')') {
+    for (int first = 1; token != ')'; first = 0) {
         int t;
         if (!is_type(token)) expect(T_INT, "a type or ')'");
-        t = stars(base_type());
+        t = base_type();
+        if (first && t == VOID && token == ')') break;   /* f(void)：沒有參數 */
+        t = stars(t);
         if (token != T_NAME) expect(T_NAME, "a name");
         const char *param = word;
         int param_len = word_len;
@@ -1044,7 +1040,7 @@ static void function(int returned, const char *name, int len, int from) {
     breaks = continue_to = -1;
     code("55 89 e5");                                    /* push %ebp；mov %esp, %ebp */
     int room = hole("81 ec");                            /* sub $?, %esp：看完整個函式才知道要多少 */
-    block();
+    block(0);
     fill(room, frame_most);
     code("31 c0 c9 c3");                                 /* 走到最後都沒有 return：回 0 */
 }
