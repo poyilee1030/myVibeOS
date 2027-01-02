@@ -46,6 +46,10 @@ jobs:
       - name: Test the editor against a second implementation
         run: make edit-test
 
+      # Step 58：編譯器。CI 的機器就是 x86，吐出來的機器碼可以直接跑：幾百個亂數程式和 Python 算的比
+      - name: Test the compiler with random programs
+        run: make cc-test
+
       - name: Boot in QEMU (headless) and check serial output
         run: |
           if [ -f tests/boot.keys ]; then
@@ -194,6 +198,16 @@ jobs:
           python3 scripts/screen-check.py tests/edit-desk.screen build/serial-edit-desk.log
           python3 scripts/edit-check.py tests/edit-desk.files build/serial-edit-desk.log
           python3 scripts/mem-check.py build/serial-edit-desk.log
+
+      # Step 58：在 myVibeOS 裡編譯、執行；同一份原始碼用 gcc 編的也跑一次，印的要一樣
+      - name: Compile programs inside myVibeOS
+        run: |
+          make build/cc.img
+          for cpus in 1 2; do
+            scripts/qemu-check.sh -t 110 -n none -i build/cc.img -c $cpus -k tests/cc.keys -l build/serial-cc-$cpus.log tests/cc.expect
+            python3 scripts/mem-check.py build/serial-cc-$cpus.log
+            python3 scripts/fsck.py build/disk.img
+          done
 
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card

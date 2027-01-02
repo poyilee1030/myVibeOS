@@ -3,7 +3,7 @@
 # qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] [-g 顯示卡] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] [-g 顯示卡] [-i 映像] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -13,7 +13,7 @@
 #     最常用的是 `sendkey shift-h` 這種模擬按鍵；`sleep 秒數` 這一行由本腳本自己執行
 #     （讓 kernel 有時間開完機、處理完按鍵）。空行與 # 開頭的行略過。
 #     `waitfor 文字` 也由本腳本執行：等到序列埠輸出出現那段文字（從上一個 waitfor 找到的地方往後找）。
-#     `type 文字` 也是：一個字元送一個 sendkey（小寫字母、數字、空白與 . / : > | - ?，要 shift 的自己會按）；打完按 Enter 另外寫。
+#     `type 文字` 也是：一個字元送一個 sendkey（美式鍵盤上打得出來的都可以，要 shift 的自己會按）；打完按 Enter 另外寫。
 #     `enter 文字`：打完再按 Enter（Step 47：網址很長，一個字寫一行太難看）。
 #     比 sleep 準：機器快就不用白等，機器慢也不會太早打字。最後一行寫 `quit` 就提早結束 QEMU。
 #   兩份檔案裡的 {shell} 是 init 啟動的 shell 的 pid，{shell+7} 是再往後第 7 個（Step 42）：從這一次的序列埠輸出讀，
@@ -27,6 +27,7 @@
 #     crowded = 網卡插在 00:1e，前面有 32 個別的功能，00:1f 也有東西（階段八補審：掃描的表不能太小）。
 #   -m MB：記憶體多大（預設 QEMU 自己的 128 MB；Step 35）。
 #   -c CPU：QEMU 的 -smp，例如 2（預設 1 顆；Step 40）。-M 機型：例如 pc,acpi=off（沒有 ACPI 的表）。
+#   -i 映像：不是從 build/os.img 複製，是從這一份（Step 58：硬碟上多放了編譯器的測試）。
 #   -g 顯示卡：QEMU 的 -vga，例如 none = 沒有顯示卡（Step 52）。
 #   -f 10088:80：主機連 127.0.0.1:10088 就是連客機的 port 80（QEMU 的 hostfwd；Step 44）。
 #   -p 檔：把網路線上的每個封包存成 pcap（Step 30：QEMU 的 filter-dump），給 scripts/pcap-check.py 或 Wireshark 看。
@@ -54,7 +55,8 @@ MEM=()
 SMP=()
 FWD=""
 VGA=()
-while getopts "t:k:l:rd:n:p:m:c:M:f:g:" opt; do
+SRC="build/os.img"
+while getopts "t:k:l:rd:n:p:m:c:M:f:g:i:" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
@@ -67,8 +69,9 @@ while getopts "t:k:l:rd:n:p:m:c:M:f:g:" opt; do
     c) SMP+=(-smp "$OPTARG") ;;
     M) SMP+=(-M "$OPTARG") ;;
     g) VGA=(-vga "$OPTARG") ;;
+    i) SRC="$OPTARG" ;;
     f) FWD=",hostfwd=tcp:127.0.0.1:${OPTARG%%:*}-:${OPTARG##*:}" ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|wire|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] [-g 顯示卡] <期望檔>" >&2; exit 2 ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|wire|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] [-g 顯示卡] [-i 映像] <期望檔>" >&2; exit 2 ;;
   esac
 done
 case "$NIC" in
@@ -94,7 +97,6 @@ shift $((OPTIND - 1))
 EXPECT="${1:-}"
 # Step 23：kernel 會寫硬碟。每次測試都從 make 做出來的 os.img 複製一份 disk.img 來開，
 # 上一次寫進去的檔案不會影響這一次；-r 則接著開同一份 disk.img（測重開機之後檔案還在）
-SRC="build/os.img"
 IMG="build/disk.img"
 
 [ -n "$EXPECT" ] && [ -f "$EXPECT" ] || { echo "ERROR: 找不到期望檔 '$EXPECT'" >&2; exit 2; }
@@ -133,6 +135,10 @@ typing() {
     c="${1:i:1}"
     case "$c" in
       ' ') c=spc ;; .) c=dot ;; /) c=slash ;; :) c=shift-semicolon ;; '>') c=shift-dot ;; '|') c=shift-backslash ;; -) c=minus ;; '?') c=shift-slash ;;
+      [A-Z]) c="shift-${c,,}" ;; ';') c=semicolon ;; ,) c=comma ;; '<') c=shift-comma ;; =) c=equal ;; +) c=shift-equal ;; _) c=shift-minus ;;
+      "'") c=apostrophe ;; '"') c=shift-apostrophe ;; '[') c=bracket_left ;; ']') c=bracket_right ;; '{') c=shift-bracket_left ;; '}') c=shift-bracket_right ;;
+      '\') c=backslash ;; '`') c=grave_accent ;; '~') c=shift-grave_accent ;; '!') c=shift-1 ;; '@') c=shift-2 ;; '#') c=shift-3 ;; '$') c=shift-4 ;;
+      '%') c=shift-5 ;; '^') c=shift-6 ;; '&') c=shift-7 ;; '*') c=shift-8 ;; '(') c=shift-9 ;; ')') c=shift-0 ;;
     esac
     printf 'sendkey %s\n' "$c"
     sleep 0.05
