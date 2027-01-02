@@ -20,6 +20,7 @@
 #include "io.h"
 #include "pci.h"
 #include "print.h"
+#include "smp.h"
 #include "syscall_nr.h"
 #include "vga.h"
 
@@ -113,6 +114,12 @@ int screen_enter(struct screeninfo *info, uint8_t *to) {
     *info = (struct screeninfo){ .width = WIDTH, .height = HEIGHT, .row_bytes = row_bytes };
     for (uint32_t i = 0; i < FONT_BYTES; i++) to[i] = glyphs[i];
     return 0;
+}
+
+/* 停機之前叫這一個：別顆的程式可能還在畫（smp.c）*/
+void screen_halt(void) {
+    if (on) smp_halt_others();
+    screen_leave();
 }
 
 void screen_leave(void) {

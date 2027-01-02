@@ -61,6 +61,8 @@ def main():
     font = {}
     for i, m in enumerate(re.finditer(r"^font ([0-9a-f]{32})$", log, re.M)):
         font.setdefault(chr(32 + i % 95), tuple(bytes.fromhex(m[1])))
+    if not font:
+        sys.exit("FAIL: 紀錄裡沒有字型（gfx font）")
     shape = {v: k for k, v in reversed(font.items())}
     at, bad, n = 0, [], 0
 
@@ -105,7 +107,7 @@ def main():
                 for x in range(80):
                     cell = read_cell(path, x * 9, y * 16, lambda p: max(p) > 40)     # 一格 9 點寬，第 9 點是空的
                     if (x, y) == cursor:                                            # 游標一閃一閃的：最下面兩列不看
-                        cell = cell[:14] + font[want[y][x]][14:]
+                        cell = cell[:14] + font.get(want[y][x], (0,) * 16)[14:]
                     row += shape.get(cell, "?")
                 if row != "".join(want[y]):
                     wrong.append(f"  第 {y} 列 看到 {row.rstrip()!r}\n         應該 {''.join(want[y]).rstrip()!r}")
@@ -115,9 +117,7 @@ def main():
             bad.append(f"看不懂：{line}")
     for b in bad:
         print("FAIL:", b)
-    if not font:
-        print("FAIL: 紀錄裡沒有字型（gfx font）")
-    if bad or not font:
+    if bad:
         sys.exit(1)
     print(f"PASS: 畫面上 {n} 項都對（{spec}）")
 

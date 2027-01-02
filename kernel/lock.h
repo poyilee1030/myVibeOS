@@ -46,6 +46,7 @@ void klock_need(void);                    /* 沒拿的進來，走到一半發�
 void klock_assert(const char *who);       /* 只能在大鎖裡面用的函式，開頭放這一行：漏拿了就停機 */
 void klock_stop(uint32_t n);              /* 拿著大鎖叫第 n 顆停在門口（Step 42）：回來之後它不在 ring 3 了，進來時會先清 TLB */
 void klock_stop_others(void);             /* 每一顆都是（Step 43）：改了大家共用的 page table 之後 */
+int  klock_at_door(uint32_t n);           /* 第 n 顆在等大鎖嗎 */
 
 extern volatile int klock_only;           /* 1 = 全部都要拿大鎖，和 Step 42 一樣（量快了多少用的）*/
 extern volatile int lock_trap;            /* 1 = 順序錯了先不停機，改成設 2（測試用）*/

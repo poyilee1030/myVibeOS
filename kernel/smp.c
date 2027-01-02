@@ -18,6 +18,7 @@
 #include "gdt.h"
 #include "heap.h"
 #include "idt.h"
+#include "io.h"
 #include "layout.h"
 #include "pmm.h"
 #include "lock.h"
@@ -180,12 +181,33 @@ void smp_kick(uint32_t n) {
     lapic_ipi(cpus[n].apic_id, IPI_VECTOR | VEC_KICK);
 }
 
+/* 要停機了，別顆也停下來（Step 52）。它們的 ring 3 可能正在畫畫面，不先停住，剛換回來的字型與文字會被像素蓋掉，
+ *  而停機之後沒有人會再畫一次。送一個 VEC_KICK：在 ring 3 的馬上進 kernel，不是停在 lapic_handler，就是在門口等大鎖（我們不會再放了）。
+ *  在 kernel 裡關著中斷的可能永遠不會來，例如它也要停機了，所以只等一下子；它不畫圖，要回 ring 3 的時候也會先收到這一個 */
+static volatile int halting, halted[MAX_CPUS];
+
+void smp_halt_others(void) {
+    irq_save();
+    uint32_t me = cpu_id();
+    halting = 1;
+    for (uint32_t n = 0; n < ncpu; n++) {
+        if (n != me) smp_kick(n);
+    }
+    for (uint32_t n = 0; n < ncpu; n++) {
+        for (int i = 0; n != me && !halted[n] && !klock_at_door(n) && i < 100000; i++) inb(0x80);   /* 一次大約 1 微秒 */
+    }
+}
+
 /* lapic_handler（Step 42）：走 local APIC 進來的中斷，由 isr_stubs.S 的 lapic_common 呼叫。
  *  和 irq_handler 做的事一樣，差別是 EOI 要送給 local APIC：送給 8259 的話，這一顆再也收不到下一個。
  *  VEC_KICK 沒有事要做：把它送來的人已經設好 need_resched，或只是要這一顆進 kernel 一趟（klock_stop）*/
 void lapic_handler(struct regs *r);
 
 void lapic_handler(struct regs *r) {
+    if (halting) {
+        halted[cpu_id()] = 1;
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (r->int_no == VEC_TICK) {
         sched_slice();
     } else {

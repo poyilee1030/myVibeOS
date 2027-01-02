@@ -25,7 +25,7 @@ volatile uint32_t race_spin;
 static uint32_t ranks[MAX_CPUS];                     /* 第 n 顆手上有哪幾級的鎖：第 r 個位元 */
 
 static void lock_panic(const char *why) {
-    screen_leave();                                  /* Step 52：圖形模式時看不到字 */
+    screen_halt();                                   /* Step 52：圖形模式時看不到字 */
     vga_write("spinlock: PANIC: ");
     vga_write(why);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -149,6 +149,8 @@ void klock_stop(uint32_t n) {
         __asm__ volatile ("pause");
     }
 }
+
+int klock_at_door(uint32_t n) { return (int)at_door[n]; }
 
 void klock_stop_others(void) {
     for (uint32_t n = 0; n < smp_count(); n++) {
