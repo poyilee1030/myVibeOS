@@ -68,6 +68,50 @@ static void name_of(char *s, int i) {                       /* "many/f07" */
     s[k - 1] = (char)('0' + i % 10);
 }
 
+/* 檔案裡現在是什麼；沒有這個檔案是 "-" */
+static const char *inside(const char *name) {
+    static char buf[32];
+    int fd = open(name), n = fd < 0 ? 1 : read(fd, buf, sizeof buf - 1);
+    if (fd < 0) buf[0] = '-';
+    else        close(fd);
+    buf[n < 0 ? 0 : n] = 0;
+    return buf;
+}
+
+static void fill(const char *name, const char *text) {
+    int fd = creat(name);
+    write(fd, text, strlen(text));
+    close(fd);
+}
+
+/* Step 57：換名字。編輯器靠它存檔，所以最重要的是「換掉別人」那一種 */
+static void renames(void) {
+    mkdir("r");
+    fill("r/old.txt", "the old one");
+    fill("r/new.tmp", "the new one");
+    int a = rename("r/new.tmp", "r/old.txt");
+    puts("dirs: rename over a file "); putd(a); puts(": "); puts(inside("r/old.txt")); puts(", "); puts(inside("r/new.tmp"));
+    int b = rename("r/old.txt", "r/plain"), c = rename("r/plain", "R/PLAIN");
+    puts("; to a new name "); putd(b); puts(": "); puts(inside("r/plain")); puts("; to itself "); putd(c); puts(": "); puts(inside("r/plain")); puts("\n");
+    check(a == 0 && b == 0 && c == 0 && inside("r/old.txt")[0] == '-' && inside("r/plain")[4] == 'n');
+
+    fill("r/other", "x");
+    mkdir("r/sub");
+    int fd = open("r/plain"), e1 = rename("r/plain", "r/p2"), e2 = rename("r/other", "r/plain");
+    close(fd);
+    int e3 = rename("r/nosuch", "r/p2"), e4 = rename("r/plain", "r/sub/plain"), e5 = rename("r/plain", "r/too.long"), e6 = rename("r/plain", "r/sub"), e7 = rename("r/sub", "r/plain");
+    int e8 = rename("r/sub", "r/dir"), e9 = rename("r/.", "r/x"), e10 = rename("/", "r/x"), e11 = rename("r/plain", (char *)0x00100000), e12 = rename("r/plain", "r/p2/");
+    say("dirs: rename: open ", e1); say(" ", e2); say(", no such file ", e3); say(", another directory ", e4); say(", a bad name ", e5); say(", onto a directory ", e6); say(", a directory onto a file ", e7);
+    say("\ndirs: a directory ", e8); say(", . ", e9); say(", / ", e10); say(", a bad pointer ", e11); say(", a file with a slash after it ", e12); puts("\n");
+    check(e1 == -EBUSY && e2 == -EBUSY && e3 == -ENOENT && e4 == -EXDEV && e5 == -EINVAL && e6 == -EISDIR && e7 == -ENOTDIR);
+    check(e8 == 0 && e9 == -EINVAL && e10 == -EINVAL && e11 == -EFAULT && e12 == -ENOTDIR && chdir("r/dir/..") == 0);
+    chdir("/");
+
+    int n = unlink("r/plain") | unlink("r/other") | rmdir("r/dir") | rmdir("r");
+    say("dirs: rename cleaned up ", n); puts("\n");
+    check(n == 0);
+}
+
 int main(int argc, char **argv) {
     int d, n;
     if (argc > 1 && same(argv[1], "where")) return same(here(), "/A") ? 0 : 1;
@@ -247,6 +291,7 @@ int main(int argc, char **argv) {
     n = unlink("a/b/c/deep.txt") | rmdir("a/b/c") | rmdir("a/b") | rmdir("a");
     say("dirs: cleaned up ", n); puts("\n");
     check(n == 0);
+    renames();
     puts(ok ? "dirs: all good\n" : "dirs: SOMETHING IS WRONG\n");
     return !ok;
 }

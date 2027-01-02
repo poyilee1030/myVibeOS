@@ -1,0 +1,160 @@
+# tests/edit.keys — Step 57：編輯器。畫面的內容用 xp 從 0xB8000 讀出來，游標從 CRTC 讀；scripts/edit-check.py 對照 tests/edit.screen
+waitfor vibeOS> 
+enter mem
+waitfor vibeOS> 
+# 方向鍵在 shell 裡沒有用，也不能變成字；Ctrl 加字母也是
+type ech
+sendkey up
+sendkey left
+sendkey delete
+sendkey pgdn
+sendkey ctrl-s
+enter o keys
+waitfor vibeOS> 
+# 改一列、加一列、刪一列
+enter edit notes.txt
+waitfor quit
+sendkey down
+sendkey down
+sendkey end
+type  changed
+sendkey ret
+type a new line
+sendkey tab
+type x
+sendkey down
+sendkey home
+sendkey delete
+sendkey down
+sendkey ctrl-k
+waitfor line 6 of 31
+sleep 0.5
+xp /2000hx 0xb8000
+o /b 0x3d4 14
+i /b 0x3d5
+o /b 0x3d4 15
+i /b 0x3d5
+# 按著 Ctrl 不放：先 C 再 S。Ctrl+C 不會結束它，而且後面的 S 還是 Ctrl+S
+sendkey ctrl-c-s
+waitfor saved, bytes: 1570
+sendkey ctrl-c
+waitfor does nothing here
+sendkey pgdn
+sendkey pgdn
+waitfor line 31 of 31
+sleep 0.3
+xp /2000hx 0xb8000
+o /b 0x3d4 14
+i /b 0x3d5
+o /b 0x3d4 15
+i /b 0x3d5
+# 剩下的鍵：PgUp、兩個右、一個左、右邊的 Ctrl
+sendkey pgup
+sendkey right
+sendkey right
+sendkey left
+waitfor line 8 of 31
+sleep 0.5
+xp /2000hx 0xb8000
+o /b 0x3d4 14
+i /b 0x3d5
+o /b 0x3d4 15
+i /b 0x3d5
+sendkey ctrl_r-q
+waitfor vibeOS> 
+# 0 bytes 的檔案打開、存檔、離開
+enter edit empty.txt
+waitfor quit
+sendkey ctrl-s
+waitfor saved, bytes: 0
+sendkey ctrl-q
+waitfor vibeOS> 
+# 沒有換行的檔案；接成一列 240 個字的
+enter edit docs/a.txt
+waitfor new file
+type 0123456789012345678901234567890123456789012345678901234567-z
+sendkey ctrl-s
+waitfor saved, bytes: 60
+sendkey ctrl-q
+waitfor vibeOS> 
+enter cat docs/a.txt docs/a.txt docs/a.txt docs/a.txt > long.txt
+waitfor vibeOS> 
+enter edit long.txt
+waitfor quit
+sendkey end
+sleep 0.6
+xp /2000hx 0xb8000
+o /b 0x3d4 14
+i /b 0x3d5
+o /b 0x3d4 15
+i /b 0x3d5
+sendkey ctrl-s
+waitfor saved, bytes: 240
+sendkey ctrl-q
+waitfor vibeOS> 
+# 五百多列
+enter cat notes.txt notes.txt notes.txt notes.txt > part.txt
+waitfor vibeOS> 
+enter cat part.txt part.txt part.txt part.txt part.txt > big.txt
+waitfor vibeOS> 
+enter rm part.txt
+waitfor vibeOS> 
+enter edit big.txt 250
+waitfor line 250 of
+sendkey ctrl-f
+waitfor Find:
+enter end of
+waitfor line 270 of 601
+sleep 0.5
+xp /2000hx 0xb8000
+o /b 0x3d4 14
+i /b 0x3d5
+o /b 0x3d4 15
+i /b 0x3d5
+sendkey ctrl-s
+waitfor saved, bytes: 31400
+# 剩下的空間放不下新的一份：存到一半就滿了，原本的還在
+sendkey ctrl-q
+waitfor vibeOS> 
+enter cat big.txt big.txt big.txt big.txt big.txt big.txt > fill.txt
+waitfor vibeOS> 
+enter edit big.txt
+waitfor quit
+type x
+sendkey ctrl-s
+waitfor NOT SAVED: the disk is full
+sleep 0.3
+xp /2000hx 0xb8000
+sendkey ctrl-q
+waitfor Save the changes
+sendkey n
+waitfor vibeOS> 
+enter rm fill.txt
+waitfor vibeOS> 
+# mv：換名字、換掉別人、不能換的
+enter mv long.txt line.txt
+waitfor vibeOS> 
+enter mv docs/a.txt one.txt
+waitfor vibeOS> 
+enter mv nosuch.txt one.txt
+waitfor vibeOS> 
+enter mv docs big.txt
+waitfor vibeOS> 
+enter mv
+waitfor vibeOS> 
+enter edit docs
+waitfor vibeOS> 
+enter edit averylongname.txt
+waitfor vibeOS> 
+# 只按 Esc 再打「[」：不是方向鍵的開頭，後面的字不能被吃掉
+sendkey esc
+sleep 0.3
+sendkey bracket_left
+enter 12
+waitfor vibeOS> 
+enter wc line.txt
+waitfor vibeOS> 
+enter mem
+waitfor vibeOS> 
+sleep 0.3
+quit

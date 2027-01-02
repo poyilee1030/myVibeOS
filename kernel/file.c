@@ -193,6 +193,17 @@ int file_unlink(const char *name) {
     return r;
 }
 
+/* Step 57：開著的檔案是用「哪個目錄的第幾項」認的，換掉之後那一項是別人的內容，所以兩邊都不能有人開著 */
+int file_rename(const char *from, const char *to) {
+    uint16_t cwd = task_current()->proc->cwd;
+    struct fat_file a, b;
+    mutex_lock(&fat_lock);
+    int r = fat_open(cwd, from, &a);
+    if (r == 0) r = in_use(&a, OPEN) || (fat_open(cwd, to, &b) == 0 && in_use(&b, OPEN)) ? -EBUSY : fat_rename(cwd, from, to);
+    mutex_unlock(&fat_lock);
+    return r;
+}
+
 /* ---------------------------------------------------------------- 目錄（Step 38）
  *  目前的目錄記在行程裡（process->cwd，第一個 cluster）。有人在裡面的目錄不能刪：那個 cluster 還回去之後
  *  會變成別人的，他卻還照著它找檔案。看有沒有人、刪掉，和 chdir 都拿著 fat_lock，中間不會有人走進去 */

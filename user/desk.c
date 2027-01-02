@@ -472,7 +472,8 @@ static int input(int fd) {
     struct event e[16];
     int n = read(fd, (char *)e, sizeof e);
     for (int i = 0; i < n / (int)sizeof e[0]; i++) {
-        int c = key_char(&keys, &e[i]), down = e[i].x == EV_DOWN;
+        char bytes[KEY_BYTES];
+        int c = key_bytes(&keys, &e[i], bytes) == 1 ? bytes[0] : -1, down = e[i].x == EV_DOWN;   /* 桌面自己的便條紙不認得方向鍵 */
         if (e[i].type == EV_MOVE) {
             moved(e[i].x, e[i].y);
         } else if (e[i].type == EV_BUTTON && e[i].code == 0) {

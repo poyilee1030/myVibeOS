@@ -59,7 +59,8 @@
 #define SYS_SHM     45     /* shm(size)                 建一塊共用記憶體，回傳代表它的 fd；mmap 它的人看到同一份（Step 55）*/
 #define SYS_POLL    46     /* poll(list, n, ms)         等好幾個 fd，最多 ms 毫秒（負的 = 一直等）；回傳幾個好了，0 = 時間到（Step 55）*/
 #define SYS_PTY     47     /* pty(fds)                  一對 fd：fds[0] 終端機那一頭、fds[1] 程式那一頭（Step 56）*/
-#define SYS_COUNT   48
+#define SYS_RENAME  48     /* rename(old, new)          同一個目錄裡換名字；新的名字已經有檔案就換掉它，不是全有就是全無（Step 57）*/
+#define SYS_COUNT   49
 
 /* signal 的號碼（和 Linux 一樣）。只有這五個，其他的 -EINVAL */
 #define SIGHUP      1     /* 終端機關了（Step 56）*/
@@ -100,6 +101,7 @@
 #define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）；正在執行，不能寫（Step 35）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EEXIST      17    /* 已經有這個名字了（Step 38）*/
+#define EXDEV       18    /* 不在同一個目錄裡，不能只換名字（Step 57）*/
 #define ENODEV      19    /* 沒有這個裝置（Step 52）*/
 #define ENOTDIR     20    /* 路徑中間的那一段不是目錄（Step 38）*/
 #define EISDIR      21    /* 是目錄，不能當成檔案打開、刪掉（Step 38）*/

@@ -18,6 +18,7 @@
  *  - 硬體游標：透過 CRTC I/O 埠 0x3D4/0x3D5 告訴顯示卡「閃爍游標要畫在第幾格」。
  * ========================================================================== */
 
+#include "ansi.h"
 #include "vga.h"
 #include "io.h"
 #include "serial.h"
@@ -46,6 +47,7 @@
 static size_t  cursor_row = 0;
 static size_t  cursor_col = 0;
 static uint8_t cur_color  = 0;
+static struct ansi ansi;                          /* 收到一半的控制碼，與現在是不是反白（Step 57）*/
 
 /* Step 52：畫面的內容在 RAM 裡也有一份。圖形模式時寫 0xB8000 沒有用，字先記在這裡，換回來再整份畫上去。
  *  捲動也從這一份讀：讀顯示記憶體比讀 RAM 慢得多 */
@@ -65,6 +67,11 @@ static uint8_t make_color(uint8_t fg, uint8_t bg) {
 /* 把「字元 + 屬性」組成一格 16-bit 的內容（高 byte 屬性、低 byte 字元）*/
 static uint16_t make_entry(char c, uint8_t color) {
     return (uint16_t)((uint8_t)c) | ((uint16_t)color << 8);
+}
+
+/* 現在印字用的顏色：反白就是前景與背景對調 */
+static uint8_t ink(void) {
+    return ansi.reverse ? (uint8_t)(cur_color << 4 | cur_color >> 4) : cur_color;
 }
 
 /* -----------------------------------------------------------------------------
@@ -103,7 +110,7 @@ static void scroll(void) {
     }
     /* 把最後一列(第 24 列)填成空白 */
     for (size_t x = 0; x < VGA_COLS; x++) {
-        put_cell((VGA_ROWS - 1) * VGA_COLS + x, make_entry(' ', cur_color));
+        put_cell((VGA_ROWS - 1) * VGA_COLS + x, make_entry(' ', ink()));
     }
     cursor_row = VGA_ROWS - 1;                  /* 游標停在最後一列 */
 }
@@ -115,10 +122,13 @@ void vga_set_color(enum vga_color fg, enum vga_color bg) {
     cur_color = make_color((uint8_t)fg, (uint8_t)bg);
 }
 
+/* 第 from 格到第 to 格之前，都變成空白 */
+static void blank(size_t from, size_t to) {
+    for (size_t i = from; i < to; i++) put_cell(i, make_entry(' ', ink()));
+}
+
 void vga_clear(void) {
-    for (size_t i = 0; i < VGA_COLS * VGA_ROWS; i++) {
-        put_cell(i, make_entry(' ', cur_color));
-    }
+    blank(0, VGA_COLS * VGA_ROWS);
     cursor_row = 0;
     cursor_col = 0;
     update_hw_cursor();
@@ -134,6 +144,23 @@ void vga_init(void) {
 void vga_putchar(char c) {
     serial_putchar(c);                          /* 鏡像到序列埠，讓 -nographic/headless 也看得到 */
 
+    switch (ansi_feed(&ansi, c)) {              /* Step 57：ESC 開頭的一串是命令，不是字 */
+    case ANSI_PRINT:
+        break;
+    case ANSI_MOVE:
+        cursor_row = (size_t)ansi.row;
+        cursor_col = (size_t)ansi.col;
+        update_hw_cursor();
+        return;
+    case ANSI_CLEAR_LINE:
+        blank(cursor_row * VGA_COLS + cursor_col, (cursor_row + 1) * VGA_COLS);
+        return;
+    case ANSI_CLEAR_ALL:
+        blank(0, VGA_COLS * VGA_ROWS);
+        return;
+    default:
+        return;
+    }
     switch (c) {
     case '\n':                                  /* 換行：到下一列開頭 */
         cursor_col = 0;
@@ -152,7 +179,7 @@ void vga_putchar(char c) {
         cursor_col = (cursor_col + 8) & ~((size_t)7);
         break;
     default:                                    /* 一般字元：寫進目前格子，游標右移 */
-        put_cell(cursor_row * VGA_COLS + cursor_col, make_entry(c, cur_color));
+        put_cell(cursor_row * VGA_COLS + cursor_col, make_entry(c, ink()));
         cursor_col++;
         break;
     }

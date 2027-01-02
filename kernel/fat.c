@@ -670,6 +670,46 @@ int fat_unlink(uint16_t cwd, const char *path) {
     return r != 0 ? r : end(remove(&f));
 }
 
+/* 換名字（Step 57）。to 還沒有：只改那 11 個 byte。to 已經是檔案：它那一格改成指到 from 的內容，它原本的 cluster 還回去，
+ * from 那一格標成刪除。兩格在不同的磁區也沒關係：都在同一批裡，斷電只有換了與沒換兩種 */
+static int change_name(uint16_t cwd, const char *from, const char *to) {
+    uint16_t dir, other;
+    char last[NAME_MAX + 1];
+    uint8_t raw[11];
+    struct fat_file f, old;
+    uint32_t lba;
+    uint8_t *e;
+    int slash, r = fat_open(cwd, from, &f);
+    if (r != 0) return r;
+    if (f.name[0] == '.' || f.name[0] == '/') return -EINVAL;      /* 路徑的最後是 . 或 ..，或根目錄：沒有自己的那一格 */
+    if ((r = walk(cwd, from, &dir, last, &slash)) != 0 || (r = walk(cwd, to, &other, last, &slash)) != 0) return r;
+    if (dir != other) return -EXDEV;
+    if (slash && !(f.attr & FAT_ATTR_DIR)) return -ENOTDIR;
+    r = lookup(dir, last, &old, 0);
+    if (r == 0 && old.entry == f.entry) return 0;                  /* 換成自己（大小寫不算）*/
+    if (r == 0) {
+        if (old.attr & FAT_ATTR_DIR) return -EISDIR;
+        if (f.attr & FAT_ATTR_DIR)   return -ENOTDIR;
+        if (old.attr & 0x01)         return -EINVAL;               /* 唯讀 */
+        free_chain(old.cluster);
+        old.cluster = f.cluster;
+        old.size = f.size;
+        if (update_entry(&old) != 0 || !(e = entry_at(dir, f.entry, &lba))) return -EIO;
+        e[0] = 0xE5;
+    } else {
+        if (r != -ENOENT) return r;
+        if ((r = new_name(dir, last, raw)) != 0) return r;
+        if (!(e = entry_at(dir, f.entry, &lba))) return -EIO;
+        for (int i = 0; i < 11; i++) e[i] = raw[i];
+    }
+    return sector_write_back(lba) == 0 ? 0 : -EIO;
+}
+
+int fat_rename(uint16_t cwd, const char *from, const char *to) {
+    int r = begin();
+    return r != 0 ? r : end(change_name(cwd, from, to));
+}
+
 int fat_rmdir(uint16_t cwd, const char *path) {
     struct fat_file f;
     const uint8_t *e;

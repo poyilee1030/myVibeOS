@@ -10,6 +10,8 @@
 
 struct keys { int shift, ctrl, caps; };                   /* 現在按著什麼；一開始全部是 0 */
 
-int key_char(struct keys *k, const struct event *e);      /* 這件事打出哪個字；沒有字（放開、Shift、方向鍵）是 -1。按著 Ctrl 的字母是 1 到 26 */
+/* 這件事打出哪幾個 byte（方向鍵是 ESC 開頭的一串；按著 Ctrl 的字母是 1 到 26），回傳幾個；0 = 放開、Shift 之類沒有字的 */
+#define KEY_BYTES 4
+int key_bytes(struct keys *k, const struct event *e, char out[KEY_BYTES]);
 
 #endif /* KEYS_H */
