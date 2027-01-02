@@ -251,7 +251,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
-#define PS_MAX (MAX_PROCS * THREAD_MAX + 8)   /* 一條一格（Step 49），再加 kernel 自己的。放在 heap：4 KB 的堆疊放不下 */
+_Static_assert(PS_MAX == MAX_PROCS * THREAD_MAX + 8, "syscall_nr.h 的 PS_MAX 要跟著改");   /* 放在 heap：4 KB 的堆疊放不下 */
 static int32_t sys_ps(struct regs *r) {
     uint32_t ubuf = r->ebx, max = r->ecx;
     if ((int32_t)max < 0) {

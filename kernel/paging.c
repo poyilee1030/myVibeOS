@@ -213,7 +213,7 @@ uint32_t virt_to_phys(uint32_t virt) {
  * --------------------------------------------------------------------------- */
 #define USER_PDE_FIRST  PD_INDEX(USER_SPACE_START)
 #define USER_PDE_END    PD_INDEX(USER_SPACE_END)
-#define MAX_PDS         32                     /* 比 MAX_PROCS 多一些：exec 的時候新舊兩份同時在 */
+#define MAX_PDS         (2 * MAX_PROCS)        /* exec 的時候新舊兩份同時在 */
 
 /* 還活著的行程 page directory。kernel 之後若在 kernel 區新建一張 page table（heap 長大、需求分頁），
  * pd_create 當時抄的 PDE 裡沒有它：在這裡補進每一份，不然那個行程的 CR3 底下 kernel 會碰到空的 PDE。 */

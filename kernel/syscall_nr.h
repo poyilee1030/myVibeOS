@@ -155,6 +155,7 @@ struct sysinfo {
     unsigned int syscalls;          /* 呼叫的這一條執行緒叫過幾次 system call，含這一次（Step 51）*/
 };
 
+#define PS_MAX 392                  /* ps 最多幾格：24 個行程、每個 16 條，再加 kernel 自己的 8 條 */
 struct psent {                      /* 一條執行緒一格（Step 49）*/
     unsigned int pid;               /* 哪一個行程 */
     unsigned int tid;               /* 它自己的號碼；行程的第一條和 pid 一樣 */

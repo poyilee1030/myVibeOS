@@ -4,6 +4,7 @@
  *  desk wintest        好的：把收到的最後一件事寫在視窗裡
  *  desk wintest:lie    說的長方形是亂的、種類不認得、一次只寫半個要求，正常畫一次之後又偷改，再把事件的那一端關掉
  *  desk wintest:deaf   從來不讀事件
+ *  desk wintest:slow   忙了四秒才開始讀事件，再說它以為哪些鍵還按著
  *  desk wintest:crash  畫到一半就當掉
  *  desk wintest:hide   關掉要求的那一端，自己還在跑
  * ========================================================================== */
@@ -42,6 +43,34 @@ static void describe(char *s, const struct event *e) {
     *s = 0;
 }
 
+static void put(char **at, const char *s, int v) {
+    while (*s) *(*at)++ = *s++;
+    *at = number(*at, v);
+}
+
+/* 四秒的事件排滿了 pipe：放開、Caps Lock、Shift 一件都不能少 */
+static void slow(struct win *w) {
+    static char down[256];
+    int button = 0, caps = 0, shift = 0;
+    sleep(4000);
+    for (struct event e; ; ) {
+        int held = button, more = win_event(&e, 200);
+        if (more && e.type == EV_BUTTON) button = e.x == EV_DOWN;
+        if (more && e.type == EV_KEY) {
+            down[e.code & 255] = e.x != EV_UP;
+            caps ^= e.code == 0x3A && e.x == EV_DOWN;
+            shift += e.code == 0x2A && e.x == EV_DOWN;
+        }
+        for (int i = 0; i < 256; i++) held += down[i];
+        char s[60], *at = s;
+        put(&at, "held ", held);
+        put(&at, " caps ", caps);
+        put(&at, " shift ", shift);
+        *at = 0;
+        if (!more) line(w, s);
+    }
+}
+
 int main(int argc, char **argv) {
     const char *how = argc > 1 ? argv[1] : "";
     struct win w;
@@ -75,6 +104,7 @@ int main(int argc, char **argv) {
         fill(&w.shared, 0, 0, w.in.w, w.in.h, 0xFF0000);       /* 說過「畫好了」之後又偷改：桌面不看，就不會出現 */
         close(WIN_EVENTS);                                     /* 桌面再寫事件給它，會拿到 -EPIPE */
     }
+    if (same(how, "slow")) slow(&w);
     if (same(how, "hide")) close(WIN_REQUESTS);
     while (same(how, "deaf") || same(how, "hide") || same(how, "lie")) sleep(1000);
     for (;;) {

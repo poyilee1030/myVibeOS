@@ -48,6 +48,8 @@ struct window {
     struct canvas shared;                         /* 它畫在這裡 */
     struct request req;                           /* 正在收的要求，收到幾個 byte 了：它可能一次只寫一半 */
     int have;
+    char down[256];                               /* 它以為哪些鍵按著、左鍵按著嗎、Caps Lock 開著嗎（catch_up）*/
+    int button, caps, behind;                     /* behind：還有沒補上的，在等它讀 */
 };
 
 static unsigned char font[FONT_BYTES];
@@ -60,6 +62,7 @@ static struct window *dragged;                    /* 正在拖的；grab 是按�
 static int grab_x, grab_y;
 static struct window *held;                       /* 在它的內容上按下去的：放開也要告訴它，不管滑鼠到哪裡了 */
 static struct keys keys;
+static char pressing[256];                        /* 現在真的按著的 */
 static struct window *key_to[256];                /* 每個鍵是誰收到「按下」的：「放開」要給同一個，焦點換走了也一樣 */
 static int pointer_moved;
 static struct rect dirty[MAX_DIRTY];
@@ -228,11 +231,41 @@ static void type(struct window *w, int c) {
 
 /* ---- 別的程式（Step 55）---- */
 
-/* 給它一件事。pipe 滿了（它很久沒有讀）就丟掉：一個程式卡住，不能讓整個桌面等它 */
-static void tell(struct window *w, int type, int code, int x, int y) {
+/* 給它一件事。pipe 滿了（它很久沒有讀）就不給，回 0：一個程式卡住，不能讓整個桌面等它。它不收事件了也算給了 */
+static int tell(struct window *w, int type, int code, int x, int y) {
     struct event e = { (unsigned short)type, (unsigned short)code, (short)x, (short)y };
     struct pollent p = { w->events, POLL_OUT, 0 };
-    if (w->pid && poll(&p, 1, 0) == 1) write(w->events, (char *)&e, sizeof e);
+    if (w->pid && poll(&p, 1, 0) != 1) return 0;
+    if (w->pid) write(w->events, (char *)&e, sizeof e);
+    return 1;
+}
+
+static int modifier(int code) { return code == 0x2A || code == 0x36 || code == 0x1D || code == 0x9D; }   /* 左右 Shift、左右 Ctrl */
+
+/* 它以為的和真的哪裡不一樣，補給它。移動和按下可以丟，這幾件不行：
+ *  放開（不然它以為一直按著）；Shift 與 Ctrl（在別的視窗按住，再點到它這裡打字，也要是大寫）；Caps Lock。
+ *  還是塞不下就記著，等它讀了（主迴圈的 POLL_OUT）再補 */
+static void catch_up(struct window *w) {
+    w->behind = 0;
+    if (!w->pid) return;
+    if (w->button && held != w) {
+        if (tell(w, EV_BUTTON, 0, EV_UP, 0)) w->button = 0;
+        else                                 w->behind = 1;
+    }
+    if (!w->behind && w->caps != keys.caps) {
+        if (tell(w, EV_KEY, KEY_CAPS, EV_DOWN, 0)) w->caps = keys.caps, w->down[KEY_CAPS] = 1;
+        else                                       w->behind = 1;
+    }
+    for (int c = 0; c < 256 && !w->behind; c++) {
+        int is = modifier(c) ? pressing[c] : key_to[c] == w;
+        if (is == w->down[c] || (is && !modifier(c))) continue;
+        if (tell(w, EV_KEY, c, is ? EV_DOWN : EV_UP, 0)) w->down[c] = (char)is;
+        else                                             w->behind = 1;
+    }
+}
+
+static void catch_up_all(void) {
+    for (int i = 0; i < count; i++) catch_up(order[i]);
 }
 
 static void tell_pointer(struct window *w) { tell(w, EV_MOVE, 0, mx - w->x - 1, my - w->y - TITLE); }
@@ -264,12 +297,6 @@ static void become(char *name, int events, int requests, int pixels) {
     exit(1);                                      /* 沒有這個程式：桌面讀到檔尾，視窗就不見了 */
 }
 
-/* 每個程式自己記 Caps Lock，都從「沒有」開始：替它按一次 */
-static void caps(struct window *w) {
-    tell(w, EV_KEY, KEY_CAPS, EV_DOWN, 0);
-    tell(w, EV_KEY, KEY_CAPS, EV_UP, 0);
-}
-
 static void launch(const char *name) {
     static int nth;                               /* 第幾個開的：每個往右下移一點，不要完全蓋住 */
     int w = 200, h = 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
@@ -294,7 +321,7 @@ static void launch(const char *name) {
         close(pixels);                            /* 映射還在 */
         if (new->pid > 0) tell(new, EV_SIZE, 0, w, h);
         else              new->pid = -1;          /* fork 不出來：和程式一開始就結束一樣，等一下讀到檔尾就拿掉 */
-        if (keys.caps) caps(new);
+        catch_up(new);                            /* 一開始就按著的 Shift、開著的 Caps Lock */
         return;
     }
     puts("desk: cannot open another window\n");
@@ -355,26 +382,31 @@ static void pressed(void) {
     } else if (w->pid) {
         held = w;
         tell_pointer(w);                          /* 先說在哪裡，再說按下去了 */
-        tell(w, EV_BUTTON, 0, EV_DOWN, 0);
+        if (!w->behind && tell(w, EV_BUTTON, 0, EV_DOWN, 0)) w->button = 1;
     }
 }
 
 static void released(void) {
     dragged = 0;
-    if (held) {
-        tell_pointer(held);
-        tell(held, EV_BUTTON, 0, EV_UP, 0);
-    }
+    if (held) tell_pointer(held);
     held = 0;
+    catch_up_all();
 }
 
-/* 按下與重送給最前面的；放開給當初收到按下的那一個 */
+/* 按下給最前面的；重送與放開給當初收到按下的那一個。Shift、Ctrl、Caps Lock 每個人都要知道 */
 static void key(const struct event *e, int c) {
-    struct window *w = e->x == EV_DOWN ? front() : key_to[e->code & 255];
-    key_to[e->code & 255] = e->x == EV_UP ? 0 : w;
-    if (!w) return;
-    if (w->pid)     tell(w, EV_KEY, e->code, e->x, 0);
-    else if (c > 0) type(w, c);
+    int code = e->code & 255;
+    struct window *w = e->x == EV_DOWN ? front() : key_to[code];
+    pressing[code] = e->x != EV_UP;
+    if (modifier(code) || code == KEY_CAPS) w = 0;
+    else                                    key_to[code] = e->x == EV_UP ? 0 : w;
+    catch_up_all();
+    if (!w || e->x == EV_UP) return;
+    if (!w->pid) {
+        if (c > 0) type(w, c);
+    } else if (!w->behind && (e->x == EV_DOWN || w->down[code]) && tell(w, EV_KEY, code, e->x, 0)) {
+        w->down[code] = 1;
+    }
 }
 
 static void number(const char *before, int v) {
@@ -439,8 +471,6 @@ static int input(int fd) {
                 paint();                          /* 前面的事先畫完，才能比 */
                 check();
             }
-        } else if (e[i].type == EV_KEY && e[i].code == KEY_CAPS) {
-            for (int j = 0; down && j < count; j++) caps(order[j]);        /* 不管焦點在誰，每個人都要知道 */
         } else if (e[i].type == EV_KEY) {
             key(&e[i], c);
         }
@@ -485,16 +515,25 @@ int main(int argc, char **argv) {
     paint();
     puts("desk: ready\n");
     for (int leave = 0; !leave; paint()) {        /* 全部看完才畫 */
-        struct pollent p[1 + MAX_WINDOWS] = { { fd, POLL_IN, 0 } };
-        struct window *who[1 + MAX_WINDOWS];
+        struct pollent p[1 + 2 * MAX_WINDOWS] = { { fd, POLL_IN, 0 } };
+        struct window *who[1 + 2 * MAX_WINDOWS];
         int n = 1;
         for (struct window *w = windows; w < windows + MAX_WINDOWS; w++) {
             if (!w->in.at || !w->pid) continue;
             who[n] = w;
             p[n++] = (struct pollent){ w->requests, POLL_IN, 0 };
         }
+        int readers = n;
+        for (int i = 1; i < readers; i++) {
+            if (!who[i]->behind) continue;
+            who[n] = who[i];
+            p[n++] = (struct pollent){ who[i]->events, POLL_OUT, 0 };
+        }
         if (poll(p, n, -1) < 0) continue;
-        for (int i = 1; i < n; i++) {             /* 先看程式的，再看鍵盤滑鼠的：反過來的話，鍵盤剛關掉的視窗還在清單裡 */
+        for (int i = readers; i < n; i++) {
+            if (p[i].ready) catch_up(who[i]);
+        }
+        for (int i = 1; i < readers; i++) {       /* 先看程式的，再看鍵盤滑鼠的：反過來的話，鍵盤剛關掉的視窗還在清單裡 */
             if (p[i].ready) serve(who[i]);
         }
         if (p[0].ready) leave = input(fd);

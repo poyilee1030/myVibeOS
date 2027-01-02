@@ -74,9 +74,9 @@ static inline int mmap(int fd, int len, int flags)        { return syscall3(SYS_
 static inline int munmap(int addr)                        { return syscall3(SYS_MUNMAP, addr, 0, 0); }
 /* Step 52：換成圖形模式。font 要放得下 FONT_BYTES。回傳代表畫面的 fd：mmap(fd, 列數 × row_bytes, MAP_SHARED) 拿到像素。
  *  所有拿著它的人（fork 出來的也算）都關掉或結束之後，畫面自己換回文字 */
+static inline int screen_open(struct screeninfo *info, unsigned char *font) { return syscall3(SYS_SCREEN_OPEN, (long)info, (long)font, 0); }
 static inline int shm(int size)                           { return syscall3(SYS_SHM, size, 0, 0); }        /* Step 55：再 mmap(fd, size, MAP_SHARED) */
 static inline int poll(struct pollent *list, int n, int ms) { return syscall3(SYS_POLL, (long)list, n, ms); }
-static inline int screen_open(struct screeninfo *info, unsigned char *font) { return syscall3(SYS_SCREEN_OPEN, (long)info, (long)font, 0); }
 
 /* touch_all：把自己的 text、data、.bss 都碰一遍。Step 35 起它們用到才讀進來，要數頁框或磁區的程式先呼叫它，
  * 不然剛好第一次跑到的那一頁也會算進去。sbrk(0) 還沒長之前就是 .bss 的結尾 */

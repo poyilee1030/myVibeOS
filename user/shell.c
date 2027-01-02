@@ -218,7 +218,6 @@ static void cmd_sleep(int argc, char **argv) {
     puts(lost == 1 ? " scancode dropped\n" : " scancodes dropped\n");
 }
 
-#define PS_MAX 136                      /* 8 個行程、每個 16 條，再加 kernel 自己的 */
 static void cmd_ps(int argc, char **argv) {
     (void)argc; (void)argv;
     static struct psent list[PS_MAX];

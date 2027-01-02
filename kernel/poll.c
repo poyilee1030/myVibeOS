@@ -19,6 +19,7 @@
 #include "io.h"
 #include "lock.h"
 #include "pit.h"
+#include "signal.h"
 #include "syscall_nr.h"
 #include "wait.h"
 
@@ -61,8 +62,9 @@ int poll_wait(struct task *t, struct pollent *list, uint32_t n, int32_t ms) {
         spin_lock(&lock);
         if (changes == seen) {
             e = ms < 0 ? sleep_on_lock(&sleepers, &lock) : sleep_on_lock_until(&sleepers, &lock, give_up);
-        } else {
+        } else {                               /* 別的 pipe 一直有人用的話，每次都不一樣：時間到了、有 signal，也要停 */
             spin_unlock(&lock);
+            e = signal_pending(t) ? -EINTR : ms >= 0 && tick_due(give_up) ? -ETIMEDOUT : 0;
         }
         irq_restore(irq);
     }
