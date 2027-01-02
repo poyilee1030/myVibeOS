@@ -155,8 +155,8 @@ tests/gfx.screen | 新檔 | pixels
 <tr><td>文字</td><td><code>vga.c</code> 平常就在 RAM 裡多寫一份</td><td>畫面上是殘留的像素</td></tr>
 </tbody>
 </table>
-@@L path=kernel/screen.c lines=101-112 hot=102,103,104,109,110 cap="screen_enter：先存，再換"@@
-@@L path=kernel/screen.c lines=118-128 hot=120,123,124,125 cap="screen_leave：順序反過來"@@
+@@L path=kernel/screen.c lines=102-113 hot=103,104,105,110,111 cap="screen_enter：先存，再換"@@
+@@L path=kernel/screen.c lines=125-135 hot=127,130,131,132 cap="screen_leave：順序反過來"@@
 <p>文字為什麼不也是「換之前讀出來」？因為圖形模式的時候，別的行程還在印字。kernel 平常就寫兩份，圖形模式時只寫 RAM 那一份，換回來時整份畫上去，中途印的字也在。</p>
 <h3>為什麼平常還是文字模式，kernel 也不畫圖</h3>
 <table class="t">
@@ -173,7 +173,7 @@ tests/gfx.screen | 新檔 | pixels
 <p><code>screen_halt</code> 還多做一件事：先讓別顆 CPU 停下來。出事的這一顆換回文字的時候，另一顆上的程式可能還在畫。字型與文字也放在顯示記憶體的開頭，會被它的像素蓋掉；平常再印一次就好，停機之後沒有人會再印。辦法是送一個中斷給每一顆，在 ring 3 的收到就進 kernel，停在那裡。這一步漏掉的話，一顆 CPU 的測試照樣全過，兩顆、而且兩個程式一直在畫的時候，25 列字有 23 列是亂的。</p>
 <h3>怎麼讀到顯示卡裡的字型</h3>
 <p>讀字型要多做幾步。文字模式的顯示記憶體分成四個平面，平常 CPU 只看得到放字與顏色的那兩個，字型在第 2 個。要先設暫存器把第 2 個平面接到 <code>0xA0000</code>，讀完再設回來：</p>
-@@L path=kernel/screen.c lines=79-92 hot=81,82,83,87,91 cap="font：同一段程式，讀和寫都用它"@@
+@@L path=kernel/screen.c lines=80-93 hot=82,83,84,88,92 cap="font：同一段程式，讀和寫都用它"@@
 <p>QEMU 預設的顯示卡有一組簡單的暫存器：號碼寫進 port <code>0x1CE</code>，值在 <code>0x1CF</code>。寬、高、一個像素幾位元，寫好再打開就行。真的顯示卡沒有這一組。</p>
 <div class="ask"><p class="q">真的機器上，作業系統怎麼換到圖形模式？</p>
 <p><strong>三種辦法。開機時還在 real mode，就請 BIOS（VBE 的 int 0x10）換好，之後一直用那個模式。UEFI 的機器，韌體開機時就是圖形模式，把 framebuffer 的位址交給作業系統（GOP）。要能隨時換解析度，就要那張顯示卡自己的驅動程式，直接設它的時脈與掃描電路（kernel mode setting）。</strong></p>
