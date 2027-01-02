@@ -280,20 +280,12 @@ void task_reap(void) {
     }
 }
 
-/* elsewhere（Step 49）：這個行程有一條正在別顆上跑。那時它的其他條先不跑：#PF、sbrk 與 pipe 不拿大鎖，靠的是「自己的位址空間只有自己在用」*/
-static int elsewhere(const struct task *t, uint32_t n) {
-    for (uint32_t i = 0; t->proc->threads > 1 && i < MAX_CPUS; i++) {
-        if (i != n && cpu[i].running && cpu[i].running->proc == t->proc) return 1;
-    }
-    return 0;
-}
-
 /* pick（Step 41）：第 n 顆 CPU 的下一個。從 prev 的下一個找起；prev 不在環上（是 idle）就從頭。沒有回 0。
  *  正在別顆上跑的是 RUNNING，不會挑到。pid 0 只在第 0 顆上跑：它就是那一顆的 idle，讓別顆拿走的話，第 0 顆沒事做時就沒有東西可以跑 */
 static struct task *pick(uint32_t n, struct task *prev) {
     struct task *first = prev->next ? prev->next : &task0, *t = first;
     do {
-        if (t->state == TASK_READY && (t != &task0 || n == 0) && !elsewhere(t, n)) {
+        if (t->state == TASK_READY && (t != &task0 || n == 0)) {
             return t;                    /* blocked、zombie 與正在跑的都跳過 */
         }
         t = t->next;
@@ -462,6 +454,8 @@ void task_end_others(struct task *stays) {
         if (t->proc == p && t != current && t->state == TASK_BLOCKED && t->interruptible) {
             wait_remove(t);              /* 醒來會看到 signal_pending 是真的，一路返回到門口（signal_deliver）*/
             task_ready(t);
+        } else if (t->proc == p && t != current && t->state == TASK_RUNNING) {
+            smp_kick(t->cpu);            /* Step 50：正在別顆的 ring 3 裡跑：叫它進 kernel 一趟，不用等它的下一個 tick */
         }
     }
     sched_unlock();

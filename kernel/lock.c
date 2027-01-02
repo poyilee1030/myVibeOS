@@ -20,6 +20,7 @@
 static struct spinlock kernel_lock = { .rank = RANK_KERNEL };
 extern const uint8_t cpu_idle_wake[];                /* isr_stubs.S：hlt 的下一條指令 */
 volatile int klock_only, lock_trap;
+volatile uint32_t race_spin;
 static uint32_t ranks[MAX_CPUS];                     /* 第 n 顆手上有哪幾級的鎖：第 r 個位元 */
 
 static void lock_panic(const char *why) {

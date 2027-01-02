@@ -51,7 +51,7 @@ int  file_close(struct task *t, int fd);
 void file_share(struct process *to, const struct process *from, int n);   /* 抄前 n 個 fd：同一個開檔物件，多一個人用。fork 全部，spawn 只有 0–2（Step 27）*/
 void file_close_all(struct process *p);                             /* 行程結束：關掉全部 */
 void file_init(struct process *p);                                  /* pid 0：fd 0–2 指到主控台（Step 27）*/
-int  file_is_pipe(const struct task *t, int fd);                  /* 這個 fd 是一條 pipe 的一端嗎（Step 43）*/
+int  file_is_pipe(struct task *t, int fd);                  /* 這個 fd 是一條 pipe 的一端嗎（Step 43）*/
 int  file_pipe(struct task *t, int fds[2]);                       /* 建一條 pipe、佔兩個 fd；0 或 -errno */
 int  file_socket(struct task *t, int kind, uint32_t timeout_ms);  /* Step 32：開一個 socket、佔一個 fd；回 fd 或 -errno */
 int  file_connect(struct task *t, int fd, uint32_t ip, uint32_t port);

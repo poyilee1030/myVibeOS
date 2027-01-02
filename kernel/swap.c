@@ -32,7 +32,7 @@
 
 #define SLOTS        (SWAP_SECTORS / SECTORS_PER_PAGE)
 #define SECTORS_PER_PAGE  (PAGE_SIZE / 512)
-#define WINDOW       0xF4000000u              /* 網卡的暫存器在 0xF0000000 起 128 KB（Step 30）*/
+#define WINDOW       PAGING_WINDOWS
 
 static uint8_t users[SLOTS];                  /* 每一格有幾個 PTE 指著；0 = 空的 */
 static uint32_t total, unused;

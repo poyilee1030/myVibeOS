@@ -3146,6 +3146,7 @@ void kernel_main(void) {
     paging_init();                      /* 建頁表、一對一映射前 4 MB、開 CR0.PG */
 
     print_result("paging", paging_selftest());
+    paging_windows_init();              /* Step 50 */
 
     heap_init();                        /* heap 在 0xE0000000，先映射一頁 */
     print_result("heap", heap_selftest());
@@ -3220,6 +3221,13 @@ void kernel_main(void) {
     disk_set_probe(0);
     print_result("mmap", mmap_ok);
     print_result("threads", threads_ok);
+    if (smp_count() > 1) {              /* Step 50：同一個行程的兩條真的同時跑。把「看完」到「去做」之間拉長，再照平常的樣子跑一次 */
+        uint32_t refused = kfree_refused;   /* 同一塊還了兩次的話，heap 只會印一行 */
+        race_spin = 3000;
+        int slow_ok = run_checked("RACES.ELF");
+        race_spin = 0;
+        print_result("parallel", run_checked("RACES.ELF") && slow_ok && kfree_refused == refused);
+    }
     print_result("swap", swap_selftest());   /* Step 36 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

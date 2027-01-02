@@ -26,6 +26,7 @@
 #include "lock.h"
 #include "paging.h"
 #include "pmm.h"
+#include "process.h"
 #include "swap.h"
 #include "syscall_nr.h"
 #include "task.h"
@@ -33,6 +34,25 @@
 #define PAGE_DOWN(v)  ((v) & ~(PAGE_SIZE - 1))
 #define PAGE_UP(v)    PAGE_DOWN((v) + PAGE_SIZE - 1)
 #define LARGE_REGION  0x400000u                    /* 一張 page table 管 4 MB */
+
+/* 【兩條執行緒】（Step 50）補頁與 sbrk 不拿大鎖，所以同一個位址空間有自己的一把 vm->lock：看表、改表的時候拿著。
+ *  它排在大鎖後面：拿著它的時候才發現要大鎖就來不及了，所以要硬碟、要騰位子的都先做，拿到鎖之後再看一次。
+ *  它只管「多出來」的：補一頁、長 heap。「拿走」或「換掉」一頁，還要別顆的 TLB 忘掉，那是大鎖加 task_stop（vm_busy）；
+ *  那時別條都停在門外，手上也不會有這一把，所以整個位址空間都是自己的 */
+static uint32_t hold(struct vm *vm) {
+    uint32_t irq = irq_save();
+    spin_lock(&vm->lock);
+    return irq;
+}
+
+static void let_go(struct vm *vm, uint32_t irq) {
+    spin_unlock(&vm->lock);
+    irq_restore(irq);
+}
+
+int vm_busy(const struct vm *vm) {
+    return vm && vm == task_vm(task_current()) && task_current()->proc->threads > 1;
+}
 
 static uint32_t pages_of(const struct vm_area *a) {
     return (PAGE_UP(a->end) - a->start) / PAGE_SIZE;
@@ -84,9 +104,7 @@ struct vm *vm_create(void) {
     if (!vm) {
         return 0;
     }
-    for (int i = 0; i < VM_AREAS; i++) {
-        vm->area[i] = (struct vm_area){ 0 };
-    }
+    *vm = (struct vm){ .lock = { .rank = RANK_VM } };
     vm->pd = pd_create();
     if (!vm->pd) {
         kfree(vm);
@@ -109,9 +127,9 @@ int vm_add(struct vm *vm, int slot, const struct vm_area *want) {
         return VM_NO_MEMORY;
     }
     if (a.file) file_hold(a.file);                 /* 之後 fd 關掉也沒關係，檔案也刪不掉（-EBUSY）*/
-    uint32_t irq = irq_save();                     /* pid 0 載入程式時中斷是開著的：別人這時可能沿著這張表挑頁 */
+    uint32_t irq = hold(vm);                       /* 別條可能正在看這張表，看到寫一半的就認錯段了；別人也可能沿著它挑頁 */
     vm->area[slot] = a;
-    irq_restore(irq);
+    let_go(vm, irq);
     return 0;
 }
 
@@ -132,19 +150,69 @@ static uint32_t prot_of(const struct vm_area *a) {
     return PG_USER | PG_ACCESSED | (a->flags & VM_WRITE ? PG_WRITE : 0) | (a->flags & VM_SHARED ? PG_SHARED : 0);
 }
 
-static int fill_page(struct vm *vm, const struct vm_area *a, uint32_t virt, const uint32_t *from) {
-    uint32_t irq = irq_save();                     /* 映射好、還沒填好的時候不能被看到 */
-    uint32_t frame = pmm_alloc_promised();
-    int r = VM_NO_MEMORY;                          /* 答應過的一定有；下面那個是 page table 要的頁框 */
-    if (frame && pd_map(vm->pd, virt, frame, PG_USER | PG_WRITE) != 0) {
-        pmm_put_back(frame);                       /* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */
-    } else if (frame) {
-        uint32_t *w = (uint32_t *)virt;            /* 經過使用者的虛擬位址寫：頁框在 4 MB 以上，不能拿實體位址當指標 */
-        for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = from ? from[i] : 0;   /* 不清的話，上一個行程留在裡面的東西就給人看到了 */
-        r = pd_map(vm->pd, virt, frame, prot_of(a));   /* 填好了才換成真正的權限：CR0.WP 開著，kernel 也寫不進唯讀的頁 */
+static const struct vm_area *find(const struct vm *vm, uint32_t virt, int write) {
+    for (int i = 0; i < VM_AREAS; i++) {
+        const struct vm_area *a = &vm->area[i];
+        if (virt >= a->start && virt < PAGE_UP(a->end)) return write && !(a->flags & VM_WRITE) ? 0 : a;
     }
+    return 0;
+}
+
+/* virt 屬於哪一段、現在的 PTE，一起抄出來。不屬於誰就回 0 */
+static int look(struct vm *vm, uint32_t virt, int write, struct vm_area *a, uint32_t *pte) {
+    uint32_t irq = hold(vm);
+    const struct vm_area *f = find(vm, virt, write);
+    if (f) {
+        *a = *f;
+        *pte = pd_lookup(vm->pd, virt);
+    }
+    let_go(vm, irq);
+    return f != 0;
+}
+
+int vm_allows(struct vm *vm, uint32_t virt, int write) {
+    struct vm_area a;
+    uint32_t pte;
+    return vm && look(vm, virt, write, &a, &pte);
+}
+
+/* 這一頁還是沒有，而且它屬於的那一段還是剛才那一段。拿著 vm->lock */
+static int still_missing(const struct vm *vm, uint32_t virt, const struct vm_area *was) {
+    const struct vm_area *a = find(vm, virt, 0);
+    return a && a->start == was->start && a->file == was->file && a->data == was->data && !(pd_lookup(vm->pd, virt) & PG_PRESENT);
+}
+
+/* 在窗口裡填好一頁，最後才放上去（Step 50）。先映射再填的話，別條執行緒會讀到上一個行程留在裡面的東西。
+ *  填的時候沒有拿鎖，所以放上去之前再看一次：別條先放好了就把自己這一頁還回去 */
+static int fill_page(struct vm *vm, const struct vm_area *was, uint32_t virt, const uint32_t *from) {
+    if (pd_table(vm->pd, virt) != 0) {             /* 程式、heap 與堆疊在同一個 4 MB，載入時就配好了；mmap 的在 vm_mmap 就配好了。所以兩條同時走到這裡時，它一定已經有了 */
+        return VM_NO_MEMORY;                       /* 這 4 MB 還沒有 page table，而且 4 MB 以下已經沒有頁框可以放它 */
+    }
+    uint32_t irq = irq_save(), frame = pmm_alloc_promised();
+    if (!frame && vm_busy(vm)) {                   /* 答應過的一定有，除非另一條也正在補這一頁，先拿走了。等它做完再看 */
+        klock_need();
+        task_stop(vm);
+        task_stop(0);
+        if (pd_lookup(vm->pd, virt) & PG_PRESENT) {
+            irq_restore(irq);
+            return 0;
+        }
+        frame = pmm_alloc_promised();
+    }
+    if (!frame) {
+        irq_restore(irq);
+        return VM_NO_MEMORY;
+    }
+    uint32_t *w = paging_window(frame);
+    for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) w[i] = from ? from[i] : 0;   /* 不清的話，上一個行程留在裡面的東西就給人看到了 */
+    race_window();
+    spin_lock(&vm->lock);
+    int mine = still_missing(vm, virt, was);
+    if (mine) pd_map(vm->pd, virt, frame, prot_of(was));
+    spin_unlock(&vm->lock);
+    if (!mine) pmm_put_back(frame);
     irq_restore(irq);
-    return r;
+    return 0;
 }
 
 /* Step 36：搬到硬碟上的一頁讀回來。那一格只有自己指著：用掉一個頁框、空出一格，承諾不變。
@@ -166,50 +234,40 @@ static int bring_back(struct vm *vm, const struct vm_area *a, uint32_t virt, uin
     return r;
 }
 
-static const struct vm_area *find(const struct vm *vm, uint32_t virt, int write) {
-    for (int i = 0; vm && i < VM_AREAS; i++) {
-        const struct vm_area *a = &vm->area[i];
-        if (virt >= a->start && virt < PAGE_UP(a->end)) return write && !(a->flags & VM_WRITE) ? 0 : a;
-    }
-    return 0;
-}
-
-int vm_allows(const struct vm *vm, uint32_t virt, int write) {
-    return find(vm, virt, write) != 0;
-}
-
-/* 這一頁還是沒有，而且它屬於的那一段還是剛才那一段 */
-static int still_missing(const struct vm *vm, uint32_t virt, const struct vm_area *was) {
-    const struct vm_area *a = find(vm, virt, 0);
-    return a && a->start == was->start && a->file == was->file && a->data == was->data && !(pd_lookup(vm->pd, virt) & PG_PRESENT);
-}
-
 /* 回 0 是「值得再試一次」，不一定是弄好了：呼叫的人要再看一次 PTE */
 int vm_fault(struct vm *vm, uint32_t virt, int write) {
+    struct vm_area was;
+    uint32_t pte;
+    int from_file;
     virt = PAGE_DOWN(virt);
-    const struct vm_area *a = find(vm, virt, write);
-    if (!a) {
-        return VM_NOT_MINE;                        /* 先查完才配頁 */
+    for (;;) {
+        if (!vm || !look(vm, virt, write, &was, &pte)) {
+            return VM_NOT_MINE;                    /* 先查完才配頁 */
+        }
+        from_file = was.file && virt < was.data_end && virt + PAGE_SIZE > was.data;
+        if (!((pte & PG_SWAPPED) || from_file) || klock_mine()) {
+            break;
+        }
+        klock_need();                              /* Step 43：硬碟、swap、檔案都還是大鎖保護的。只有「給一頁全 0 的」不用。等過了，所以從頭再看 */
     }
-    uint32_t pte = pd_lookup(vm->pd, virt);
-    int from_file = a->file && virt < a->data_end && virt + PAGE_SIZE > a->data;
-    if ((pte & PG_SWAPPED) || from_file) {
-        klock_need();                              /* Step 43：硬碟、swap、檔案都還是大鎖保護的。只有「給一頁全 0 的」不用 */
-        pte = pd_lookup(vm->pd, virt);
+    if (pte & PG_PRESENT) {
+        return 0;                                  /* 別條剛弄好 */
     }
-    if (!(pte & PG_PRESENT) && (pte & PG_SWAPPED)) {
-        return bring_back(vm, a, virt, pte);
+    if (pte & PG_SWAPPED) {
+        return bring_back(vm, &was, virt, pte);
     }
     if (!from_file) {
-        return fill_page(vm, a, virt, 0);
+        return fill_page(vm, &was, virt, 0);
     }
     /* Step 49：下面會睡兩次（等 load_lock、等硬碟），那時別條可能把這一頁弄進來了，也可能把這一段 munmap 掉、檔案都放開了。
-     *  所以睡之前抄下這一段、自己拿一份檔案的參考；每次醒來重新看一次。不對就什麼都不做：回去重做那條指令，該怎樣就怎樣 */
-    const struct vm_area was = *a;
+     *  所以自己拿一份檔案的參考；醒來拿抄下來的那一段去比（fill_page 放上去之前再比一次）。不對就什麼都不做：回去重做那條指令，該怎樣就怎樣 */
     file_hold(was.file);
     mutex_lock(&load_lock);
-    int r = still_missing(vm, virt, &was) ? load_page(&was, virt) : 0;
-    if (r == 0 && still_missing(vm, virt, &was)) r = fill_page(vm, &was, virt, (const uint32_t *)load_buf);
+    uint32_t irq = hold(vm);
+    int missing = still_missing(vm, virt, &was);
+    let_go(vm, irq);
+    int r = missing ? load_page(&was, virt) : 0;
+    if (r == 0 && missing) r = fill_page(vm, &was, virt, (const uint32_t *)load_buf);
     mutex_unlock(&load_lock);
     file_put(was.file);
     return r;
@@ -259,15 +317,17 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
             return -ENOMEM;
         }
     }
+    /* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
+     *  Step 50：而且要在登記之前。登記了，別條就能在那裡 #PF，兩顆會同時各配一張 */
+    for (uint32_t v = at; v < at + len; v = (v & ~(LARGE_REGION - 1)) + LARGE_REGION) {
+        if (pd_table(vm->pd, v) != 0) return -ENOMEM;
+    }
     if (vm_add(vm, slot, &a) != 0) {
         return -ENOMEM;
     }
-    /* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
-     * 共用的連頁也現在就配：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
     int e = 0;
-    for (uint32_t v = at; e == 0 && v < at + len; v += PAGE_SIZE) {
-        if (v == at || (v & (LARGE_REGION - 1)) == 0) e = pd_table(vm->pd, v);
-        if (e == 0 && flags) e = vm_fault(vm, v, 1);
+    for (uint32_t v = at; flags && e == 0 && v < at + len; v += PAGE_SIZE) {
+        e = vm_fault(vm, v, 1);                    /* 共用的連頁也現在就配：等到 fork 之後才配，父子就各配各的，誰也看不到誰 */
     }
     if (e != 0) {
         vm_munmap(vm, at);
@@ -281,8 +341,13 @@ int32_t vm_munmap(struct vm *vm, uint32_t addr) {
         struct vm_area *a = &vm->area[i];
         if (a->end && a->start == addr) {
             uint32_t irq = irq_save();
+            struct file *f = a->file;
+            if (f) file_hold(f);                   /* 真的關檔案留到最後：那時別條都停著，不能做別的事 */
+            if (vm_busy(vm)) task_stop(vm);        /* 頁框還掉之後，別顆的 TLB 還記得它的話，就寫得進別人的頁（Step 50）*/
             forget(a, drop_pages(vm, a));
+            task_stop(0);
             irq_restore(irq);
+            if (f) file_put(f);
             return 0;
         }
     }
@@ -293,15 +358,24 @@ int32_t vm_munmap(struct vm *vm, uint32_t addr) {
  *  loader 也用同一個上限檢查程式段，所以 break 一開始就不會超過它。 */
 int32_t vm_sbrk(struct vm *vm, uint32_t n) {
     struct vm_area *h = &vm->area[VM_HEAP];
-    uint32_t old = h->end;
-    if (n > USER_HEAP_LIMIT - old || pmm_promise((PAGE_UP(old + n) - PAGE_UP(old)) / PAGE_SIZE) != 0) {
-        return -ENOMEM;
+    for (;;) {
+        uint32_t old = h->end, need = (PAGE_UP(old + n) - PAGE_UP(old)) / PAGE_SIZE;
+        if (n > USER_HEAP_LIMIT - old || pmm_promise(need) != 0) {   /* 答應的時候可能要等大鎖，所以在拿 vm->lock 之前 */
+            return -ENOMEM;
+        }
+        race_window();
+        uint32_t irq = hold(vm);
+        int same = h->end == old;                  /* Step 50：別條也在長的話，從它長完的地方再來一次 */
+        if (same) h->end = old + n;
+        let_go(vm, irq);
+        if (same) {
+            return (int32_t)old;
+        }
+        pmm_unpromise(need);
     }
-    h->end = old + n;
-    return (int32_t)old;
 }
 
-struct vm *vm_fork(const struct vm *from) {
+static struct vm *copy_of(struct vm *from) {
     uint32_t need = copies(from);
     if (pmm_promise(need) != 0) {
         return 0;
@@ -320,6 +394,16 @@ struct vm *vm_fork(const struct vm *from) {
         if (vm->area[i].file) file_hold(vm->area[i].file);
     }
     swap_add(vm);
+    return vm;
+}
+
+/* 有別條執行緒的話先叫它們停（Step 50）：可寫的頁要改成唯讀，它們的 TLB 還記得可寫的，寫進去的子行程就看到了 */
+struct vm *vm_fork(struct vm *from) {
+    uint32_t irq = irq_save();
+    if (vm_busy(from)) task_stop(from);
+    struct vm *vm = copy_of(from);
+    task_stop(0);
+    irq_restore(irq);
     return vm;
 }
 
