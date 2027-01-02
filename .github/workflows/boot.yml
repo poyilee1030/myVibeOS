@@ -42,6 +42,10 @@ jobs:
       - name: Test TCP against a scripted peer
         run: make tcp-test
 
+      # Step 57：隨機的按鍵給編輯器、隨機的控制碼給主控台，和 Python 寫的另一份比
+      - name: Test the editor against a second implementation
+        run: make edit-test
+
       - name: Boot in QEMU (headless) and check serial output
         run: |
           if [ -f tests/boot.keys ]; then
@@ -177,6 +181,20 @@ jobs:
             python3 scripts/mem-check.py build/serial-term-$cpus.log
           done
 
+      # Step 57：編輯器。畫面從 0xB8000 讀出來比，關機之後看硬碟上的檔案；在桌面的終端機裡也要一樣
+      - name: Edit files
+        run: |
+          for cpus in 1 2; do
+            scripts/qemu-check.sh -t 110 -n none -c $cpus -k tests/edit.keys -l build/serial-edit-$cpus.log tests/edit.expect
+            python3 scripts/edit-check.py tests/edit.screen build/serial-edit-$cpus.log
+            python3 scripts/mem-check.py build/serial-edit-$cpus.log
+            python3 scripts/fsck.py build/disk.img
+          done
+          scripts/qemu-check.sh -t 110 -n none -k tests/edit-desk.keys -l build/serial-edit-desk.log tests/edit-desk.expect
+          python3 scripts/screen-check.py tests/edit-desk.screen build/serial-edit-desk.log
+          python3 scripts/edit-check.py tests/edit-desk.files build/serial-edit-desk.log
+          python3 scripts/mem-check.py build/serial-edit-desk.log
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect
@@ -196,7 +214,9 @@ jobs:
 
       # Step 39：每一種會改硬碟的動作，在它的每一次寫入之後斷電，再開機重做日誌、檢查
       - name: Cut the power after every write
-        run: python3 scripts/crash-test.py
+        run: |
+          python3 scripts/crash-test.py
+          python3 scripts/crash-test.py --edit                 # Step 57：編輯器存檔
 
       # Step 36：記憶體少，程式要的比全部的頁框還多：搬到硬碟上
       - name: Boot with 8 MB of memory and swap

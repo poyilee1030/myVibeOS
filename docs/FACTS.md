@@ -600,3 +600,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - payload 176584 bytes。根目錄 48 個檔案（多了 TERM、PTYTEST 兩個 .ELF）。
 - 一個 pty 2.4 KB 左右，在 kernel heap。終端機的視窗 640×400，像素 1000 KB。
 - 在終端機打 `help`：桌面疊 30 次、抄 1056000 個像素；改成每個字都畫是 750 次左右、8439040 個。
+
+## Step 57（2027-01-03，替身工具鏈、QEMU 8.2.2）
+
+- payload 178792 bytes。根目錄 49 個檔案（多了 EDIT.ELF，12.8 KB）。system call 多一個：48 rename。
+- 打 20 個字送到畫面 2922 bytes（包含一開始的整個畫面）；每次都重畫全部是 34092。
+- 存一次 notes.txt 是 6 批、52 次寫入、13 次 flush；前 5 批做完還是舊的。
+- QEMU 的 `sendkey ctrl-c-s` 是依序按下 Ctrl、C、S 再一起放開：測「Ctrl 一直按著」用得到。
+- QEMU monitor 的 `xp /2000hx 0xb8000` 讀得到文字畫面；游標的位置用 `o /b 0x3d4 14`、`i /b 0x3d5` 讀。

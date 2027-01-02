@@ -281,7 +281,8 @@ edit-test:
 	@mkdir -p build/host
 	$(HOST_USER) -g -fsanitize=address,undefined -fno-sanitize-recover -Dmain=edit_main -Dmalloc=test_malloc -o build/host/edit.o user/edit.c
 	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -o build/host/edit_host tests/user/edit_host.c build/host/edit.o
-	ASAN_OPTIONS=detect_leaks=0 python3 scripts/edit-test.py build/host/edit_host
+	$(HOSTCC) -std=gnu99 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -Ikernel -o build/host/vga_host tests/user/vga_host.c
+	ASAN_OPTIONS=detect_leaks=0 python3 scripts/edit-test.py build/host/edit_host build/host/vga_host
 
 # Step 44：在主機上跑 kernel/tcp.c，對手與時鐘都是假的（tests/net/test_tcp.c）：QEMU 太守規矩，很多路走不到
 tcp-test:

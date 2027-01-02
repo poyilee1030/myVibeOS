@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """edit-test.py — 在主機上用隨機的按鍵測編輯器（Step 57）
 
-用法：make edit-test，或 python3 scripts/edit-test.py build/host/edit_host [幾回] [種子]
+用法：make edit-test，或 python3 scripts/edit-test.py build/host/edit_host build/host/vga_host [幾回] [種子]
 
   同一串按鍵給兩個編輯器：user/edit.c（配 tests/user/edit_host.c 的假 kernel），和下面用另一種方法寫的 Model
   （整個檔案是一個字串，游標是字串裡的位置）。存下來的檔案要一個 byte 都不差，畫面 24 列、狀態列與游標也要一樣。
+  另外把隨機的 byte（很多半截的、亂寫的控制碼）給 kernel/vga.c 與 ansi.py，兩邊的畫面要一樣。
 """
 import os
 import random
@@ -224,13 +225,32 @@ def special(host):
             assert isinstance(s, Screen) or "not enough memory" in s, f"第 {fail} 次 malloc 失敗：{s!r}"
 
 
+def garbage(vga, seed):
+    """亂七八糟的輸出：主控台不能把游標弄到畫面外面，也要和 ansi.py 印得一樣"""
+    rnd = random.Random(seed)
+    pieces = ["\033", "\033[", "\033[K", "\033[2J", "\033[7m", "\033[m", "\033[0;7m", "\033[1m", "\033[H", "\033[?25l", "\033[999;999H", "\033[99999999999;3H", "\033[0;0H",
+              "\033[;5H", "\033[3;4;5H", "\033[1K", "\033[J", "\n", "\r", "\b", "\t", "\f", "abc", "x" * 79, "\xff", "\0", "\033(B", "\033M", ";", "5", "H"]
+    s = "".join(rnd.choice(pieces) if rnd.random() < 0.8 else f"\033[{rnd.randrange(30)};{rnd.randrange(90)}H" for _ in range(300))
+    r = subprocess.run([os.path.abspath(vga)], input=s.encode("latin-1"), capture_output=True, timeout=20)
+    assert r.returncode == 0, f"vga.c 出錯（{r.returncode}）：{r.stderr.decode(errors='replace')[:1000]}"
+    *cells, x, y = r.stdout.split()
+    want = Screen().feed(s)
+    got = [int(c, 16) for c in cells]
+    for i, c in enumerate(got):
+        here = ord(want.rows[i // 80][i % 80]) | (0x7000 if want.reverse[i // 80][i % 80] else 0x0700)
+        assert c == here, f"第 {i // 80} 列第 {i % 80} 格是 {c:04x}，應該 {here:04x}；輸出 {s!r}"
+    assert (int(x), int(y)) == (want.x, want.y), f"游標在 {(int(x), int(y))}，應該 {(want.x, want.y)}"
+
+
 def main():
-    host, rounds, first = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 2000, int(sys.argv[3]) if len(sys.argv) > 3 else 1
+    host, vga = sys.argv[1:3]
+    rounds, first = int(sys.argv[3]) if len(sys.argv) > 3 else 2000, int(sys.argv[4]) if len(sys.argv) > 4 else 1
     special(host)
 
     def safe(seed):
         try:
             one(host, seed)
+            garbage(vga, seed)
         except AssertionError as e:
             return f"種子 {seed}：{e}"
 
@@ -240,7 +260,7 @@ def main():
         print("FAIL:", b)
     if bad:
         sys.exit(f"FAIL: {rounds} 回裡有 {len(bad)} 回不對")
-    print(f"PASS: 編輯器：{rounds} 回隨機按鍵，檔案、畫面、游標都和另一份算的一樣；特別的情況也都對")
+    print(f"PASS: 編輯器：{rounds} 回隨機按鍵，檔案、畫面、游標都和另一份算的一樣；特別的情況與亂寫的控制碼也都對")
 
 
 if __name__ == "__main__":

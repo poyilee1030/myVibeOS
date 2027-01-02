@@ -72,7 +72,10 @@ static int woken(int from, int to, int leave) {     /* leave：不寫，結束�
 
 int main(int argc, char **argv) {
     (void)argv;
-    if (argc > 1) *(volatile int *)16 = 1;         /* ptytest crash：給終端機的測試用 */
+    if (argc > 1) {                                /* ptytest crash：給終端機的測試用。停在反白的中間（Step 57）*/
+        puts("\033[7m");
+        *(volatile int *)16 = 1;
+    }
     int p[2], q[2];
     char buf[3000];
     pty(p);
