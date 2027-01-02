@@ -21,7 +21,9 @@
 
 static struct event ring[EVENTS];
 static uint32_t head, tail;                    /* 一直往上加；head − tail = 有幾件 */
-static uint8_t  down[BUTTON + 8];              /* 收下了「按下」，還沒收到「放開」*/
+static uint8_t  held[BUTTON + 8];              /* 真的按著 */
+static uint8_t  down[BUTTON + 8];              /* 告訴過程式「按下」，還沒告訴它「放開」*/
+static int      listening;
 static uint32_t owed;                          /* down 裡有幾個 1：要替它們留的格子 */
 static uint32_t dropped;
 static struct wait_queue readers;
@@ -34,15 +36,22 @@ static void push(uint32_t type, uint32_t code, int x, int y) {
 }
 
 static void press(uint32_t type, uint32_t code, uint32_t slot, int is_down) {
+    int before = held[slot];
+    held[slot] = (uint8_t)is_down;
+    if (!listening) {
+        return;
+    }
     if (!is_down) {
-        if (down[slot]) {                      /* 沒有收下「按下」的（丟掉了，或換模式之前就按著），放開也不說 */
+        if (down[slot]) {                      /* 沒有說過「按下」的，放開也不說 */
             down[slot] = 0;
             owed--;
-            push(type, code, 0, 0);
+            push(type, code, EV_UP, 0);
         }
     } else if (down[slot]) {                   /* 按著不放，鍵盤一直重送 */
         if (room() > owed) push(type, code, EV_AGAIN, 0);
         else               dropped++;
+    } else if (before) {
+        return;                                /* 換模式之前就按著，或那一次「按下」丟掉了：這是重送，不是剛按的 */
     } else if (room() > owed + 1) {            /* 自己一格，它的放開一格 */
         down[slot] = 1;
         owed++;
@@ -56,6 +65,7 @@ void input_key(uint32_t code, int is_down)      { press(EV_KEY, code, code & 255
 void input_button(uint32_t button, int is_down) { press(EV_BUTTON, button, BUTTON + (button & 7), is_down); }
 
 void input_move(int dx, int dy) {
+    if (!listening) return;
     struct event *last = &ring[(head - 1) % EVENTS];
     if (head != tail && last->type == EV_MOVE) {
         int x = last->x + dx, y = last->y + dy;
@@ -69,7 +79,8 @@ void input_move(int dx, int dy) {
     else               dropped++;
 }
 
-void input_clear(void) {
+void input_listen(int on) {
+    listening = on;
     head = tail = owed = 0;
     for (uint32_t i = 0; i < sizeof down; i++) down[i] = 0;
 }
@@ -82,5 +93,6 @@ int input_take(struct event *e) {
     return 1;
 }
 
+int      input_ready(void)   { return head != tail; }
 int      input_wait(void)    { return sleep_on_intr(&readers); }
 uint32_t input_dropped(void) { return dropped; }
