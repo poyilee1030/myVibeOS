@@ -4,7 +4,7 @@
 python3 - <<'PY'
 p = 'kernel/file.c'
 s = open(p).read()
-for old, new in (('    if (f) file_hold(f);\n    return f;', '    return f;'),                          # 實驗：不拿參考
+for old, new in (('    struct file *f = grab(t, fd);\n    if (!f) {\n        return -EBADF;\n    }\n    int r = read_from', '    struct file *f = lookup(t, fd);\n    if (!f) {\n        return -EBADF;\n    }\n    int r = read_from'),
                  ('    int r = read_from(f, ubuf, len);\n    file_put(f);', '    int r = read_from(f, ubuf, len);')):
     assert s.count(old) == 1
     s = s.replace(old, new)

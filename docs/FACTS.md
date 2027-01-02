@@ -542,3 +542,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - QEMU 的 hostfwd：主機連 127.0.0.1:8080，客機看到的是 10.0.2.2 的同一個 port 號連過來。客機沒有人在聽的時候，主機那邊也會先連上，再馬上被關掉。
 - libslirp 在對方先關的時候，FIN 常常和我們的 FIN 在路上交錯，然後把它自己的 FIN 再送一次，上面帶著新的確認。
 - 客機送 RST 之前送出去的資料，libslirp 已經交給主機的程式了，所以「沒讀完就關」在這裡看不出後果；真的網路上，對方可能會丟掉。
+
+## Step 49（2027-01-02，替身工具鏈、QEMU 8.2.2）
+
+- payload 156092 bytes（Step 48 是 152892）。system call 多四個：38 thread_create、39 thread_exit、40 thread_join、41 gettid。根目錄 37 個檔案。shell 的 pid 是 113。
+- 兩條執行緒的區域變數離 20480 bytes：堆疊 16384，空一頁 4096。
+- 不拿參考就讀 pipe：另一條關掉讀的那一端之後，寫的人收到 SIGPIPE，行程以 141 結束；讀的人還睡著。
+- 等硬碟回來不再看一次：同一頁配兩次；`munmap` 掉的那一段又讀得到，程式讀到 NOTES.TXT 的第一個字元（48）。
+- 大鎖 → 小鎖（`-smp 2`，tick）：memory 42 → 24、heap 31 → 21、fork 29 → 22、pipe 22 → 13、getpid 22 → 19；兩個行程 54 → 27。和 Step 48 的 kernel 在同一台機器上量的一樣。

@@ -48,7 +48,7 @@ def f_stack():
         x += w + 8
     f.line(98, 90, 20, 138, arrow=False, dashed=True)
     f.line(388, 90, 870, 138, arrow=False, dashed=True)
-    f.text(20, 128, "把一段放大", "s-head")
+    f.text(110, 128, "把一段放大", "s-head")
     f.labeled(20, 142, 470, 50, "堆疊往這邊長（往左，位址變小）", role="asm")
     f.line(420, 212, 300, 212)
     f.labeled(498, 142, 110, 50, "0", sub="返回位址", role="c")
