@@ -56,7 +56,7 @@ def execute(d, elf, args=()):
     with open(path, "wb") as f:
         f.write(linux(elf))
     os.chmod(path, 0o755)
-    r = subprocess.run([path, *args], capture_output=True, timeout=30)
+    r = subprocess.run([path, *args], capture_output=True, timeout=10)
     return r.returncode, r.stdout.decode("latin-1")
 
 
@@ -285,11 +285,16 @@ def main():
         n_samples, n_wrong = samples(d), wrong(d)
         special(d)
     with ProcessPoolExecutor(os.cpu_count() or 2) as ex:      # 不能用執行緒：別條正在 fork 的話，剛寫好的執行檔還有人開著，跑不起來
-        bad = [b for b in ex.map(one, range(first, first + rounds), [CC] * rounds) if b]
-    for b in bad[:2]:
-        print("FAIL:", b)
+        bad = []
+        for b in ex.map(one, range(first, first + rounds), [CC] * rounds):
+            if b:
+                print("FAIL:", b, flush=True)
+                bad.append(b)
+            if len(bad) == 2:                                 # 夠了：停不下來的程式一個要等十秒，不用等完四百個
+                ex.shutdown(wait=False, cancel_futures=True)
+                break
     if bad:
-        sys.exit(f"FAIL: {rounds} 個亂數程式裡有 {len(bad)} 個不對")
+        sys.exit("FAIL: 亂數程式有不對的")
     print(f"PASS: 編譯器：{n_samples} 個範例、{n_wrong} 個寫錯的程式、{rounds} 個亂數程式都對；弄壞的 {8 * rounds} 個也沒有讓它當掉")
 
 

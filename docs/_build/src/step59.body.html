@@ -1,0 +1,319 @@
+<!--LEDE-->
+<p>上一章的編譯器只有 <code>int</code>，連印一個字都很麻煩。這一章補上 <code>char</code>、指標、陣列、全域變數與 <code>for</code>，再用同一種語言寫一份函式庫。做完之後，從打開編輯器到跑起來，全部都在 myVibeOS 裡面，不用碰別的電腦。</p>
+<!--BRIEF-->
+<dt>一句話</dt><dd>編譯器多記一個「型別」：要從記憶體拿幾個 byte、加 1 要走多遠、兩個東西能不能放在一起，都看它。</dd>
+<dt>誰和誰互動</dt><dd><code>cc lib.c hi.c hi.elf</code>：函式庫是普通的原始檔，只用到編譯器內建的 <code>syscall</code>。</dd>
+<dt>這一章不講</dt><dd><code>struct</code>、<code>switch</code>、<code>?:</code>、函式指標、二維陣列、<code>unsigned</code>、浮點數、<code>#include</code>。</dd>
+<!--FILES-->
+user/cc.c | 型別、陣列、全域變數、<code>for</code>、好幾個原始檔 | type
+user/lib.c | 新檔：硬碟上的 <code>LIB.C</code> | loop
+fs/SRC/ | 新檔：六個範例，硬碟上看得到 | loop
+scripts/cc_gen.py | 亂數程式多了陣列、指標、<code>char</code> | test
+tests/cc/cctest.c | 範例也和 gcc 編的比 | test
+tests/cc-reboot.keys | 新檔：重開機之後再跑一次 | test
+<!--BODY-->
+<h2 id="loop">寫、編、跑、改、再跑</h2>
+<h3>先跑一次：整條路走一遍</h3>
+<p>在編輯器裡打八行程式，故意在第 3 行少一個分號：</p>
+@@C run=step59/loop@@
+@@O run=step59/loop lines=1-7 marks=2,3,4,7@@
+<ol class="marks">
+<li>編譯。<code>lib.c</code> 有 <code>puts</code> 與 <code>putd</code>，所以放在前面。</li>
+<li>說得出是哪個檔案的第幾行。</li>
+<li>後面加一個 3，編輯器直接打開在第 3 行。</li>
+<li>改好、再編、跑：3 加 1 加 4 加 1 加 5。</li>
+</ol>
+<h3>好幾個原始檔</h3>
+<!--gen:f-files-->
+<figure class="fig" id="f-files">
+<svg viewBox="0 0 900 230" role="img" aria-label="lib.c 與 sum.c 依序進到同一個編譯器，名字都記在同一張表，行號各算各的，出來一個 sum.elf">
+<defs><marker id="f-files-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="55" text-anchor="middle">lib.c</text>
+<text class="s-sm" x="95" y="72" text-anchor="middle">puts、putd、read…</text>
+<rect class="s-box r-dev" x="20" y="120" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="145" text-anchor="middle">sum.c</text>
+<text class="s-sm" x="95" y="162" text-anchor="middle">main</text>
+<rect class="s-box r-c" x="290" y="60" width="250" height="90" rx="6"/>
+<text class="s-lbl" x="415" y="102" text-anchor="middle">cc</text>
+<text class="s-sm" x="415" y="119" text-anchor="middle">一張名字的表，從頭用到尾</text>
+<rect class="s-box r-asm" x="660" y="77" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="102" text-anchor="middle">sum.elf</text>
+<text class="s-sm" x="750" y="119" text-anchor="middle">兩個檔案的程式都在裡面</text>
+<line x1="172" y1="58" x2="286" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-files-ar)"/>
+<line x1="172" y1="148" x2="286" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-files-ar)"/>
+<text class="s-sm" x="196" y="62">先讀</text>
+<text class="s-sm" x="196" y="152">再讀</text>
+<line x1="542" y1="105" x2="656" y2="105" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-files-ar)"/>
+<text class="s-sm" x="20" y="212">換檔案的時候，只有檔名與行號重新開始。所以錯誤訊息說的是 sum.c 的第 3 行，不是接在一起之後的第 110 行。</text>
+</svg>
+<figcaption>@@FIG:f-files@@ — 函式庫就是排在前面的另一個原始檔。</figcaption>
+</figure>
+<!--/gen:f-files-->
+<p>真的 C 把每個 <code>.c</code> 分開編成目的檔，最後由連結器接起來。分開編的時候看不到別的檔案，所以要有標頭檔，說「別的地方有這些函式，參數是這樣」。</p>
+<p>這裡沒有連結器，也沒有標頭檔。<code>cc</code> 依序讀每一個檔案，名字都放進同一張表，讀到後面的時候，前面的都已經認得了。整件事在主程式裡只是一個迴圈：</p>
+@@L path=user/cc.c lines=1252-1256 hot=1252,1254,1255 cap="main：一個檔案接一個檔案"@@
+<p>代價是每次都要重新編整個函式庫。<code>LIB.C</code> 一百多行，而在 QEMU 裡編五百行也不到 0.1 秒，感覺不出來。程式有幾十萬行的時候就不行了，這就是為什麼大家還是要分開編。</p>
+<h3>函式庫不是魔法</h3>
+@@L path=user/lib.c lines=53-54 hot=53 cap="LIB.C：puts 是用同一種語言寫的"@@
+<p>編譯器只認得一個函式：<code>syscall</code>。其他的全部是普通的程式，原始碼就在硬碟上，<code>cat lib.c</code> 看得到，想改就用 <code>edit</code> 改。<code>puts</code> 先數有幾個字，再叫 <code>write</code>；<code>write</code> 把三個參數交給 <code>syscall</code>，第 15 章的 <code>int $0x80</code> 就在那裡面。</p>
+<div class="ask"><p class="q">標頭檔是做什麼的？<code>#include</code> 之後就有那個函式了嗎？</p>
+<p><strong>標頭檔只有宣告：名字、參數、回傳什麼型別，讓編譯器能檢查呼叫對不對、產生正確的參數傳遞。#include 只是把那個檔案的文字貼進來。函式的內容在別的目的檔或函式庫裡，要等連結器去找。所以「有 include，可是 undefined reference」是連結的問題，「implicit declaration」才是少了標頭檔。</strong></p>
+<p>myVibeOS：沒有分開編譯，函式的內容就在前面的原始檔裡，所以不需要標頭檔。</p></div>
+
+<h2 id="type">型別：一步有多大</h2>
+<h3>先跑一次：同一個 p[i]，兩種型別</h3>
+<p>兩個函式的內容都是 <code>return p[i];</code>，只差 <code>p</code> 是 <code>int *</code> 還是 <code>char *</code>：</p>
+@@C run=step59/step@@
+@@O run=step59/step lines=1-18 marks=6,9,17,18@@
+<ol class="marks">
+<li><code>int *</code>：<code>i</code> 先往左移兩位，也就是乘 4。</li>
+<li>拿 4 個 byte。</li>
+<li><code>char *</code>：<code>i</code> 直接加上去，沒有乘。</li>
+<li>只拿 1 個 byte，再把它延伸成 4 個。</li>
+</ol>
+<h3>型別是一個數字</h3>
+<!--gen:f-step-->
+<figure class="fig" id="f-step">
+<svg viewBox="0 0 900 280" role="img" aria-label="同樣是加 1：int 指標從 0x40200000 走到 0x40200004，char 指標走到 0x40200001">
+<defs><marker id="f-step-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">int *p，p + 1</text>
+<rect class="s-box r-dev" x="150" y="40" width="196" height="40" rx="6"/>
+<text class="s-mono" x="248" y="64.5" text-anchor="middle">a[0]</text>
+<text class="s-sm" x="150" y="98">...00</text>
+<rect class="s-box r-dev" x="350" y="40" width="196" height="40" rx="6"/>
+<text class="s-mono" x="448" y="64.5" text-anchor="middle">a[1]</text>
+<text class="s-sm" x="350" y="98">...04</text>
+<rect class="s-box r-dev" x="550" y="40" width="196" height="40" rx="6"/>
+<text class="s-mono" x="648" y="64.5" text-anchor="middle">a[2]</text>
+<text class="s-sm" x="550" y="98">...08</text>
+<path d="M 160 112 C 200 138, 310 138, 346 112" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-step-ar)"/>
+<text class="s-sm" x="210" y="148">走 4 個 byte</text>
+<text class="s-head" x="20" y="186">char *q，q + 1</text>
+<rect class="s-box r-dev" x="150" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="173" y="224.5" text-anchor="middle">s[0]</text>
+<rect class="s-box r-dev" x="200" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="223" y="224.5" text-anchor="middle">s[1]</text>
+<rect class="s-box r-dev" x="250" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="273" y="224.5" text-anchor="middle">s[2]</text>
+<rect class="s-box r-dev" x="300" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="323" y="224.5" text-anchor="middle">s[3]</text>
+<rect class="s-box r-dev" x="350" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="373" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="400" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="423" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="450" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="473" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="500" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="523" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="550" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="573" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="600" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="623" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="650" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="673" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="700" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="723" y="224.5" text-anchor="middle"></text>
+<path d="M 160 252 C 170 272, 200 272, 212 252" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-step-ar)"/>
+<text class="s-sm" x="224" y="268">走 1 個 byte</text>
+</svg>
+<figcaption>@@FIG:f-step@@ — 「加 1」是走到下一個，不是下一個 byte。</figcaption>
+</figure>
+<!--/gen:f-step-->
+<p>上一章的編譯器不用記型別，因為每個東西都是 <code>int</code>。現在每算完一個式子，除了 eax 裡的值，還要記得「它是什麼」。這裡用一個數字：<code>char</code> 是 1、<code>int</code> 是 2、<code>void</code> 是 3，每多一個 <code>*</code> 就加 4。所以 <code>char *</code> 是 5，<code>char **</code> 是 9。在前面放一個 <code>*</code> 就減 4，放一個 <code>&amp;</code> 就加 4。</p>
+<p>這個數字決定三件事。</p>
+<ul>
+<li><strong>拿幾個 byte</strong>：<code>char</code> 一個，其他四個。</li>
+<li><strong>加 1 走多遠</strong>：看它指到的東西有多大。<code>p[i]</code> 就是 <code>*(p + i)</code>，用的是同一條規則。</li>
+<li><strong>能不能放在一起</strong>：把 <code>int</code> 放進指標，八成是少寫了 <code>&amp;</code> 或多寫了 <code>*</code>，所以直接說錯。真的想這樣做，就寫轉型。</li>
+</ul>
+@@L path=user/cc.c lines=723-744 hot=728,729,730,733,739 cap="apply 的前半：有指標的加與減"@@
+<p>兩個指標相減，得到的是「中間有幾個」，所以要除回去。<code>p + 3 - p</code> 是 3，不是 12。</p>
+<h3>陣列的名字</h3>
+<p><code>int a[10];</code> 之後，<code>a</code> 是什麼？它不是一個放著位址的變數，記憶體裡沒有任何地方存著「a 在哪裡」。它就是那十個 <code>int</code> 本身。在式子裡寫 <code>a</code>，得到的是第一個的位址。</p>
+<p>在編譯器裡，差別只有一個地方。普通的變數，算出位址之後還要去拿內容；陣列算出位址就停下來：</p>
+@@L path=user/cc.c lines=654-659 hot=658,659 cap="名字在式子裡：陣列算出位址就停"@@
+<p>這也說明了為什麼不能寫 <code>a = 別的</code>：沒有地方可以寫。</p>
+<div class="ask"><p class="q">陣列和指標一樣嗎？<code>a[i]</code> 和 <code>i[a]</code> 呢？</p>
+<p><strong>不一樣。陣列是一塊連續的記憶體，指標是一個存著位址的變數。陣列的名字在大部分的式子裡會變成第一個元素的位址，這叫 decay；例外是 sizeof 與 &，sizeof a 是整個陣列的大小，sizeof p 是一個指標的大小。當成函式參數的陣列其實就是指標，所以在函式裡對它用 sizeof 是常見的錯。a[i] 的定義是 *(a + i)，加法可以交換，所以 i[a] 也合法。</strong></p>
+<p>myVibeOS：<code>sizeof</code> 分得出陣列與指標。<code>i[a]</code> 不支援，<code>[</code> 的左邊要是指標。</p></div>
+
+<h2 id="char">位址與值，還有 char</h2>
+<h3>先跑一次：char 也拿 4 個 byte</h3>
+<p>印 <code>s[0]</code> 與 <code>s[2]</code>，裡面放的是 <code>'a'</code> 與 -1。先是正常的，再把編譯器改成「<code>char</code> 也一次拿 4 個 byte」：</p>
+@@C run=step59/char@@
+@@O run=step59/char lines=1-3 marks=1,3@@
+<ol class="marks">
+<li>正常的：97 與 -1。</li>
+<li>拿了 4 個：第一個把後面三個字也算進去了。第二個連陣列外面的都拿到了。</li>
+</ol>
+<h3>拿出來就變成 int</h3>
+<p>C 的規矩是：比 <code>int</code> 小的，放進式子裡就先變成 <code>int</code>。所以一個 <code>char</code> 從記憶體出來的那一刻就要延伸成 32 位元，之後的加減乘除都不用管它原本多大。</p>
+@@L path=user/cc.c lines=497-509 hot=499,500,506,507 cap="value 與 store：只有這兩個地方知道 char 是一個 byte"@@
+<p>延伸有兩種。<code>movsbl</code> 看最高的那一位，是 1 就在前面全部補 1，所以 <code>0xFF</code> 變成 -1。<code>movzbl</code> 永遠補 0，變成 255。C 沒有規定 <code>char</code> 有沒有負的，x86 上的 gcc 當作有，這裡跟它一樣。</p>
+<p>寫回去也有一個小地方。<code>c = 300</code> 只放得下低的 8 位元，而整個式子的值是<strong>放進去之後</strong>的 44，不是 300。所以先截短、延伸，再寫。</p>
+<h3>a++ 是哪一個值</h3>
+<p><code>a++</code> 與 <code>++a</code> 都把 <code>a</code> 加 1，差在式子的值是改之前還是改之後。這裡用的是 x86 可以直接改記憶體的 <code>addl $1, (位址)</code>。<code>++a</code> 先改再拿，<code>a++</code> 先拿再改，同樣的兩個指令換個順序。</p>
+<p>指標的 <code>++</code> 加的也不是 1，是「一步」。<code>*p++</code> 要照優先順序讀成 <code>*(p++)</code>：拿到舊的位置，<code>p</code> 走一步，再看舊的位置裡是什麼。</p>
+<div class="ask"><p class="q"><code>char c = getchar()</code> 有什麼問題？</p>
+<p><strong>getchar 回傳 int，用 -1（EOF）表示沒有了。放進 char 之後，0xFF 這個正常的字和 EOF 就分不出來；在 char 沒有負數的平台（很多 ARM），c == EOF 永遠是假的，迴圈停不下來。所以要用 int 收。背後是 integer promotion：char 在式子裡先變成 int，怎麼變要看它有沒有正負號，而 char 有沒有正負號是由實作決定的。</strong></p>
+<p>myVibeOS：<code>LIB.C</code> 的 <code>getc</code> 也回傳 <code>int</code>，沒有了就是 -1。</p></div>
+
+<h2 id="loops">for：寫在前面，最後才做</h2>
+<h3>先跑一次：四個 jmp</h3>
+<p><code>for (n = 0; n &lt; 9; n++) n = 5;</code> 的機器碼，只留下和跳躍有關的：</p>
+@@C run=step59/loops@@
+@@O run=step59/loops lines=1-8 marks=3,4,5,6,7,8@@
+<ol class="marks">
+<li>條件不成立，到外面。</li>
+<li>成立，跳過下一行，到身體。</li>
+<li><code>n++</code>。</li>
+<li>回到條件。</li>
+<li>身體。</li>
+<li>做完跳回 <code>n++</code>。</li>
+</ol>
+<!--gen:f-for-->
+<figure class="fig" id="f-for">
+<svg viewBox="0 0 900 300" role="img" aria-label="for 的四塊在檔案裡的順序是條件、改變、身體；執行的順序是條件、身體、改變，靠三個 jmp 接起來">
+<defs><marker id="f-for-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">原始碼的順序，也是機器碼的順序</text>
+<rect class="s-box r-dev" x="20" y="60" width="130" height="56" rx="6"/>
+<text class="s-lbl" x="85" y="85" text-anchor="middle">n = 0</text>
+<text class="s-sm" x="85" y="102" text-anchor="middle">做一次</text>
+<rect class="s-box r-c" x="190" y="60" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="275" y="85" text-anchor="middle">n &lt; 9</text>
+<text class="s-sm" x="275" y="102" text-anchor="middle">不成立就跳到外面</text>
+<rect class="s-box r-asm" x="400" y="60" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="475" y="85" text-anchor="middle">n++</text>
+<text class="s-sm" x="475" y="102" text-anchor="middle">做完跳回條件</text>
+<rect class="s-box r-asm" x="590" y="60" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="665" y="85" text-anchor="middle">n = 5;</text>
+<text class="s-sm" x="665" y="102" text-anchor="middle">做完跳到 n++</text>
+<rect class="s-box" x="780" y="60" width="100" height="56" rx="6"/>
+<text class="s-lbl" x="830" y="92.5" text-anchor="middle">後面</text>
+<line x1="152" y1="88" x2="186" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<path d="M 300 118 C 340 190, 620 190, 660 120" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<text class="s-sm" x="420" y="166">成立：跳過 n++</text>
+<path d="M 650 56 C 620 20, 510 20, 480 56" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<path d="M 470 120 C 440 150, 300 150, 250 120" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<path d="M 210 120 C 260 250, 800 250, 830 120" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-for-ar)"/>
+<text class="s-sm" x="480" y="236">不成立：出去</text>
+<text class="s-sm" x="20" y="286">continue 要跳到 n++，不是跳回條件；break 跳到最後面。</text>
+</svg>
+<figcaption>@@FIG:f-for@@ — 第三格寫在前面，卻最後才做。</figcaption>
+</figure>
+<!--/gen:f-for-->
+<p>只讀一遍的麻煩在這裡最明顯。第三格 <code>n++</code> 寫在身體前面，卻要在身體後面做。有語法樹的編譯器先把它記著，等身體吐完再吐。這裡沒有地方記，只能照讀到的順序吐出來，再用跳躍把執行的順序接回去。每一圈因此多兩個 <code>jmp</code>。</p>
+<h3>break 與 continue</h3>
+@@L path=user/cc.c lines=834-846 hot=837,840,842,843 cap="loop：while 與 for 共用。進去之前先記住外面那一層"@@
+<p><code>continue</code> 往回跳，目的地已經知道。在 <code>for</code> 裡，它要跳到第三格，不是跳回條件；跳錯的話 <code>n++</code> 沒有做，就永遠停不下來。</p>
+<p><code>break</code> 往前跳，而且一個迴圈裡可以有好幾個。用的是上一章「還沒寫的函式」那一招：洞裡放著上一個洞的位置，串成一串，迴圈結束再一次填完。迴圈裡還有迴圈的時候，進去之前把外面的那一串記著，出來再還回去。</p>
+
+<h2 id="parts">變數放在哪裡</h2>
+<h3>先跑一次：二十萬個 byte 的陣列</h3>
+@@C run=step59/parts@@
+@@O run=step59/parts lines=1-7 marks=4,5,6,7@@
+<ol class="marks">
+<li><code>table</code> 有初始值：檔案裡 12 bytes。</li>
+<li><code>big</code> 沒有：檔案裡 0，記憶體裡 <code>0x30d40</code>，也就是 200000。</li>
+<li>整個檔案只有 300 bytes。</li>
+<li>只給 <code>big[0]</code> 一個初始值，檔案就變成 200300 bytes。</li>
+</ol>
+<!--gen:f-map-->
+<figure class="fig" id="f-map">
+<svg viewBox="0 0 900 300" role="img" aria-label="編好的程式在位址空間裡的位置：0x40000000 程式、0x40100000 字串、0x40180000 有初始值的全域變數、0x40200000 沒有初始值的，後面是 heap，最上面是堆疊">
+<defs><marker id="f-map-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-mono" x="20" y="43">0x40000000</text>
+<rect class="s-box r-asm" x="150" y="20" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="42.5" text-anchor="middle">程式</text>
+<text class="s-sm" x="430" y="43">讀、執行</text>
+<text class="s-sm" x="580" y="43">在檔案裡</text>
+<text class="s-mono" x="20" y="85">0x40100000</text>
+<rect class="s-box r-c" x="150" y="62" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="84.5" text-anchor="middle">字串常數</text>
+<text class="s-sm" x="430" y="85">只能讀</text>
+<text class="s-sm" x="580" y="85">在檔案裡</text>
+<text class="s-mono" x="20" y="127">0x40180000</text>
+<rect class="s-box r-dev" x="150" y="104" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="126.5" text-anchor="middle">有初始值的全域變數</text>
+<text class="s-sm" x="430" y="127">讀、寫</text>
+<text class="s-sm" x="580" y="127">在檔案裡</text>
+<text class="s-mono" x="20" y="169">0x40200000</text>
+<rect class="s-box r-dev" x="150" y="146" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="168.5" text-anchor="middle">沒有初始值的</text>
+<text class="s-sm" x="430" y="169">讀、寫</text>
+<text class="s-sm" x="580" y="169">檔案裡只有一個數字：多大</text>
+<text class="s-mono" x="20" y="211">接在後面</text>
+<rect class="s-box" x="150" y="188" width="260" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="280" y="210.5" text-anchor="middle">heap</text>
+<text class="s-sm" x="430" y="211">sbrk 往上長</text>
+<text class="s-sm" x="580" y="211">執行的時候才有</text>
+<text class="s-mono" x="20" y="253">到 0x40400000</text>
+<rect class="s-box" x="150" y="230" width="260" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="280" y="252.5" text-anchor="middle">堆疊</text>
+<text class="s-sm" x="430" y="253">往下長，64 KB</text>
+<text class="s-sm" x="580" y="253">執行的時候才有</text>
+<text class="s-sm" x="20" y="290">權限不一樣的，一定要在不同的頁。位址先講好，吐程式的時候就不用留洞。</text>
+</svg>
+<figcaption>@@FIG:f-map@@ — 同樣叫「變數」，放在四個不同的地方。</figcaption>
+</figure>
+<!--/gen:f-map-->
+<p>C 規定沒有初始值的全域變數是 0。二十萬個 0 沒有必要寫進檔案，只要在 program header 裡說「記憶體裡要這麼大」，載入器會準備好。第 34 章之後連準備都不用，碰到哪一頁才給哪一頁。</p>
+<p>區域變數在堆疊上，所以不會是 0，裡面是上次別人留下的東西。堆疊一共 64 KB，一個函式要的比 48000 bytes 多，編譯器就說「放不下，改成全域的」。不說的話，程式一進到那個函式就當掉，而且看不出原因。</p>
+<h3>編譯的時候就要知道的數字</h3>
+<p>陣列有幾個、全域變數的初始值，都要在編譯的時候就算出來，因為它們要寫進檔案。所以另外有一個 <code>constant</code>，長得和 <code>binary</code> 很像，差別是它不吐機器碼，直接算。<code>#define</code> 在這裡也只是「替一個數字取名字」，不是文字代換，字串裡的字不會被換掉。</p>
+<div class="ask"><p class="q">.text、.rodata、.data、.bss 各放什麼？為什麼要分開？</p>
+<p><strong>.text 是程式，.rodata 是字串與 const，.data 是有初始值的全域變數，.bss 是沒有初始值的。分開是因為權限不同：程式能執行不能寫，常數只能讀，變數能寫不能執行；同一個程式跑好幾份時，不能寫的部分可以共用。.bss 不佔檔案，只記大小。區域變數在堆疊，malloc 的在 heap，都不在檔案裡。</strong></p>
+<p>myVibeOS：四段、四個固定的位址。</p></div>
+
+<h2 id="wild">指標寫壞了會怎樣</h2>
+<h3>先跑一次：改字串常數，和停不下來的遞迴</h3>
+@@C run=step59/bad@@
+@@O run=step59/bad lines=1-18 marks=4,9,14,18@@
+<ol class="marks">
+<li>把字串常數的第一個字改掉。編譯器不擋，因為型別是對的。</li>
+<li>跑的時候寫到只能讀的那一頁，kernel 結束它。</li>
+<li>每叫一次就要 4000 bytes 的區域陣列。堆疊用完 64 KB，也是被結束。</li>
+<li>shell 還在。</li>
+</ol>
+<p>有了指標，程式可以寫到任何位址。編譯器只檢查型別，不知道位址對不對，這一直是 C 的樣子。擋得住的是前面幾十章做的東西：頁的權限、每個行程自己的位址空間、page fault 的時候只結束出錯的那一個。</p>
+<p>訊息裡的 <code>eip</code> 是出錯的指令在哪裡。沒有除錯資訊，對不回第幾行，只能用最古老的辦法：在程式裡多放幾個 <code>puts</code>。</p>
+
+<h2 id="test">和 gcc 比</h2>
+<h3>先跑一次：範例、亂數程式與五百行的</h3>
+@@C run=step59/test@@
+@@O run=step59/test lines=1-15 marks=1,2,9,11,14@@
+<ol class="marks">
+<li>主機上：亂數程式裡多了陣列、指標、<code>char</code>。最後把每一格記憶體都印出來比，寫錯地方才看得到。</li>
+<li>五百行的原始碼，在 QEMU 裡編譯不到 0.1 秒。</li>
+<li>二十七個程式全對。</li>
+<li>自己編的 <code>wc</code>，和 gcc 編的 <code>WC.ELF</code> 答案一樣。</li>
+<li>比 gcc 編的大一半多。堆疊機器的機器碼比較長，還多帶了整份函式庫。</li>
+</ol>
+<p>亂數程式要避開 C 沒有規定答案的寫法，例如在同一個式子裡改一個變數又讀它。這裡的做法不是避開，是規定 Python 那一份和編譯器用同樣的順序：左邊先。所以它只能用來測這個編譯器，不能拿去和 gcc 比。和 gcc 比的是另外那十幾個手寫的程式。</p>
+
+<h2 id="pitfalls">常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>char 沒有延伸</h3><dl><dt>症狀</dt><dd>印出來的字對，比較大小卻不對</dd><dt>後果</dt><dd>只有最低的 8 位元是對的，上面是別的東西</dd><dt>正解</dt><dd>拿出來就 <code>movsbl</code>（@@S:char@@）</dd></dl></div>
+<div class="pit"><h3>指標相減忘了除</h3><dl><dt>症狀</dt><dd>五個元素，算出來是 20 個</dd><dt>後果</dt><dd>算的是 byte</dd><dt>正解</dt><dd>除以一步的大小（@@S:type@@）</dd></dl></div>
+<div class="pit"><h3>陣列當成變數去拿</h3><dl><dt>症狀</dt><dd><code>a[0]</code> 一碰就 #PF，位址是陣列裡的數字</dd><dt>後果</dt><dd>拿到第一格的內容，當成位址用</dd><dt>正解</dt><dd>算出位址就停（@@S:type@@）</dd></dl></div>
+<div class="pit"><h3>continue 跳回條件</h3><dl><dt>症狀</dt><dd><code>while</code> 正常，<code>for</code> 停不下來</dd><dt>後果</dt><dd><code>i++</code> 被跳過了</dd><dt>正解</dt><dd>跳到第三格（@@S:loops@@）</dd></dl></div>
+<div class="pit"><h3>0 也寫進檔案</h3><dl><dt>症狀</dt><dd>十行的程式，ELF 有 200 KB，硬碟一下就滿了</dd><dt>後果</dt><dd>沒有初始值的也放進有初始值的那一段</dd><dt>正解</dt><dd>只在標頭裡記大小（@@S:parts@@）</dd></dl></div>
+<div class="pit"><h3>行號接在一起算</h3><dl><dt>症狀</dt><dd>說第 110 行有錯，可是檔案只有 8 行</dd><dt>後果</dt><dd>函式庫的行數也算進去了</dd><dt>正解</dt><dd>每個檔案從 1 開始（@@S:loop@@）</dd></dl></div>
+</div>
+
+<h2 id="next">小結：這條路到這裡</h2>
+<ul>
+<li>函式庫是排在前面的另一個原始檔，編譯器只認得 <code>syscall</code>（@@S:loop@@）。</li>
+<li>型別決定拿幾個 byte、走多遠、能不能放在一起（@@S:type@@）。</li>
+<li><code>char</code> 一離開記憶體就變成 <code>int</code>（@@S:char@@）。</li>
+<li><code>for</code> 的第三格照讀到的順序吐，用跳躍接回執行的順序（@@S:loops@@）。</li>
+<li>沒有初始值的全域變數不佔檔案（@@S:parts@@）。</li>
+</ul>
+<p><strong>目前限制</strong>：沒有 <code>struct</code>、<code>switch</code>、<code>do</code>、<code>?:</code>、函式指標、二維陣列、<code>unsigned</code> 與浮點數。區域陣列不能給初始值。一次最多大約六個原始檔，因為 shell 一行只收 8 個詞。它也編不了自己：<code>cc.c</code> 用到了 <code>struct</code>。</p>
+<p>第 1 章的開機磁區只會印一個字。到這裡，這台機器上可以寫程式、編譯、執行、存起來，重開機之後還在。下一步想做什麼，現在可以在 myVibeOS 裡面開始寫了。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>int a[3]; int *p = a;</code>，<code>sizeof a</code> 與 <code>sizeof p</code> 是多少？</summary><p>12 與 4。<code>a</code> 是三個 <code>int</code>，<code>p</code> 是一個位址。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>char c = 127; c++;</code> 之後 <code>c</code> 是多少？</summary><p>-128。記憶體裡的 <code>0x7F</code> 加 1 是 <code>0x80</code>，拿出來延伸成負的。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>char *s = "abc";</code> 和 <code>char s[] = "abc";</code>，哪一個可以寫 <code>s[0] = 'x'</code>？</summary><p>後面那一個。前面的 <code>s</code> 指到只能讀的字串那一段，一寫就 #PF。後面的是一個陣列，四個 byte 自己一份，放在可以寫的那一段。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 <code>cc sum.c lib.c sum.elf</code> 編不過？</summary><p>從頭讀一遍，讀到 <code>sum.c</code> 裡的 <code>puts</code> 時還沒看過它。要嘛把 <code>lib.c</code> 放前面，要嘛在 <code>sum.c</code> 前面自己寫一行 <code>void puts(char *s);</code>。</p></details>

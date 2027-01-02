@@ -217,11 +217,13 @@ CHAPTERS = [
     dict(key="step58", file="step58.html", num="58", badge="STEP 58", phase=PHASE15,
          label="Step 58", short="編譯器的骨架",
          title="編譯器的骨架：從原始碼到 ELF", rev="0a76c9c", tools=TOOLS_SHIM),
+    dict(key="step59", file="step59.html", num="59", badge="STEP 59", phase=PHASE15,
+         label="Step 59", short="夠用的編譯器",
+         title="夠用的編譯器：在 myVibeOS 裡寫、編、跑", rev="0ea93a8", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 59", "Step 59", "夠用的編譯器"),
 ]
 
 BY_KEY = {c["key"]: c for c in CHAPTERS}
