@@ -134,7 +134,7 @@ static struct task *task_new(const char *name, void (*fn)(void), int joinable, s
     t->waiting_on = 0;
     t->exited.head = t->exited.tail = 0;
     t->interruptible = t->has_deadline = t->timed_out = 0;
-    t->blocked = 0;
+    t->blocked = t->futex = t->syscalls = 0;
 
     /* 假造「剛被 task_switch 換下來」的堆疊（由高往低）：返回位址、ebp、ebx、esi、edi */
     uint32_t *sp = (uint32_t *)(stack + TASK_STACK_SIZE);

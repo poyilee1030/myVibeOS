@@ -56,6 +56,8 @@ struct task {
     uint32_t user_esp;            /* 進入時的使用者 esp：argc、argv 已經排在那裡（Step 24）*/
     struct wait_queue *waiting_on;  /* 睡在哪一條 wait queue 上；0 = 沒在睡（Step 25）*/
     struct task *wait_next;       /* 同一條 wait queue 上的下一個 */
+    uint32_t futex;               /* 睡在 futex_wait 裡的話，等的是哪一個位址（Step 51）*/
+    uint32_t syscalls;            /* 叫過幾次 system call：看得出沒有人搶的鎖有沒有進 kernel */
     int      has_deadline;        /* 睡著、而且最多睡到 wake_at 這個 tick（sleep_on_until；Step 31）*/
     uint32_t wake_at;
     int      timed_out;           /* 是時間到才醒的，不是被叫醒的 */

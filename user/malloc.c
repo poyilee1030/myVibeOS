@@ -26,6 +26,7 @@ struct block {
 };
 
 static struct block *first, *last;      /* 還沒 malloc 過都是 0 */
+static struct mutex lock;               /* 整個 heap 一把（Step 51）。fork 的時候別條正拿著的話，子行程裡它永遠不會放：好幾條執行緒的程式，fork 之後只能馬上 exec 或 exit */
 
 /* b 的資料區結束在哪裡：下一塊緊接在這裡才算相鄰 */
 static unsigned end_of(struct block *b) {
@@ -72,7 +73,7 @@ static void split(struct block *b, unsigned need) {
     else            last = rest;
 }
 
-void *malloc(unsigned size) {
+static void *take(unsigned size) {
     if (size == 0 || size > MAX_SIZE) {
         return 0;
     }
@@ -101,10 +102,7 @@ static void merge_next(struct block *b) {
     else         last = b;
 }
 
-void free(void *p) {
-    if (!p) {
-        return;
-    }
+static void give(void *p) {
     /* 先走一遍確認 p 真的是某一塊的資料區，才去看它前面的標頭：不是 malloc 給的位址，前面可能連讀都不能讀 */
     struct block *b = first;
     while (b && (void *)(b + 1) != p) {
@@ -119,4 +117,20 @@ void free(void *p) {
     if (b->prev) {
         merge_next(b->prev);
     }
+}
+
+void *malloc(unsigned size) {
+    mutex_lock(&lock);
+    void *p = take(size);
+    mutex_unlock(&lock);
+    return p;
+}
+
+void free(void *p) {
+    if (!p) {
+        return;
+    }
+    mutex_lock(&lock);
+    give(p);
+    mutex_unlock(&lock);
 }
