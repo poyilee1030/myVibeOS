@@ -166,7 +166,8 @@ build/host.elf build/ping.elf build/get.elf: build/user_dns.o
 build/threads.elf build/races.elf build/locks.elf build/primes.elf: build/user_thread.o
 
 # Step 51：用鎖的程式多連一個 lock.o；malloc 也要
-build/locks.elf: build/user_lock.o build/user_malloc.o
+build/locks.elf build/primes.elf: build/user_lock.o
+build/locks.elf: build/user_malloc.o
 
 # loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF、兩段擠在同一頁的 SHARE.ELF（scripts/badelf.py）
 build/bad.elf: build/hello.elf scripts/badelf.py
