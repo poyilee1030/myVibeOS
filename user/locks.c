@@ -164,6 +164,27 @@ static void line(void) {
     say("100000 things through a ring of 8: none lost, none twice", bad == 0 && in == ITEMS && out == ITEMS);
 }
 
+/* 輪流：每一次都要等到對方那一聲。漏掉一次，兩條就一起睡到天亮 */
+static struct cond changed;
+static int whose;
+static int taker(void *arg) {
+    int me = (int)(long)arg;
+    for (int i = 0; i < 20000; i++) {
+        mutex_lock(&m);
+        while (whose != me) cond_wait(&changed, &m);
+        whose = !me;
+        cond_signal(&changed);
+        mutex_unlock(&m);
+    }
+    return 0;
+}
+static void turns(void) {
+    struct thread *t = thread_start(taker, (void *)1);
+    taker(0);
+    thread_end(t, 0);
+    say("two take turns with a condition variable, 20000 times each", whose == 0);
+}
+
 /* 一次叫醒全部 */
 static struct cond gate;
 static int opened;
@@ -239,6 +260,7 @@ int main(void) {
     asleep();
     raw();
     line();
+    turns();
     crowd();
     rally();
     heap();
