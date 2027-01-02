@@ -135,29 +135,40 @@ static void test_poll(void) {
 static volatile int rang;
 static void ring(int sig) { rang = sig; }
 
-/* 一個一直寫、一個 poll 完再讀：寫的那一下剛好落在「看完清單」與「睡著」之間的話，叫醒會不會落空。兩顆 CPU 才撞得到 */
+/* 一個寫、一個 poll：寫的那一下剛好落在「看完清單」與「睡著」之間的話，叫醒會不會落空。兩顆 CPU 才撞得到，那條縫又很短：
+   清單放 64 格，只有第一格會有東西，看過它之後還要看 63 格才睡。用共用記憶體對時間，寫的人每一次晚一點點 */
 static void test_race(void) {
     enum { ROUNDS = 3000 };
-    int to[2], back[2], code, lost = 0;
+    int p[2], quiet[2], code, lost = 0;
     char c = 0;
-    pipe(to);
-    pipe(back);
+    struct pollent list[POLL_MAX];
+    volatile int *go = (volatile int *)mmap(-1, 4096, MAP_SHARED);
+    pipe(p);
+    pipe(quiet);
+    for (int i = 0; i < POLL_MAX; i++) list[i] = (struct pollent){ i ? quiet[0] : p[0], POLL_IN, 0 };
     int pid = fork();
     if (pid == 0) {
         for (int i = 0; i < ROUNDS; i++) {
-            if (read(back[0], &c, 1) != 1) exit(1);
-            for (volatile int spin = i % 400; spin > 0; spin--) { }
-            write(to[1], &c, 1);
+            for (int n = 0; *go != i + 1; n++) {
+                if (n > 2000) yield();             /* 只有一顆 CPU 的話，要讓它跑 */
+            }
+            for (volatile int spin = i % 1000; spin > 0; spin--) { }
+            write(p[1], &c, 1);
         }
         exit(0);
     }
-    for (int i = 0; i < ROUNDS; i++) {
-        write(back[1], &c, 1);
-        lost += one(to[0], POLL_IN, 1000) != POLL_IN;
-        read(to[0], &c, 1);
+    int met = 0;
+    while (met < ROUNDS && lost < 5) {             /* 壞了的話，每一次都要等一秒：五次就夠了 */
+        *go = ++met;
+        lost += poll(list, POLL_MAX, 1000) != 1;
+        read(p[0], &c, 1);
     }
+    if (met < ROUNDS) kill(pid, SIGKILL);
     wait(pid, &code);
-    puts("poll: 3000 times the writer and the waiter met, lost ");
+    munmap((int)go);
+    puts("poll: ");
+    putd(met);
+    puts(" times the writer and the waiter met, lost ");
     putd(lost);
     puts("\n");
     wrong |= lost;
