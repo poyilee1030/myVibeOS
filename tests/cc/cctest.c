@@ -46,7 +46,7 @@ static int compiling;                     /* 編譯一共花了幾毫秒 */
 /* 回 1 = 對 */
 static int test(const char *dir, const char *name, int lib) {
     char source[32], other[32], text[32];
-    char *compile[] = { "/CC.ELF", lib ? "/LIB.C" : source, lib ? source : "/X.ELF", lib ? "/X.ELF" : 0, 0 }, *mine[] = { "/X.ELF", 0 }, *theirs[] = { other, 0 };
+    char *compile[] = { "/CC.ELF", lib ? "/LIB.C" : source, lib ? source : "/X.ELF", lib ? "/X.ELF" : 0, 0 }, *arg = lib ? "/NOTES.TXT" : 0, *mine[] = { "/X.ELF", arg, 0 }, *theirs[] = { other, arg, 0 };
     int code, want, n, m, same, fd;
     unsigned before = now_ms();
     named(source, dir, name, ".C");
@@ -80,7 +80,7 @@ static int test(const char *dir, const char *name, int lib) {
         m = all_of(text, b);
         while (b[k] != '\n') want = want * 10 + b[k++] - '0';
         k++;
-        same = n == m - k && code == want;
+        same = n == m - k && (code & 255) == want;
         for (int j = 0; j < n && same; j++) same = a[j] == b[j + k];
     }
     puts(same ? gcc ? ": same as gcc, " : ": right, " : ": WRONG, ");
