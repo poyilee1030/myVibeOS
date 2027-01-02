@@ -149,7 +149,7 @@ tests/term.screen | 新檔 | term
 <!--/gen:f-fg-->
 <p>換成桌面的話：在視窗裡停 <code>loop</code>，整個桌面會跟著結束，因為桌面是文字主控台的前景。</p>
 <p>改法是把那個變數搬進一個小結構 <code>struct tty</code>，每個終端機一份。真的鍵盤有一份，每個 pty 各有一份。shell 呼叫 <code>tcsetpgrp</code> 的時候，要改哪一份？看它的 fd 0、1、2 接在哪裡：</p>
-@@L path=kernel/file.c lines=579-584 hot=581,583 cap="file_tty：我在哪一個終端機裡"@@
+@@L path=kernel/file.c lines=579-589 hot=581,588 cap="in_pty 與 file_tty：我在哪一個終端機裡"@@
 <p>為什麼三個都要看？<code>cat notes.txt | wc</code> 裡面，<code>wc</code> 的 fd 0 是 pipe，可是 fd 1 還是終端機。</p>
 @@L path=kernel/pty.c lines=97-115 hot=103,104,105,109 cap="type：終端機寫進來的字"@@
 <p>按一次 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，完整的路是這樣：</p>
@@ -172,11 +172,11 @@ tests/term.screen | 新檔 | term
 @@O run=step56/each lines=1-5 marks=2,5@@
 <ol class="marks">
 <li>正常的：疊 30 次，大約一百萬個像素。</li>
-<li>每個字都畫：疊 749 次，抄了八百多萬個像素。印出來的字一模一樣。</li>
+<li>每個字都畫：疊大約 750 次，抄了八百多萬個像素。印出來的字一模一樣。</li>
 </ol>
 <h3>字變成畫面</h3>
 <p>字要怎麼變成畫面？第 3 章的 <code>vga_putchar</code> 做過一次：換行、退格、<code>\t</code>、到第 80 格就換行、到最下面就捲動。那是 kernel 對著硬體做的。現在同樣的規矩，由 ring 3 的一個程式對著自己的視窗做。</p>
-@@L path=user/term.c lines=110-127 hot=111,113,121,123,125 cap="TERM.ELF 的主迴圈：等按鍵，也等 shell"@@
+@@L path=user/term.c lines=111-128 hot=112,114,122,124,126 cap="TERM.ELF 的主迴圈：等按鍵，也等 shell"@@
 <p>這裡用到了前幾章的東西：<code>poll</code> 同時等兩邊；按鍵事件換成字，用的是第 54 章的 <code>user/keys.c</code>；畫好一塊，<code>win_show</code> 告訴桌面。</p>
 <p>重點在什麼時候畫。shell 印的字先改在一個 80×25 的字元表裡，只記下哪幾列變了；手上的都讀完，才畫一次。捲動也只是把字元表往上搬一列：一口氣印一百列，中間的九十幾次捲動都不用畫，只畫最後的樣子。</p>
 <p>可是也不能無限地讀。有的程式一直印不停，這樣就永遠不會去看按鍵，<kbd>Ctrl</kbd>＋<kbd>C</kbd> 也進不來。所以讀 8 次就回去看一眼。</p>
@@ -239,7 +239,7 @@ tests/term.screen | 新檔 | term
 <li><code>loop</code> 也還在，一直用著 CPU，而且沒有任何鍵盤管得到它。</li>
 </ol>
 <p>shell 怎麼知道終端機關了？在等打字的那一個，<code>read</code> 會讀到檔尾。可是 <code>loop</code> 不讀也不寫，只能用 signal 通知。這個 signal 叫 <strong>SIGHUP</strong>，hang up，電話掛斷：早年的終端機是用電話線接的。</p>
-@@L path=kernel/pty.c lines=150-164 hot=151,156,160,162 cap="pty_close：這一頭沒有人了"@@
+@@L path=kernel/pty.c lines=156-170 hot=157,162,166,168 cap="pty_close：這一頭沒有人了"@@
 <p>為什麼送給全部的人，不是只送給前景的那一組？一個終端機裡可以有好幾組：shell 自己一組，前景的管線一組，程式也可以把子行程另外放一組。只送給前景的話，其他不讀也不寫的就留下來。不想跟著結束的程式可以忽略 SIGHUP，這就是 <code>nohup</code> 做的事。</p>
 <p>還有一種結束要讓人看得到：程式自己當掉。第 14 章起 kernel 會印一行，可是那一行在文字主控台，圖形模式看不到，視窗裡只會突然回到提示符號。所以 kernel 也往它的 pty 印一行 <code>crashed: Page Fault (#PF)</code>。</p>
 <p>「沒有人了」是看 fd 的人數。<code>fork</code> 會讓子行程也拿到 master。shell 自己手上留著一個 master 的話，這個 pty 就永遠「還有終端機」。這和上一章的檔尾是同一種錯。</p>
@@ -258,7 +258,7 @@ tests/term.screen | 新檔 | term
 <div class="pit"><h3>前景只有一個</h3><dl><dt>症狀</dt><dd>在視窗裡按 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，桌面不見了</dd><dt>後果</dt><dd>送給了別的終端機的前景</dd><dt>正解</dt><dd>每個終端機記自己的（@@S:foreground@@）</dd></dl></div>
 <div class="pit"><h3>先看滿了沒有，才看 Ctrl＋C</h3><dl><dt>症狀</dt><dd>有些程式怎麼按都停不掉</dd><dt>後果</dt><dd>環滿了，連 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 也不收</dd><dt>正解</dt><dd>它不佔位子，先處理（@@S:foreground@@）</dd></dl></div>
 <div class="pit"><h3>子行程拿著 master</h3><dl><dt>症狀</dt><dd>關了視窗，<code>ps</code> 裡還有 shell</dd><dt>後果</dt><dd>沒有人收得到 SIGHUP</dd><dt>正解</dt><dd><code>exec</code> 之前，除了 0、1、2 全部關掉（@@S:close@@）</dd></dl></div>
-<div class="pit"><h3>每來一個字就畫</h3><dl><dt>症狀</dt><dd><code>ls</code> 要看它慢慢印</dd><dt>後果</dt><dd>疊 749 次，本來 30 次就夠</dd><dt>正解</dt><dd>讀完手上的才畫（@@S:term@@）</dd></dl></div>
+<div class="pit"><h3>每來一個字就畫</h3><dl><dt>症狀</dt><dd><code>ls</code> 要看它慢慢印</dd><dt>後果</dt><dd>疊七百多次，本來 30 次就夠</dd><dt>正解</dt><dd>讀完手上的才畫（@@S:term@@）</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>
