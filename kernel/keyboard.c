@@ -75,14 +75,13 @@ static int extended;                /* 上一個 byte 是 0xE0，這一個是延
 static struct kbd_stats stats;
 static uint8_t  trace[KBD_TRACE_MAX];
 
-/* combo（Step 28；Step 53 多了 Alt）：這個 scancode 按下之後，是不是湊成一個 kernel 要認得的組合。只給中斷用，自己記 Ctrl、Alt 與 0xE0。
+/* combo（Step 28；Step 53 多了 Alt）：這個 scancode 按下之後，是不是湊成一個 kernel 要認得的組合。只給中斷用，自己記 Ctrl 與 Alt。
  *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。
  *  文字與圖形模式都要呼叫：兩種模式之間按著的鍵才記得對。 */
 enum { CTRL_C = 1, CTRL_ALT_BACKSPACE };
-static int combo(uint8_t sc) {
-    static int ctrl, alt, after_e0;     /* bit 0 = 左邊的按著、bit 1 = 右邊的 */
-    int right = after_e0, bit = right ? 2 : 1;
-    after_e0 = sc == SC_EXTENDED;
+static int combo(uint8_t sc, int right) {
+    static int ctrl, alt;               /* bit 0 = 左邊的按著、bit 1 = 右邊的（前面有 0xE0）*/
+    int bit = right ? 2 : 1;
     int *held = (sc & ~SC_BREAK) == SC_CTRL ? &ctrl : (sc & ~SC_BREAK) == SC_ALT ? &alt : 0;
     if (held) *held = sc & SC_BREAK ? *held & ~bit : *held | bit;
     if (right) return 0;
@@ -93,26 +92,20 @@ static int graphic;
 
 void keyboard_set_graphic(int on) {
     graphic = on;
-    input_clear();
+    input_listen(on);
     gap_at = head;                      /* 在一種模式按下 Shift、在另一種放開：主控台沒有看到放開，就和丟過 byte 一樣處理 */
     gap_seen = 1;
 }
 
-int keyboard_graphic(void) { return graphic; }
-
 /* 圖形模式：一個鍵一件事。0xE0 開頭的鍵（方向鍵、右 Ctrl…）號碼加 0x80，不和別的鍵混在一起 */
-static void to_event(uint8_t sc) {
-    static int after_e0, skip;
+static void to_event(uint8_t sc, int after_e0) {
+    static int skip;
     if (sc == SC_PAUSE) {               /* Pause 送 6 個 byte、沒有放開：整個略過 */
         skip = 5;
     } else if (skip) {
         skip--;
-    } else if (sc == SC_EXTENDED) {
-        after_e0 = 1;
-    } else {
-        uint32_t code = (uint32_t)(sc & ~SC_BREAK) | (after_e0 ? 0x80 : 0);
-        after_e0 = 0;
-        input_key(code, !(sc & SC_BREAK));
+    } else if (sc != SC_EXTENDED) {
+        input_key((uint32_t)(sc & ~SC_BREAK) | (after_e0 ? 0x80 : 0), !(sc & SC_BREAK));
     }
 }
 
@@ -136,10 +129,12 @@ void keyboard_irq(struct regs *r) {
 }
 
 void keyboard_byte(uint8_t sc) {
-    int what = combo(sc);
+    static int e0;                      /* 上一個 byte 是 0xE0。兩種模式共用：換模式可能剛好落在一個鍵的兩個 byte 中間 */
+    int after_e0 = e0, what = combo(sc, after_e0);
+    e0 = sc == SC_EXTENDED;
+    to_event(sc, after_e0);             /* 文字模式也要：input.c 要知道哪些鍵按著 */
     if (graphic) {
         if (what == CTRL_ALT_BACKSPACE) screen_kill();   /* 程式不讀事件、不結束，鍵盤又不歸 shell 管的時候，唯一的路（Step 53）*/
-        else                            to_event(sc);
         return;
     }
     if (what == CTRL_C) {                /* 在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了 */

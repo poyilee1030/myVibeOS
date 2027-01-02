@@ -28,7 +28,6 @@ void keyboard_init(void);          /* 清掉控制器裡殘留的 byte、掛上 
 void keyboard_irq(struct regs *r); /* IRQ1 與 IRQ12 共用：把 8042 裡等著的都讀完，分給鍵盤或滑鼠（Step 53）*/
 void keyboard_byte(uint8_t sc);    /* 鍵盤送來的一個 byte */
 void keyboard_set_graphic(int on); /* 1 = 圖形模式：按鍵變成事件（input.c），不進主控台，Ctrl+C 也不是 signal（Step 53）*/
-int  keyboard_graphic(void);
 int  keyboard_ready(void);         /* 現在要一個字，不用等嗎（Step 55）*/
 int  keyboard_getchar(void);       /* 取下一個字元；緩衝區裡已經沒有能變成字元的 scancode 時回 -1 */
 int  keyboard_wait(void);          /* 睡到 IRQ1 再收到 scancode（中斷要關著；Step 25）；被 signal 打斷 -EINTR */

@@ -49,7 +49,7 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <h3>先跑一次：把每一個 byte 印出來</h3>
 <p>在 <code>mouse_byte</code> 裡加三行，把收到的 byte 照樣印出來。依序是往右 5、往下 5、往左 2 往上 1、按下左鍵、放開、往右 300：</p>
 @@C run=step53/bytes@@
-@@O run=step53/bytes lines=2-9 marks=1,2,3,4,6@@
+@@O run=step53/bytes lines=2-9 marks=2,3,4,5,7@@
 <ol class="marks">
 <li>往右 5。第一個 byte 是旗標，後面兩個是 x 與 y。</li>
 <li>往下 5，卻是 <code>FB</code>，也就是 −5。滑鼠的 y 往上是正的，和畫面相反。</li>
@@ -68,7 +68,7 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 </tbody>
 </table>
 <p>正負號不在數字自己裡面，在第一個 byte 裡，所以一個方向有 9 個位元。常見的寫法是直接把第二個 byte 當成有號的 8 位元，動得慢的時候剛好都對，動得快就反過來跑。</p>
-@@L path=kernel/mouse.c lines=65-73 hot=66,67,68,71 cap="mouse_byte 的後半：三個到齊了，變成事件"@@
+@@L path=kernel/mouse.c lines=67-76 hot=68,71,72,74 cap="mouse_byte 的後半：三個到齊了，變成事件"@@
 <div class="ask"><p class="q">PS/2 的滑鼠和 USB 的滑鼠，把資料交給電腦的方式有什麼不同？</p>
 <p><strong>PS/2 的裝置自己決定什麼時候送，送一個 byte 就一次中斷，CPU 去讀 port。USB 的裝置不能主動說話，控制器每隔固定時間（例如 8 ms 或 1 ms）去問它一次，問到的資料用 DMA 放進記憶體，再送一個中斷。USB 的報告格式由裝置自己描述（HID descriptor），PS/2 是固定的三或四個 byte。</strong></p>
 <p>myVibeOS：只有 PS/2。很多電腦的韌體會把 USB 的鍵盤滑鼠假裝成 PS/2，可是不能靠它。</p></div>
@@ -77,31 +77,129 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <h3>先跑一次：看它們從哪裡進來</h3>
 <p>回頭看 @@S:paint@@ 的最後一行：一邊動滑鼠一邊打字，20 個鍵都有按下與放開。這不是理所當然的。鍵盤與滑鼠接在同一顆 8042 上，兩邊的 byte 都從 port <code>0x60</code> 出來：</p>
 <!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 330" role="img" aria-label="鍵盤與滑鼠接在同一顆 8042，都從 port 0x60 讀。keyboard_irq 看 bit 5 分給 mouse_byte 或 keyboard_byte。文字模式時按鍵進主控台，圖形模式時兩種都進事件的佇列，程式用 read 拿">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="50" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="80" y="69" text-anchor="middle">鍵盤</text>
+<text class="s-sm" x="80" y="86" text-anchor="middle">IRQ 1</text>
+<rect class="s-box r-dev" x="20" y="150" width="120" height="44" rx="6"/>
+<text class="s-lbl" x="80" y="169" text-anchor="middle">滑鼠</text>
+<text class="s-sm" x="80" y="186" text-anchor="middle">IRQ 12</text>
+<rect class="s-box r-dev" x="200" y="90" width="130" height="64" rx="6"/>
+<text class="s-lbl" x="265" y="119" text-anchor="middle">8042</text>
+<text class="s-sm" x="265" y="136" text-anchor="middle">port 0x60 只有一個</text>
+<rect class="s-box r-c" x="390" y="90" width="130" height="64" rx="6"/>
+<text class="s-lbl" x="455" y="119" text-anchor="middle">keyboard_irq</text>
+<text class="s-sm" x="455" y="136" text-anchor="middle">看狀態的 bit 5</text>
+<rect class="s-box r-c" x="580" y="30" width="140" height="44" rx="6"/>
+<text class="s-lbl" x="650" y="56.5" text-anchor="middle">keyboard_byte</text>
+<rect class="s-box r-c" x="580" y="170" width="140" height="44" rx="6"/>
+<text class="s-lbl" x="650" y="189" text-anchor="middle">mouse_byte</text>
+<text class="s-sm" x="650" y="206" text-anchor="middle">湊滿三個</text>
+<rect class="s-box r-c" x="770" y="30" width="110" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="825" y="49" text-anchor="middle">主控台</text>
+<text class="s-sm" x="825" y="66" text-anchor="middle">文字模式</text>
+<rect class="s-box r-c" x="770" y="130" width="110" height="64" rx="6"/>
+<text class="s-lbl" x="825" y="159" text-anchor="middle">事件佇列</text>
+<text class="s-sm" x="825" y="176" text-anchor="middle">圖形模式</text>
+<rect class="s-box r-asm" x="770" y="250" width="110" height="44" rx="6"/>
+<text class="s-lbl" x="825" y="269" text-anchor="middle">PAINT.ELF</text>
+<text class="s-sm" x="825" y="286" text-anchor="middle">read(fd)</text>
+<line x1="142" y1="72" x2="196" y2="112" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="142" y1="172" x2="196" y2="132" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="332" y1="122" x2="386" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="522" y1="108" x2="576" y2="56" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="522" y1="136" x2="576" y2="190" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="722" y1="52" x2="766" y2="52" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-path-ar)"/>
+<line x1="700" y1="76" x2="770" y2="128" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="722" y1="188" x2="766" y2="172" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="825" y1="196" x2="825" y2="246" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="20" y="316">兩個裝置、兩條中斷線，讀的卻是同一個 port。所以先讀出來，再看是誰的。</text>
+</svg>
+<figcaption>@@FIG:f-path@@ — 先到的先出來：IRQ 1 進來的時候，排在最前面的可能是滑鼠的 byte。</figcaption>
+</figure>
 <!--/gen:f-path-->
 <p>第 5 章的鍵盤 handler 看到滑鼠的 byte，會讀掉、丟掉。那時候沒有滑鼠，丟掉是對的。現在不行了：IRQ 1 進來的時候，排在最前面的可能是滑鼠的。所以兩條線共用一個 handler，先讀，再看狀態的 bit 5 是誰的：</p>
-@@L path=kernel/keyboard.c lines=144-155 hot=148,151,152,153 cap="keyboard_irq：IRQ 1 與 IRQ 12 都進這裡"@@
+@@L path=kernel/keyboard.c lines=137-148 hot=141,144,145,146 cap="keyboard_irq：IRQ 1 與 IRQ 12 都進這裡"@@
 <h3>打開滑鼠</h3>
-<p>開機時第二個埠是關著的，滑鼠也不會自己說話。要先跟 8042 說打開那個埠、打開 IRQ 12，再跟滑鼠說「動了就回報」。這一段是一問一答，所以有兩件事要小心：</p>
+<p>開機時第二個埠是關著的，滑鼠也不會自己說話。要先跟 8042 說打開那個埠、打開 IRQ 12，再跟滑鼠說「動了就回報」。這一段是一問一答，所以有三件事要小心：</p>
 <ul>
 <li>中斷要先關著。不然回答會被鍵盤的 handler 先讀走。</li>
+<li>鍵盤也要先停下來。8042 自己的回答，和鍵盤送來的按鍵碼長得一樣，分不出來。剛好有人在開機時按了 <kbd>A</kbd>，就會把 <code>0x1E</code> 當成設定檔，改一個位元寫回去，鍵盤的中斷與翻譯就全部關掉了。</li>
 <li>等的時候要有上限。沒有這顆晶片的機器，狀態讀到的是 <code>0xFF</code>，一直等下去就開不了機。</li>
 </ul>
-@@L path=kernel/mouse.c lines=111-121 hot=112,115,116,118 cap="mouse_init 的後半：設定檔讀出來改一個位元，其他的照原樣"@@
+@@L path=kernel/mouse.c lines=125-134 hot=126,127,128,132 cap="mouse_start 的中間：先停鍵盤，再問設定檔，改一個位元，其他的照原樣"@@
 <p>設定檔裡也有鍵盤的東西：IRQ 1 開不開、按鍵碼要不要翻譯。整個蓋掉的話，滑鼠會動了，鍵盤卻不見了。</p>
 
 <h2 id="lost">少一個 byte 就全部錯位</h2>
 <h3>先跑一次：不重新對齊</h3>
 <p>開機測試會假裝少收一個 byte，看之後的移動對不對。把重新對齊的兩行拿掉：</p>
 @@C run=step53/lost@@
-@@O run=step53/lost lines=2-3 marks=2@@
+@@O run=step53/lost lines=2-3 marks=3@@
 <ol class="marks">
 <li>少了一個，之後每一次移動都是錯的。</li>
 </ol>
 <!--gen:f-three-->
+<figure class="fig" id="f-three">
+<svg viewBox="0 0 900 300" role="img" aria-label="上面一列：九個 byte，每三個一組，組成三次移動。下面一列：少了第一個，之後每一組都切在錯的地方">
+<defs><marker id="f-three-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">三個一組</text>
+<rect class="s-box r-c" x="150" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="186" y="66.5" text-anchor="middle">開頭</text>
+<rect class="s-box" x="230" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="266" y="66.5" text-anchor="middle">x</text>
+<rect class="s-box" x="310" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="346" y="66.5" text-anchor="middle">y</text>
+<rect class="s-box r-c" x="390" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="426" y="66.5" text-anchor="middle">開頭</text>
+<rect class="s-box" x="470" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="506" y="66.5" text-anchor="middle">x</text>
+<rect class="s-box" x="550" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="586" y="66.5" text-anchor="middle">y</text>
+<rect class="s-box r-c" x="630" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="666" y="66.5" text-anchor="middle">開頭</text>
+<rect class="s-box" x="710" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="746" y="66.5" text-anchor="middle">x</text>
+<rect class="s-box" x="790" y="42" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="826" y="66.5" text-anchor="middle">y</text>
+<line x1="152" y1="94" x2="380" y2="94" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="266" y="112" text-anchor="middle">第 1 次移動</text>
+<line x1="392" y1="94" x2="620" y2="94" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="506" y="112" text-anchor="middle">第 2 次移動</text>
+<line x1="632" y1="94" x2="860" y2="94" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="746" y="112" text-anchor="middle">第 3 次移動</text>
+<text class="s-head" x="20" y="166">少了一個</text>
+<rect class="s-box r-bios" x="150" y="182" width="72" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="186" y="206.5" text-anchor="middle">不見了</text>
+<rect class="s-box" x="230" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="266" y="206.5" text-anchor="middle">x</text>
+<rect class="s-box" x="310" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="346" y="206.5" text-anchor="middle">y</text>
+<rect class="s-box r-c" x="390" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="426" y="206.5" text-anchor="middle">開頭</text>
+<rect class="s-box" x="470" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="506" y="206.5" text-anchor="middle">x</text>
+<rect class="s-box" x="550" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="586" y="206.5" text-anchor="middle">y</text>
+<rect class="s-box r-c" x="630" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="666" y="206.5" text-anchor="middle">開頭</text>
+<rect class="s-box" x="710" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="746" y="206.5" text-anchor="middle">x</text>
+<rect class="s-box" x="790" y="182" width="72" height="40" rx="6"/>
+<text class="s-lbl" x="826" y="206.5" text-anchor="middle">y</text>
+<line x1="232" y1="234" x2="460" y2="234" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="346" y="252" text-anchor="middle">x 被當成開頭</text>
+<line x1="472" y1="234" x2="700" y2="234" stroke="var(--muted)" stroke-width="1.5"/>
+<text class="s-sm" x="586" y="252" text-anchor="middle">x 被當成開頭</text>
+<text class="s-sm" x="20" y="286">開頭那一個的 bit 3 一定是 1。看到不是 1 的，就知道切錯了，丟掉它再看下一個。</text>
+</svg>
+<figcaption>@@FIG:f-three@@ — 只數「第幾個」的話，少一個就永遠錯下去。</figcaption>
+</figure>
 <!--/gen:f-three-->
 <p>只數「這是第幾個」的話，少一個就永遠錯下去：把 x 當成旗標，游標到處亂跳，還會按下沒有人按的按鈕。辦法有兩個，一起用：</p>
-@@L path=kernel/mouse.c lines=49-60 hot=51,53,56 cap="mouse_byte 的前半：隔太久就從頭開始；不像開頭的就丟掉"@@
-<p>三個 byte 是連著送的。上一個已經過了 30 ms 還沒湊滿，就表示剛才那一組少了。另一個辦法是看 bit 3：開頭的那一個一定是 1，不是 1 的就不是開頭。只靠 bit 3 不夠，因為 x 與 y 的 bit 3 也可能剛好是 1。</p>
+@@L path=kernel/mouse.c lines=55-65 hot=57,59,62 cap="mouse_byte 的前半：隔太久就從頭開始；不像開頭的就丟掉"@@
+<p>三個 byte 是連著送的。上一個已經過了 30 ms 還沒湊滿，就表示剛才那一組少了。另一個辦法是看開頭像不像開頭：bit 3 一定是 1，bit 6 與 7 不會同時是 1。</p>
 
 <h2 id="queue">排成一條佇列</h2>
 <h3>先跑一次：滿了就丟</h3>
@@ -110,12 +208,48 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <p>為什麼不把按鍵和滑鼠分成兩條？因為順序很重要。「按住 Shift，點一下滑鼠」和「點一下滑鼠，再按 Shift」是兩件事，分開放就看不出先後。</p>
 <p>程式忙的時候不會來讀，佇列會滿。最簡單的做法是滿了就丟。開機測試把一千次按鍵塞進 256 格的佇列：</p>
 @@C run=step53/full@@
-@@O run=step53/full lines=2-3 marks=2@@
+@@O run=step53/full lines=2-3 marks=3@@
 <ol class="marks">
 <li>有一個鍵的「放開」被丟掉了。程式以為它一直按著。</li>
 </ol>
 <p>如果那個鍵是 Shift，之後打的每個字都會變成大寫，直到再按一次 Shift。三種事件不一樣重要，做法也要不一樣：</p>
 <!--gen:f-queue-->
+<figure class="fig" id="f-queue">
+<svg viewBox="0 0 900 300" role="img" aria-label="佇列裡有按下 A、移動、按下 B。再來一次移動併進最後一個移動；剩下的空格裡有兩格留給 A 與 B 的放開">
+<defs><marker id="f-queue-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">還沒有人讀</text>
+<rect class="s-box r-c" x="20" y="42" width="102" height="50" rx="6"/>
+<text class="s-lbl" x="71" y="71.5" text-anchor="middle">按下 A</text>
+<rect class="s-box r-c" x="130" y="42" width="102" height="50" rx="6"/>
+<text class="s-lbl" x="181" y="71.5" text-anchor="middle">按下 B</text>
+<rect class="s-box r-c" x="240" y="42" width="102" height="50" rx="6"/>
+<text class="s-lbl" x="291" y="64" text-anchor="middle">移動</text>
+<text class="s-sm" x="291" y="81" text-anchor="middle">(3, −2)</text>
+<rect class="s-box" x="350" y="42" width="102" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="401" y="71.5" text-anchor="middle">空的</text>
+<rect class="s-box" x="460" y="42" width="102" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="511" y="71.5" text-anchor="middle">空的</text>
+<rect class="s-box r-bios" x="620" y="42" width="120" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="680" y="71.5" text-anchor="middle">留給放開 A</text>
+<rect class="s-box r-bios" x="750" y="42" width="120" height="50" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="810" y="71.5" text-anchor="middle">留給放開 B</text>
+<text class="s-head" x="20" y="150">又來了</text>
+<rect class="s-box r-dev" x="130" y="166" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="205" y="192.5" text-anchor="middle">移動 (1, 5)</text>
+<rect class="s-box r-dev" x="330" y="166" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="405" y="192.5" text-anchor="middle">按下 C</text>
+<rect class="s-box r-dev" x="620" y="166" width="150" height="44" rx="6"/>
+<text class="s-lbl" x="695" y="192.5" text-anchor="middle">放開 A</text>
+<line x1="215" y1="164" x2="280" y2="96" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<line x1="405" y1="164" x2="405" y2="96" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<line x1="690" y1="164" x2="680" y2="96" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-queue-ar)"/>
+<text class="s-sm" x="130" y="232">併成 (4, 3)</text>
+<text class="s-sm" x="330" y="232">要兩格：它自己與它的放開</text>
+<text class="s-sm" x="620" y="232">一定有位置</text>
+<text class="s-sm" x="20" y="280">每收下一個「按下」，就替它的「放開」留一格。沒有兩格可用，就連「按下」也不收。</text>
+</svg>
+<figcaption>@@FIG:f-queue@@ — 三種事件不一樣重要，滿的時候做法也不一樣。</figcaption>
+</figure>
 <!--/gen:f-queue-->
 <table class="t">
 <thead><tr><th>事件</th><th>丟掉會怎樣</th><th>滿了怎麼辦</th></tr></thead>
@@ -125,11 +259,15 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <tr><td>放開</td><td>程式以為一直按著</td><td>不能丟：收下「按下」的時候就先留一格給它</td></tr>
 </tbody>
 </table>
-@@L path=kernel/input.c lines=36-53 hot=38,46,48 cap="press：owed 是還欠幾個放開"@@
+@@L path=kernel/input.c lines=38-62 hot=45,53,55,57 cap="press：owed 是還欠幾個放開"@@
 <p>程式用 <code>read</code> 讀畫面的那個 fd，就拿到事件。沒有事的時候睡著，和讀鍵盤一樣；有的話，一次最多拿 16 件。一次拿很多有好處：看完再畫一次，不用每動一點就重畫。</p>
 <div class="ask"><p class="q">圖形介面的程式怎麼知道使用者按了什麼？從硬體中斷到程式，中間經過哪些地方？</p>
 <p><strong>硬體中斷進驅動程式，驅動程式把它變成統一格式的事件（Linux 是 <code>/dev/input/event*</code>，一件有時間、種類、號碼、值）。視窗系統（X server 或 Wayland compositor）讀這些事件，算出游標在哪裡、是哪個視窗，再把事件送給那個程式。程式在事件迴圈裡等，收到就呼叫對應的函式。</strong></p>
 <p>myVibeOS：這一章只有一個圖形程式，直接讀。下一章的桌面就是中間那一層。</p></div>
+
+<div class="ask"><p class="q">輸入事件來得比程式讀得快，緩衝區滿了怎麼辦？</p>
+<p><strong>不能讓中斷等程式，所以一定要丟。重點是丟了之後，程式的狀態要救得回來。Linux 的 evdev 滿了就整批丟掉，放進一件「有東西丟掉了」（<code>SYN_DROPPED</code>），程式看到它，就要重新問一次現在哪些鍵按著。另一種做法是併：滑鼠的移動只有總和重要，多件併成一件。</strong></p>
+<p>myVibeOS：移動用併的，放開事先留好位置，所以不需要「重新問一次」。</p></div>
 
 <h2 id="escape">鍵盤不歸 shell 管了</h2>
 <h3>先跑一次：不理人的程式</h3>
@@ -138,8 +276,8 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 @@L path=kernel/screen.c lines=125-130 hot=128 cap="screen_kill：不是只結束打開它的那一個"@@
 <p>結束的是每一個拿著畫面的行程。上一章說過，<code>fork</code> 出來的也拿著畫面，少結束一個就換不回文字。送的是 SIGKILL，程式擋不掉。</p>
 <h3>換模式的時候，有的鍵正按著</h3>
-<p>在 shell 打 <code>paint</code> 再按 <kbd>Enter</kbd>。程式打開畫面的時候，<kbd>Enter</kbd> 可能還按著，之後的「放開」就到了圖形程式那裡：一個沒按過的鍵放開了。反過來也會：在文字模式按住 <kbd>Shift</kbd>，到了圖形模式才放開，回來之後主控台以為 <kbd>Shift</kbd> 還按著，每個字都是大寫。</p>
-@@L path=kernel/keyboard.c lines=113-118 hot=115,116 cap="keyboard_set_graphic：換模式的時候，兩邊都當成沒有鍵按著"@@
+<p>在 shell 打 <code>paint</code> 再按 <kbd>Enter</kbd>。程式打開畫面的時候，<kbd>Enter</kbd> 可能還按著。鍵盤會一直重送，程式就以為有人剛按下 <kbd>Enter</kbd>；之後又收到一個沒按過的「放開」。所以文字模式的時候，<code>input.c</code> 也要記得哪些鍵按著，換過去之後，那些鍵要等放開、再按，才算數。反過來也會：在文字模式按住 <kbd>Shift</kbd>，到了圖形模式才放開，回來之後主控台以為 <kbd>Shift</kbd> 還按著，每個字都是大寫。</p>
+@@L path=kernel/keyboard.c lines=112-117 hot=114,115 cap="keyboard_set_graphic：換模式的時候，兩邊都當成沒有鍵按著"@@
 
 <h2 id="pitfalls">常見錯誤</h2>
 <div class="pitfalls">
@@ -165,4 +303,4 @@ tests/no-mouse.expect | 新檔：沒有滑鼠也開得了機 | port
 <details class="quiz"><summary>自我測驗 1：測試一開始為什麼要先往左上動很多？</summary><p>不知道游標現在在哪裡。往左上動得夠多，一定會停在 (0, 0)，之後的位置才算得準。</p></details>
 <details class="quiz"><summary>自我測驗 2：「按下」丟掉了，為什麼它的「放開」也不能說？</summary><p>程式會看到一個沒按過的鍵放開。有的程式在放開的時候做事，例如按鈕，就會多做一次。</p></details>
 <details class="quiz"><summary>自我測驗 3：先回報移動，再回報按鈕。反過來會怎樣？</summary><p>滑鼠一邊動一邊按下的時候，三個 byte 裡兩件事都有。先說按下的話，程式會以為是在移動之前的位置按的，點到旁邊的東西。</p></details>
-<details class="quiz"><summary>自我測驗 4：bit 3 不是 1 就丟掉，為什麼還要看時間？</summary><p>x 與 y 的 bit 3 也可能是 1，例如動了 8。錯位的時候剛好每一個都像開頭，只看 bit 3 就一直發現不了。</p></details>
+<details class="quiz"><summary>自我測驗 4：滑鼠一直慢慢往左，掉了一個開頭。只看 bit 3 的話會怎樣？</summary><p>−1 是 <code>0xFF</code>，bit 3 也是 1，就被當成開頭：三個鍵都按下了。下一組又是 <code>0xFF</code> 開頭，只要滑鼠不停就一直錯下去。所以還要看 bit 6 與 7，<code>0xFF</code> 兩個都是 1，不可能是開頭。</p></details>

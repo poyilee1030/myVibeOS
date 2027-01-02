@@ -2741,19 +2741,63 @@ static void feed3(uint8_t a, uint8_t b, uint8_t c) {
     mouse_byte(c);
 }
 
-/* 請 8042 假裝鍵盤（0xD2）或滑鼠（0xD3）送來一個 byte，再用「另一條線」的 handler 去收：先到的中斷，讀到的可能是別人的 */
-static void other_line(uint8_t command, uint8_t b, uint8_t irq) {
+/* 請 8042 假裝收到一個 byte，再用「另一條線」的 handler 去收：先到的中斷，讀到的可能是別人的 */
+static void other_line(int from_mouse, uint8_t b, uint8_t irq) {
     struct regs r = { .int_no = 32u + irq };
-    outb(0x64, command);
-    outb(0x60, b);
+    ps2_pretend(from_mouse, b);
     irq_get_handler(irq)(&r);
+}
+
+static int key_is(uint32_t code, int what) {
+    struct event e;
+    return input_take(&e) && e.type == EV_KEY && e.code == code && e.x == what;
+}
+
+/* 換模式的那一下，鍵盤上可能正按著什麼、0xE0 可能剛說到一半 */
+static int switch_selftest(void) {
+    struct event e;
+    keyboard_byte(0x2A);                                   /* 文字模式按下 Shift，到了圖形模式還按著：鍵盤一直重送 */
+    keyboard_set_graphic(1);
+    keyboard_byte(0x2A);
+    keyboard_byte(0xAA);
+    int held = !input_take(&e);                            /* 不是在這裡按下的，重送與放開都不說 */
+    keyboard_byte(0x2A);
+    held &= key_is(0x2A, EV_DOWN);
+    keyboard_byte(0xAA);
+    held &= key_is(0x2A, EV_UP);
+    keyboard_byte(0xE0);                                   /* 方向鍵的前一半在圖形模式、後一半在文字模式 */
+    keyboard_set_graphic(0);
+    keyboard_byte(0xC8);
+    keyboard_set_graphic(1);
+    keyboard_byte(0x10);
+    held &= key_is(0x10, EV_DOWN);                         /* 下一個普通的鍵還是它自己 */
+    keyboard_byte(0x90);
+    held &= key_is(0x10, EV_UP);
+    vga_write(held ? "[test] input: keys held while switching are not pressed again\n" : "[test] input: switching modes made up a KEY\n");
+    return held;
+}
+
+/* 打開滑鼠的時候剛好有人按鍵盤：那個 byte 不能被當成 8042 的回答 */
+static int start_selftest(void) {
+    if (!irq_get_handler(12)) {
+        return 1;
+    }
+    ps2_pretend(0, 0x1E);
+    int ok = mouse_start() == 0 && key_is(0x1E, EV_DOWN);
+    ps2_pretend(0, 0x9E);
+    __asm__ volatile ("sti");                              /* 設定檔被寫壞的話，IRQ1 從此不來 */
+    for (uint32_t i = 0; i < 100000 && !input_ready(); i++) inb(0x80);
+    irq_save();
+    ok &= key_is(0x1E, EV_UP);
+    vga_write(ok ? "[test] mouse: a key pressed while it was being switched on is still a key\n" : "[test] mouse: switching it on broke the KEYBOARD\n");
+    return ok;
 }
 
 static int input_selftest(void) {
     uint32_t n, moved = 0, lost = input_dropped();
     struct event e;
     uint32_t irq = irq_save();
-    keyboard_set_graphic(1);
+    int held = switch_selftest();
     for (uint32_t i = 0; i < 1000; i++) input_move(3, -2);
     int merged = input_take(&e) && e.type == EV_MOVE && e.x == 3000 && e.y == -2000 && !input_take(&e);
     /* 一千次按下與放開，最多同時按著 8 個，中間夾著移動，都沒有人讀 */
@@ -2779,33 +2823,45 @@ static int input_selftest(void) {
     plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_UP;
     feed3(0x09, 0, 0);
     plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_DOWN;
-    feed3(0x48, 200, 0);                                   /* 動太多了：不算，可是左鍵放開要算 */
+    feed3(0x48, 200, 0);                                   /* 動太多了：整個不算，按鈕等下一次再說 */
+    plain &= !input_take(&e);
+    feed3(0x08, 0, 0);
     plain &= input_take(&e) && e.type == EV_BUTTON && e.x == EV_UP && !input_take(&e);
     mouse_byte(5);                                         /* 掉了第一個：剩下的兩個不像開頭，丟掉 */
     mouse_byte(3);
     feed3(0x08, 7, 0);
     int lined = input_take(&e) && e.x == 7 && e.y == 0 && !input_take(&e);
+    mouse_byte(0xFF);                                      /* 一直往左 1，掉了一個開頭：−1 的 bit 3 也是 1，不能被當成開頭（三個鍵都按下了）*/
+    mouse_byte(0);
+    feed3(0x18, 0xFF, 0);
+    feed3(0x18, 0xFF, 0);
+    lined &= input_take(&e) && e.type == EV_MOVE && e.x == -2 && !input_take(&e);
     mouse_byte(0x08);                                      /* 掉了最後一個：等一下之後，從頭開始 */
     mouse_byte(9);
+    pic_set_mask(1);                                           /* 等的時候真的有人動鍵盤滑鼠的話，會混進來 */
+    pic_set_mask(12);
     irq_restore(irq);
     run_others(6);
     irq = irq_save();
+    pic_clear_mask(1);
+    if (irq_get_handler(12)) pic_clear_mask(12);
     feed3(0x08, 11, 0);
     lined &= input_take(&e) && e.x == 11 && e.y == 0 && !input_take(&e);
     int shared = 1;
     if (irq_get_handler(12)) {                             /* 沒有滑鼠的機器就不試 */
-        other_line(0xD3, 0x08, 1);
-        other_line(0xD3, 2, 1);
-        other_line(0xD3, 0, 1);
+        other_line(1, 0x08, 1);
+        other_line(1, 2, 1);
+        other_line(1, 0, 1);
         shared &= input_take(&e) && e.type == EV_MOVE && e.x == 2;
-        other_line(0xD2, 0x1E, 12);
-        other_line(0xD2, 0x9E, 12);
+        other_line(0, 0x1E, 12);
+        other_line(0, 0x9E, 12);
         shared &= input_take(&e) && e.type == EV_KEY && e.code == 0x1E && e.x == EV_DOWN;
         shared &= input_take(&e) && e.type == EV_KEY && e.code == 0x1E && e.x == EV_UP;
-        other_line(0xD2, 0xE0, 12);                        /* 方向鍵「上」：號碼不能和數字鍵盤的 8 一樣 */
-        other_line(0xD2, 0x48, 12);
+        other_line(0, 0xE0, 12);                        /* 方向鍵「上」：號碼不能和數字鍵盤的 8 一樣 */
+        other_line(0, 0x48, 12);
         shared &= input_take(&e) && e.type == EV_KEY && e.code == 0xC8 && !input_take(&e);
     }
+    int started = start_selftest();
     keyboard_set_graphic(0);
     feed3(0x08, 5, 3);
     plain &= !input_take(&e);                              /* 文字模式沒有人要 */
@@ -2813,7 +2869,7 @@ static int input_selftest(void) {
     vga_write(plain ? "[test] mouse: three bytes make a move, buttons come after it; " : "[test] mouse: three bytes came out WRONG; ");
     vga_write(lined ? "a lost byte spoils one move, not the rest\n" : "a lost byte spoils EVERYTHING after it\n");
     vga_write(shared ? "[test] mouse: either interrupt line takes the other one's bytes\n" : "[test] mouse: a byte on the other interrupt line was LOST\n");
-    return merged && pairs && lost && plain && lined && shared;
+    return held && merged && pairs && lost && plain && lined && shared && started;
 }
 
 #define LOST_IP IP4(10, 0, 2, 99)      /* 這個網段沒有這台機器 */
