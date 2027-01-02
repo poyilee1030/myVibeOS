@@ -51,7 +51,7 @@ static int32_t sys_write(struct regs *r) {
 
 static int32_t sys_getpid(struct regs *r) {
     (void)r;
-    return (int32_t)task_current()->pid;
+    return (int32_t)task_current()->proc->pid;
 }
 
 static int32_t sys_yield(struct regs *r) {
@@ -314,10 +314,10 @@ static int32_t sys_sbrk(struct regs *r) {
     if ((int32_t)r->ebx < 0) {
         return -EINVAL;
     }
-    if (!t->vm) {
+    if (!task_vm(t)) {
         return -EINVAL;                /* 沒有自己的位址空間（kernel 的測試直接呼叫）：沒有 heap 可以長 */
     }
-    return vm_sbrk(t->vm, r->ebx);     /* Step 34：只答應，用到才配 */
+    return vm_sbrk(task_vm(t), r->ebx);     /* Step 34：只答應，用到才配 */
 }
 
 /* Step 35：fd = -1 是一塊空的記憶體，不然就是那個檔案從頭起 */
@@ -331,12 +331,12 @@ static int32_t sys_mmap(struct regs *r) {
             return e;
         }
     }
-    return t->vm ? vm_mmap(t->vm, f, size, r->ecx, r->edx) : -EINVAL;
+    return task_vm(t) ? vm_mmap(task_vm(t), f, size, r->ecx, r->edx) : -EINVAL;
 }
 
 static int32_t sys_munmap(struct regs *r) {
     struct task *t = task_current();
-    return t->vm ? vm_munmap(t->vm, r->ebx) : -EINVAL;
+    return task_vm(t) ? vm_munmap(task_vm(t), r->ebx) : -EINVAL;
 }
 
 static int32_t sys_sleep(struct regs *r) {

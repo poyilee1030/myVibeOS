@@ -3,7 +3,7 @@
  * =============================================================================
  *
  * 【三層】  使用者：fd（小整數）
- *           kernel：task->files[fd] → struct file（位移）→ struct fat_file（檔案本身）
+ *           kernel：process->files[fd] → struct file（位移）→ struct fat_file（檔案本身）
  *           磁碟：  fat_read 照 cluster 鏈讀
  *  同一個檔案開兩次是兩個 struct file，各有各的位移，互不影響。
  *
@@ -15,6 +15,7 @@
  * ========================================================================== */
 
 #include "file.h"
+#include "process.h"
 #include "task.h"
 #include "heap.h"
 #include "uaccess.h"
@@ -32,11 +33,11 @@ static struct file *lookup(struct task *t, int fd) {
     if ((uint32_t)fd >= TASK_MAX_FILES) {
         return 0;
     }
-    return t->files[fd];
+    return t->proc->files[fd];
 }
 
 int file_is_pipe(const struct task *t, int fd) {
-    const struct file *f = (uint32_t)fd < TASK_MAX_FILES ? t->files[fd] : 0;
+    const struct file *f = (uint32_t)fd < TASK_MAX_FILES ? t->proc->files[fd] : 0;
     return f && (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE);
 }
 
@@ -62,9 +63,9 @@ static int in_use(const struct fat_file *ff, enum use how) {
 /* 主控台：大家共用這一個，從不釋放（refs 從 1 起，那一個是 kernel 自己的）*/
 static struct file console = { .kind = FILE_CONSOLE, .refs = 1 };
 
-void file_init(struct task *t) {
+void file_init(struct process *p) {
     for (int fd = 0; fd <= 2; fd++) {
-        t->files[fd] = &console;
+        p->files[fd] = &console;
         console.refs++;
     }
 }
@@ -72,7 +73,7 @@ void file_init(struct task *t) {
 /* from 起最小的空號；沒有回 -1 */
 static int free_fd(const struct task *t, int from) {
     for (int fd = from; fd < (int)TASK_MAX_FILES; fd++) {
-        if (!t->files[fd]) return fd;
+        if (!t->proc->files[fd]) return fd;
     }
     return -1;
 }
@@ -85,7 +86,7 @@ struct file *file_new(const char *name, uint32_t flags, int *result) {
         *result = -ENOMEM;
         return 0;
     }
-    uint16_t cwd = task_current()->cwd;
+    uint16_t cwd = task_current()->proc->cwd;
     mutex_lock(&fat_lock);             /* Step 25：到掛進 open_files 為止是同一件事：中間不能有別人來刪這個檔 */
     int found = fat_open(cwd, name, &ff), there = found == 0;
     if (flags & ~(uint32_t)(O_CREATE | O_TRUNC | O_APPEND)) {
@@ -135,12 +136,12 @@ int file_open(struct task *t, const char *name, uint32_t flags) {
     if (!f) {
         return err;
     }
-    t->files[fd] = f;
+    t->proc->files[fd] = f;
     return fd;
 }
 
 int file_unlink(const char *name) {
-    uint16_t cwd = task_current()->cwd;
+    uint16_t cwd = task_current()->proc->cwd;
     struct fat_file ff;
     mutex_lock(&fat_lock);
     int r = fat_open(cwd, name, &ff);
@@ -150,17 +151,17 @@ int file_unlink(const char *name) {
 }
 
 /* ---------------------------------------------------------------- 目錄（Step 38）
- *  目前的目錄記在 PCB 裡（task->cwd，第一個 cluster）。有人在裡面的目錄不能刪：那個 cluster 還回去之後
+ *  目前的目錄記在行程裡（process->cwd，第一個 cluster）。有人在裡面的目錄不能刪：那個 cluster 還回去之後
  *  會變成別人的，他卻還照著它找檔案。看有沒有人、刪掉，和 chdir 都拿著 fat_lock，中間不會有人走進去 */
 int file_mkdir(const char *path) {
     mutex_lock(&fat_lock);
-    int r = fat_mkdir(task_current()->cwd, path);
+    int r = fat_mkdir(task_current()->proc->cwd, path);
     mutex_unlock(&fat_lock);
     return r;
 }
 
 int file_rmdir(const char *path) {
-    uint16_t cwd = task_current()->cwd;
+    uint16_t cwd = task_current()->proc->cwd;
     struct fat_file d;
     mutex_lock(&fat_lock);
     int r = fat_open(cwd, path, &d);
@@ -173,16 +174,16 @@ int file_chdir(const char *path) {
     struct task *t = task_current();
     struct fat_file d;
     mutex_lock(&fat_lock);
-    int r = fat_open(t->cwd, path, &d);
+    int r = fat_open(t->proc->cwd, path, &d);
     if (r == 0 && !(d.attr & FAT_ATTR_DIR)) r = -ENOTDIR;
-    if (r == 0) t->cwd = d.cluster;
+    if (r == 0) t->proc->cwd = d.cluster;
     mutex_unlock(&fat_lock);
     return r;
 }
 
 int file_getcwd(char *buf, uint32_t max) {
     mutex_lock(&fat_lock);
-    int r = fat_path(task_current()->cwd, buf, max);
+    int r = fat_path(task_current()->proc->cwd, buf, max);
     mutex_unlock(&fat_lock);
     return r;
 }
@@ -190,7 +191,7 @@ int file_getcwd(char *buf, uint32_t max) {
 int file_readdir(const char *path, uint32_t index, struct fat_file *f) {
     struct fat_file d;
     mutex_lock(&fat_lock);
-    int r = fat_open(task_current()->cwd, path, &d);
+    int r = fat_open(task_current()->proc->cwd, path, &d);
     if (r == 0) r = d.attr & FAT_ATTR_DIR ? fat_dir(d.cluster, index, f) : -ENOTDIR;
     mutex_unlock(&fat_lock);
     return r;
@@ -371,7 +372,7 @@ int file_close(struct task *t, int fd) {
     if (!f) {
         return -EBADF;                 /* 沒開、或關過了：不能 kfree 第二次 */
     }
-    t->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
+    t->proc->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
     file_put(f);
     return 0;
 }
@@ -410,7 +411,7 @@ void file_put(struct file *f) {
     kfree(f);
 }
 
-void file_share(struct task *to, const struct task *from, int n) {
+void file_share(struct process *to, const struct process *from, int n) {
     for (int fd = 0; fd < n; fd++) {
         to->files[fd] = from->files[fd];
         if (to->files[fd]) {
@@ -439,7 +440,7 @@ int file_pipe(struct task *t, int fds[2]) {
         f[i]->refs = 1;
         f[i]->off = 0;
         f[i]->pipe = p;
-        t->files[fds[i]] = f[i];
+        t->proc->files[fds[i]] = f[i];
     }
     return 0;
 }
@@ -463,7 +464,7 @@ static int new_socket(struct task *t, int kind, uint32_t timeout_ms, struct sock
     f->kind = FILE_SOCKET;
     f->refs = 1;
     f->off = 0;
-    t->files[fd] = f;
+    t->proc->files[fd] = f;
     return fd;
 }
 
@@ -501,16 +502,18 @@ int file_dup2(struct task *t, int from, int to) {
     }
     if (from != to) {                  /* 一樣的話什麼都不做：先關再抄會把自己關掉 */
         file_close(t, to);             /* 沒開就回 -EBADF，不管它 */
-        t->files[to] = f;
+        t->proc->files[to] = f;
         file_hold(f);
     }
     return to;
 }
 
-void file_close_all(struct task *t) {
+void file_close_all(struct process *p) {
     for (int fd = 0; fd < (int)TASK_MAX_FILES; fd++) {
-        if (t->files[fd]) {
-            file_close(t, fd);
+        struct file *f = p->files[fd];
+        if (f) {
+            p->files[fd] = 0;
+            file_put(f);
         }
     }
 }

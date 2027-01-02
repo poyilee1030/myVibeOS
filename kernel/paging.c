@@ -31,6 +31,7 @@
 #include "vga.h"
 #include "vm.h"
 #include "swap.h"
+#include "process.h"
 #include "task.h"
 
 #define PD_INDEX(v)   ((v) >> 22)             /* 最高 10 bits：第幾個 PDE */
@@ -122,7 +123,7 @@ int map_page(uint32_t virt, uint32_t phys, uint32_t flags) {
 static int page_allowed(uint32_t pd, uint32_t v, int write) {
     uint32_t pte = pd_lookup(pd, v), pde = ((uint32_t *)pd)[PD_INDEX(v)];
     if (!(pte & PG_PRESENT)) {
-        return vm_allows(task_current()->vm, v, write);
+        return vm_allows(task_vm(task_current()), v, write);
     }
     return (pte & PG_USER) && (pde & PG_USER) && (!write || ((pte & (PG_WRITE | PG_COW)) && (pde & PG_WRITE)));
 }
@@ -441,7 +442,7 @@ static int fix_page(uint32_t virt, int write) {
     for (;;) {
         uint32_t pd = read_cr3(), pte = pd_lookup(pd, virt);
         if (!(pte & PG_PRESENT)) {
-            return vm_fault(task_current()->vm, virt, write) == 0 ? 0 : -1;
+            return vm_fault(task_vm(task_current()), virt, write) == 0 ? 0 : -1;
         }
         if (!write || !(pte & PG_COW)) {
             return page_allowed(pd, virt & 0xFFFFF000u, write) ? 0 : -1;

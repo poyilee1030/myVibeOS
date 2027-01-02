@@ -22,11 +22,10 @@
 
 #define NSIG            16      /* signal 的號碼小於它（Step 28）*/
 
-struct file;
-
+struct process;
 struct vm;
 
-/* 一個使用者程式開始跑之前就要在 PCB 裡的東西（Step 24）；kernel thread 沒有這一份 */
+/* 一個使用者程式開始跑之前就要有的東西（Step 24）；kernel thread 沒有這一份 */
 struct user_image {
     struct vm *vm;                /* 位址空間（Step 34 起；之前這裡是 page directory 與 break）*/
     uint32_t eip, esp;
@@ -52,8 +51,7 @@ struct task {
     uint32_t runs;                /* 被換進來幾次（觀察用）*/
     int32_t  exit_code;           /* 結束碼：exit(code) 或被殺時的 -1（Step 15）*/
     int      joinable;            /* 1 = 有人會 task_wait 它：變成 zombie 之後先留著，等結束碼被收走才回收 */
-    uint32_t cr3;                 /* 這個 task 的 page directory（實體位址）；0 = kernel 那一份（Step 17）*/
-    struct vm *vm;                /* 位址空間：答應過哪些位址、break 在哪裡（Step 34）；cr3 就是 vm->pd，kernel thread 是 0 */
+    struct process *proc;         /* 它屬於哪一個行程：位址空間、fd 表、目前目錄都在那裡（Step 49；process.h）*/
     uint32_t user_eip;            /* 使用者程式的進入點（Step 17）*/
     uint32_t user_esp;            /* 進入時的使用者 esp：argc、argv 已經排在那裡（Step 24）*/
     struct wait_queue *waiting_on;  /* 睡在哪一條 wait queue 上；0 = 沒在睡（Step 25）*/
@@ -63,12 +61,7 @@ struct task {
     int      timed_out;           /* 是時間到才醒的，不是被叫醒的 */
     struct wait_queue exited;     /* 等這個 task 結束的人睡在這裡 */
     int      interruptible;       /* 睡著時收到 signal 可以叫醒它（sleep_on_intr；Step 28）*/
-    uint32_t pgid;                /* 哪一個 process group；= 這一組第一個的 pid；只有 pid 0 是 0 */
-    uint32_t pending, blocked;    /* 收到還沒處理的、暫時不處理的 signal：第 n 個位元 = 第 n 號 */
-    uint32_t handler[NSIG];       /* 每個 signal 怎麼辦：SIG_DFL、SIG_IGN 或使用者的函式 */
-    uint32_t restorer;            /* 處理函式的返回位址（ulib.h 的 sig_return）*/
-    struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 一開始是主控台（Step 27）*/
-    uint16_t cwd;                 /* 目前的目錄：它的第一個 cluster，0 = 根目錄（Step 38）。fork、spawn 時照抄 */
+    uint32_t blocked;             /* 暫時不處理的 signal：第 n 個位元 = 第 n 號（Step 28）。收到的記在行程那邊 */
     struct task *next;            /* 所有 task 串成一個環：round-robin 就是沿著環走 */
 };
 
@@ -77,13 +70,13 @@ struct task *task_create(const char *name, void (*fn)(void));   /* 建一個 REA
 /* task_spawn：同上，joinable = 1 時在 task 上環「之前」就標好（不然它可能在你標之前就跑完、被回收）。
  * joinable 的 task 一定要有人 task_wait：結束碼沒被收走之前，它的 PCB 與堆疊不會被回收。 */
 struct task *task_spawn(const char *name, void (*fn)(void), int joinable);
-/* task_spawn_in：同上，再指定使用者程式的位址空間與起點（Step 17）。u = 0：kernel thread，用 kernel 那一份。
+/* task_spawn_in：同上，再指定它屬於哪個行程、從哪裡開始跑（Step 17、49）。p = 0：kernel thread，自己一個沒有位址空間的行程。
  * 也是上環「之前」就填好：上環之後隨時可能被換進去，那時 user_eip、user_esp 都要已經在了。 */
-struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, const struct user_image *u);
+struct task *task_spawn_in(const char *name, void (*fn)(void), int joinable, struct process *p, const struct user_image *u);
 /* task_fork（Step 26）：目前這個行程的複本。r 是它 system call 的現場：子行程從同一條指令接著跑，只有 eax = 0。
- *  u 是子行程的位址空間；fd 表共用開檔物件。heap 不夠回 0。 */
+ *  p 是子行程（位址空間已經抄好）；fd 表共用開檔物件。heap 不夠回 0。 */
 struct regs;
-struct task *task_fork(const struct regs *r, const struct user_image *u);
+struct task *task_fork(const struct regs *r, struct process *p);
 void task_exec(const char *name, const struct user_image *u);   /* exec：目前的 task 換上新的名字與位址空間，並切過去（Step 26）*/
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
 void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
@@ -96,6 +89,7 @@ void task_stop(const struct vm *vm);                   /* 用 vm 的行程正在
 void task_idle(void);                                  /* 只給 pid 0 與各顆的 idle（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
 void task_ready(struct task *t);                       /* BLOCKED → READY，並找一顆 CPU 來跑它（wait.c、signal.c 用，要拿著 sched_lock）*/
 struct task *task_current(void);
+struct task *task_first(void);                         /* 環上的第一個（pid 0）：要看每一個 task 時從這裡起，沿著 next 走回來為止 */
 int  task_in_dir(uint16_t dir);                         /* 有沒有還活著的 task 的目前目錄是它（Step 38）*/
 int  task_alive(uint32_t pid);                         /* 這個 pid 還在、而且不是 zombie */
 uint32_t task_count(void);                             /* 環上有幾個 task（含還沒回收的 zombie）*/

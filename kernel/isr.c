@@ -15,6 +15,7 @@
  * ========================================================================== */
 
 #include "isr.h"
+#include "process.h"
 #include "task.h"
 #include "signal.h"
 #include "idt.h"
@@ -112,7 +113,7 @@ void isr_handler(struct regs *r) {
     int fault = !(n == 2 || n == 3 || n == 4 || n == 8 || n == 18);  /* NMI、trap、#DF、#MC 不算程式的錯 */
     if ((r->cs & 3) == 3 && fault) {
         vga_write("ring 3 fault in pid ");
-        print_udec(task_current()->pid);
+        print_udec(task_current()->proc->pid);
         vga_write(": ");
         vga_write(exc_name[r->int_no & 31]);
         vga_write(", killed (eip ");

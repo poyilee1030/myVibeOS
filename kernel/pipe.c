@@ -19,6 +19,7 @@
 #include "paging.h"
 #include "signal.h"
 #include "syscall_nr.h"
+#include "process.h"
 #include "task.h"
 #include "uaccess.h"
 #include "wait.h"
@@ -102,7 +103,7 @@ int pipe_write(struct pipe *p, uint32_t ubuf, uint32_t len) {
         spin_lock(&p->lock);
         if (!p->open[0]) {
             spin_unlock(&p->lock);
-            signal_send(task_current(), SIGPIPE);   /* Step 28：預設就結束了；忽略它的才看得到 -EPIPE */
+            signal_send(task_current()->proc, SIGPIPE);   /* Step 28：預設就結束了；忽略它的才看得到 -EPIPE */
             return done ? (int)done : -EPIPE;   /* 沒有人會讀了 */
         }
         if (p->head - p->tail == PIPE_SIZE) {

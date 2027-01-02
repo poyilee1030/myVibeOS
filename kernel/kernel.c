@@ -852,7 +852,7 @@ static int loader_protects_text(void) {
         uint32_t irq = irq_save();
         paging_switch(vm->pd);
         if (i < 2) ok &= vm_fault(vm, addr[i], 0) == 0;
-        paging_switch(task_current()->cr3);
+        paging_switch(task_pd(task_current()));
         irq_restore(irq);
         uint32_t pte = pd_lookup(vm->pd, addr[i]);
         vga_write(name[i]);
@@ -899,7 +899,7 @@ static int uaccess_selftest(void) {
     int r_back = copy_from_user(&back, UA_RW, 4);
     int r_kern = copy_from_user(&junk, 0x00100000u, 4);             /* ④ */
     int r_edge = copy_to_user(UA_RW + PAGE_SIZE - 2, &val, 4);
-    paging_switch(task_current()->cr3);
+    paging_switch(task_pd(task_current()));
     irq_restore(irq);
 
     vga_write("[test] kernel writes ");
@@ -946,7 +946,7 @@ static int uaccess_selftest(void) {
     wr.eax = SYS_WRITE; wr.ebx = 1; wr.ecx = 0x00100000u; wr.edx = 0;
     syscall_handler(&wr);
     int32_t w_zero = (int32_t)wr.eax;
-    paging_switch(task_current()->cr3);
+    paging_switch(task_pd(task_current()));
     irq_restore(irq);
     vga_write("\" and returned ");
     print_code(w_part);
@@ -1289,7 +1289,7 @@ static int promise_ok(void) {
     uint32_t irq = irq_save();
     int ready = taken && vm && vm_add(vm, VM_HEAP, &heap) == 0;
     if (ready) {
-        task_current()->vm = vm;
+        task_current()->proc->vm = vm;
         paging_switch(vm->pd);
         ready = vm_sbrk(vm, PAGE_SIZE) == (int32_t)brk0 && copy_to_user(brk0, "x", 1) == 0;
         brk0 += PAGE_SIZE;
@@ -1329,8 +1329,8 @@ static int promise_ok(void) {
             if (taken[f / 32] & (1u << (f % 32))) pmm_free_frame(f * PAGE_SIZE);
         }
     }
-    task_current()->vm = 0;
-    paging_switch(task_current()->cr3);
+    task_current()->proc->vm = 0;
+    paging_switch(task_pd(task_current()));
     irq_restore(irq);
     if (vm) vm_destroy(vm);
     uint32_t back = memory_left();
@@ -1634,7 +1634,7 @@ static volatile uint32_t opens, bad_opens;
 static void opener(void) {
     while (!stop_opening) {
         int fd = file_open(task_current(), "notes.txt", 0);
-        if (fd < 0 || task_current()->files[fd]->f.size != 1600) {
+        if (fd < 0 || task_current()->proc->files[fd]->f.size != 1600) {
             bad_opens++;
         }
         if (fd >= 0) {
@@ -2218,16 +2218,16 @@ static int still_test(void) {
         uint32_t irq = irq_save(), last = 0;
         struct task *me = task_current(), *it = 0;
         for (struct task *t = me->next; t != me; t = t->next) {
-            if (t->vm && t->pid > pid + 1 - (k & 1) && t->state == TASK_BLOCKED && t->pid > last) {   /* pid 自己在 wait，後面兩個在說話 */
+            if (task_vm(t) && t->pid > pid + 1 - (k & 1) && t->state == TASK_BLOCKED && t->pid > last) {   /* pid 自己在 wait，後面兩個在說話 */
                 it = t;
                 last = t->pid;
             }
         }
         if (it) {
-            task_stop(it->vm);
-            touched(it->vm, 1);
+            task_stop(task_vm(it));
+            touched(task_vm(it), 1);
             for (int i = 0; i < 5000; i++) __asm__ volatile ("pause");
-            moved += touched(it->vm, 0) != 0;
+            moved += touched(task_vm(it), 0) != 0;
             tries++;
             task_stop(0);
         }
@@ -2366,7 +2366,7 @@ static int swap_late_fault_test(void) {
     if (vm) {
         uint32_t irq = irq_save();
         paging_switch(vm->pd);
-        task_current()->vm = vm;               /* handler 看的是現在這個行程的 */
+        task_current()->proc->vm = vm;               /* handler 看的是現在這個行程的 */
         if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, SWAP_TEST, 1) == 0) {
             *(volatile uint32_t *)SWAP_TEST = 42;
             if (swap_make_room() == 0 && !(pd_lookup(vm->pd, SWAP_TEST) & PG_PRESENT)) {
@@ -2377,7 +2377,7 @@ static int swap_late_fault_test(void) {
                 ok = h(&r) == 1 && *(volatile uint32_t *)SWAP_TEST == 42;
             }
         }
-        task_current()->vm = 0;
+        task_current()->proc->vm = 0;
         paging_switch(0);
         irq_restore(irq);
     }
@@ -2397,7 +2397,7 @@ static int swap_cow_test(void) {
     if (vm && took) {
         uint32_t irq = irq_save(), out = swap_stats.out;
         paging_switch(vm->pd);
-        task_current()->vm = vm;
+        task_current()->proc->vm = vm;
         if (vm_add(vm, 0, &a) == 0 && vm_fault(vm, SWAP_TEST, 1) == 0) {
             *(volatile uint32_t *)SWAP_TEST = 42;
             child = vm_fork(vm);
@@ -2412,7 +2412,7 @@ static int swap_cow_test(void) {
             ok = h(&r) == 1 && swap_stats.out > out && *(volatile uint32_t *)SWAP_TEST == 42;
             while (n) pmm_free_frame(took[--n]);
         }
-        task_current()->vm = 0;
+        task_current()->proc->vm = 0;
         paging_switch(0);
         irq_restore(irq);
     }
