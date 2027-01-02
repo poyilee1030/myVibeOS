@@ -75,6 +75,7 @@ static inline int munmap(int addr)                        { return syscall3(SYS_
 /* Step 52：換成圖形模式。font 要放得下 FONT_BYTES。回傳代表畫面的 fd：mmap(fd, 列數 × row_bytes, MAP_SHARED) 拿到像素。
  *  所有拿著它的人（fork 出來的也算）都關掉或結束之後，畫面自己換回文字 */
 static inline int shm(int size)                           { return syscall3(SYS_SHM, size, 0, 0); }        /* Step 55：再 mmap(fd, size, MAP_SHARED) */
+static inline int pty(int fds[2])                         { return syscall3(SYS_PTY, (long)fds, 0, 0); }        /* Step 56：fds[0] 終端機、fds[1] 程式 */
 static inline int poll(struct pollent *list, int n, int ms) { return syscall3(SYS_POLL, (long)list, n, ms); }
 static inline int screen_open(struct screeninfo *info, unsigned char *font) { return syscall3(SYS_SCREEN_OPEN, (long)info, (long)font, 0); }
 

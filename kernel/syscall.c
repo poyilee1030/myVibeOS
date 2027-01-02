@@ -163,12 +163,12 @@ static int32_t sys_wait(struct regs *r) {
 }
 
 /* Step 27：fds 指到兩個 int：fds[0] 是讀端、fds[1] 是寫端。先確定放得下才建 */
-static int32_t sys_pipe(struct regs *r) {
+static int32_t new_pair(struct regs *r, int (*make)(struct task *t, int fds[2])) {
     int fds[2];
     if (!user_range_ok(r->ebx, sizeof fds, 1)) {
         return -EFAULT;
     }
-    int e = file_pipe(task_current(), fds);
+    int e = make(task_current(), fds);
     if (e == 0 && copy_to_user(r->ebx, fds, sizeof fds) != 0) {
         file_close(task_current(), fds[0]);    /* 號碼交不到程式手上，它就沒辦法關 */
         file_close(task_current(), fds[1]);
@@ -176,6 +176,9 @@ static int32_t sys_pipe(struct regs *r) {
     }
     return e;
 }
+
+static int32_t sys_pipe(struct regs *r) { return new_pair(r, file_pipe); }
+static int32_t sys_pty(struct regs *r)  { return new_pair(r, file_pty); }      /* Step 56 */
 
 static int32_t sys_dup2(struct regs *r) {
     return file_dup2(task_current(), (int)r->ebx, (int)r->ecx);
@@ -434,7 +437,7 @@ static int32_t sys_kill(struct regs *r)      { return signal_kill(r->ebx, (int)r
 static int32_t sys_signal(struct regs *r)    { return signal_set((int)r->ebx, r->ecx, r->edx); }
 static int32_t sys_sigreturn(struct regs *r) { return signal_return(r); }
 static int32_t sys_setpgid(struct regs *r)   { return signal_setpgid(r->ebx, r->ecx); }
-static int32_t sys_tcsetpgrp(struct regs *r) { return signal_tcsetpgrp(r->ebx); }
+static int32_t sys_tcsetpgrp(struct regs *r) { return signal_tcsetpgrp(file_tty(task_current()->proc), r->ebx); }   /* Step 56：改的是自己那個終端機的前景 */
 
 /* Step 49：執行緒 */
 static int32_t sys_thread_create(struct regs *r) { return task_thread(r->ebx, r->ecx, r->edx); }
@@ -520,6 +523,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_SCREEN_OPEN] = sys_screen_open,
     [SYS_SHM]    = sys_shm,
     [SYS_POLL]   = sys_poll,
+    [SYS_PTY]    = sys_pty,
 };
 
 /* syscall_free（Step 43）：這個 system call 可以不拿大鎖就開始嗎。問的都是自己的東西（自己的 fd 表），所以問的時候也不用鎖 */

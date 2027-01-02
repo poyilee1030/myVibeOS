@@ -22,6 +22,7 @@
 #include "syscall_nr.h"
 #include "console.h"
 #include "pipe.h"
+#include "pty.h"
 #include "socket.h"
 #include "screen.h"
 #include "shm.h"
@@ -384,6 +385,8 @@ static int read_from(struct file *f, uint32_t ubuf, uint32_t len) {
     case FILE_SOCKET:     return sock_read(f->sock, ubuf, len);
     case FILE_SCREEN:     return read_events(ubuf, len);       /* 像素用 mmap 拿 */
     case FILE_SHM:        return -EINVAL;                      /* 只能 mmap */
+    case FILE_PTY_MASTER:
+    case FILE_PTY_SLAVE:  return pty_read(f->pty, f->kind == FILE_PTY_MASTER, ubuf, len);
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -400,6 +403,8 @@ static int write_to(struct file *f, uint32_t ubuf, uint32_t len) {
     case FILE_SOCKET:     return sock_write(f->sock, ubuf, len);
     case FILE_SCREEN:
     case FILE_SHM:        return -EINVAL;
+    case FILE_PTY_MASTER:
+    case FILE_PTY_SLAVE:  return pty_write(f->pty, f->kind == FILE_PTY_MASTER, ubuf, len);
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -508,6 +513,10 @@ void file_put(struct file *f) {
     case FILE_SHM:
         shm_free(f->shm);
         break;
+    case FILE_PTY_MASTER:
+    case FILE_PTY_SLAVE:
+        pty_close(f->pty, f->kind == FILE_PTY_MASTER);
+        break;
     case FILE_FAT:
         irq = irq_save();
         for (struct file **p = &open_files; *p; p = &(*p)->next_open) {
@@ -531,28 +540,47 @@ void file_share(struct process *to, const struct process *from, int n) {
 }
 
 /* Step 27：一條 pipe 是兩個開檔物件，讀端與寫端各一個，佔兩個最小的空號 */
-int file_pipe(struct task *t, int fds[2]) {
+static int pair(struct task *t, int fds[2], enum file_kind first, enum file_kind second, void *(*create)(void)) {
     fds[0] = free_fd(t, 0);
     fds[1] = fds[0] < 0 ? -1 : free_fd(t, fds[0] + 1);
     if (fds[1] < 0) {
         return -EMFILE;
     }
-    struct pipe *p = pipe_create();
+    void *both = create();
     struct file *f[2] = { kmalloc(sizeof(struct file)), kmalloc(sizeof(struct file)) };
-    if (!p || !f[0] || !f[1]) {
+    if (!both || !f[0] || !f[1]) {
         kfree(f[0]);
         kfree(f[1]);
-        kfree(p);
+        kfree(both);
         return -ENOMEM;
     }
     for (int i = 0; i < 2; i++) {
-        f[i]->kind = i ? FILE_PIPE_WRITE : FILE_PIPE_READ;
-        f[i]->refs = 1;
-        f[i]->off = 0;
-        f[i]->pipe = p;
+        *f[i] = (struct file){ .kind = i ? second : first, .refs = 1 };
+        if (first == FILE_PIPE_READ) f[i]->pipe = both;
+        else                         f[i]->pty = both;
         t->proc->files[fds[i]] = f[i];
     }
     return 0;
+}
+
+static void *new_pipe(void) { return pipe_create(); }
+static void *new_pty(void)  { return pty_create(); }
+
+int file_pipe(struct task *t, int fds[2]) { return pair(t, fds, FILE_PIPE_READ, FILE_PIPE_WRITE, new_pipe); }
+int file_pty(struct task *t, int fds[2])  { return pair(t, fds, FILE_PTY_MASTER, FILE_PTY_SLAVE, new_pty); }
+
+int file_has_pty(const struct process *p, const struct pty *pty) {
+    for (int fd = 0; fd < (int)TASK_MAX_FILES; fd++) {
+        if (p->files[fd] && p->files[fd]->kind == FILE_PTY_SLAVE && p->files[fd]->pty == pty) return 1;
+    }
+    return 0;
+}
+
+struct tty *file_tty(const struct process *p) {
+    for (int fd = 0; fd <= 2; fd++) {
+        if (p->files[fd] && p->files[fd]->kind == FILE_PTY_SLAVE) return pty_tty(p->files[fd]->pty);
+    }
+    return &console_tty;
 }
 
 /* Step 32：一個 socket 是一個開檔物件，之後 read、write、close、fork 都照舊 */
@@ -618,6 +646,8 @@ static int ready(struct file *f, int out) {
     case FILE_PIPE_WRITE: return !out || pipe_ready(f->pipe, 1);
     case FILE_SOCKET:     return sock_ready(f->sock, out);
     case FILE_SCREEN:     return out || input_ready();
+    case FILE_PTY_MASTER:
+    case FILE_PTY_SLAVE:  return pty_ready(f->pty, f->kind == FILE_PTY_MASTER, out);
     default:              return 1;                              /* 硬碟上的檔案：讀的時候可能要等硬碟，可是一定等得到 */
     }
 }

@@ -65,7 +65,7 @@ KERNEL_OBJS = build/kernel.o build/vga.o build/serial.o \
               build/ata.o build/disk.o build/fat.o build/journal.o build/elf.o \
               build/uaccess.o build/file.o build/wait.o build/pipe.o build/console.o build/signal.o \
               build/pci.o build/e1000.o build/net.o build/arp.o build/ip.o build/icmp.o build/udp.o build/tcp.o build/socket.o build/vm.o build/swap.o \
-              build/acpi.o build/apic.o build/smp.o build/ap_boot.o build/lock.o build/screen.o build/input.o build/mouse.o build/poll.o build/shm.o
+              build/acpi.o build/apic.o build/smp.o build/ap_boot.o build/lock.o build/screen.o build/input.o build/mouse.o build/poll.o build/shm.o build/pty.o
 HEADERS     = $(wildcard kernel/*.h)
 
 # 磁區數只寫在 kernel/layout.h（boot.S 與 kernel 也都讀那裡），這裡用 sed 讀出來：
@@ -141,7 +141,7 @@ build/ring3.bin: build/ring3.elf
 UCFLAGS = $(CFLAGS) -Ikernel -fno-builtin
 USER_ELFS = build/hello.elf build/counter.elf build/files.elf build/spawn.elf build/echoline.elf build/shell.elf build/wfile.elf \
             build/cat.elf build/wc.elf build/args.elf build/heap.elf build/fork.elf build/pipe.elf build/signal.elf build/loop.elf \
-            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf build/threads.elf build/races.elf build/locks.elf build/primes.elf build/gfx.elf build/paint.elf build/desk.elf build/poll.elf build/clock.elf build/wintest.elf
+            build/ping.elf build/sock.elf build/host.elf build/vm.elf build/mmap.elf build/swap.elf build/append.elf build/dirs.elf build/crash.elf build/calls.elf build/two.elf build/busy.elf build/tcp.elf build/get.elf build/httpd.elf build/threads.elf build/races.elf build/locks.elf build/primes.elf build/gfx.elf build/paint.elf build/desk.elf build/poll.elf build/clock.elf build/wintest.elf build/term.elf build/ptytest.elf
 
 build/user_%.o: user/%.c user/ulib.h user/draw.h user/keys.h user/win.h kernel/keymap.h kernel/syscall_nr.h
 	@mkdir -p build
@@ -171,8 +171,8 @@ build/locks.elf: build/user_malloc.o
 
 # Step 52：畫像素的程式多連一個 draw.o
 build/gfx.elf build/paint.elf build/desk.elf: build/user_draw.o
-build/desk.elf: build/user_keys.o
-build/clock.elf build/wintest.elf: build/user_win.o build/user_draw.o
+build/desk.elf build/term.elf: build/user_keys.o
+build/clock.elf build/wintest.elf build/term.elf: build/user_win.o build/user_draw.o
 
 # loader 的測試用：magic 改掉的 BAD.ELF、段放在 kernel 位址的 EVIL.ELF、兩段擠在同一頁的 SHARE.ELF（scripts/badelf.py）
 build/bad.elf: build/hello.elf scripts/badelf.py
@@ -213,7 +213,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf RACES.ELF=build/races.elf LOCKS.ELF=build/locks.elf PRIMES.ELF=build/primes.elf GFX.ELF=build/gfx.elf PAINT.ELF=build/paint.elf DESK.ELF=build/desk.elf POLL.ELF=build/poll.elf CLOCK.ELF=build/clock.elf WINTEST.ELF=build/wintest.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf RACES.ELF=build/races.elf LOCKS.ELF=build/locks.elf PRIMES.ELF=build/primes.elf GFX.ELF=build/gfx.elf PAINT.ELF=build/paint.elf DESK.ELF=build/desk.elf POLL.ELF=build/poll.elf CLOCK.ELF=build/clock.elf WINTEST.ELF=build/wintest.elf TERM.ELF=build/term.elf PTYTEST.ELF=build/ptytest.elf
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@

@@ -22,6 +22,7 @@
 #include "lock.h"
 #include "print.h"
 #include "process.h"
+#include "pty.h"
 #include "syscall_nr.h"
 #include "task.h"
 #include "uaccess.h"
@@ -29,9 +30,7 @@
 #include "wait.h"
 
 #define BIT(sig)  (1u << (sig))
-#define VALID     (BIT(SIGINT) | BIT(SIGKILL) | BIT(SIGPIPE) | BIT(SIGTERM))
-
-static uint32_t foreground;            /* 前景的 pgid；0 = 沒有（shell 還沒啟動）*/
+#define VALID     (BIT(SIGHUP) | BIT(SIGINT) | BIT(SIGKILL) | BIT(SIGPIPE) | BIT(SIGTERM))
 
 /* 使用者堆疊上的框架（由低往高）：處理函式看起來就像被人用一個參數呼叫 */
 struct sigframe {
@@ -107,11 +106,11 @@ static int group_exists(uint32_t pgid) {
     return 0;
 }
 
-void signal_foreground(int sig) {
+void signal_group(uint32_t pgid, int sig) {
     uint32_t flags = irq_save();
     for (uint32_t i = 0; i < MAX_PROCS; i++) {
         struct process *p = process_at(i);
-        if (foreground && p && p->pgid == foreground && p->threads) {
+        if (pgid && p && p->pgid == pgid && p->threads) {
             signal_send(p, sig);
         }
     }
@@ -228,10 +227,10 @@ int32_t signal_setpgid(uint32_t pid, uint32_t pgid) {
     return 0;
 }
 
-int32_t signal_tcsetpgrp(uint32_t pgid) {
+int32_t signal_tcsetpgrp(struct tty *tty, uint32_t pgid) {
     if (pgid == 0 || !group_exists(pgid)) {
         return -ESRCH;
     }
-    foreground = pgid;
+    tty->foreground = pgid;
     return 0;
 }
