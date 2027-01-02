@@ -1,8 +1,9 @@
 /* =============================================================================
- * cctest.c — CCTEST.ELF：硬碟的 /T 裡每一個 .C，用 CC 編、跑，和答案比（Step 58）
+ * cctest.c — CCTEST.ELF：硬碟的 /T 與 /SRC 裡每一個 .C，用 CC 編、跑，和答案比（Step 58）
  * =============================================================================
- *  答案有兩種：旁邊有同名的 .ELF，就是 gcc 從同一份原始碼編的，也跑一次，印出來的與結束碼都要一樣；
- *  不然看 .TXT：第一行是結束碼，後面是它該印的（scripts/cc_gen.py 算的）。
+ *  答案有兩種：/T 裡有同名的 .ELF，就是 gcc 從同一份原始碼編的，也跑一次，印出來的與結束碼都要一樣；
+ *  不然看 /T 裡的 .TXT：第一行是結束碼，後面是它該印的（scripts/cc_gen.py 算的）。都沒有的只編不跑（要人打字的遊戲）。
+ *  /SRC 是附在硬碟上的範例（Step 59），要和 /LIB.C 一起編。
  *  只在測試用的硬碟上（scripts/cc-disk.py），平常的映像沒有它。
  * ========================================================================== */
 #include "ulib.h"
@@ -31,61 +32,84 @@ static int all_of(const char *name, char *to) {
     return got;
 }
 
-/* "/T/FIB.C" → "/T/FIB" + tail */
-static char *named(char *to, const char *name, const char *tail) {
+/* dir + "FIB.C" 去掉 .C + tail */
+static char *named(char *to, const char *dir, const char *name, const char *tail) {
     int n = 0;
-    for (const char *s = "/T/"; *s; s++) to[n++] = *s;
+    while (*dir) to[n++] = *dir++;
     while (*name && *name != '.') to[n++] = *name++;
     do to[n++] = *tail; while (*tail++);
     return to;
 }
 
+static int compiling;                     /* 編譯一共花了幾毫秒 */
+
+/* 回 1 = 對 */
+static int test(const char *dir, const char *name, int lib) {
+    char source[32], other[32], text[32];
+    char *compile[] = { "/CC.ELF", lib ? "/LIB.C" : source, lib ? source : "/X.ELF", lib ? "/X.ELF" : 0, 0 }, *mine[] = { "/X.ELF", 0 }, *theirs[] = { other, 0 };
+    int code, want, n, m, same, fd;
+    unsigned before = now_ms();
+    named(source, dir, name, ".C");
+    named(other, "/T/", name, ".ELF");
+    named(text, "/T/", name, ".TXT");
+    code = run(compile, "/X.TXT");
+    before = now_ms() - before;
+    compiling += (int)before;
+    puts("cctest: ");
+    puts(source);
+    if (code != 0) {
+        puts(": DOES NOT COMPILE\n");
+        return 0;
+    }
+    int gcc = (fd = open(other)) >= 0;
+    if (!gcc && (fd = open(text)) < 0) {
+        puts(": compiles\n");
+        return 1;
+    }
+    close(fd);
+    code = run(mine, "/X.TXT");
+    n = all_of("/X.TXT", a);
+    if (gcc) {
+        want = run(theirs, "/Y.TXT");
+        m = all_of("/Y.TXT", b);
+        same = n == m && code == want;
+        for (int k = 0; k < n && same; k++) same = a[k] == b[k];
+    } else {
+        int k = 0;
+        want = 0;
+        m = all_of(text, b);
+        while (b[k] != '\n') want = want * 10 + b[k++] - '0';
+        k++;
+        same = n == m - k && code == want;
+        for (int j = 0; j < n && same; j++) same = a[j] == b[j + k];
+    }
+    puts(same ? gcc ? ": same as gcc, " : ": right, " : ": WRONG, ");
+    putd(n);
+    puts(" bytes, code ");
+    putd(code);
+    if (name[0] == 'B') {                 /* BIG.C：五百行的那一個 */
+        puts(", compiled in ");
+        putd((int)before);
+        puts(" ms");
+    }
+    puts("\n");
+    unlink("/X.ELF");
+    return same;
+}
+
 int main(void) {
+    static const char *const dirs[] = { "/T/", "/SRC/" };
     struct dirent d;
     int bad = 0, done = 0;
-    unsigned compiling = 0;
-    for (int i = 0; readdir("/T", i, &d) == 1; i++) {
-        char source[32], other[32], text[32];
-        int len = strlen(d.name), code, want, n, m;
-        if (len < 3 || d.name[len - 2] != '.' || d.name[len - 1] != 'C') continue;
-        char *compile[] = { "/CC.ELF", named(source, d.name, ".C"), "/X.ELF", 0 }, *mine[] = { "/X.ELF", 0 }, *theirs[] = { named(other, d.name, ".ELF"), 0 };
-        unsigned before = now_ms();
-        code = run(compile, "/X.TXT");
-        compiling += now_ms() - before;
-        puts("cctest: ");
-        puts(d.name);
-        done++;
-        if (code != 0) {
-            puts(": DOES NOT COMPILE\n");
-            bad++;
-            continue;
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; readdir(k ? "/SRC" : "/T", i, &d) == 1; i++) {
+            int len = strlen(d.name);
+            if (len < 3 || d.name[len - 2] != '.' || d.name[len - 1] != 'C') continue;
+            done++;
+            bad += !test(dirs[k], d.name, k);
         }
-        code = run(mine, "/X.TXT");
-        n = all_of("/X.TXT", a);
-        int fd = open(other), same;
-        if (fd >= 0) {
-            close(fd);
-            want = run(theirs, "/Y.TXT");
-            m = all_of("/Y.TXT", b);
-            same = n == m && code == want;
-            for (int k = 0; k < n && same; k++) same = a[k] == b[k];
-        } else {
-            int k = 0;
-            want = 0;
-            m = all_of(named(text, d.name, ".TXT"), b);
-            while (b[k] != '\n') want = want * 10 + b[k++] - '0';
-            k++;
-            same = n == m - k && code == want;
-            for (int j = 0; j < n && same; j++) same = a[j] == b[j + k];
-        }
-        puts(same ? fd >= 0 ? ": same as gcc, " : ": right, " : ": WRONG, ");
-        putd(n);
-        puts(" bytes, code ");
-        putd(code);
-        puts("\n");
-        bad += !same;
-        unlink("/X.ELF");
     }
+    unlink("/X.ELF");
     unlink("/X.TXT");
     unlink("/Y.TXT");
     puts("cctest: ");
@@ -93,7 +117,7 @@ int main(void) {
     puts(" programs, ");
     putd(bad);
     puts(" wrong; compiling took ");
-    putd((int)compiling);
+    putd(compiling);
     puts(" ms\n");
     return bad != 0;
 }

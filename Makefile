@@ -291,9 +291,14 @@ cc-test:
 	python3 scripts/cc-test.py build/host/cc_host
 
 # Step 58：myVibeOS 裡的測試要用的。tests/cc 的每個程式用 Step 0 的 gcc 也編一份，和 CC 編的比；CCTEST.ELF 一個一個跑。
+#  Step 59：硬碟上的範例 fs/SRC 也是，前面接上 fs/LIB.C（要人打字的 GUESS.C 不用）。
 #  不放進 os.img，scripts/cc-disk.py 另外做一份硬碟。gcc 不喜歡把字串當成 int 傳，所以關掉那個警告
-CC_TESTS = $(patsubst tests/cc/%.c,build/cc/%.elf,$(filter-out tests/cc/cctest.c,$(wildcard tests/cc/*.c)))
+CC_TESTS = $(patsubst tests/cc/%.c,build/cc/%.elf,$(filter-out tests/cc/cctest.c,$(wildcard tests/cc/*.c))) \
+           $(patsubst fs/SRC/%.C,build/cc/%.elf,$(filter-out %/GUESS.C,$(wildcard fs/SRC/*.C)))
 build/cc/%.c: tests/cc/lib.inc tests/cc/%.c
+	@mkdir -p build/cc
+	cat $^ > $@
+build/cc/%.c: fs/LIB.C fs/SRC/%.C
 	@mkdir -p build/cc
 	cat $^ > $@
 build/cc/%.o: build/cc/%.c

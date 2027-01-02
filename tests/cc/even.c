@@ -10,7 +10,7 @@ int is_odd(int n) {
     return is_even(n - 1);
 }
 
-int main(int argc, int argv) {
+int main(int argc, char **argv) {
     putn(is_even(1000));
     putn(is_odd(1000));
     putn(is_even(777));
