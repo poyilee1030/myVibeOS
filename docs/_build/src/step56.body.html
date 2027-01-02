@@ -72,6 +72,16 @@ tests/term.screen | 新檔 | term
 <figcaption>@@FIG:f-path@@ — pty 是兩條環，加上一個記得前景的 tty。</figcaption>
 </figure>
 <!--/gen:f-path-->
+<table class="t">
+<thead><tr><th></th><th>兩條 pipe</th><th>一個 pty</th></tr></thead>
+<tbody>
+<tr><td>打字、印字</td><td>可以</td><td>可以</td></tr>
+<tr><td><kbd>Ctrl</kbd>＋<kbd>C</kbd></td><td>只是一個奇怪的字</td><td>送 SIGINT 給前景</td></tr>
+<tr><td>一次讀多少</td><td>有多少讀多少</td><td>最多一行</td></tr>
+<tr><td>終端機關了</td><td>讀到檔尾；不讀的不知道</td><td>讀到檔尾，還有 SIGHUP</td></tr>
+<tr><td>fd 幾個</td><td>四個，方向各一對</td><td>兩個，每一個都能讀能寫</td></tr>
+</tbody>
+</table>
 <p>一個 pty 有兩頭。終端機那一頭叫 master，shell 那一頭叫 slave。shell 的 fd 0、1、2 都是 slave，讀寫起來和主控台一樣，包括「一次最多讀一行」。</p>
 @@C run=step56/pty@@
 @@O run=step56/pty lines=2-11 marks=2,4,7,8@@
@@ -142,17 +152,42 @@ tests/term.screen | 新檔 | term
 @@L path=kernel/file.c lines=579-584 hot=581,583 cap="file_tty：我在哪一個終端機裡"@@
 <p>為什麼三個都要看？<code>cat notes.txt | wc</code> 裡面，<code>wc</code> 的 fd 0 是 pipe，可是 fd 1 還是終端機。</p>
 @@L path=kernel/pty.c lines=97-115 hot=103,104,105,109 cap="type：終端機寫進來的字"@@
+<p>按一次 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，完整的路是這樣：</p>
+<ol>
+<li><code>TERM.ELF</code> 收到「<kbd>C</kbd> 按下」，它記得 <kbd>Ctrl</kbd> 還按著，所以換成 3 號字，照樣寫進 pty。它不知道 3 號字有什麼特別。</li>
+<li>pty 看到 3 號字，不放進環，查自己的 tty，送 SIGINT 給前景那一組。</li>
+<li><code>loop</code> 在下一次中斷要回 ring 3 的時候收到 signal，結束了。</li>
+<li>shell 的 <code>wait</code> 醒來，用 <code>tcsetpgrp</code> 把前景改回自己，再印提示符號。</li>
+</ol>
+<p>所以「按鍵變 signal」這件事在 kernel 裡，終端機只負責把字送到。換一個人寫的終端機，這條規矩還是一樣。</p>
 <p>注意順序。先看是不是 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，才看環滿了沒有。反過來寫的話，一個不讀字的程式，打了 256 個字之後就再也停不掉了。會卡住的程式正好就是不讀的那一種，這是測試抓到的。</p>
 <div class="ask"><p class="q">行程組（process group）、session、controlling terminal 的關係是什麼？</p>
 <p><strong>一條管線是一個行程組，signal 可以一次送給整組。一次登入是一個 session，裡面有很多組。session 最多有一個 controlling terminal，它記得哪一組在前景：鍵盤的 Ctrl+C、Ctrl+Z 送給前景組；背景組去讀終端機會收到 SIGTTIN 而停下。session leader 結束或終端機斷線，會送 SIGHUP。</strong></p>
 <p>myVibeOS：有行程組，沒有 session。「屬於哪個終端機」是看 fd，不是記在行程裡。</p></div>
 
 <h2 id="term">終端機是一個程式</h2>
+<h3>先跑一次：每來一個字就畫</h3>
+<p>在視窗裡打 <code>help</code>，看桌面疊了幾次、抄了幾個像素。先是正常的，再改成每收到一個字就畫一次：</p>
+@@C run=step56/each@@
+@@O run=step56/each lines=1-5 marks=2,5@@
+<ol class="marks">
+<li>正常的：疊 30 次，大約一百萬個像素。</li>
+<li>每個字都畫：疊 749 次，抄了八百多萬個像素。印出來的字一模一樣。</li>
+</ol>
+<h3>字變成畫面</h3>
 <p>字要怎麼變成畫面？第 3 章的 <code>vga_putchar</code> 做過一次：換行、退格、<code>\t</code>、到第 80 格就換行、到最下面就捲動。那是 kernel 對著硬體做的。現在同樣的規矩，由 ring 3 的一個程式對著自己的視窗做。</p>
 @@L path=user/term.c lines=110-127 hot=111,113,121,123,125 cap="TERM.ELF 的主迴圈：等按鍵，也等 shell"@@
 <p>這裡用到了前幾章的東西：<code>poll</code> 同時等兩邊；按鍵事件換成字，用的是第 54 章的 <code>user/keys.c</code>；畫好一塊，<code>win_show</code> 告訴桌面。</p>
-<p>重點在什麼時候畫。shell 印的字先改在一個 80×25 的字元表裡，只記下哪幾列變了；手上的都讀完，才畫一次。每來一個字就畫的話，<code>cat</code> 一個大檔，螢幕會一個字一個字地爬。</p>
+<p>重點在什麼時候畫。shell 印的字先改在一個 80×25 的字元表裡，只記下哪幾列變了；手上的都讀完，才畫一次。捲動也只是把字元表往上搬一列：一口氣印一百列，中間的九十幾次捲動都不用畫，只畫最後的樣子。</p>
 <p>可是也不能無限地讀。有的程式一直印不停，這樣就永遠不會去看按鍵，<kbd>Ctrl</kbd>＋<kbd>C</kbd> 也進不來。所以讀 8 次就回去看一眼。</p>
+<p>把一個 <kbd>A</kbd> 從按下到看見走一遍，會經過四個行程：</p>
+<ol>
+<li>鍵盤中斷把事件放進畫面的佇列，<code>DESK.ELF</code> 讀到，寫進最前面那個視窗的 pipe。</li>
+<li><code>TERM.ELF</code> 讀到事件，查表換成字 <code>a</code>，寫進 pty。</li>
+<li>shell 從 fd 0 讀到 <code>a</code>，記進它的這一行，再印一個 <code>a</code> 出去。</li>
+<li><code>TERM.ELF</code> 從 pty 讀到要印的 <code>a</code>，畫在視窗裡，告訴桌面；桌面疊到螢幕上。</li>
+</ol>
+<p>看到的那個字不是終端機自己畫的，是 shell 印的。這叫回顯。所以密碼不想讓人看到，只要程式不印就好，終端機不用知道。</p>
 <h3>誰可以睡</h3>
 <p>shell 印得比終端機畫得快，環滿了，shell 就睡著等。這和 pipe 一樣。那麼終端機寫打的字，環滿了，也睡著等嗎？</p>
 <!--gen:f-dead-->
@@ -205,7 +240,16 @@ tests/term.screen | 新檔 | term
 </ol>
 <p>shell 怎麼知道終端機關了？在等打字的那一個，<code>read</code> 會讀到檔尾。可是 <code>loop</code> 不讀也不寫，只能用 signal 通知。這個 signal 叫 <strong>SIGHUP</strong>，hang up，電話掛斷：早年的終端機是用電話線接的。</p>
 @@L path=kernel/pty.c lines=150-164 hot=151,156,160,162 cap="pty_close：這一頭沒有人了"@@
+<p>為什麼送給全部的人，不是只送給前景的那一組？一個終端機裡可以有好幾組：shell 自己一組，前景的管線一組，程式也可以把子行程另外放一組。只送給前景的話，其他不讀也不寫的就留下來。不想跟著結束的程式可以忽略 SIGHUP，這就是 <code>nohup</code> 做的事。</p>
 <p>「沒有人了」是看 fd 的人數。<code>fork</code> 會讓子行程也拿到 master。shell 自己手上留著一個 master 的話，這個 pty 就永遠「還有終端機」。這和上一章的檔尾是同一種錯。</p>
+<p>都關對了的話，按視窗右上角的叉叉，會一路收拾下去：</p>
+<ol>
+<li>桌面結束 <code>TERM.ELF</code>。桌面只認得它，不知道裡面還有 shell。</li>
+<li><code>TERM.ELF</code> 的 fd 全部關掉，master 的人數變成 0。</li>
+<li>kernel 送 SIGHUP 給每一個拿著 slave 的行程：shell、<code>loop</code>、管線裡的每一個。</li>
+<li>它們結束，slave 的人數也變成 0，pty 的記憶體還給 heap。</li>
+</ol>
+<p>沒有哪一個程式負責「全部收乾淨」。每一層只顧自己手上的 fd，最後就是乾淨的。</p>
 <p>反過來也要關：終端機自己手上留著 slave 的話，shell 打了 <code>exit</code>，終端機讀不到檔尾，視窗就關不掉。</p>
 
 <h2 id="pitfalls">常見錯誤</h2>
@@ -213,7 +257,7 @@ tests/term.screen | 新檔 | term
 <div class="pit"><h3>前景只有一個</h3><dl><dt>症狀</dt><dd>在視窗裡按 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，桌面不見了</dd><dt>後果</dt><dd>送給了別的終端機的前景</dd><dt>正解</dt><dd>每個終端機記自己的（@@S:foreground@@）</dd></dl></div>
 <div class="pit"><h3>先看滿了沒有，才看 Ctrl＋C</h3><dl><dt>症狀</dt><dd>有些程式怎麼按都停不掉</dd><dt>後果</dt><dd>環滿了，連 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 也不收</dd><dt>正解</dt><dd>它不佔位子，先處理（@@S:foreground@@）</dd></dl></div>
 <div class="pit"><h3>子行程拿著 master</h3><dl><dt>症狀</dt><dd>關了視窗，<code>ps</code> 裡還有 shell</dd><dt>後果</dt><dd>沒有人收得到 SIGHUP</dd><dt>正解</dt><dd><code>exec</code> 之前，除了 0、1、2 全部關掉（@@S:close@@）</dd></dl></div>
-<div class="pit"><h3>每來一個字就畫</h3><dl><dt>症狀</dt><dd><code>ls</code> 要看它慢慢印</dd><dt>後果</dt><dd>一列重畫 80 次，每次都叫桌面疊一次</dd><dt>正解</dt><dd>讀完手上的才畫（@@S:term@@）</dd></dl></div>
+<div class="pit"><h3>每來一個字就畫</h3><dl><dt>症狀</dt><dd><code>ls</code> 要看它慢慢印</dd><dt>後果</dt><dd>疊 749 次，本來 30 次就夠</dd><dt>正解</dt><dd>讀完手上的才畫（@@S:term@@）</dd></dl></div>
 </div>
 
 <h2 id="next">小結與下一步</h2>
