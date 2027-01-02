@@ -136,11 +136,15 @@ static struct process *enlist(struct vm *vm) {
     return p;
 }
 
-/* 從行程表拿掉、位址空間拆掉。它的 task 都不會再跑了（或從來沒有過），CR3 不會再指向這一份 */
-static void drop(struct process *p) {
+static void unlist(const struct process *p) {
     for (int i = 0; i < MAX_PROCS; i++) {
         if (procs[i] == p) procs[i] = 0;
     }
+}
+
+/* 從行程表拿掉、位址空間拆掉。它的 task 都不會再跑了（或從來沒有過），CR3 不會再指向這一份 */
+static void drop(struct process *p) {
+    unlist(p);
     if (p->vm) vm_destroy(p->vm);
     process_put(p);
 }
@@ -192,10 +196,27 @@ int process_exec(const char *name, const struct exec_args *args, struct regs *r)
     if (!old) {
         return PROC_NO_MEMORY;
     }
+    struct task *me = task_current();
+    struct process *p = me->proc;
     int e = load_image(name, args, &f, &u);
     if (e != 0) {
         return e;
     }
+    /* Step 49：別條還在跑舊的程式，要先讓它們都走。這是最後一個會失敗的地方：走了就回不來了。
+     *  載入的時候睡過，別條可能也在 exec、或已經叫整個行程結束 */
+    if (!must_leave(me) && p->threads > 1) {
+        task_end_others(me);
+        while (p->threads > 1) sleep_on(&p->exited);
+    }
+    if (must_leave(me)) {
+        vm_destroy(u.vm);
+        return -EINTR;                 /* 回到門口就結束 */
+    }
+    p->ending = 0;
+    p->stays = 0;
+    task_release(p);
+    task_reap();
+    me->pid = p->pid;                  /* 剩下的這一條就是第一條了 */
     task_exec(f.name, &u);
     vm_destroy(old);
     r->edi = r->esi = r->ebp = r->ebx = r->edx = r->ecx = r->eax = 0;   /* 新程式不該看到舊程式留在暫存器裡的東西 */
@@ -213,16 +234,26 @@ static struct process *by_pid(uint32_t pid) {
     return 0;
 }
 
+/* Step 49：等的是「最後一條也走了」。醒來要從頭找：兩條執行緒可以等同一個子行程，先醒的那一條已經把它收走了 */
 int process_wait(uint32_t pid, int32_t *code) {
-    struct process *p = by_pid(pid);
+    struct process *p;
+    uint32_t irq = irq_save();
+    while ((p = by_pid(pid)) != 0 && p->parent == task_current()->proc->pid && p->threads) {
+        int e = sleep_on_intr(&p->exited);
+        if (e != 0) {
+            irq_restore(irq);
+            return e;                  /* 等到一半收到 signal -EINTR：行程還在表裡 */
+        }
+    }
     if (!p || p->parent != task_current()->proc->pid) {
+        irq_restore(irq);
         return -1;                     /* Step 20：只能等自己的子行程 */
     }
-    int e = task_wait(pid, code);
-    if (e != 0) {
-        return e;                      /* 等到一半收到 signal -EINTR：行程還在表裡 */
-    }
-    task_yield();                      /* 結束碼收走了：讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
+    *code = p->exit_code;
+    unlist(p);                         /* 先從表裡拿掉：下面會讓出 CPU，別條這時找不到它，不會收第二次 */
+    task_release(p);
+    irq_restore(irq);
+    task_yield();                      /* 讓 schedule 的 reap 現在就回收它的 PCB 與 kernel 堆疊 */
     drop(p);
     return 0;
 }

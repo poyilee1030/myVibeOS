@@ -1,0 +1,41 @@
+# tests/thread.expect — Step 49：一個行程，好幾條執行緒。在 -smp 1、2、4 都跑同一份
+mem: 
+vibeOS> run threads
+# 同一份記憶體、各自的堆疊：兩段堆疊各 16 KB，中間空一頁
+threads: two threads took turns filling one array
+threads: the same global, locals 20480 bytes apart
+threads: one pid, two thread numbers
+# 收過的不能再收（-ESRCH）；等自己永遠等不到（-EINVAL）；壞指標先擋下來，不會把值弄丟
+threads: join returned 40 and 41; joining again -3, myself -22, a bad pointer -14
+# system call 睡著的時候自己拿著一份參考：別條關掉 fd，它照樣做完
+threads: one slept in read while the other worked
+threads: closed a pipe somebody was reading: he still got the data
+threads: reading it now -9
+threads: closed a socket somebody was reading: he timed out with -110
+threads: four opens in two threads gave four different fds
+# exit 是整個行程；thread_exit 只有自己
+threads: exit in another thread 5, main returned 0, closed while accepting 6
+ring 3 fault in pid
+threads: a wild pointer in another thread -1
+threads: the first thread left, the second one goes on
+threads: its exit code 0
+ring 3 fault in pid
+threads: a stack that is too deep -1
+# signal 送給行程，只有一條去處理，也只吵醒一條
+threads: one signal, handled 1 time, woke up 1 of 4 sleepers
+threads: killed while every thread slept: 143
+threads: 200 threads came and went, frames, promises and heap as before
+threads: at most 16 at the same time, one more -11, a bad stack -14
+threads: and everything came back again
+threads: fork in a thread: the child has 1 thread, and it is number one; we have 2
+threads: exec in a thread: the new program has 1 thread
+threads: two threads waiting for one child: 0 and -10
+threads: all as expected
+exited with code 0
+# Ctrl+C：空轉的、睡在讀鍵盤的、在 sleep 的，一次全停
+vibeOS> threads stuck
+threads: three of them, press Ctrl+C
+vibeOS> ps
+{shell}  running
+vibeOS> mem
+mem: 

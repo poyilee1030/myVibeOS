@@ -1799,11 +1799,11 @@ static int cow_selftest(void) {
 }
 
 /* 跑一個自己會檢查的程式（FORK.ELF、PIPE.ELF、SIGNAL.ELF、SOCK.ELF）：結束碼 0，而且結束之後記憶體一點都沒少 */
-static int run_checked(const char *name) {
+static int run_with(const char *name, const struct exec_args *args) {
     uint32_t pid, start = memory_left(), promised = pmm_promised();
     int32_t code;
     process_set_verbose(0);
-    int r = process_run(name, 0, &pid, &code);
+    int r = process_run(name, args, &pid, &code);
     process_set_verbose(1);
     if (r != 0) {
         vga_write("[test] cannot run ");
@@ -1820,6 +1820,10 @@ static int run_checked(const char *name) {
     print_code(code);
     vga_write(same ? "; frames and heap as before\n" : "; frames or heap are NOT as before\n");
     return code == 0 && same;
+}
+
+static int run_checked(const char *name) {
+    return run_with(name, 0);
 }
 
 /* order_selftest（Step 43）：先拿排在後面的，再拿前面的。這一次還沒有人在等，所以不會真的卡住，可是要抓得到 */
@@ -3209,8 +3213,13 @@ void kernel_main(void) {
     print_result("vm", run_checked("VM.ELF"));   /* Step 34：用到才配頁、會長的堆疊 */
     disk_set_probe(task_yield);         /* Step 35：每讀一次硬碟就讓出，等於「讀硬碟會睡」：該拿的鎖沒拿好、先算好再睡的，在這裡都會出事 */
     int mmap_ok = run_checked("MMAP.ELF");
+    static struct exec_args slow;
+    args_add(&slow, "threads");
+    args_add(&slow, "slow");
+    int threads_ok = run_with("THREADS.ELF", &slow);   /* Step 49：兩條執行緒等同一頁。其他的在 tests/thread.keys */
     disk_set_probe(0);
     print_result("mmap", mmap_ok);
+    print_result("threads", threads_ok);
     print_result("swap", swap_selftest());   /* Step 36 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

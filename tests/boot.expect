@@ -105,7 +105,7 @@ disk: file system at LBA 321, 528 sectors (264 KB)
 journal: nothing to redo
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 2 sectors, 64 root entries, data from sector 25, 503 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ WWW/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF CRASH.ELF CALLS.ELF TWO.ELF BUSY.ELF TCP.ELF GET.ELF HTTPD.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ WWW/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF CRASH.ELF CALLS.ELF TWO.ELF BUSY.ELF TCP.ELF GET.ELF HTTPD.ELF THREADS.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -530,19 +530,26 @@ mmap: two processes append 1000 bytes: 2000 bytes, both in one piece
 mmap: two processes read the same fd: one half each, nothing mixed
 mmap: munmap = 0: 3 frames back, the same address reads as 0 next time; touched after munmap: exit code -1
 mmap: length 0: -22, no such fd: -9, the console: -22, 512 MB: -12, a shared file: -22, munmap of the middle: -22
-mmap: 4 more, then no room in the table; unlink a running program = -16; unlink the file after munmap = 0
+mmap: 20 more, then no room in the table; unlink a running program = -16; unlink the file after munmap = 0
 # 答應了就一定給得出來，連放 page table 的頁框也算（256 MB 的機器：tests/big-memory.expect）
 mmap: all the memory there is: no promise was broken, 100 pages less: 0
 # 執行中的程式檔不能寫；行程一結束，對到的檔案就放開，不用等 wait
 mmap: write to a running program = -16, to one that has ended = 4; unlink after the child that mapped it ended = 0
 [test] MMAP.ELF (pid 90) exited with code 0; frames and heap as before
+# Step 49：兩條執行緒等同一頁。這一段和上面的 mmap 一樣，每讀一個磁區就讓出 CPU。等的時候那一頁被拿掉，就死在 #PF
+threads: two threads waited for the same page of a file, one copy
+ring 3 fault in pid 109: Page Fault (#PF), killed
+threads: the page was unmapped while a thread waited for it -1
+threads: frames and promises as before
+[test] THREADS.ELF (pid 105) exited with code 0; frames and heap as before
 [test] PASS: mmap
+[test] PASS: threads
 # Step 36：記憶體夠的機器上，到這裡為止一頁都沒有搬過。真的搬的測試在 tests/swap.expect（8 MB 的機器）
 [test] swap: enough memory, nothing was moved
 [test] PASS: swap
 # Step 21：kernel 不再有 shell。pid 0 變成 init：spawn SHELL.ELF（user/shell.c，ring 3）、等它；
 # 下面每一段都是 tests/boot.keys 打進去的一行，由 ring 3 的 shell 用 read(0) 讀、透過 system call 做
-init: started SHELL.ELF (pid 105)
+init: started SHELL.ELF (pid 111)
 shell: type help for a list of commands.
 vibeOS> help
   help    - list the commands
@@ -584,9 +591,10 @@ uptime:
 # Step 34：shell 的位址空間多一塊（VMA 表 124 → 128，加標頭 16）：28000，7 塊。答應的是它還沒用到的堆疊
 # Step 35：VMA 表 128 → 512；SHELL.ELF 這個檔案一直開著（64 + 16），8 塊。FORK.ELF 同時 8 個行程時 heap 多長一頁：28000 + 4096 - 464
 # Step 38：開著的檔案串成一串、多記是哪個目錄：那一個 struct file 多 16
+# Step 49：行程從 PCB 拆出來，自己一塊（shell 與 netd 各一，共 2 塊）；VMA 表從 18 格變成 34 格；heap 多長了一頁
 vibeOS> mem
  free frames (126 MB), 
- promised; heap 18 pages, 8 blocks, 31616 bytes free
+ promised; heap 19 pages, 10 blocks, 35136 bytes free
 swap: 0 of 512 pages used, 0 out, 0 in, 0 text pages dropped
 vibeOS> foo
 foo: unknown command (try help)
@@ -611,11 +619,11 @@ vibeOS> ps
   PID  STATE    CPU  NAME
     0  ready      -  kernel
    73  blocked    -  netd
-  105  running    0  SHELL.ELF
+  111  running    0  SHELL.ELF
 # Step 15：從 shell 執行使用者程式，等它結束、印出結束碼（Step 17：從檔案系統載入 HELLO.ELF）
 vibeOS> run hello
 hello from ring 3
-my pid is 108
+my pid is 114
 hello exited with code 7
 # Step 16：ls 與 cat（Step 24 起 cat 是 CAT.ELF）。cat 的檔名不分大小寫（磁碟上是 8.3 大寫）
 vibeOS> ls
@@ -651,7 +659,7 @@ vibeOS> ls
   APPEND.ELF
   DIRS.ELF
   CRASH.ELF
-36 files, 
+37 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -693,7 +701,7 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-37 files, 
+38 files, 
 # Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
 vibeOS> cat notes.txt | wc
 30 335 1600
@@ -703,11 +711,11 @@ vibeOS> cat notes.txt|cat|wc
 vibeOS> cat notes.txt > copy.txt
 vibeOS> wc copy.txt
 30 335 1600 copy.txt
-# 內建指令也接得上：help 印 19 行；ls 是 38 個檔案（多了 KEEP.TXT、COPY.TXT）、兩個目錄，加最後的合計
+# 內建指令也接得上：help 印 19 行；ls 是 39 個檔案（多了 KEEP.TXT、COPY.TXT）、兩個目錄，加最後的合計
 vibeOS> help | wc
 19 
 vibeOS> ls | wc
-41 86 
+42 88 
 # 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
 vibeOS> cat nosuch.txt | wc
 cat: nosuch.txt: no such file
@@ -728,8 +736,8 @@ hi
 # 裡面那個 shell 印了提示字元才讀到檔尾、結束，所以外面 shell 的提示字元接在同一行
 # Step 21：exit 讓 shell 結束；init 收它的結束碼，再啟動一個新的 shell，鍵盤照樣有人讀
 vibeOS> vibeOS> exit
-init: SHELL.ELF (pid 105) exited with code 0; starting a new one
-init: started SHELL.ELF (pid 138)
+init: SHELL.ELF (pid 111) exited with code 0; starting a new one
+init: started SHELL.ELF (pid 144)
 shell: type help for a list of commands.
 vibeOS> echo again
 again

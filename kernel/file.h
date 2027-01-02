@@ -66,6 +66,6 @@ void file_run(struct file *f);                                     /* 要執行�
 void file_hold(struct file *f);                                    /* 多一個人用 */
 void file_put(struct file *f);                                     /* 少一個人用；最後一個走了才真的關 */
 int  file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len);   /* 從 off 讀進 kernel 的緩衝區，不動 f->off。讀了幾個，壞了 -1 */
-int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小 */
+int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小。成功時多拿了一份參考，用完要 file_put（Step 49）*/
 
 #endif /* FILE_H */

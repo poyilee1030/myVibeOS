@@ -178,6 +178,13 @@ int vm_allows(const struct vm *vm, uint32_t virt, int write) {
     return find(vm, virt, write) != 0;
 }
 
+/* 這一頁還是沒有，而且它屬於的那一段還是剛才那一段 */
+static int still_missing(const struct vm *vm, uint32_t virt, const struct vm_area *was) {
+    const struct vm_area *a = find(vm, virt, 0);
+    return a && a->start == was->start && a->file == was->file && a->data == was->data && !(pd_lookup(vm->pd, virt) & PG_PRESENT);
+}
+
+/* 回 0 是「值得再試一次」，不一定是弄好了：呼叫的人要再看一次 PTE */
 int vm_fault(struct vm *vm, uint32_t virt, int write) {
     virt = PAGE_DOWN(virt);
     const struct vm_area *a = find(vm, virt, write);
@@ -196,10 +203,15 @@ int vm_fault(struct vm *vm, uint32_t virt, int write) {
     if (!from_file) {
         return fill_page(vm, a, virt, 0);
     }
+    /* Step 49：下面會睡兩次（等 load_lock、等硬碟），那時別條可能把這一頁弄進來了，也可能把這一段 munmap 掉、檔案都放開了。
+     *  所以睡之前抄下這一段、自己拿一份檔案的參考；每次醒來重新看一次。不對就什麼都不做：回去重做那條指令，該怎樣就怎樣 */
+    const struct vm_area was = *a;
+    file_hold(was.file);
     mutex_lock(&load_lock);
-    int r = load_page(a, virt);
-    if (r == 0) r = fill_page(vm, a, virt, (const uint32_t *)load_buf);
+    int r = still_missing(vm, virt, &was) ? load_page(&was, virt) : 0;
+    if (r == 0 && still_missing(vm, virt, &was)) r = fill_page(vm, &was, virt, (const uint32_t *)load_buf);
     mutex_unlock(&load_lock);
+    file_put(was.file);
     return r;
 }
 
@@ -218,8 +230,8 @@ static uint32_t find_gap(const struct vm *vm, uint32_t len) {
         if (len > USER_SPACE_END - at) {
             return 0;
         }
-        if (at < PAGE_UP(a->end) && a->start < at + len) {
-            at = PAGE_UP(a->end);                  /* 撞到這一段：移到它後面，從頭再看一次 */
+        if (at < PAGE_UP(a->end) + PAGE_SIZE && a->start < at + len + PAGE_SIZE) {
+            at = PAGE_UP(a->end) + PAGE_SIZE;      /* 撞到這一段：移到它後面，從頭再看一次。前後都空一頁：執行緒的堆疊用超過會 #PF（Step 49）*/
             i = -1;
         }
     }

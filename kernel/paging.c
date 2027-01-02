@@ -442,7 +442,8 @@ static int fix_page(uint32_t virt, int write) {
     for (;;) {
         uint32_t pd = read_cr3(), pte = pd_lookup(pd, virt);
         if (!(pte & PG_PRESENT)) {
-            return vm_fault(task_vm(task_current()), virt, write) == 0 ? 0 : -1;
+            if (vm_fault(task_vm(task_current()), virt, write) != 0) return -1;
+            continue;                              /* Step 49：等硬碟的時候別條可能改過這一段，所以從頭再看 */
         }
         if (!write || !(pte & PG_COW)) {
             return page_allowed(pd, virt & 0xFFFFF000u, write) ? 0 : -1;

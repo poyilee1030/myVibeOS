@@ -215,7 +215,7 @@ void sock_close(struct socket *s) {
     if (s->listener) tcp_unlisten(s->listener);
     if (s->tcp) tcp_close(s->tcp);     /* 只是說「我不要了」：連線還要好好結束，那是 netd 的事 */
     flush(s);
-    kfree(s);                          /* 沒有 fd 指著它了，也就不可能有人睡在上面 */
+    kfree(s);                          /* 沒有 fd 指著它了，也沒有人睡在上面：睡著的 system call 自己拿著一份參考（Step 49）*/
 }
 
 void sock_deliver(int kind, uint16_t local, uint32_t peer, uint16_t peer_port, const uint8_t *data, uint32_t len) {

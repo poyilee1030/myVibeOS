@@ -49,7 +49,11 @@
 #define SYS_BIND    35    /* bind(fd, port)          這個 TCP socket 用這個 port，回傳 0（Step 48）*/
 #define SYS_LISTEN  36    /* listen(fd, n)           從現在起有人連得上；沒有人領的最多 n 條，回傳 0（Step 48）*/
 #define SYS_ACCEPT  37    /* accept(fd)              等一個人來，回傳跟他說話用的新 fd（Step 48）*/
-#define SYS_COUNT   38
+#define SYS_THREAD_CREATE 38 /* thread_create(fn, arg, top)  這個行程多一條執行緒，從 fn(arg) 開始；回傳它的號碼（Step 49）*/
+#define SYS_THREAD_EXIT 39   /* thread_exit(value)   只有這一條結束；exit 是整個行程（Step 49）*/
+#define SYS_THREAD_JOIN 40   /* thread_join(tid, &v) 等同一個行程的那一條結束，收它的值，回傳 0（Step 49）*/
+#define SYS_GETTID  41    /* gettid()                這一條的號碼；第一條的和 pid 一樣（Step 49）*/
+#define SYS_COUNT   42
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -84,6 +88,7 @@
 #define ENOEXEC     8     /* 不是能執行的檔案（Step 20）*/
 #define EBADF       9     /* 沒有這個 fd */
 #define ECHILD      10    /* 不是自己的子行程（Step 20）*/
+#define EAGAIN      11    /* 這個行程的執行緒太多了（Step 49）*/
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
 #define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）；正在執行，不能寫（Step 35）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
@@ -143,8 +148,9 @@ struct sysinfo {
     unsigned int cpus;              /* 有幾顆 CPU 在用（Step 42）*/
 };
 
-struct psent {
-    unsigned int pid;
+struct psent {                      /* 一條執行緒一格（Step 49）*/
+    unsigned int pid;               /* 哪一個行程 */
+    unsigned int tid;               /* 它自己的號碼；行程的第一條和 pid 一樣 */
     int cpu;                        /* 正在第幾顆 CPU 上跑；沒在跑是 -1（Step 42）*/
     char state[12];                 /* "running"、"ready"、"blocked"、"zombie"…… */
     char name[16];

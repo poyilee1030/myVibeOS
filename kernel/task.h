@@ -41,7 +41,7 @@ enum task_state {
 /* PCB（Process Control Block）。esp 必須是第一個欄位：switch.S 用 (%eax) 直接存取它。 */
 struct task {
     uint32_t esp;                 /* 被換下來時的堆疊指標：callee-saved 暫存器與返回位址都存在那裡 */
-    uint32_t pid;
+    uint32_t pid;                 /* 自己的號碼。一個行程的第一條，號碼就是行程的（Step 49）*/
     enum task_state state;
     char name[TASK_MAX_NAME];
     void (*entry)(void);          /* 第一次被換進來時要呼叫的函式 */
@@ -79,15 +79,20 @@ struct regs;
 struct task *task_fork(const struct regs *r, struct process *p);
 void task_exec(const char *name, const struct user_image *u);   /* exec：目前的 task 換上新的名字與位址空間，並切過去（Step 26）*/
 void task_yield(void);                                 /* 讓給下一個 READY 的 task（沒有別人就直接回來）*/
-void task_exit(void) __attribute__((noreturn));        /* 結束自己：變成 zombie、換走，永遠不回來 */
-void task_exit_with(int32_t code) __attribute__((noreturn));   /* 同上，帶結束碼（Step 15）*/
+void task_exit(void) __attribute__((noreturn));        /* 結束自己這一條：變成 zombie、換走，永遠不回來。是行程的最後一條的話，行程也結束 */
+void task_exit_with(int32_t code) __attribute__((noreturn));   /* 整個行程結束，帶結束碼（Step 15、49）*/
 int  task_wait(uint32_t pid, int32_t *code);          /* 睡著等 joinable 的 task 結束、收走結束碼；0 = 成功，-1 = 沒有這個 pid，-EINTR = 收到 signal */
+int  task_join(uint32_t tid, int32_t *value);         /* 同一個行程的另一條（Step 49）：0；沒有這一條、或已經有人收走 -ESRCH；自己 -EINVAL；-EINTR */
+/* task_thread（Step 49）：目前這個行程多一條執行緒，從 fn(arg) 開始，使用者堆疊從 top 往下。回它的號碼或 -errno */
+int32_t task_thread(uint32_t fn, uint32_t arg, uint32_t top);
+void task_end_others(struct task *stays);              /* 整個行程不做了，除了 stays（0 = 一條都不留）：記下來、叫醒睡著的。中斷要關著 */
 int  task_kill(uint32_t pid);                          /* 把別的 task 變成 zombie；0 = 成功，-1 = 沒有這個 pid 或不能殺 */
 int  task_sleep(uint32_t ticks);                       /* 睡到至少 ticks 個 tick 之後（Step 25）；0，或被 signal 打斷 -EINTR */
 void task_cpu_loop(uint32_t kstack_top) __attribute__((noreturn));   /* 其他 CPU 的 idle：拿著大鎖、關著中斷進來（Step 41）*/
 void task_stop(const struct vm *vm);                   /* 用 vm 的行程正在別顆上跑的話，停住它，直到這一顆放掉大鎖（Step 42）；0 = 搬完了 */
 void task_idle(void);                                  /* 只給 pid 0 與各顆的 idle（中斷要關著）：有別人可跑就讓出，沒有就 hlt 到下一個中斷 */
 void task_ready(struct task *t);                       /* BLOCKED → READY，並找一顆 CPU 來跑它（wait.c、signal.c 用，要拿著 sched_lock）*/
+void task_release(struct process *p);                   /* p 結束了的每一條都不用等人收了：下一次 reap 就回收（Step 49）*/
 struct task *task_current(void);
 struct task *task_first(void);                         /* 環上的第一個（pid 0）：要看每一個 task 時從這裡起，沿著 next 走回來為止 */
 int  task_in_dir(uint16_t dir);                         /* 有沒有還活著的 task 的目前目錄是它（Step 38）*/
@@ -98,7 +103,7 @@ const char *task_state_name(enum task_state s);
 /* 給 ps：關著中斷把環上每個 task 的 pid、狀態、名字抄一份（最多 max 個），回傳抄了幾個。
  * 不能邊走環邊印：印字時中斷開著，IRQ0 可能在中途 reap 掉下一個 PCB。 */
 struct task_info {
-    uint32_t pid;
+    uint32_t pid, tid;                                 /* 行程的號碼；自己的 */
     enum task_state state;
     uint32_t cpu;
     char name[TASK_MAX_NAME];

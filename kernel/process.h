@@ -34,10 +34,16 @@ struct process {
     struct wait_queue exited;     /* 等它結束的人（process_wait）*/
     uint32_t parent;              /* 父行程的 pid（Step 20）：只有它能 wait；它先結束就改成 0 */
     int      orphan;              /* 1 = 父行程先走了，由 pid 0 的 process_reap_orphans 收 */
+    int      ending;              /* 1 = 除了 stays，其他的都要結束：走到回 ring 3 的門口就自己走出去（Step 49）*/
+    struct task *stays;           /* exec 的那一條；0 = 一條都不留（exit、出錯、signal）*/
 };
 
 static inline struct vm *task_vm(const struct task *t) { return t->proc->vm; }
 static inline uint32_t   task_pd(const struct task *t) { return t->proc->vm ? t->proc->vm->pd : 0; }   /* 跑它的時候 CR3 要是哪一份；0 = kernel 的 */
+
+#define THREAD_MAX 16                 /* 一個行程最多幾條，含結束了還沒有人 join 的 */
+
+static inline int must_leave(const struct task *t) { return t->proc->ending && t->proc->stays != t; }
 
 struct process *process_new(struct vm *vm);                     /* 一個還沒有 task 的行程：組、目錄和目前這個一樣，其他是空的。refs = 0；heap 不夠回 0 */
 void process_put(struct process *p);                            /* 少一個人指著它；最後一個走了就還掉（vm 不在這裡拆）*/

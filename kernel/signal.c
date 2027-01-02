@@ -46,7 +46,7 @@ static int valid(int sig) {
 }
 
 int signal_pending(const struct task *t) {
-    return (t->proc->pending & ~t->blocked) != 0;
+    return must_leave(t) || (t->proc->pending & ~t->blocked) != 0;
 }
 
 /* 送給行程，由其中一個 task 去處理（Step 49）。有人醒著就等他自己走到門口；大家都睡著才叫醒一個，叫醒全部的話，沒有處理到的也會白白回 -EINTR。
@@ -63,7 +63,7 @@ void signal_send(struct process *p, int sig) {
                 continue;
             }
             if (t->state == TASK_BLOCKED && t->interruptible) {
-                sleeper = t;
+                sleeper = sleeper ? sleeper : t;
             } else {
                 awake = 1;
             }
@@ -152,6 +152,9 @@ void signal_deliver(struct regs *r) {
         return;                        /* 回 ring 0：kernel 做到一半，等它做完 */
     }
     klock_need();                      /* Step 43：有的 system call 沒有拿大鎖就進來了 */
+    if (must_leave(t)) {
+        task_exit();                   /* Step 49：別條說整個行程不做了。結束碼它已經寫好了 */
+    }
     uint32_t ready = p->pending & ~t->blocked;
     int sig = SIGKILL;
     if (!(ready & BIT(SIGKILL))) {
