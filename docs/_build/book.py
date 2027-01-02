@@ -213,7 +213,7 @@ CHAPTERS = [
          title="視窗裡的 shell：pty 與終端機", rev="a8b59aa", tools=TOOLS_SHIM),
     dict(key="step57", file="step57.html", num="57", badge="STEP 57", phase=PHASE15,
          label="Step 57", short="文字編輯器",
-         title="文字編輯器：控制碼、方向鍵與存檔", rev="6d886d2", tools=TOOLS_SHIM),
+         title="文字編輯器：控制碼、方向鍵與存檔", rev="9834e98", tools=TOOLS_SHIM),
     dict(key="step58", file="step58.html", num="58", badge="STEP 58", phase=PHASE15,
          label="Step 58", short="編譯器的骨架",
          title="編譯器的骨架：從原始碼到 ELF", rev="e71d112", tools=TOOLS_SHIM),
