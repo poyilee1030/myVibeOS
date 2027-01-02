@@ -124,9 +124,11 @@ static void raw(void) {
         exit(-futex_wait(&words[1], 0));
     }
     sleep(50);
+    label("asleep on the same address in another process: woke ");
+    putd(futex_wake(&words[1], 9));
     kill(pid, SIGTERM);
     wait(pid, &v);
-    label("a signal wakes it: ");
+    puts("; a signal wakes it: ");
     putd(-v);
     puts("\n");
 }
