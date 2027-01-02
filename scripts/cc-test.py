@@ -233,6 +233,17 @@ def special(d):
             f.write("int main() { }\n")
         r = subprocess.run([CC, "t.txt", name], cwd=d, capture_output=True, text=True, env=ENV)
         assert r.returncode == 1 and "it is one of the source files" in r.stderr and open(f"{d}/t.txt").read() == "int main() { }\n", r.stderr
+    # 好幾個原始檔：前面的名字後面看得到；錯誤說的是那一個檔案、它自己的第幾行
+    for a, b, want in (("int g;\n\n\nint f(int x) { return x + g; }\n", "int main() {\n    g = 2;\n    return f(3);\n}\n", 5),
+                       ("int f() {\n\n\n    return 1;\n}\n", "int main() {\n    return f(1);\n}\n", "b.c:2: wrong number of arguments for 'f'\n"),
+                       ("int f();\n\nint h() { return f(); }\n", "\nint main() { return h(); }\n", "a.c:3: it is declared, but nobody wrote it: 'f'\n"),
+                       ("int f() {\n\n", "}\nint main() { return 0; }\n", "a.c:1: expected '}', found the end of the file\n")):
+        for name, s in (("a.c", a), ("b.c", b)):
+            with open(f"{d}/{name}", "w") as f:
+                f.write(s)
+        r = subprocess.run([CC, "a.c", "b.c", "ab.elf"], cwd=d, capture_output=True, text=True, env=ENV)
+        assert r.stderr == (want if isinstance(want, str) else ""), r.stderr
+        assert isinstance(want, str) or execute(d, open(f"{d}/ab.elf", "rb").read())[0] == want
     with open(f"{d}/t.elf", "w") as f:                        # 上一次的產物還在，這次編不出來：不能留著舊的
         f.write("old")
     with open(f"{d}/t.c", "w") as f:
