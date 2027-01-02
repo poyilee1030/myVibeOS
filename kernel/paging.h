@@ -23,6 +23,8 @@
 
 #define PG_SWAPPED   0x800   /* bit 11，而且 P = 0：這一頁在硬碟的 swap 區，bit 31–12 是第幾格（Step 36，swap.h）*/
 
+#define PG_DEVICE    0x800   /* 同一個位元，而且 P = 1：裝置的記憶體，不是 RAM。不歸 PMM 管，所以不數人數、拿掉時不還（Step 52）*/
+
 #define IDENTITY_LIMIT  0x400000u    /* 一對一映射到這裡為止（4 MB = 一張 page table）*/
 #define DEMAND_START    0xD0000000u  /* 需求分頁區：這個範圍裡第一次碰到的頁，#PF handler 當場配一頁 */
 #define DEMAND_END      0xE0000000u

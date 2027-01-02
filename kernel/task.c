@@ -25,6 +25,7 @@
 #include "paging.h"
 #include "heap.h"
 #include "io.h"
+#include "screen.h"
 #include "vga.h"
 #include "gdt.h"
 #include "file.h"
@@ -540,6 +541,7 @@ void task_exit(void) {
     schedule();
     /* 走到這裡表示 schedule 找不到任何 READY 的 task（pid 0 不會 exit，正常不會發生）：
      * 印出來再停，不要關著中斷默默 hlt，否則整台機器靜悄悄地卡住 */
+    screen_leave();
     vga_write("task_exit: PANIC: no task left to run\n");
     for (;;) {
         __asm__ volatile ("cli; hlt");

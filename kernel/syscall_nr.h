@@ -55,7 +55,8 @@
 #define SYS_GETTID  41    /* gettid()                這一條的號碼；第一條的和 pid 一樣（Step 49）*/
 #define SYS_FUTEX_WAIT 42 /* futex_wait(addr, val)   *addr 還是 val 就睡，被叫醒回 0；不是了 -EAGAIN（Step 51）*/
 #define SYS_FUTEX_WAKE 43 /* futex_wake(addr, n)     叫醒睡在 addr 上的最多 n 個，回傳叫醒幾個；只限同一個行程 */
-#define SYS_COUNT   44
+#define SYS_SCREEN_OPEN 44 /* screen_open(&info, font)  換成圖形模式，回傳代表畫面的 fd；mmap 它拿到像素，關掉就換回文字（Step 52）*/
+#define SYS_COUNT   45
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -95,6 +96,7 @@
 #define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）；正在執行，不能寫（Step 35）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
 #define EEXIST      17    /* 已經有這個名字了（Step 38）*/
+#define ENODEV      19    /* 沒有這個裝置（Step 52）*/
 #define ENOTDIR     20    /* 路徑中間的那一段不是目錄（Step 38）*/
 #define EISDIR      21    /* 是目錄，不能當成檔案打開、刪掉（Step 38）*/
 #define EINVAL      22    /* 參數不合理 */
@@ -164,5 +166,11 @@ struct connent {                    /* 一條 TCP 連線（Step 44）*/
     unsigned int peer, peer_port;   /* 對方的位址與 port */
     char state[16];                 /* "ESTABLISHED"、"TIME_WAIT"……；"LISTEN" 的沒有對方，是 0（Step 48）*/
 };
+
+struct screeninfo {                 /* 圖形模式的畫面（Step 52）*/
+    unsigned int width, height;     /* 幾個像素 */
+    unsigned int row_bytes;         /* 一列幾個 bytes；不一定是寬 × 4 */
+};
+#define FONT_BYTES  4096            /* 256 個字，每個 16 列，一列 1 byte（最左邊的點是 bit 7）*/
 
 #endif /* SYSCALL_NR_H */

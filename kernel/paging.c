@@ -341,12 +341,12 @@ int pd_unmap(uint32_t pd, uint32_t virt) {
     if (!table || !(table[PT_INDEX(virt)] & PG_PRESENT)) {
         return -1;
     }
-    uint32_t frame = FRAME(table[PT_INDEX(virt)]);
+    uint32_t frame = FRAME(table[PT_INDEX(virt)]), device = table[PT_INDEX(virt)] & PG_DEVICE;
     table[PT_INDEX(virt)] = 0;
     if (read_cr3() == pd) {
         __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
     }
-    return user_frame_free(frame);             /* 先拿掉翻譯、再還頁框：順序反了，別人可能拿到還看得到的頁 */
+    return device ? 0 : user_frame_free(frame);   /* 先拿掉翻譯、再還頁框：順序反了，別人可能拿到還看得到的頁 */
 }
 
 /* -----------------------------------------------------------------------------
@@ -377,7 +377,7 @@ uint32_t pd_fork(uint32_t from) {
                 }
                 continue;
             }
-            if (pmm_share_frame(FRAME(st[j])) != 0) {
+            if (!(st[j] & PG_DEVICE) && pmm_share_frame(FRAME(st[j])) != 0) {
                 pd_destroy(to);                    /* 已經抄的都還回去；來源那邊標了 COW 也沒關係：寫的時候發現只剩自己，直接改回可寫 */
                 to = 0;
                 break;
@@ -510,10 +510,10 @@ uint32_t pd_destroy(uint32_t pd) {
         }
         uint32_t *t = (uint32_t *)FRAME(d[i]);
         for (uint32_t j = 0; j < 1024; j++) {
-            if (t[j] & PG_PRESENT) {
+            if ((t[j] & (PG_PRESENT | PG_DEVICE)) == PG_PRESENT) {
                 user_frame_free(FRAME(t[j]));  /* 程式的頁、堆疊頁 */
                 freed++;
-            } else if (t[j] & PG_SWAPPED) {
+            } else if (!(t[j] & PG_PRESENT) && (t[j] & PG_SWAPPED)) {
                 swap_drop(t[j]);               /* Step 36 */
             }
         }

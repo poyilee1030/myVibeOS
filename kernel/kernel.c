@@ -18,6 +18,7 @@
  *    spawn_selftest()             Step 20：SPAWN.ELF 在 ring 3 啟動、等待別的程式；它留下的孤兒由 pid 0 收
  *    abi_selftest()               Step 21：給 shell 用的新 system call 不信任使用者的指標與個數
  *    pci_init()                   Step 29：掃描 PCI 匯流排 0，找到網卡
+ *    screen_init()                Step 52：找顯示卡；平常還是文字模式
  *    e1000_init()                 Step 30：網卡驅動，DMA 與中斷收送封包
  *    smp_init()                   Step 40：從 ACPI 找出有幾顆 CPU，其他的叫醒、報到、睡著
  *    net_init()                   Step 31：netd 收封包，ARP 用 IP 位址問出 MAC
@@ -56,6 +57,7 @@
 #include "file.h"
 #include "swap.h"
 #include "pci.h"
+#include "screen.h"
 #include "e1000.h"
 #include "net.h"
 #include "arp.h"
@@ -3198,6 +3200,7 @@ void kernel_main(void) {
     print_result("signal", run_checked("SIGNAL.ELF"));   /* Step 28：處理函式、叫醒睡著的、sigreturn 不相信使用者 */
     pci_init();                         /* Step 29：匯流排 0 上有哪些裝置 */
     print_result("pci", pci_selftest());
+    screen_init();                      /* Step 52：有沒有能畫像素的顯示卡。換模式要等有人開 */
     int refuses = e1000_refuses();
     uint32_t before_nic = pmm_free_count();
     e1000_init();                       /* Step 30：映射暫存器、架環、開中斷 */

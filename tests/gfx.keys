@@ -1,0 +1,43 @@
+# tests/gfx.keys — Step 52：圖形模式。screendump 是 QEMU monitor 的指令：把現在的畫面存成圖檔，之後由 scripts/screen-check.py 看
+waitfor vibeOS> 
+enter mem
+waitfor vibeOS> 
+enter gfx font
+waitfor vibeOS> 
+enter cat readme.txt
+waitfor vibeOS> 
+sleep 0.3
+screendump build/gfx-before.ppm
+# 畫完等一個鍵。圖形模式時印的字（gfx: drawn）要等換回來才在畫面上
+enter gfx
+waitfor gfx: drawn
+screendump build/gfx-drawn.ppm
+sendkey a
+waitfor vibeOS> 
+sleep 0.3
+screendump build/gfx-after.ppm
+# 沒有好好結束的三種：Ctrl+C、寫壞指標、被別人 kill（在 gfx test 裡）
+enter gfx loop
+waitfor gfx: drawn
+sendkey ctrl-c
+waitfor vibeOS> 
+sleep 0.3
+screendump build/gfx-ctrlc.ppm
+enter gfx crash
+waitfor vibeOS> 
+sleep 0.3
+screendump build/gfx-crash.ppm
+enter gfx test
+waitfor vibeOS> 
+enter mem
+waitfor vibeOS> 
+sleep 0.3
+screendump build/gfx-test.ppm
+# 圖形模式的時候 kernel 停機了（monitor 送一個 NMI）：要先換回文字，才看得到為什麼
+enter gfx loop
+waitfor gfx: drawn
+nmi
+waitfor System halted.
+sleep 0.3
+screendump build/gfx-panic.ppm
+quit

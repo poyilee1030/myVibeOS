@@ -58,6 +58,11 @@ static uint32_t pages_of(const struct vm_area *a) {
     return (PAGE_UP(a->end) - a->start) / PAGE_SIZE;
 }
 
+/* 登記這一段要答應幾頁。裝置的記憶體不用頁框 */
+static uint32_t to_promise(const struct vm_area *a) {
+    return a->flags & VM_DEVICE ? 0 : pages_of(a);
+}
+
 /* 不在記憶體裡的這一頁，還欠一個頁框嗎。沒配過的都欠。
  * Step 36：搬到硬碟上的，佔著的是 swap 的一格，不欠；和別人指著同一格的欠：誰要用誰讀一份 */
 static int page_owed(uint32_t pte) {
@@ -123,7 +128,7 @@ int vm_add(struct vm *vm, int slot, const struct vm_area *want) {
             return VM_OVERLAP;                     /* 一頁只能屬於一段：權限、帳與內容都是一頁算一次 */
         }
     }
-    if (pmm_promise(pages_of(&a)) != 0) {
+    if (pmm_promise(to_promise(&a)) != 0) {
         return VM_NO_MEMORY;
     }
     if (a.file) file_hold(a.file);                 /* 之後 fd 關掉也沒關係，檔案也刪不掉（-EBUSY）*/
@@ -296,13 +301,42 @@ static uint32_t find_gap(const struct vm *vm, uint32_t len) {
     return at;
 }
 
+/* len bytes 放得下的位子：哪一格、從哪裡起。沒有回 0 */
+static uint32_t find_place(const struct vm *vm, uint32_t len, int *slot) {
+    *slot = VM_MAPS;
+    while (*slot < VM_AREAS && vm->area[*slot].end) ++*slot;
+    return *slot < VM_AREAS && len <= USER_SPACE_END - USER_MMAP_LOW ? find_gap(vm, PAGE_UP(len)) : 0;
+}
+
+/* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
+ *  Step 50：而且要在登記之前。登記了，別條就能在那裡 #PF，兩顆會同時各配一張 */
+static int add_tables(struct vm *vm, uint32_t at, uint32_t len) {
+    for (uint32_t v = at; v < at + len; v = (v & ~(LARGE_REGION - 1)) + LARGE_REGION) {
+        if (pd_table(vm->pd, v) != 0) return -1;
+    }
+    return 0;
+}
+
+int32_t vm_map_device(struct vm *vm, struct file *f, uint32_t phys, uint32_t len) {
+    int slot;
+    uint32_t at = find_place(vm, len, &slot);
+    if (!at || add_tables(vm, at, len) != 0) {
+        return -ENOMEM;
+    }
+    for (uint32_t i = 0; i < PAGE_UP(len); i += PAGE_SIZE) {   /* 先映射、再登記：登記了還沒映射，別條在那裡 #PF 會拿到一頁 RAM */
+        pd_map(vm->pd, at + i, phys + i, PG_USER | PG_WRITE | PG_SHARED | PG_DEVICE);
+    }
+    struct vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | VM_SHARED | VM_DEVICE, .file = f };
+    vm_add(vm, slot, &a);                          /* 位子剛找過，答應 0 頁：不會失敗 */
+    return (int32_t)at;
+}
+
 int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags) {
-    int slot = VM_MAPS;
+    int slot;
     if (len == 0 || (flags & ~(uint32_t)MAP_SHARED) || (f && flags)) {
         return -EINVAL;                            /* 共用又寫得回檔案的映射要有 page cache，我們沒有 */
     }
-    while (slot < VM_AREAS && vm->area[slot].end) slot++;
-    uint32_t at = slot < VM_AREAS && len <= USER_SPACE_END - USER_MMAP_LOW ? find_gap(vm, PAGE_UP(len)) : 0;
+    uint32_t at = find_place(vm, len, &slot);
     if (!at) {
         return -ENOMEM;
     }
@@ -317,12 +351,7 @@ int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint
             return -ENOMEM;
         }
     }
-    /* page table 現在就配好（每 4 MB 一張）：它不在答應的頁數裡，等 #PF 時才發現沒有頁框可以放它，就說不出口了。
-     *  Step 50：而且要在登記之前。登記了，別條就能在那裡 #PF，兩顆會同時各配一張 */
-    for (uint32_t v = at; v < at + len; v = (v & ~(LARGE_REGION - 1)) + LARGE_REGION) {
-        if (pd_table(vm->pd, v) != 0) return -ENOMEM;
-    }
-    if (vm_add(vm, slot, &a) != 0) {
+    if (add_tables(vm, at, len) != 0 || vm_add(vm, slot, &a) != 0) {
         return -ENOMEM;
     }
     int e = 0;

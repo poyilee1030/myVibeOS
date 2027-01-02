@@ -23,6 +23,7 @@
 #include "console.h"
 #include "pipe.h"
 #include "socket.h"
+#include "screen.h"
 #include "io.h"
 #include "lock.h"
 
@@ -262,6 +263,10 @@ int file_to_map(struct task *t, int fd, struct file **f, uint32_t *size) {
     if (!*f) {
         return -EBADF;
     }
+    if ((*f)->kind == FILE_SCREEN) {
+        *size = screen_bytes();
+        return 0;
+    }
     int e = (*f)->kind != FILE_FAT ? -EINVAL : refresh(*f) != 0 ? -EIO : 0;   /* pipe、socket、主控台沒有「第幾個 byte」 */
     if (e) {
         file_put(*f);
@@ -344,6 +349,7 @@ static int read_from(struct file *f, uint32_t ubuf, uint32_t len) {
     case FILE_PIPE_READ:  return pipe_read(f->pipe, ubuf, len);
     case FILE_PIPE_WRITE: return -EBADF;                       /* 寫端不能讀 */
     case FILE_SOCKET:     return sock_read(f->sock, ubuf, len);
+    case FILE_SCREEN:     return -EINVAL;                      /* 像素用 mmap 拿 */
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -358,6 +364,7 @@ static int write_to(struct file *f, uint32_t ubuf, uint32_t len) {
     case FILE_PIPE_READ:  return -EBADF;                       /* 讀端不能寫 */
     case FILE_PIPE_WRITE: return pipe_write(f->pipe, ubuf, len);
     case FILE_SOCKET:     return sock_write(f->sock, ubuf, len);
+    case FILE_SCREEN:     return -EINVAL;
     case FILE_FAT:        break;
     }
     mutex_lock(&f->pos);
@@ -460,6 +467,9 @@ void file_put(struct file *f) {
     case FILE_SOCKET:
         sock_close(f->sock);
         break;
+    case FILE_SCREEN:
+        screen_leave();
+        break;
     case FILE_FAT:
         irq = irq_save();
         for (struct file **p = &open_files; *p; p = &(*p)->next_open) {
@@ -525,6 +535,24 @@ static int new_socket(struct task *t, int kind, uint32_t timeout_ms, struct sock
     f->kind = FILE_SOCKET;
     f->refs = 1;
     f->off = 0;
+    return install(t, f);
+}
+
+/* Step 52：拿著這個 fd（與它的 mmap）的人都走了，就換回文字。程式當掉、被殺也一樣：行程結束時 fd 全部會關 */
+int file_screen(struct task *t, struct screeninfo *info, uint8_t *font) {
+    if (free_fd(t, 0) < 0) {
+        return -EMFILE;
+    }
+    struct file *f = kmalloc(sizeof *f);
+    if (!f) {
+        return -ENOMEM;
+    }
+    int e = screen_enter(info, font);
+    if (e) {
+        kfree(f);
+        return e;
+    }
+    *f = (struct file){ .kind = FILE_SCREEN, .refs = 1 };
     return install(t, f);
 }
 

@@ -36,6 +36,7 @@
 #include "disk.h"
 #include "swap.h"
 #include "futex.h"
+#include "screen.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -337,6 +338,12 @@ static int32_t sys_mmap(struct regs *r) {
             return e;
         }
     }
+    if (f && f->kind == FILE_SCREEN) {     /* Step 52：這是裝置的記憶體，寫了就在畫面上，所以一定是共用的 */
+        int32_t at = -EINVAL;
+        if (r->ecx > 0 && r->ecx <= size && r->edx == MAP_SHARED) at = vm_map_device(task_vm(t), f, screen_frame(), r->ecx);
+        file_put(f);
+        return at;
+    }
     int32_t at = task_vm(t) ? vm_mmap(task_vm(t), f, size, r->ecx, r->edx) : -EINVAL;
     if (f) file_put(f);
     return at;
@@ -380,6 +387,25 @@ static int32_t sys_netstat(struct regs *r) {
         }
     }
     return (int32_t)n;
+}
+
+/* Step 52：字型有 4 KB，kernel 的堆疊放不下，借 heap。先確定兩個地方都放得下才換模式 */
+static int32_t sys_screen_open(struct regs *r) {
+    struct screeninfo info;
+    if (!user_range_ok(r->ebx, sizeof info, 1) || !user_range_ok(r->ecx, FONT_BYTES, 1)) {
+        return -EFAULT;
+    }
+    uint8_t *font = kmalloc(FONT_BYTES);
+    if (!font) {
+        return -ENOMEM;
+    }
+    int fd = file_screen(task_current(), &info, font);
+    if (fd >= 0 && (copy_to_user(r->ebx, &info, sizeof info) != 0 || copy_to_user(r->ecx, font, FONT_BYTES) != 0)) {
+        file_close(task_current(), fd);
+        fd = -EFAULT;
+    }
+    kfree(font);
+    return fd;
 }
 
 /* Step 28：signal 與 process group，實作在 signal.c */
@@ -470,6 +496,7 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_GETTID] = sys_gettid,
     [SYS_FUTEX_WAIT] = sys_futex_wait,
     [SYS_FUTEX_WAKE] = sys_futex_wake,
+    [SYS_SCREEN_OPEN] = sys_screen_open,
 };
 
 /* syscall_free（Step 43）：這個 system call 可以不拿大鎖就開始嗎。問的都是自己的東西（自己的 fd 表），所以問的時候也不用鎖 */

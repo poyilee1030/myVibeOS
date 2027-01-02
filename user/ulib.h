@@ -72,6 +72,10 @@ static inline int netstat(struct connent *list, int max)  { return syscall3(SYS_
  *  回傳位址，或負的錯誤碼（使用者區在 0x80000000 以下，位址一定是正的）*/
 static inline int mmap(int fd, int len, int flags)        { return syscall3(SYS_MMAP, fd, len, flags); }
 static inline int munmap(int addr)                        { return syscall3(SYS_MUNMAP, addr, 0, 0); }
+/* Step 52：換成圖形模式。font 要放得下 FONT_BYTES。回傳代表畫面的 fd：mmap(fd, 列數 × row_bytes, MAP_SHARED) 拿到像素。
+ *  所有拿著它的人（fork 出來的也算）都關掉或結束之後，畫面自己換回文字 */
+static inline int screen_open(struct screeninfo *info, unsigned char *font) { return syscall3(SYS_SCREEN_OPEN, (long)info, (long)font, 0); }
+
 /* touch_all：把自己的 text、data、.bss 都碰一遍。Step 35 起它們用到才讀進來，要數頁框或磁區的程式先呼叫它，
  * 不然剛好第一次跑到的那一頁也會算進去。sbrk(0) 還沒長之前就是 .bss 的結尾 */
 static inline void touch_all(void) {

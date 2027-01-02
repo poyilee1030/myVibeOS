@@ -13,7 +13,7 @@
 #include "fat.h"
 #include "wait.h"
 
-enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE, FILE_SOCKET };
+enum file_kind { FILE_CONSOLE, FILE_FAT, FILE_PIPE_READ, FILE_PIPE_WRITE, FILE_SOCKET, FILE_SCREEN };
 
 struct pipe;
 struct socket;
@@ -35,6 +35,7 @@ struct file {                          /* 開檔物件，從 heap 拿（主控�
 
 struct process;
 struct task;
+struct screeninfo;
 
 /* 下面三個回傳 0 以上 = 成功（open 回 fd、read 回讀了幾個 byte）；負數 = -errno */
 int  file_open(struct task *t, const char *name, uint32_t flags); /* name 已經在 kernel 裡；flags：O_CREATE、O_TRUNC、O_APPEND（Step 23、37）*/
@@ -66,6 +67,7 @@ void file_run(struct file *f);                                     /* 要執行�
 void file_hold(struct file *f);                                    /* 多一個人用 */
 void file_put(struct file *f);                                     /* 少一個人用；最後一個走了才真的關 */
 int  file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len);   /* 從 off 讀進 kernel 的緩衝區，不動 f->off。讀了幾個，壞了 -1 */
+int  file_screen(struct task *t, struct screeninfo *info, uint8_t *font);   /* Step 52：換成圖形模式，佔一個 fd；回 fd 或 -errno */
 int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小。成功時多拿了一份參考，用完要 file_put（Step 49）*/
 
 #endif /* FILE_H */
