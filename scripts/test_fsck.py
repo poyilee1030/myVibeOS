@@ -9,8 +9,10 @@ import sys
 import fsck
 
 GOOD = bytearray(open(sys.argv[1] if len(sys.argv) > 1 else "build/fs.img", "rb").read())
-FAT = [17 * 512, 19 * 512]                 # 兩份 FAT 從哪個 byte 起（mkfat.py 的佈局）
-ROOT = 21 * 512
+RESERVED, NFATS, _, TOTAL, _, FATSZ = struct.unpack("<HBHHBH", GOOD[14:24])   # BPB：這幾個數字會變（Step 52 從 264 KB 加大到 512 KB）
+FAT = [(RESERVED + i * FATSZ) * 512 for i in range(NFATS)]                    # 兩份 FAT 從哪個 byte 起
+ROOT = (RESERVED + NFATS * FATSZ) * 512
+DATA = ROOT // 512 + 4                                                        # 根目錄 64 項，4 個磁區
 
 
 def fat_set(img, n, v, copies=(0, 1)):
@@ -48,11 +50,11 @@ DOCS = entry_of(GOOD, b"DOCS       ")    # 目錄：一個 cluster，裡面有 .
 
 def data_of(at):
     """目錄項 at 指到的 cluster 從哪個 byte 起"""
-    return (25 + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
+    return (DATA + struct.unpack("<H", GOOD[at + 26:at + 28])[0] - 2) * 512
 
 
 DEEP = data_of(DOCS) + 3 * 32
-UNUSED = next(c for c in range(2, 505) if fat_get(GOOD, c) == 0)
+UNUSED = next(c for c in range(2, 2 + TOTAL - DATA) if fat_get(GOOD, c) == 0)
 
 
 def size(at, v):

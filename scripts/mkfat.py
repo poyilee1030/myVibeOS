@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mkfat.py — 把一個目錄做成 FAT12 磁碟映像（Step 16）
 
-  python3 scripts/mkfat.py fs build/fs.img 528 [名稱=路徑 ...]
+  python3 scripts/mkfat.py fs build/fs.img 1024 [名稱=路徑 ...]
 
 後面的「名稱=路徑」是額外放進根目錄的檔案（Step 17：建置出來的 ELF），排在 fs/ 的東西之後：
 fs/ 裡的檔案先配 cluster，所以它們的位置不會因為 ELF 的大小（依工具鏈而不同）而改變。
@@ -14,13 +14,13 @@ fs/ 裡的子目錄（Step 38）照樣做進去：每個目錄自己一條 clust
 佈局（每個磁區 512 bytes，一個 cluster = 1 個磁區）：
   磁區 0        boot sector（BPB：其他部分有多大）
   磁區 1–16     日誌（Step 39）：在 FAT 的「保留區」裡，不認得它的工具會跳過。全 0 = 沒有要重做的
-  磁區 17–18    FAT #1
-  磁區 19–20    FAT #2（一模一樣的備份）
-  磁區 21–24    根目錄：64 個目錄項 × 32 bytes = 2048 bytes
-  磁區 25 起    資料區：cluster 2 = 磁區 25，cluster n = 磁區 25 + (n − 2)
+  磁區 17–19    FAT #1
+  磁區 20–22    FAT #2（一模一樣的備份）
+  磁區 23–26    根目錄：64 個目錄項 × 32 bytes = 2048 bytes
+  磁區 27 起    資料區：cluster 2 = 磁區 27，cluster n = 磁區 27 + (n − 2)
 
 為了讓 kernel 的 FAT 驅動「一定要照 FAT 走」，cluster 故意不連續配：
-第 k 個配出去的 cluster 是 2 + (7k mod 503)。7 與 503 互質，所以每個 cluster 剛好輪到一次，
+第 k 個配出去的 cluster 是 2 + (7k mod 997)。7 與 997 互質，所以每個 cluster 剛好輪到一次，
 相鄰兩個差 7（奇數），FAT12 的奇數項與偶數項都會用到。
 
 根目錄裡另外放兩個「不是檔案」的目錄項，測驅動有沒有跳過：
@@ -34,7 +34,7 @@ SECTOR = 512
 LOG_SECTORS = 16      # 日誌：標記 1 個、內容最多 15 個（kernel/journal.h 的 JOURNAL_MAX）
 RESERVED = 1 + LOG_SECTORS    # boot sector 與日誌（Step 39）
 NFATS = 2
-FAT_SECTORS = 2       # 503 個 cluster × 1.5 bytes = 758 bytes；第 341 項剛好跨在兩個磁區上
+FAT_SECTORS = 3       # 997 個 cluster × 1.5 bytes = 1499 bytes；第 341 項剛好跨在兩個磁區上
 ROOT_ENTRIES = 64
 ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR
 MEDIA = 0xF8          # 硬碟
