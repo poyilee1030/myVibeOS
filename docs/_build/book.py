@@ -203,7 +203,7 @@ CHAPTERS = [
          title="滑鼠，與按下、放開都看得到的按鍵", rev="3a242ed", tools=TOOLS_SHIM),
     dict(key="step54", file="step54.html", num="54", badge="STEP 54", phase=PHASE14,
          label="Step 54", short="疊起來的視窗",
-         title="疊起來的視窗：合成與重畫", rev="71f60a6", tools=TOOLS_SHIM),
+         title="疊起來的視窗：合成與重畫", rev="d826b30", tools=TOOLS_SHIM),
     dict(key="step55", file="step55.html", num="55", badge="STEP 55", phase=PHASE14,
          label="Step 55", short="別的程式的視窗",
          title="別的程式也能開視窗：shm 與 poll", rev="d5e5d6a", tools=TOOLS_SHIM),

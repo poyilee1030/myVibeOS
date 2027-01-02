@@ -32,6 +32,7 @@
 #define MAX_DIRTY   8
 #define KEY_F2      0x3C
 #define KEY_F5      0x3F
+#define KEY_CAPS    0x3A
 #define KEY_F12     0x58
 
 struct rect { int x, y, w, h; };
@@ -58,6 +59,7 @@ static int mx, my;
 static struct window *dragged;                    /* 正在拖的；grab 是按下去的地方離它的左上角多遠 */
 static int grab_x, grab_y;
 static struct window *held;                       /* 在它的內容上按下去的：放開也要告訴它，不管滑鼠到哪裡了 */
+static struct keys keys;
 static struct window *key_to[256];                /* 每個鍵是誰收到「按下」的：「放開」要給同一個，焦點換走了也一樣 */
 static int pointer_moved;
 static struct rect dirty[MAX_DIRTY];
@@ -90,11 +92,12 @@ static struct rect pointed(void)                   { return (struct rect){ mx, m
 /* 包住兩個的那一塊不比兩個加起來大，就併成一個：拖視窗時，舊的位置與新的位置幾乎疊在一起，分開畫等於畫兩次。
  *  併完之後可能又能和別的併，所以從頭再看。格子用完了就不管大小，全部併成一個 */
 static void damage(struct rect r) {
+    int full = dirties == MAX_DIRTY;              /* 先記下來：併掉一個就不是 8 了 */
     r = common(r, (struct rect){ 0, 0, screen.w, screen.h });
     if (!r.w) return;
     for (int i = 0; i < dirties; i++) {
         struct rect both = around(dirty[i], r);
-        if (area(both) <= area(dirty[i]) + area(r) || dirties == MAX_DIRTY) {
+        if (area(both) <= area(dirty[i]) + area(r) || full) {
             r = both;
             dirty[i] = dirty[--dirties];
             i = -1;
@@ -208,9 +211,10 @@ static struct window *at_pointer(void) {
 static void type(struct window *w, int c) {
     int cols = (w->in.w - 16) / GLYPH_W, rows = (w->in.h - 16) / GLYPH_H;
     char s[2] = { (char)c, 0 };
-    if (c == '\b' && w->col > 0) w->col--;
+    int erase = c == '\b' && w->col > 0;
+    w->col -= erase;
     int x = 8 + w->col * GLYPH_W, y = 8 + w->row * GLYPH_H;
-    fill(&w->in, x, y, GLYPH_W, GLYPH_H, w->paper);
+    if (c >= ' ' || erase) fill(&w->in, x, y, GLYPH_W, GLYPH_H, w->paper);      /* Tab、Esc 沒有字：別把那一格擦掉 */
     if (c >= ' ') {
         text(&w->in, font, x, y, s, 0x000000);
         w->col++;
@@ -260,6 +264,12 @@ static void become(char *name, int events, int requests, int pixels) {
     exit(1);                                      /* 沒有這個程式：桌面讀到檔尾，視窗就不見了 */
 }
 
+/* 每個程式自己記 Caps Lock，都從「沒有」開始：替它按一次 */
+static void caps(struct window *w) {
+    tell(w, EV_KEY, KEY_CAPS, EV_DOWN, 0);
+    tell(w, EV_KEY, KEY_CAPS, EV_UP, 0);
+}
+
 static void launch(const char *name) {
     static int nth;                               /* 第幾個開的：每個往右下移一點，不要完全蓋住 */
     int w = 200, h = 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
@@ -284,6 +294,7 @@ static void launch(const char *name) {
         close(pixels);                            /* 映射還在 */
         if (new->pid > 0) tell(new, EV_SIZE, 0, w, h);
         else              new->pid = -1;          /* fork 不出來：和程式一開始就結束一樣，等一下讀到檔尾就拿掉 */
+        if (keys.caps) caps(new);
         return;
     }
     puts("desk: cannot open another window\n");
@@ -409,11 +420,11 @@ static void check(void) {
 }
 
 /* 先看按鍵與滑鼠，全部看完；拖的時候排了十次移動，只要最後的位置。回 1 = 要離開了 */
-static int input(int fd, struct keys *keys) {
+static int input(int fd) {
     struct event e[16];
     int n = read(fd, (char *)e, sizeof e);
     for (int i = 0; i < n / (int)sizeof e[0]; i++) {
-        int c = key_char(keys, &e[i]), down = e[i].x == EV_DOWN;
+        int c = key_char(&keys, &e[i]), down = e[i].x == EV_DOWN;
         if (e[i].type == EV_MOVE) {
             moved(e[i].x, e[i].y);
         } else if (e[i].type == EV_BUTTON && e[i].code == 0) {
@@ -428,6 +439,8 @@ static int input(int fd, struct keys *keys) {
                 paint();                          /* 前面的事先畫完，才能比 */
                 check();
             }
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_CAPS) {
+            for (int j = 0; down && j < count; j++) caps(order[j]);        /* 不管焦點在誰，每個人都要知道 */
         } else if (e[i].type == EV_KEY) {
             key(&e[i], c);
         }
@@ -445,7 +458,6 @@ static int same(const char *a, const char *b) {
 
 int main(int argc, char **argv) {
     struct screeninfo info;
-    struct keys keys = { 0, 0, 0 };
     int fd = screen_open(&info, font), bytes = (int)(info.height * info.row_bytes);
     int at = fd < 0 ? fd : mmap(fd, bytes, MAP_SHARED), at2 = at < 0 ? at : mmap(-1, bytes, 0);
     if (at2 < 0) {
@@ -461,9 +473,11 @@ int main(int argc, char **argv) {
     my = screen.h / 2;
     damage((struct rect){ 0, 0, screen.w, screen.h });
     if (argc > 1 && same(argv[1], "demo")) {
-        window_open("Red", 100, 100, 300, 200, 0xE08080);
-        window_open("Green", 250, 200, 300, 200, 0x80D080);
-        window_open("Blue", 400, 300, 300, 200, 0x80A0F0);
+        if (!window_open("Red", 100, 100, 300, 200, 0xE08080) || !window_open("Green", 250, 200, 300, 200, 0x80D080) ||
+            !window_open("Blue", 400, 300, 300, 200, 0x80A0F0)) {
+            puts("desk: no memory for the windows\n");
+            return 1;
+        }
     } else {
         for (int i = 1; i < argc; i++) launch(argv[i]);
         if (argc == 1) launch("clock");
@@ -483,7 +497,7 @@ int main(int argc, char **argv) {
         for (int i = 1; i < n; i++) {             /* 先看程式的，再看鍵盤滑鼠的：反過來的話，鍵盤剛關掉的視窗還在清單裡 */
             if (p[i].ready) serve(who[i]);
         }
-        if (p[0].ready) leave = input(fd, &keys);
+        if (p[0].ready) leave = input(fd);
     }
     while (count) window_close(front());
     return 0;

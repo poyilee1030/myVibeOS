@@ -67,13 +67,19 @@ static volatile uint32_t dropped;   /* 緩衝區滿時丟掉的個數（IRQ1 寫
 static volatile uint32_t gap_at;    /* 最近一次丟 byte 時的 head：資料流在這個位置斷過（IRQ1 寫）*/
 static volatile int      gap_seen;  /* 1 = 有一個斷點還沒被主迴圈走到（IRQ1 設、主迴圈清）*/
 
-/* 主迴圈這一半的狀態（只有 keyboard_getchar 讀寫）*/
+/* 主迴圈這一半的狀態（只有 keyboard_getchar 讀寫；圖形模式時它沒有字可讀，Caps Lock 那兩個由中斷改）*/
 static int lshift, rshift;          /* 左右 Shift 各自記：按著右 Shift 放開左 Shift 仍是大寫 */
 static int capslock;                /* Caps Lock 是切換鍵：每「按下」一次翻轉一次 */
 static int capslock_down;           /* Caps Lock 現在是否按著：長按時鍵盤會一直重送 make（typematic）*/
 static int extended;                /* 上一個 byte 是 0xE0，這一個是延伸鍵 */
 static struct kbd_stats stats;
 static uint8_t  trace[KBD_TRACE_MAX];
+
+/* 只在「從放開變成按下」時翻轉：放開不算，長按的重複 make 也不算 */
+static void caps(int is_down) {
+    if (is_down && !capslock_down) capslock = !capslock;
+    capslock_down = is_down;
+}
 
 /* combo（Step 28；Step 53 多了 Alt）：這個 scancode 按下之後，是不是湊成一個 kernel 要認得的組合。只給中斷用，自己記 Ctrl 與 Alt。
  *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。
@@ -93,6 +99,10 @@ static int graphic;
 void keyboard_set_graphic(int on) {
     graphic = on;
     input_listen(on);
+    if (on && capslock) {               /* 程式自己記 Caps Lock，從「沒有」開始：已經開著的話，替它按一次（Step 54）*/
+        input_key(SC_CAPSLOCK, 1);
+        input_key(SC_CAPSLOCK, 0);
+    }
     gap_at = head;                      /* 在一種模式按下 Shift、在另一種放開：主控台沒有看到放開，就和丟過 byte 一樣處理 */
     gap_seen = 1;
 }
@@ -134,6 +144,7 @@ void keyboard_byte(uint8_t sc) {
     e0 = sc == SC_EXTENDED;
     to_event(sc, after_e0);             /* 文字模式也要：input.c 要知道哪些鍵按著 */
     if (graphic) {
+        if ((sc & ~SC_BREAK) == SC_CAPSLOCK && !after_e0) caps(!(sc & SC_BREAK));   /* 在圖形模式按的，回到文字也算數 */
         if (what == CTRL_ALT_BACKSPACE) screen_kill();   /* 程式不讀事件、不結束，鍵盤又不歸 shell 管的時候，唯一的路（Step 53）*/
         return;
     }
@@ -213,10 +224,7 @@ static int translate(uint8_t sc) {
     if (code == SC_LSHIFT) { lshift = !released; return -1; }
     if (code == SC_RSHIFT) { rshift = !released; return -1; }
     if (code == SC_CAPSLOCK) {
-        if (!released && !capslock_down) {
-            capslock = !capslock;       /* 只在「從放開變成按下」時翻轉：放開不算，長按的重複 make 也不算 */
-        }
-        capslock_down = !released;
+        caps(!released);
         return -1;
     }
     if (released) {
