@@ -74,7 +74,7 @@ static uint16_t new_local(int kind) {
     uint16_t *l = &last[kind];
     do {
         *l = *l < first || *l == 0xFFFF ? (uint16_t)first : (uint16_t)(*l + 1);
-    } while (find(kind, *l) || (kind == SOCK_TCP && tcp_port_used(*l)));   /* 8 個行程、一個最多 8 個 fd、表有 16 格：一定有空的 */
+    } while (find(kind, *l) || (kind == SOCK_TCP && tcp_port_used(*l)));   /* 24 個行程、一個最多 32 個 fd：一定有空的 */
     return *l;
 }
 

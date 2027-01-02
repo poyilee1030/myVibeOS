@@ -193,8 +193,8 @@ files: open(kernel address) = -14
 # 沒開的 fd -9（EBADF）；read 要把資料寫進使用者的緩衝區，緩衝區在唯讀的 text 頁 -14（Step 18 的 copy_to_user）
 files: read(7, buf, 10) = -9
 files: open("readme.txt") = 4, read into the read-only text page = -14
-# fd 表 8 格（0–7）：再開三個是 5、6、7，第四個 -24（EMFILE）
-files: open three more: 5 6 7, then -24
+# fd 表 32 格（0–31；Step 55 之前是 8 格）：再開 27 個到 31 為止，下一個 -24（EMFILE）
+files: open more: 27, up to fd 31, then -24
 # 關掉 3 再關一次 -9；下一個 open 拿回最小的空號 3
 files: close(3) = 0, close(3) again = -9
 files: open("readme.txt") = 3
@@ -348,9 +348,9 @@ fork: child 44 became ARGS.ELF, exit code 3
 # fork + exec + wait：Unix 的 shell 執行一個指令就是這三步
 vibeOS RAM disk (FAT12)
 fork: fork + exec cat readme.txt, exit code 0
-# 行程表 8 格，自己佔一格：同時 7 個子行程，第 8 個 fork 回 -12，什麼都沒留下
-fork: 7 children at the same time, then fork() = -12
-fork: collected 7, the exit codes add up to 28
+# 行程表 24 格，自己佔一格（Step 55 之前是 8 格）：同時 23 個子行程，第 24 個 fork 回 -12，什麼都沒留下
+fork: 23 children at the same time, then fork() = -12
+fork: collected 23, the exit codes add up to 276
 [test] FORK.ELF (pid 39) exited with code 0; frames and heap as before
 [test] PASS: fork
 # Step 27：pipe。同一個行程先試規則：有幾個讀幾個；寫端不能讀、讀端不能寫（-9）；寫端全關才是檔尾（0）；沒有人會讀了，寫就是 -32（EPIPE）
@@ -363,7 +363,7 @@ pipe: a child wrote 1600 bytes, the parent read 1600 in order, then 0; exit code
 pipe: the reader left while we were blocked: write 1600 = 512, then -32
 # dup2：fd 5 變成 fd 2 的複本；兩個一樣就什麼都不做（不能把自己關掉）；來源沒開、目標超出範圍 -9
 pipe: this line went to fd 5, a copy of fd 2
-pipe: dup2(2, 5) = 5, dup2(5, 5) = 5, dup2(6, 1) = -9, dup2(1, 8) = -9; close(5) = 0, again = -9
+pipe: dup2(2, 5) = 5, dup2(5, 5) = 5, dup2(6, 1) = -9, dup2(1, 32) = -9; close(5) = 0, again = -9
 [test] PIPE.ELF (pid 53) exited with code 0; frames and heap as before
 [test] PASS: pipe
 # Step 28：signal（user/signal.c）。在 ring 3 死迴圈的也收得到：靠時鐘中斷回來的路上處理，處理完從原本的地方接著跑

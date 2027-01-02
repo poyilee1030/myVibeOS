@@ -75,11 +75,11 @@ int main(void) {
     check(w == 512 && w2 == -EPIPE);
     close(p[1]);
 
-    int d1 = dup2(2, 5), d2 = dup2(5, 5), d3 = dup2(6, 1), d4 = dup2(1, 8);
+    int d1 = dup2(2, 5), d2 = dup2(5, 5), d3 = dup2(6, 1), d4 = dup2(1, 32);
     write(5, "pipe: this line went to fd 5, a copy of fd 2\n", 45);
     int c1 = close(5), c2 = close(5);
     puts("pipe: dup2(2, 5) = "); putd(d1); puts(", dup2(5, 5) = "); putd(d2); puts(", dup2(6, 1) = "); putd(d3);
-    puts(", dup2(1, 8) = "); putd(d4); puts("; close(5) = "); putd(c1); puts(", again = "); putd(c2); puts("\n");
+    puts(", dup2(1, 32) = "); putd(d4); puts("; close(5) = "); putd(c1); puts(", again = "); putd(c2); puts("\n");
     check(d1 == 5 && d2 == 5 && d3 == -EBADF && d4 == -EBADF && c1 == 0 && c2 == -EBADF);
     return ok ? 0 : 1;                      /* 沒關的 fd 由 kernel 關 */
 }

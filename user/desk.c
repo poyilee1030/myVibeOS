@@ -5,7 +5,7 @@
  *  desk 程式 程式…     每個程式一個視窗（Step 55）；要參數的寫「名字:參數」，例如 wintest:lie
  *  desk demo           三個示範的視窗，都是桌面自己畫的（Step 54）
  *  打字進最前面的那一個；按住標題列可以拖，右上角關閉
- *  F1 再開一個時鐘；F12 離開；F5 從頭整張重畫一次，和畫面上的比，再把數字寫到標準輸出（給測試看，圖形模式時看不到）
+ *  F2 再開一個時鐘；F12 離開；F5 從頭整張重畫一次，和畫面上的比，再把數字寫到標準輸出（給測試看，圖形模式時看不到）
  *
  *  【合成】每個視窗只畫自己的一塊記憶體（in），不知道自己有沒有被蓋住。疊的時候從最後面那個畫到最前面那個，
  *   後畫的蓋掉先畫的，游標最後。先在記憶體裡（back）疊好，再把疊好的抄到畫面上：
@@ -30,9 +30,9 @@
 #define TITLE       20                            /* 標題列多高 */
 #define MAX_WINDOWS 8
 #define MAX_DIRTY   8
-#define KEY_F1      0x3B
+#define KEY_F2      0x3C
 #define KEY_F5      0x3F
-#define KEY_F12     0x58
+#define KEY_F22     0x58
 
 struct rect { int x, y, w, h; };
 
@@ -417,9 +417,9 @@ static int input(int fd, struct keys *keys) {
         } else if (e[i].type == EV_BUTTON && e[i].code == 0) {
             if (down) pressed();
             else      released();
-        } else if (e[i].type == EV_KEY && e[i].code == KEY_F12) {
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_F22) {
             if (down) return 1;
-        } else if (e[i].type == EV_KEY && e[i].code == KEY_F1) {
+        } else if (e[i].type == EV_KEY && e[i].code == KEY_F2) {
             if (down) launch("clock");
         } else if (e[i].type == EV_KEY && e[i].code == KEY_F5) {
             if (down) {
