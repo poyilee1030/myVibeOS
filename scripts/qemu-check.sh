@@ -3,7 +3,7 @@
 # qemu-check.sh — 無頭開機 build/os.img 的複本（build/disk.img），（可選）用 QEMU monitor 打字，比對序列埠輸出
 # =============================================================================
 #
-# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] <期望檔>
+# 用法：scripts/qemu-check.sh [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n 網卡] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] [-g 顯示卡] <期望檔>
 #
 #   期望檔（tests/*.expect）：每行一段「必須出現在序列埠輸出裡」的文字，
 #     依序比對（第 2 行要出現在第 1 行之後）；空行與 # 開頭的行是註解，略過
@@ -27,6 +27,7 @@
 #     crowded = 網卡插在 00:1e，前面有 32 個別的功能，00:1f 也有東西（階段八補審：掃描的表不能太小）。
 #   -m MB：記憶體多大（預設 QEMU 自己的 128 MB；Step 35）。
 #   -c CPU：QEMU 的 -smp，例如 2（預設 1 顆；Step 40）。-M 機型：例如 pc,acpi=off（沒有 ACPI 的表）。
+#   -g 顯示卡：QEMU 的 -vga，例如 none = 沒有顯示卡（Step 52）。
 #   -f 10088:80：主機連 127.0.0.1:10088 就是連客機的 port 80（QEMU 的 hostfwd；Step 44）。
 #   -p 檔：把網路線上的每個封包存成 pcap（Step 30：QEMU 的 filter-dump），給 scripts/pcap-check.py 或 Wireshark 看。
 #
@@ -52,7 +53,8 @@ PCAP=""
 MEM=()
 SMP=()
 FWD=""
-while getopts "t:k:l:rd:n:p:m:c:M:f:" opt; do
+VGA=()
+while getopts "t:k:l:rd:n:p:m:c:M:f:g:" opt; do
   case "$opt" in
     t) TIMEOUT="$OPTARG" ;;
     k) KEYS="$OPTARG" ;;
@@ -64,8 +66,9 @@ while getopts "t:k:l:rd:n:p:m:c:M:f:" opt; do
     m) MEM=(-m "$OPTARG") ;;
     c) SMP+=(-smp "$OPTARG") ;;
     M) SMP+=(-M "$OPTARG") ;;
+    g) VGA=(-vga "$OPTARG") ;;
     f) FWD=",hostfwd=tcp:127.0.0.1:${OPTARG%%:*}-:${OPTARG##*:}" ;;
-    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|wire|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] <期望檔>" >&2; exit 2 ;;
+    *) echo "用法：$0 [-t 秒] [-k 指令檔] [-l 紀錄檔] [-r] [-d 選項] [-n user|none|wire|crowded] [-p 封包檔] [-m MB] [-c CPU] [-M 機型] [-f 主機port:客機port] [-g 顯示卡] <期望檔>" >&2; exit 2 ;;
   esac
 done
 case "$NIC" in
@@ -187,7 +190,7 @@ trap 'exit 130' INT TERM
 
 feed > "$FIFO" 2>/dev/null &     # 2>/dev/null：收掉它的 sleep 時，bash 會印 "Terminated"
 FPID=$!
-setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE" "${NET[@]}" "${MEM[@]}" "${SMP[@]}" \
+setsid timeout "$TIMEOUT" qemu-system-x86_64 -drive format=raw,file="$IMG$DRIVE" "${NET[@]}" "${MEM[@]}" "${SMP[@]}" "${VGA[@]}" \
     -display none -serial file:"$LOG" -monitor stdio < "$FIFO" > "${LOG%.log}.monitor.log" 2>&1 &
 QPID=$!
 wait "$QPID" 2>/dev/null

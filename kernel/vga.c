@@ -47,6 +47,16 @@ static size_t  cursor_row = 0;
 static size_t  cursor_col = 0;
 static uint8_t cur_color  = 0;
 
+/* Step 52：畫面的內容在 RAM 裡也有一份。圖形模式時寫 0xB8000 沒有用，字先記在這裡，換回來再整份畫上去。
+ *  捲動也從這一份讀：讀顯示記憶體比讀 RAM 慢得多 */
+static uint16_t cells[VGA_COLS * VGA_ROWS];
+static int hidden;                                /* 1 = 現在是圖形模式 */
+
+static void put_cell(size_t i, uint16_t v) {
+    cells[i] = v;
+    if (!hidden) VGA_MEM[i] = v;
+}
+
 /* 把「前景/背景色」組成屬性 byte（高 4 bits 背景、低 4 bits 前景）*/
 static uint8_t make_color(uint8_t fg, uint8_t bg) {
     return (uint8_t)(fg | (bg << 4));
@@ -62,6 +72,7 @@ static uint16_t make_entry(char c, uint8_t color) {
  *   位置用「格號」表示：pos = row*80 + col，拆成高/低 byte 寫進 CRTC。
  * --------------------------------------------------------------------------- */
 static void update_hw_cursor(void) {
+    if (hidden) return;
     uint16_t pos = (uint16_t)(cursor_row * VGA_COLS + cursor_col);
     outb(CRTC_INDEX, CRTC_CURSOR_HIGH);         /* 選游標位置高 byte 暫存器 */
     outb(CRTC_DATA,  (uint8_t)(pos >> 8));
@@ -87,12 +98,12 @@ static void scroll(void) {
     /* 把第 1~24 列各往上搬到第 0~23 列 */
     for (size_t y = 1; y < VGA_ROWS; y++) {
         for (size_t x = 0; x < VGA_COLS; x++) {
-            VGA_MEM[(y - 1) * VGA_COLS + x] = VGA_MEM[y * VGA_COLS + x];
+            put_cell((y - 1) * VGA_COLS + x, cells[y * VGA_COLS + x]);
         }
     }
     /* 把最後一列(第 24 列)填成空白 */
     for (size_t x = 0; x < VGA_COLS; x++) {
-        VGA_MEM[(VGA_ROWS - 1) * VGA_COLS + x] = make_entry(' ', cur_color);
+        put_cell((VGA_ROWS - 1) * VGA_COLS + x, make_entry(' ', cur_color));
     }
     cursor_row = VGA_ROWS - 1;                  /* 游標停在最後一列 */
 }
@@ -106,7 +117,7 @@ void vga_set_color(enum vga_color fg, enum vga_color bg) {
 
 void vga_clear(void) {
     for (size_t i = 0; i < VGA_COLS * VGA_ROWS; i++) {
-        VGA_MEM[i] = make_entry(' ', cur_color);
+        put_cell(i, make_entry(' ', cur_color));
     }
     cursor_row = 0;
     cursor_col = 0;
@@ -141,7 +152,7 @@ void vga_putchar(char c) {
         cursor_col = (cursor_col + 8) & ~((size_t)7);
         break;
     default:                                    /* 一般字元：寫進目前格子，游標右移 */
-        VGA_MEM[cursor_row * VGA_COLS + cursor_col] = make_entry(c, cur_color);
+        put_cell(cursor_row * VGA_COLS + cursor_col, make_entry(c, cur_color));
         cursor_col++;
         break;
     }
@@ -159,5 +170,13 @@ void vga_putchar(char c) {
 void vga_write(const char *s) {
     for (size_t i = 0; s[i] != '\0'; i++) {
         vga_putchar(s[i]);
+    }
+}
+
+void vga_hide(int hide) {
+    hidden = hide;
+    if (!hide) {
+        for (size_t i = 0; i < VGA_COLS * VGA_ROWS; i++) VGA_MEM[i] = cells[i];
+        update_hw_cursor();
     }
 }

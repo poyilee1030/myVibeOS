@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 52：圖形模式</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step51.html">← 前章 Step 51：futex 與鎖</a>
+  <span class="off">後章 → Step 53：滑鼠與按鍵事件（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 52</span><span class="phase">階段十四 · 圖形畫面（選修）</span></div>
+  <h1>點亮像素：圖形模式與 framebuffer</h1>
+  <div class="lede"><p>從第 5 章到現在，畫面都是 80×25 格文字。這一章換成 1024×768 個像素：把顯示卡的記憶體交給一個 ring 3 的程式，讓它自己畫漸層、方塊與字，程式結束時再換回文字。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code>kernel/kernel.c</code>（修改）</td><td>開機時找顯示卡</td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code>kernel/layout.h</code>（修改）</td><td>kernel 留 224 KB、檔案系統 512 KB</td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code class="new">user/gfx.c</code></td><td>新檔：<code>GFX.ELF</code></td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code class="new">scripts/screen-check.py</code></td><td>新檔：看畫面上的點與字</td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code>scripts/qemu-check.sh</code>（修改）</td><td>可以選顯示卡</td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code>scripts/mkfat.py</code>（修改）</td><td>檔案系統加大</td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code class="new">tests/gfx.keys</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#pixels">52.1</a></td><td><code class="new">tests/gfx.screen</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#font">52.2</a></td><td><code class="new">user/draw.h</code></td><td>新檔：畫布</td></tr>
+<tr><td class="num"><a href="#font">52.2</a></td><td><code class="new">user/draw.c</code></td><td>新檔：長方形與字</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code class="new">kernel/screen.h</code></td><td>新檔：換過去、換回來</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code class="new">kernel/screen.c</code></td><td>新檔：存暫存器與字型、換模式、還原</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/vga.c</code>（修改）</td><td>文字在 RAM 留一份；圖形模式時不寫顯示卡</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/vga.h</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/isr.c</code>（修改）</td><td>停機之前先換回文字</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/lock.c</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/wait.c</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/task.c</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#back">52.3</a></td><td><code>kernel/io.h</code>（修改）</td><td>一次 16 位元的 port</td></tr>
+<tr><td class="num"><a href="#fd">52.4</a></td><td><code>kernel/file.h</code>（修改）</td><td>fd 多一種：畫面</td></tr>
+<tr><td class="num"><a href="#fd">52.4</a></td><td><code>kernel/file.c</code>（修改）</td><td>同上；最後一個人走了就換回文字</td></tr>
+<tr><td class="num"><a href="#fd">52.4</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>44 號；<code>struct screeninfo</code></td></tr>
+<tr><td class="num"><a href="#fd">52.4</a></td><td><code>kernel/syscall.c</code>（修改）</td><td><code>screen_open</code>；<code>mmap</code> 認得畫面</td></tr>
+<tr><td class="num"><a href="#fd">52.4</a></td><td><code>user/ulib.h</code>（修改）</td><td><code>screen_open</code></td></tr>
+<tr><td class="num"><a href="#device">52.5</a></td><td><code>kernel/vm.h</code>（修改）</td><td>一種新的段：裝置的記憶體</td></tr>
+<tr><td class="num"><a href="#device">52.5</a></td><td><code>kernel/vm.c</code>（修改）</td><td>同上：不算頁數、不搬走、不還</td></tr>
+<tr><td class="num"><a href="#device">52.5</a></td><td><code>kernel/paging.h</code>（修改）</td><td>PTE 多一個記號</td></tr>
+<tr><td class="num"><a href="#device">52.5</a></td><td><code>kernel/paging.c</code>（修改）</td><td><code>fork</code> 與拿掉映射時看那個記號</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>圖形模式的畫面就是一塊記憶體，一個像素 4 bytes。kernel 只負責換模式，以及保證換得回來。</dd>
+<dt>誰和誰互動</dt><dd><code>GFX.ELF</code> 呼叫 <code>screen_open</code> 拿到一個 fd，再用 <code>mmap</code> 拿到像素。kernel 的 <code>screen.c</code> 跟顯示卡說話。</dd>
+<dt>這一章不講</dt><dd>滑鼠、視窗（後面幾章）；真的顯示卡怎麼換模式。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>408d185</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step52 408d185
+cd ../myvibeos-step52</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step52</code> 收掉。</p>
+</header>
+
+<h2 id="pixels"><span class="no">52.1</span>畫面就是一塊記憶體</h2>
+<h3>先跑一次：GFX.ELF</h3>
+<p>開機，在 shell 打 <code>gfx</code>，把畫面拍下來，結束之後再拍一張。主機上的 <code>scripts/screen-check.py</code> 看圖：指定的點是什麼顏色、指定的地方寫了什麼字。</p>
+<div class="cmdblock" data-run="step52/pixels"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">scripts/qemu-check.sh -t 90 -n none -k tests/gfx.keys -l build/serial-gfx.log tests/gfx.expect
+python3 scripts/screen-check.py tests/gfx.screen build/serial-gfx.log
+grep -a 'screen:' build/serial-gfx.log
+grep -a '^gfx:' build/serial-gfx.log | tail -7 | head -6</pre></div>
+<div class="outblock" data-run="step52/pixels" data-lines="1-9"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">PASS: 24 行期望全部依序出現（tests/gfx.expect）
+PASS: 畫面上 20 項都對（tests/gfx.screen）  <span class="mk">①</span>
+screen: video memory at 0xfd000000, 16384 KB  <span class="mk">②</span>
+gfx: a second program gets -16  <span class="mk">③</span>
+gfx: too long, private, empty: -22  <span class="mk">④</span>
+gfx: two mappings and a child all draw on the same screen
+gfx: closed after the last mapping is gone, opened again
+gfx: held by a child until it was killed
+gfx: all as expected  <span class="mk">⑤</span></pre></div>
+<ol class="marks">
+<li><b>①</b>20 項裡有點的顏色、畫出來的那一行字，也有換回文字之後的整個畫面：和「把序列埠的紀錄印在 80×25 的終端機上」一格一格比。</li>
+<li><b>②</b>顯示記憶體在 <code>0xfd000000</code>，16 MB。記憶體只有 128 MB，所以這個位址不是 RAM，是 PCI 裝置（第 29 章）的 BAR。</li>
+<li><b>③</b>第二個程式要開畫面，拿到 -16。</li>
+<li><b>④</b>太長、不共用、長度 0，三種不合理的 <code>mmap</code> 都拿到 -22。</li>
+<li><b>⑤</b>拿著畫面的子行程被殺掉，畫面才換回文字。</li>
+</ol>
+<figure class="screen" id="s-gfx"><img src="data:image/png;base64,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AAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAAAK0QAAAIAAAAAAZGQECAAACtEAAACAAAAAAGRkBAgAAArRAAAAgAAAAABkZAQIAABqBQAAAOBM9xv9Nw/lOEaAAACgECNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAICMjQAAAUIgGAAAABAAAACAjI0AAAFCIBgAAAAQAAAAgIyNAAABQiAYAAAAEAAAAIKP/A8ZaQpdZTRRMAAAAAElFTkSuQmCC" alt="1024×768 的畫面：左上黑，往右變紅，往下變藍；上面一排紅、綠、藍三個方塊，中間一行黃色的字 Hello from ring 3，右下角一小塊白色"><figcaption>畫面 52.1 — QEMU 的 <code>screendump</code>。右下角的白色方塊有一半以上在畫面外，只畫看得到的那一角。</figcaption></figure>
+<p>怎麼知道畫出來的字是對的？把畫面上那一格 8×16 的點拿去和字型比，看它是哪一個字。字型從哪裡來？程式自己印出來的。那程式讀錯字型怎麼辦？文字模式的畫面是顯示卡自己畫的，用同一份字型認得出那些字，就表示讀對了。</p>
+<p>想自己看的話打 <code>make run-gui</code>，QEMU 會開一個視窗。<code>make run-curses</code> 看不到：它只會畫文字。</p>
+<p>在圖形模式，第 y 列第 x 個像素在「y × 一列幾 bytes ＋ x × 4」，值是 <code>0x00RRGGBB</code>。整個畫面 3 MB，寫一個數字就亮一個點。這塊記憶體叫 <strong>framebuffer</strong>。</p>
+<p>kernel 也為這個階段搬了家：留給 kernel 的空間從 160 KB 加到 224 KB，硬碟上的檔案系統從 264 KB 加到 512 KB。這兩個數字都只寫在 <code>kernel/layout.h</code>，改了之後其他地方自己跟著算。</p>
+<p>「一列幾 bytes」要問顯示卡，不能用寬 × 4 去猜。這張卡剛好一樣，很多卡為了對齊會多留幾個。猜錯的話，每一列都往旁邊偏一點，整張圖是斜的。</p>
+<p>畫之前先確定自己還在畫面裡。記憶體不知道什麼是「右邊界」：多寫幾個像素，就寫到下一列的開頭。</p>
+<figure class="listing" data-src="user/draw.c" data-rev="408d185" data-lines="6-14"><figcaption>user/draw.c@408d185:6–14 — fill：先把長方形切到畫面裡，再填</figcaption><pre><span class="ln" data-n="6"><span class="t-kw">void</span> fill(<span class="t-kw">const</span> <span class="t-kw">struct</span> canvas *c, <span class="t-kw">int</span> x, <span class="t-kw">int</span> y, <span class="t-kw">int</span> w, <span class="t-kw">int</span> h, <span class="t-kw">unsigned</span> color) {</span><span class="ln hot" data-n="7">    <span class="t-kw">int</span> x1 = x + w &lt; c-&gt;w ? x + w : c-&gt;w, y1 = y + h &lt; c-&gt;h ? y + h : c-&gt;h;   <span class="t-cmt">/* 右下角（不含）*/</span></span><span class="ln" data-n="8">    <span class="t-kw">if</span> (x &lt; <span class="t-num">0</span>) x = <span class="t-num">0</span>;</span><span class="ln" data-n="9">    <span class="t-kw">if</span> (y &lt; <span class="t-num">0</span>) y = <span class="t-num">0</span>;</span><span class="ln hot" data-n="10">    <span class="t-kw">for</span> (; y &lt; y1; y++) {</span><span class="ln hot" data-n="11">        <span class="t-kw">unsigned</span> *p = c-&gt;at + y * c-&gt;row;</span><span class="ln" data-n="12">        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = x; i &lt; x1; i++) p[i] = color;</span><span class="ln" data-n="13">    }</span><span class="ln" data-n="14">}</span></pre></figure>
+<div class="ask"><p class="q">framebuffer 是什麼？存取它和存取一般的 RAM 有什麼不同？</p>
+<p><strong>一塊記憶體，內容就是螢幕上的像素。CPU 寫進去，顯示卡每秒讀很多次、送到螢幕。它在裝置上，不在 RAM 裡：寫要經過匯流排，讀更慢；通常設成 write-combining，把連續的寫入併成一次送。作業系統不能把它當成空的頁配給別人，也不能搬到硬碟。</strong></p>
+<p>myVibeOS：沒有設 write-combining，用的是 BIOS 給那一段位址的設定（不快取）。Linux 用 PAT 設。</p></div>
+
+<h2 id="font"><span class="no">52.2</span>字也是畫出來的</h2>
+<h3>先跑一次：一個 A 長什麼樣子</h3>
+<p>圖形模式沒有人替我們畫字。<code>gfx font</code> 把字型印出來，第 34 行是 <code>A</code>：</p>
+<div class="cmdblock" data-run="step52/font"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf '%s\n' 'waitfor vibeOS&gt; ' 'enter gfx font' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | grep '^font' | sed -n 34p
+tr -d '\r' &lt; build/x.log | grep '^font' | sed -n 34p | python3 -c '
+for b in bytes.fromhex(input().split()[1]):
+    print(f"{b:08b}".replace("0", ".").replace("1", "#"))'</pre></div>
+<div class="outblock" data-run="step52/font" data-lines="1-17"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">font 000010386cc6c6fec6c6c6c600000000  <span class="mk">①</span>
+........
+........
+...#....  <span class="mk">②</span>
+..###...
+.##.##..
+##...##.
+##...##.
+#######.
+##...##.
+##...##.
+##...##.
+##...##.
+........
+........
+........
+........</pre></div>
+<ol class="marks">
+<li><b>①</b>一個字 16 個 byte。</li>
+<li><b>②</b>一個 byte 是一列 8 個點，最左邊的點是最高的那個位元。</li>
+</ol>
+<!--gen:f-two-->
+<figure class="fig" id="f-two">
+<svg viewBox="0 0 900 300" role="img" aria-label="上半是文字模式：記憶體裡是字的號碼，顯示卡查字型，變成像素。下半是圖形模式：記憶體裡就是像素，直接送到螢幕，字要程式自己查字型畫">
+<defs><marker id="f-two-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">文字模式</text>
+<rect class="s-box r-c" x="20" y="42" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="135" y="64" text-anchor="middle">0xB8000：字的號碼</text>
+<text class="s-sm" x="135" y="81" text-anchor="middle">80 × 25 格，4000 bytes</text>
+<rect class="s-box r-dev" x="330" y="42" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="445" y="64" text-anchor="middle">顯示卡查字型</text>
+<text class="s-sm" x="445" y="81" text-anchor="middle">'A' → 16 列 8 個點</text>
+<rect class="s-box r-dev" x="640" y="42" width="240" height="50" rx="6"/>
+<text class="s-lbl" x="760" y="64" text-anchor="middle">螢幕</text>
+<text class="s-sm" x="760" y="81" text-anchor="middle">720 × 400 個點</text>
+<line x1="252" y1="67" x2="326" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<line x1="562" y1="67" x2="636" y2="67" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<text class="s-head" x="20" y="160">圖形模式</text>
+<rect class="s-box r-asm" x="20" y="176" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="135" y="198" text-anchor="middle">程式查字型、填像素</text>
+<text class="s-sm" x="135" y="215" text-anchor="middle">kernel 不畫</text>
+<rect class="s-box r-dev" x="330" y="176" width="230" height="50" rx="6"/>
+<text class="s-lbl" x="445" y="198" text-anchor="middle">framebuffer：像素</text>
+<text class="s-sm" x="445" y="215" text-anchor="middle">1024 × 768 × 4 bytes</text>
+<rect class="s-box r-dev" x="640" y="176" width="240" height="50" rx="6"/>
+<text class="s-lbl" x="760" y="198" text-anchor="middle">螢幕</text>
+<text class="s-sm" x="760" y="215" text-anchor="middle">照抄</text>
+<line x1="252" y1="201" x2="326" y2="201" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<line x1="562" y1="201" x2="636" y2="201" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-two-ar)"/>
+<text class="s-sm" x="20" y="270">圖形模式少了中間那一步。換來的是什麼都畫得出來，代價是什麼都要自己畫。</text>
+</svg>
+<figcaption>圖 52.1 — 字本來就是畫出來的，只是文字模式時由顯示卡畫。</figcaption>
+</figure>
+<!--/gen:f-two-->
+<p>文字模式時我們寫的是「這一格放第 65 號」，顯示卡去查字型，畫出 16 列 8 個點。現在輪到程式自己查：</p>
+<figure class="listing" data-src="user/draw.c" data-rev="408d185" data-lines="17-25"><figcaption>user/draw.c@408d185:17–25 — glyph：點是 1 才寫，是 0 的地方不動</figcaption><pre><span class="ln" data-n="17"><span class="t-kw">static</span> <span class="t-kw">void</span> glyph(<span class="t-kw">const</span> <span class="t-kw">struct</span> canvas *c, <span class="t-kw">const</span> <span class="t-kw">unsigned</span> <span class="t-kw">char</span> *rows, <span class="t-kw">int</span> x, <span class="t-kw">int</span> y, <span class="t-kw">unsigned</span> color) {</span><span class="ln" data-n="18">    <span class="t-kw">for</span> (<span class="t-kw">int</span> j = <span class="t-num">0</span>; j &lt; GLYPH_H; j++) {</span><span class="ln hot" data-n="19">        <span class="t-kw">if</span> (y + j &lt; <span class="t-num">0</span> || y + j &gt;= c-&gt;h) <span class="t-kw">continue</span>;</span><span class="ln hot" data-n="20">        <span class="t-kw">unsigned</span> *p = c-&gt;at + (y + j) * c-&gt;row;</span><span class="ln" data-n="21">        <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; GLYPH_W; i++) {</span><span class="ln hot" data-n="22">            <span class="t-kw">if</span> ((rows[j] &amp; <span class="t-num">0x80</span> &gt;&gt; i) &amp;&amp; x + i &gt;= <span class="t-num">0</span> &amp;&amp; x + i &lt; c-&gt;w) p[x + i] = color;</span><span class="ln" data-n="23">        }</span><span class="ln" data-n="24">    }</span><span class="ln" data-n="25">}</span></pre></figure>
+<p>字型從哪裡來？repo 裡沒有放字型檔。顯示卡開機時就有一份，文字模式正在用它。所以在換過去之前，先從顯示卡裡讀出來，順便交給程式。</p>
+
+<h2 id="back"><span class="no">52.3</span>換得過去，也要換得回來</h2>
+<h3>先跑一次：忘了還原字型</h3>
+<p>換過去只要寫五個暫存器。換回來比較麻煩。把還原字型的那一行拿掉，再跑同一份測試：</p>
+<div class="cmdblock" data-run="step52/garbage"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's|^        font(1);|        /* font(1); 實驗：不還原字型 */|' kernel/screen.c
+grep -c '實驗' kernel/screen.c
+make &gt; /dev/null 2&gt;&amp;1
+scripts/qemu-check.sh -t 90 -n none -k tests/gfx.keys -l build/serial-gfx.log tests/gfx.expect
+python3 scripts/screen-check.py tests/gfx.screen build/serial-gfx.log | head -6 | cut -c1-90
+git checkout -q kernel/</pre></div>
+<div class="outblock" data-run="step52/garbage" data-lines="1-7"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">1
+PASS: 24 行期望全部依序出現（tests/gfx.expect）  <span class="mk">①</span>
+FAIL: text  build/gfx-before.ppm | empty.txt\nvibeOS&gt; ：25 列不一樣  <span class="mk">②</span>
+  第 0 列 看到 ''  <span class="mk">③</span>
+         應該 'font 0000e06060666c78786c66e600000000'
+  第 1 列 看到 ''
+         應該 'font 00003818181818181818183c00000000'</pre></div><p class="outnote">節錄：只列出第 1–7 行，完整輸出共 8 行（存檔 docs/_build/runs/step52/garbage.txt）。</p>
+<ol class="marks">
+<li><b>①</b>序列埠上看起來一切正常：字都送出去了，順序也對。</li>
+<li><b>②</b>螢幕上 25 列沒有一列認得出來。</li>
+<li><b>③</b>只看文字紀錄的測試不會發現，所以這一章要看畫面。</li>
+</ol>
+<!--gen:f-same-->
+<figure class="fig" id="f-same">
+<svg viewBox="0 0 900 330" role="img" aria-label="顯示記憶體 16 MB。文字模式時開頭放著文字與字型，圖形模式時同一個地方放像素，文字與字型就被蓋掉了。進去之前存到 RAM，出來再寫回去">
+<defs><marker id="f-same-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">顯示記憶體的開頭</text>
+<text class="s-lbl" x="20" y="66">文字模式</text>
+<rect class="s-box r-c" x="130" y="42" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="215" y="66.5" text-anchor="middle">文字</text>
+<rect class="s-box r-c" x="308" y="42" width="170" height="40" rx="6"/>
+<text class="s-lbl" x="393" y="66.5" text-anchor="middle">字型</text>
+<rect class="s-box r-dev" x="486" y="42" width="394" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="683" y="66.5" text-anchor="middle">沒有用到</text>
+<text class="s-lbl" x="20" y="126">圖形模式</text>
+<rect class="s-box r-asm" x="130" y="102" width="750" height="40" rx="6"/>
+<text class="s-lbl" x="505" y="126.5" text-anchor="middle">像素：從第 0 列開始，一列一列</text>
+<text class="s-head" x="20" y="196">RAM</text>
+<rect class="s-box r-c" x="130" y="212" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="215" y="234" text-anchor="middle">vga.c 的 cells</text>
+<text class="s-sm" x="215" y="251" text-anchor="middle">一直都有一份</text>
+<rect class="s-box r-c" x="308" y="212" width="170" height="50" rx="6"/>
+<text class="s-lbl" x="393" y="234" text-anchor="middle">screen.c 的 glyphs</text>
+<text class="s-sm" x="393" y="251" text-anchor="middle">進去之前讀出來</text>
+<rect class="s-box r-c" x="486" y="212" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="586" y="234" text-anchor="middle">screen.c 的 regs</text>
+<text class="s-sm" x="586" y="251" text-anchor="middle">39 個暫存器</text>
+<line x1="215" y1="210" x2="215" y2="146" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-same-ar)"/>
+<line x1="393" y1="210" x2="393" y2="146" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-same-ar)"/>
+<text class="s-sm" x="20" y="304">換回文字的時候，這三樣都要寫回去。少一樣，螢幕就是亂的。</text>
+</svg>
+<figcaption>圖 52.2 — 兩種模式用的是同一塊記憶體，所以後來的蓋掉先來的。</figcaption>
+</figure>
+<!--/gen:f-same-->
+<p>兩種模式用的是同一塊記憶體。像素從開頭寫起，文字和字型都在那裡。而且打開圖形模式時，顯示卡會順手改掉幾個 VGA 的暫存器，關掉時不會改回來。所以進去之前要把三樣東西留一份：</p>
+<table class="t">
+<thead><tr><th>什麼</th><th>放哪裡</th><th>沒還原會怎樣</th></tr></thead>
+<tbody>
+<tr><td>暫存器</td><td>讀出來，存 39 個</td><td>畫面大小不對，什麼都看不到</td></tr>
+<tr><td>字型</td><td>讀出來，存 4 KB</td><td>每個字都是亂點</td></tr>
+<tr><td>文字</td><td><code>vga.c</code> 平常就在 RAM 裡多寫一份</td><td>畫面上是殘留的像素</td></tr>
+</tbody>
+</table>
+<figure class="listing" data-src="kernel/screen.c" data-rev="408d185" data-lines="102-113"><figcaption>kernel/screen.c@408d185:102–113 — screen_enter：先存，再換</figcaption><pre><span class="ln" data-n="102">    <span class="t-kw">uint32_t</span> irq = irq_save();</span><span class="ln hot" data-n="103">    save_regs();</span><span class="ln hot" data-n="104">    font(<span class="t-num">0</span>);</span><span class="ln hot" data-n="105">    vga_hide(<span class="t-num">1</span>);                               <span class="t-cmt">/* 從這裡起印字只寫 RAM 那一份（與序列埠）*/</span></span><span class="ln" data-n="106">    vbe_write(VBE_ENABLE, <span class="t-num">0</span>);                  <span class="t-cmt">/* 開著的時候不能改大小 */</span></span><span class="ln" data-n="107">    vbe_write(VBE_WIDTH, WIDTH);</span><span class="ln" data-n="108">    vbe_write(VBE_HEIGHT, HEIGHT);</span><span class="ln" data-n="109">    vbe_write(VBE_BPP, <span class="t-num">32</span>);</span><span class="ln hot" data-n="110">    vbe_write(VBE_ENABLE, VBE_ON);</span><span class="ln hot" data-n="111">    row_bytes = vbe_read(VBE_ROW) * <span class="t-num">4u</span>;</span><span class="ln" data-n="112">    on = <span class="t-num">1</span>;</span><span class="ln" data-n="113">    irq_restore(irq);</span></pre></figure>
+<figure class="listing" data-src="kernel/screen.c" data-rev="408d185" data-lines="125-135"><figcaption>kernel/screen.c@408d185:125–135 — screen_leave：順序反過來</figcaption><pre><span class="ln" data-n="125"><span class="t-kw">void</span> screen_leave(<span class="t-kw">void</span>) {</span><span class="ln" data-n="126">    <span class="t-kw">uint32_t</span> irq = irq_save();</span><span class="ln hot" data-n="127">    <span class="t-kw">if</span> (on) {</span><span class="ln" data-n="128">        on = <span class="t-num">0</span>;</span><span class="ln" data-n="129">        vbe_write(VBE_ENABLE, <span class="t-num">0</span>);</span><span class="ln hot" data-n="130">        load_regs();</span><span class="ln hot" data-n="131">        font(<span class="t-num">1</span>);</span><span class="ln hot" data-n="132">        vga_hide(<span class="t-num">0</span>);</span><span class="ln" data-n="133">    }</span><span class="ln" data-n="134">    irq_restore(irq);</span><span class="ln" data-n="135">}</span></pre></figure>
+<p>文字為什麼不也是「換之前讀出來」？因為圖形模式的時候，別的行程還在印字。kernel 平常就寫兩份，圖形模式時只寫 RAM 那一份，換回來時整份畫上去，中途印的字也在。</p>
+<h3>為什麼平常還是文字模式，kernel 也不畫圖</h3>
+<table class="t">
+<thead><tr><th>考量</th><th>這裡的情況</th></tr></thead>
+<tbody>
+<tr><td>看得到嗎</td><td><code>make run-curses</code> 是在終端機裡看畫面，它只會畫文字。一開機就換成圖形的話，這條路就不能用了</td></tr>
+<tr><td>測試要多久</td><td>每一個開機測試都不用畫 3 MB 的像素</td></tr>
+<tr><td>出事的時候</td><td>kernel 印一行字只要寫兩個 byte，越簡單越不會在出事的時候又出事</td></tr>
+<tr><td>畫圖放在哪裡</td><td>放在 ring 3。畫錯了只有那個程式結束，和第 21 章把 shell 搬出去是同一個理由</td></tr>
+</tbody>
+</table>
+<h3>停機的時候也要看得到字</h3>
+<p>還有一種情況一定要換回來：kernel 自己出事了。圖形模式時印「為什麼停機」，沒有人看得到，只看到一張不動的圖。所以每一個停機的地方，印字之前先呼叫 <code>screen_halt</code>，裡面會呼叫 <code>screen_leave</code>。</p>
+<p><code>screen_halt</code> 還多做一件事：先讓別顆 CPU 停下來。出事的這一顆換回文字的時候，另一顆上的程式可能還在畫。字型與文字也放在顯示記憶體的開頭，會被它的像素蓋掉；平常再印一次就好，停機之後沒有人會再印。辦法是送一個中斷給每一顆，在 ring 3 的收到就進 kernel，停在那裡。這一步漏掉的話，一顆 CPU 的測試照樣全過，兩顆、而且兩個程式一直在畫的時候，25 列字有 23 列是亂的。</p>
+<h3>怎麼讀到顯示卡裡的字型</h3>
+<p>讀字型要多做幾步。文字模式的顯示記憶體分成四個平面，平常 CPU 只看得到放字與顏色的那兩個，字型在第 2 個。要先設暫存器把第 2 個平面接到 <code>0xA0000</code>，讀完再設回來：</p>
+<figure class="listing" data-src="kernel/screen.c" data-rev="408d185" data-lines="80-93"><figcaption>kernel/screen.c@408d185:80–93 — font：同一段程式，讀和寫都用它</figcaption><pre><span class="ln" data-n="80"><span class="t-kw">static</span> <span class="t-kw">void</span> font(<span class="t-kw">int</span> write) {</span><span class="ln" data-n="81">    <span class="t-kw">volatile</span> <span class="t-kw">uint8_t</span> *mem = (<span class="t-kw">volatile</span> <span class="t-kw">uint8_t</span> *)<span class="t-num">0xA0000</span>;</span><span class="ln hot" data-n="82">    vga_reg(SEQ, <span class="t-num">2</span>, <span class="t-num">0x04</span>);                     <span class="t-cmt">/* 寫進第 2 個平面 */</span></span><span class="ln hot" data-n="83">    vga_reg(SEQ, <span class="t-num">4</span>, <span class="t-num">0x06</span>);                     <span class="t-cmt">/* 位址不要分單雙 */</span></span><span class="ln hot" data-n="84">    vga_reg(GFX, <span class="t-num">4</span>, <span class="t-num">0x02</span>);                     <span class="t-cmt">/* 從第 2 個平面讀 */</span></span><span class="ln" data-n="85">    vga_reg(GFX, <span class="t-num">5</span>, <span class="t-num">0x00</span>);</span><span class="ln" data-n="86">    vga_reg(GFX, <span class="t-num">6</span>, <span class="t-num">0x04</span>);                     <span class="t-cmt">/* 0xA0000 起 64 KB */</span></span><span class="ln" data-n="87">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; FONT_BYTES; i++) {</span><span class="ln hot" data-n="88">        <span class="t-kw">uint32_t</span> at = i / <span class="t-num">16</span> * <span class="t-num">32</span> + i % <span class="t-num">16</span>;</span><span class="ln" data-n="89">        <span class="t-kw">if</span> (write) mem[at] = glyphs[i];</span><span class="ln" data-n="90">        <span class="t-kw">else</span>       glyphs[i] = mem[at];</span><span class="ln" data-n="91">    }</span><span class="ln hot" data-n="92">    load_regs();</span><span class="ln" data-n="93">}</span></pre></figure>
+<p>QEMU 預設的顯示卡有一組簡單的暫存器：號碼寫進 port <code>0x1CE</code>，值在 <code>0x1CF</code>。寬、高、一個像素幾位元，寫好再打開就行。真的顯示卡沒有這一組。</p>
+<div class="ask"><p class="q">真的機器上，作業系統怎麼換到圖形模式？</p>
+<p><strong>三種辦法。開機時還在 real mode，就請 BIOS（VBE 的 int 0x10）換好，之後一直用那個模式。UEFI 的機器，韌體開機時就是圖形模式，把 framebuffer 的位址交給作業系統（GOP）。要能隨時換解析度，就要那張顯示卡自己的驅動程式，直接設它的時脈與掃描電路（kernel mode setting）。</strong></p>
+<p>myVibeOS：三種都不是，用的是只有模擬器才有的簡單介面（Bochs VBE）。</p></div>
+
+<h2 id="fd"><span class="no">52.4</span>用一個 fd 代表畫面</h2>
+<h3>先跑一次：三種不好的結束</h3>
+<p><a href="#pixels">52.1</a> 的那份測試裡，程式用四種方式離開圖形模式：好好結束、Ctrl+C、寫壞指標、被別人 <code>kill</code>。每一次都拍了照，每一次都是文字畫面。要注意的是程式裡沒有「換回文字」這一行：</p>
+<figure class="listing" data-src="user/gfx.c" data-rev="408d185" data-lines="26-33"><figcaption>user/gfx.c@408d185:26–33 — start：打開、接進來。整個程式沒有關掉它的地方</figcaption><pre><span class="ln" data-n="26">    <span class="t-kw">int</span> at = mmap(fd, (<span class="t-kw">int</span>)(info.height * info.row_bytes), MAP_SHARED);</span><span class="ln hot" data-n="27">    <span class="t-kw">if</span> (at &lt; <span class="t-num">0</span>) <span class="t-kw">return</span> at;</span><span class="ln" data-n="28">    screen = (<span class="t-kw">struct</span> canvas){ (<span class="t-kw">unsigned</span> *)at, (<span class="t-kw">int</span>)info.width, (<span class="t-kw">int</span>)info.height, (<span class="t-kw">int</span>)info.row_bytes / <span class="t-num">4</span> };</span><span class="ln hot" data-n="29">    <span class="t-kw">return</span> fd;</span><span class="ln" data-n="30">}</span><span class="ln hot" data-n="31"></span><span class="ln" data-n="32"><span class="t-kw">static</span> <span class="t-kw">void</span> picture(<span class="t-kw">void</span>) {</span><span class="ln" data-n="33">    <span class="t-kw">for</span> (<span class="t-kw">int</span> y = <span class="t-num">0</span>; y &lt; screen.h; y++) {           <span class="t-cmt">/* 左上黑，往右變紅，往下變藍 */</span></span></pre></figure>
+<p>當掉的程式沒有機會收拾。所以收拾的事要交給 kernel，而 kernel 已經有一個現成的機制：行程不管怎麼結束，開著的 fd 都會關掉。畫面也用一個 fd 代表，就不用另外記「誰在用」。</p>
+<!--gen:f-fd-->
+<figure class="fig" id="f-fd">
+<svg viewBox="0 0 900 300" role="img" aria-label="GFX.ELF 的 fd 3 與它的一段 mmap 都指著同一個開檔物件，子行程的也是，人數是 4。人數到 0 時 screen_leave 換回文字">
+<defs><marker id="f-fd-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-asm" x="20" y="30" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="56.5" text-anchor="middle">GFX.ELF：fd 3</text>
+<rect class="s-box r-asm" x="20" y="84" width="230" height="44" rx="6"/>
+<text class="s-lbl" x="135" y="110.5" text-anchor="middle">GFX.ELF：mmap 的那一段</text>
+<rect class="s-box r-asm" x="20" y="158" width="230" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="135" y="184.5" text-anchor="middle">子行程：fd 3</text>
+<rect class="s-box r-asm" x="20" y="212" width="230" height="44" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="135" y="238.5" text-anchor="middle">子行程：mmap 的那一段</text>
+<rect class="s-box r-c" x="380" y="110" width="200" height="66" rx="6"/>
+<text class="s-lbl" x="480" y="140" text-anchor="middle">開檔物件</text>
+<text class="s-sm" x="480" y="157" text-anchor="middle">種類：畫面，refs = 4</text>
+<rect class="s-box r-dev" x="680" y="110" width="200" height="66" rx="6"/>
+<text class="s-lbl" x="780" y="140" text-anchor="middle">screen_leave</text>
+<text class="s-sm" x="780" y="157" text-anchor="middle">refs 到 0 才呼叫</text>
+<line x1="252" y1="52" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="252" y1="106" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="252" y1="180" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="252" y1="234" x2="376" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<line x1="582" y1="143" x2="676" y2="143" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fd-ar)"/>
+<text class="s-sm" x="20" y="286">程式不管怎麼結束，kernel 都會關掉它的 fd、拿掉它的映射。所以一定換得回來。</text>
+</svg>
+<figcaption>圖 52.3 — 「誰在用畫面」不用另外記，用的是檔案本來就有的人數。</figcaption>
+</figure>
+<!--/gen:f-fd-->
+<figure class="listing" data-src="kernel/file.c" data-rev="408d185" data-lines="542-557"><figcaption>kernel/file.c@408d185:542–557 — file_screen：和開檔、開 socket 同一個樣子</figcaption><pre><span class="ln" data-n="542"><span class="t-kw">int</span> file_screen(<span class="t-kw">struct</span> task *t, <span class="t-kw">struct</span> screeninfo *info, <span class="t-kw">uint8_t</span> *font) {</span><span class="ln" data-n="543">    <span class="t-kw">if</span> (free_fd(t, <span class="t-num">0</span>) &lt; <span class="t-num">0</span>) {</span><span class="ln" data-n="544">        <span class="t-kw">return</span> -EMFILE;</span><span class="ln" data-n="545">    }</span><span class="ln" data-n="546">    <span class="t-kw">struct</span> file *f = kmalloc(<span class="t-kw">sizeof</span> *f);</span><span class="ln" data-n="547">    <span class="t-kw">if</span> (!f) {</span><span class="ln" data-n="548">        <span class="t-kw">return</span> -ENOMEM;</span><span class="ln" data-n="549">    }</span><span class="ln hot" data-n="550">    <span class="t-kw">int</span> e = screen_enter(info, font);</span><span class="ln" data-n="551">    <span class="t-kw">if</span> (e) {</span><span class="ln" data-n="552">        kfree(f);</span><span class="ln" data-n="553">        <span class="t-kw">return</span> e;</span><span class="ln" data-n="554">    }</span><span class="ln hot" data-n="555">    *f = (<span class="t-kw">struct</span> file){ .kind = FILE_SCREEN, .refs = <span class="t-num">1</span> };</span><span class="ln hot" data-n="556">    <span class="t-kw">return</span> install(t, f);</span><span class="ln" data-n="557">}</span></pre></figure>
+<p>映射也算一個人。程式拿到像素之後把 fd 關掉，畫面還在，因為那一段 <code>mmap</code> 還指著它。這和檔案的規矩一樣（第 35 章）。</p>
+
+<h2 id="device"><span class="no">52.5</span>裝置的記憶體不是 RAM</h2>
+<h3>先跑一次：把它當成普通的頁</h3>
+<p><code>fork</code> 抄 page table 的時候，每一個頁框都要記「多一個人在用」。顯示記憶體的頁框不歸我們管，沒有地方記。拿掉那個判斷：</p>
+<div class="cmdblock" data-run="step52/share"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/if (!(st\[j\] &amp; PG_DEVICE) &amp;&amp; pmm_share/if (pmm_share/' kernel/paging.c
+git diff --stat kernel/ | tail -1
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter gfx test' 'waitfor gfx: ' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 60 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; gfx/,$p' | sed '$d'
+git checkout -q kernel/</pre></div>
+<div class="outblock" data-run="step52/share" data-lines="2-4"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; gfx test
+gfx: cannot fork with the screen open: -12  <span class="mk">①</span>
+gfx: FAILED</pre></div><p class="outnote">節錄：只列出第 2–4 行，完整輸出共 4 行（存檔 docs/_build/runs/step52/share.txt）。</p>
+<ol class="marks">
+<li><b>①</b>只要畫面開著，就不能 <code>fork</code>。錯誤碼說的還是「記憶體不夠」，看不出真正的原因。</li>
+</ol>
+<p>這件事不能不管：之後的桌面程式要一邊開著畫面、一邊 <code>fork</code> 出別的程式。這種頁有四件事和 RAM 不同：</p>
+<table class="t">
+<thead><tr><th>什麼時候</th><th>RAM 的頁</th><th>顯示記憶體的頁</th></tr></thead>
+<tbody>
+<tr><td>登記</td><td>答應幾頁，用到才配（第 34 章）</td><td>不算，現在就映射好</td></tr>
+<tr><td><code>fork</code></td><td>人數加一，改成寫的時候才複製</td><td>照抄 PTE：兩邊都看到同一個畫面</td></tr>
+<tr><td>記憶體不夠</td><td>可以搬到硬碟（第 36 章）</td><td>不能搬</td></tr>
+<tr><td>拿掉</td><td>還給 PMM</td><td>不還：它本來就不是 PMM 給的</td></tr>
+</tbody>
+</table>
+<figure class="listing" data-src="kernel/vm.c" data-rev="408d185" data-lines="320-332"><figcaption>kernel/vm.c@408d185:320–332 — vm_map_device：沒有一頁是用到才配的</figcaption><pre><span class="ln" data-n="320">int32_t vm_map_device(<span class="t-kw">struct</span> vm *vm, <span class="t-kw">struct</span> file *f, <span class="t-kw">uint32_t</span> phys, <span class="t-kw">uint32_t</span> len) {</span><span class="ln" data-n="321">    <span class="t-kw">int</span> slot;</span><span class="ln hot" data-n="322">    <span class="t-kw">uint32_t</span> at = find_place(vm, len, &amp;slot);</span><span class="ln hot" data-n="323">    <span class="t-kw">if</span> (!at || add_tables(vm, at, len) != <span class="t-num">0</span>) {</span><span class="ln" data-n="324">        <span class="t-kw">return</span> -ENOMEM;</span><span class="ln" data-n="325">    }</span><span class="ln" data-n="326">    <span class="t-kw">for</span> (<span class="t-kw">uint32_t</span> i = <span class="t-num">0</span>; i &lt; PAGE_UP(len); i += PAGE_SIZE) {   <span class="t-cmt">/* 先映射、再登記：登記了還沒映射，別條在那裡 #PF 會拿到一頁 RAM */</span></span><span class="ln hot" data-n="327">        pd_map(vm-&gt;pd, at + i, phys + i, PG_USER | PG_WRITE | PG_SHARED | PG_DEVICE);</span><span class="ln" data-n="328">    }</span><span class="ln hot" data-n="329">    <span class="t-kw">struct</span> vm_area a = { .start = at, .end = at + len, .flags = VM_WRITE | VM_SHARED | VM_DEVICE, .file = f };</span><span class="ln hot" data-n="330">    vm_add(vm, slot, &amp;a);                          <span class="t-cmt">/* 位子剛找過，答應 0 頁：不會失敗 */</span></span><span class="ln" data-n="331">    <span class="t-kw">return</span> (int32_t)at;</span><span class="ln" data-n="332">}</span></pre></figure>
+<p>因為寫了就在畫面上，這種映射一定是共用的。程式要求「自己一份」的話，kernel 說 -22，不要假裝做得到。</p>
+<div class="ask"><p class="q">mmap 一個裝置，和 mmap 一個檔案有什麼不同？</p>
+<p><strong>檔案的頁在 page cache 裡，是 RAM，可以丟掉再讀回來；第一次碰到才 page fault。裝置的頁就是裝置自己的位址，驅動程式把 PTE 直接指過去（Linux 的 remap_pfn_range），沒有 page cache、不能換出去，快取的方式也要照裝置的需要設。</strong></p>
+<p>myVibeOS：<code>mmap</code> 看 fd 是哪一種，走兩條不同的路。</p></div>
+
+<h2 id="pitfalls"><span class="no">52.6</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>把一列的 bytes 當成寬 × 4</h3><dl><dt>症狀</dt><dd>換一張卡或換個解析度，圖就斜了</dd><dt>後果</dt><dd>每一列都差一點，越下面差越多</dd><dt>正解</dt><dd>問顯示卡（<a href="#pixels">52.1</a>）</dd></dl></div>
+<div class="pit"><h3>畫到畫面外面</h3><dl><dt>症狀</dt><dd>右邊超出去的部分，出現在左邊下一列；最下面的直接 #PF</dd><dt>後果</dt><dd>記憶體沒有邊界</dd><dt>正解</dt><dd>先切到畫面裡再畫（<a href="#pixels">52.1</a>）</dd></dl></div>
+<div class="pit"><h3>只還原暫存器</h3><dl><dt>症狀</dt><dd>回到文字模式，每個字都是亂點</dd><dt>後果</dt><dd>字型被像素蓋掉了（<a href="#back">52.3</a>）</dd><dt>正解</dt><dd>暫存器、字型、文字，三樣都存</dd></dl></div>
+<div class="pit"><h3>CRTC 的前 8 個暫存器寫不進去</h3><dl><dt>症狀</dt><dd>還原之後畫面是奇怪的大小</dd><dt>後果</dt><dd>第 <code>0x11</code> 個的最高位元是寫入保護</dd><dt>正解</dt><dd>先清掉那個位元，再寫其他的（<a href="#back">52.3</a>）</dd></dl></div>
+<div class="pit"><h3>讓程式自己負責換回來</h3><dl><dt>症狀</dt><dd>程式當掉一次，就只能重開機</dd><dt>後果</dt><dd>當掉的程式不會執行最後那一行（<a href="#fd">52.4</a>）</dd><dt>正解</dt><dd>用 fd 代表畫面，kernel 關檔時換回來</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">52.7</span>小結與下一步</h2>
+<ul>
+<li>圖形模式的畫面是一塊記憶體，寫一個數字亮一個點（<a href="#pixels">52.1</a>）。</li>
+<li>字是查字型、一點一點畫的（<a href="#font">52.2</a>）。</li>
+<li>進去之前存三樣，出來還原三樣（<a href="#back">52.3</a>）。</li>
+<li>用 fd 代表畫面，程式怎麼死都換得回來（<a href="#fd">52.4</a>）。</li>
+<li>裝置的記憶體可以映射，不能配、不能搬、不能還（<a href="#device">52.5</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：只有 1024×768 一種大小，只認得 QEMU 的這張卡，在真的電腦上會說沒有圖形。同時只准一個程式用。等按鍵還是跟主控台要，所以看不到「放開」，也沒有滑鼠。這些測試看的是 QEMU 存下來的圖檔，不是真的螢幕；寫這一章的時候，也還沒有人坐在 <code>make run-gui</code> 的視窗前面看過。</p>
+<p>下一章收滑鼠，讓按鍵與滑鼠變成一條事件的佇列。</p>
+
+<details class="quiz"><summary>自我測驗 1：測試為什麼不把整張圖和「正確的圖」比？</summary><p>差一個像素就紅，卻看不出哪裡錯。指定幾個點、指定一行字，紅的時候就知道是哪一件事壞了。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>vga.c</code> 捲動的時候，從 RAM 那一份讀，不從 <code>0xB8000</code> 讀。除了比較快，還有什麼理由？</summary><p>圖形模式的時候，<code>0xB8000</code> 讀到的不是文字。從那裡讀再寫回來，RAM 裡那一份就被弄髒了。</p></details>
+<details class="quiz"><summary>自我測驗 3：程式 <code>mmap</code> 拿到像素之後，把 fd 關掉，會換回文字嗎？</summary><p>不會。那一段映射也拿著同一個開檔物件，人數還不是 0。拿掉映射，或程式結束，才會。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼顯示記憶體的頁不能搬到硬碟？</summary><p>搬走之後那個位址要改成「不在」，可是顯示卡不看我們的 page table，它照樣從自己的記憶體讀。搬走也不會多出一個頁框：它本來就不是 RAM。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step51.html">← 前章 Step 51：futex 與鎖</a>
+  <span class="off">後章 → Step 53：滑鼠與按鍵事件（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>408d185</code>（<code>git show 408d185:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step52/</code>，實跑日期 2027-01-02，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step52.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

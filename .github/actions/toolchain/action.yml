@@ -1,0 +1,57 @@
+# 裝 QEMU、還原（或從原始碼編）i686-elf 工具鏈、make。boot.yml 的兩個 job 都用它（Step 52）
+name: toolchain
+description: QEMU, the i686-elf cross toolchain and a built os.img
+runs:
+  using: composite
+  steps:
+    - name: Install QEMU
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq qemu-system-x86
+
+    # 快取 key：作業系統 + 兩個版本 + build-gcc.sh 的內容。任一個變了就重編。
+    - name: Restore i686-elf toolchain from cache
+      id: toolchain
+      uses: actions/cache@v4
+      with:
+        path: ~/opt/cross
+        key: i686-elf-${{ runner.os }}-binutils-${{ env.BINUTILS_VER }}-gcc-${{ env.GCC_VER }}-${{ hashFiles('scripts/build-gcc.sh') }}
+
+    # 快取沒中才編。指令和 docs/step00.html#binutils、#gcc 的實跑一樣。
+    - name: Build i686-elf toolchain from source (Step 0)
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        sudo apt-get install -y -qq libgmp-dev libmpfr-dev libmpc-dev texinfo
+        export PREFIX="$HOME/opt/cross"
+        export TARGET=i686-elf
+        export PATH="$PREFIX/bin:$PATH"
+        mkdir -p "$HOME/src" "$PREFIX"
+        cd "$HOME/src"
+        curl -sSO "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VER.tar.xz"
+        tar xf "binutils-$BINUTILS_VER.tar.xz"
+        rm -rf build-binutils && mkdir build-binutils && cd build-binutils
+        ../binutils-$BINUTILS_VER/configure --target="$TARGET" --prefix="$PREFIX" \
+            --with-sysroot --disable-nls --disable-werror > configure.log 2>&1
+        make -j"$(nproc)" > make.log 2>&1
+        make install > install.log 2>&1
+        cd "$GITHUB_WORKSPACE"
+        bash scripts/build-gcc.sh
+
+    - name: Put the toolchain on PATH and check its versions
+      shell: bash
+      run: |
+        echo "$HOME/opt/cross/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/opt/cross/bin:$PATH"
+        i686-elf-gcc --version | head -1
+        i686-elf-ld --version | head -1
+        # 擋住「PATH 上其實是別的 gcc／ld」：版本要和 Step 0 一致
+        i686-elf-gcc -dumpversion | grep -qx "$GCC_VER"
+        grep -q "^GCC_VER=$GCC_VER\b" scripts/build-gcc.sh
+        i686-elf-ld --version | head -1 | grep -q " $BINUTILS_VER\$"
+        i686-elf-gcc -dumpmachine | grep -qx i686-elf
+
+    - name: make
+      shell: bash
+      run: make

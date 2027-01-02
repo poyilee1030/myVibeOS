@@ -4,7 +4,7 @@
 #  這是 ROADMAP「PR 完成定義」的前兩項（make 成功、QEMU 印出預期輸出）在 GitHub 上的版本，
 #  外加教材的三支檢查器。本機的跑法完全一樣，見每一步的 run: 指令。
 #
-#  工具鏈：和讀者一樣，照 Step 0（docs/step00.html）從原始碼編 i686-elf cross-compiler：
+#  工具鏈（.github/actions/toolchain）：和讀者一樣，照 Step 0（docs/step00.html）從原始碼編 i686-elf cross-compiler：
 #  先 binutils 2.45，再 scripts/build-gcc.sh（gcc 15.2.0 + libgcc），裝在 $HOME/opt/cross。
 #  第一次要編十幾分鐘；編好的 $HOME/opt/cross 用 actions/cache 存起來，之後的 run 直接還原。
 #  版本或 build-gcc.sh 一改，快取的 key 就變，會重新編一次。
@@ -26,59 +26,13 @@ env:
 jobs:
   boot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0          # 教材檢查器要 `git show <commit>:路徑`，需要完整歷史
 
-      - name: Install QEMU
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86
-
-      # 快取 key：作業系統 + 兩個版本 + build-gcc.sh 的內容。任一個變了就重編。
-      - name: Restore i686-elf toolchain from cache
-        id: toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/opt/cross
-          key: i686-elf-${{ runner.os }}-binutils-${{ env.BINUTILS_VER }}-gcc-${{ env.GCC_VER }}-${{ hashFiles('scripts/build-gcc.sh') }}
-
-      # 快取沒中才編。指令和 docs/step00.html#binutils、#gcc 的實跑一樣。
-      - name: Build i686-elf toolchain from source (Step 0)
-        if: steps.toolchain.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get install -y -qq libgmp-dev libmpfr-dev libmpc-dev texinfo
-          export PREFIX="$HOME/opt/cross"
-          export TARGET=i686-elf
-          export PATH="$PREFIX/bin:$PATH"
-          mkdir -p "$HOME/src" "$PREFIX"
-          cd "$HOME/src"
-          curl -sSO "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VER.tar.xz"
-          tar xf "binutils-$BINUTILS_VER.tar.xz"
-          rm -rf build-binutils && mkdir build-binutils && cd build-binutils
-          ../binutils-$BINUTILS_VER/configure --target="$TARGET" --prefix="$PREFIX" \
-              --with-sysroot --disable-nls --disable-werror > configure.log 2>&1
-          make -j"$(nproc)" > make.log 2>&1
-          make install > install.log 2>&1
-          cd "$GITHUB_WORKSPACE"
-          bash scripts/build-gcc.sh
-
-      - name: Put the toolchain on PATH and check its versions
-        run: |
-          echo "$HOME/opt/cross/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/opt/cross/bin:$PATH"
-          i686-elf-gcc --version | head -1
-          i686-elf-ld --version | head -1
-          # 擋住「PATH 上其實是別的 gcc／ld」：版本要和 Step 0 一致
-          i686-elf-gcc -dumpversion | grep -qx "$GCC_VER"
-          grep -q "^GCC_VER=$GCC_VER\b" scripts/build-gcc.sh
-          i686-elf-ld --version | head -1 | grep -q " $BINUTILS_VER\$"
-          i686-elf-gcc -dumpmachine | grep -qx i686-elf
-
-      - name: make
-        run: make
+      - uses: ./.github/actions/toolchain
 
       # 階段八補審：在 QEMU 裡等不到的情況（網卡忙、回應太慢），在主機上配假的 kernel 測
       - name: Test ping, host and the resolver against a fake kernel
@@ -174,28 +128,15 @@ jobs:
           python3 scripts/web-check.py --bad python3 scripts/bad-wire.py scripts/qemu-check.sh -t 150 -n wire -f 18080:80 -k tests/httpd-loss.keys -l build/serial-httpd-loss.log tests/httpd-loss.expect
           python3 scripts/mem-check.py build/serial-httpd-loss.log
 
-      # Step 49：一個行程好幾條執行緒；Ctrl+C 一次全停。CPU 有幾顆都是同一份答案
-      - name: Run threads
+      # Step 52：圖形模式。QEMU 把畫面存成圖檔，在主機上看指定的點與字；沒有顯示卡也要開得了機
+      - name: Draw pixels, then go back to text
         run: |
-          for cpus in 1 2 4; do
-            scripts/qemu-check.sh -t 90 -c $cpus -k tests/thread.keys -l build/serial-thread-$cpus.log tests/thread.expect
-            python3 scripts/mem-check.py build/serial-thread-$cpus.log
+          for cpus in 1 2; do
+            scripts/qemu-check.sh -t 90 -n none -c $cpus -k tests/gfx.keys -l build/serial-gfx-$cpus.log tests/gfx.expect
+            python3 scripts/screen-check.py tests/gfx.screen build/serial-gfx-$cpus.log
+            python3 scripts/mem-check.py build/serial-gfx-$cpus.log
           done
-
-      # Step 50：記憶體不夠，兩條執行緒一邊搶一邊被搬到硬碟。平常的記憶體在「Boot with more than one CPU」裡每次開機都跑
-      - name: Two threads race with 8 MB of memory
-        run: |
-          for cpus in 2 4; do
-            scripts/qemu-check.sh -t 300 -n none -m 8 -c $cpus -k tests/races-swap.keys -l build/serial-races-$cpus.log tests/races-swap.expect
-          done
-
-      # Step 51：給程式用的鎖；兩顆以上時，兩條一起數質數要明顯比一條快
-      - name: Locks for programs, and a program that is faster with two threads
-        run: |
-          for cpus in 1 2 4; do
-            scripts/qemu-check.sh -t 120 -n none -c $cpus -k tests/locks.keys -l build/serial-locks-$cpus.log tests/locks.expect
-            python3 scripts/mem-check.py build/serial-locks-$cpus.log
-          done
+          scripts/qemu-check.sh -t 60 -n none -g none -k tests/no-vga.keys -l build/serial-no-vga.log tests/no-vga.expect
 
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
@@ -217,23 +158,6 @@ jobs:
       # Step 39：每一種會改硬碟的動作，在它的每一次寫入之後斷電，再開機重做日誌、檢查
       - name: Cut the power after every write
         run: python3 scripts/crash-test.py
-
-      # Step 40：不只一顆 CPU。kernel 說每一顆的暫存器是什麼，和 QEMU 的 info registers 比；
-      # 另外三種開機：比 kernel 的表多、有空的插槽、沒有 ACPI 的表
-      - name: Boot with more than one CPU
-        run: |
-          scripts/qemu-check.sh -t 120 -c 2 -k tests/smp.keys -l build/serial-smp.log tests/smp.expect
-          python3 scripts/smp-check.py build/serial-smp.log 2
-          scripts/qemu-check.sh -t 120 -c 4 -k tests/smp.keys -l build/serial-smp4.log tests/smp4.expect
-          python3 scripts/smp-check.py build/serial-smp4.log 4
-          scripts/repeat.sh 10 1 -t 120 -n none -c 2 -k tests/smp.keys tests/smp.expect     # 競爭不是每次都發生（Step 41）；一次一個，兩份計算比快慢才準
-          scripts/qemu-check.sh -t 120 -n none -c 10 -k tests/until-init.keys -l build/serial-smp-many.log tests/smp-many.expect
-          scripts/qemu-check.sh -t 120 -n none -c 1,maxcpus=4 -k tests/until-init.keys -l build/serial-smp-hotplug.log tests/smp-hotplug.expect
-          scripts/qemu-check.sh -t 120 -n none -c 2 -M pc,acpi=off -k tests/until-init.keys -l build/serial-no-acpi.log tests/no-acpi.expect
-
-      # Step 42：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap 的測試，兩顆 CPU 再跑一次
-      - name: Run the shell tests again with two CPUs
-        run: scripts/smp-suite.sh 2
 
       # Step 36：記憶體少，程式要的比全部的頁框還多：搬到硬碟上
       - name: Boot with 8 MB of memory and swap
@@ -268,6 +192,68 @@ jobs:
           path: |
             build/*.log
             build/*.pcap
+            build/*.ppm
+            logs/*
+          if-no-files-found: ignore
+
+  # Step 52：一個 job 從頭跑到尾要 53 分鐘。和 CPU 有幾顆有關的都搬來這裡，兩個 job 同時跑
+  smp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/toolchain
+
+      # Step 49：一個行程好幾條執行緒；Ctrl+C 一次全停。CPU 有幾顆都是同一份答案
+      - name: Run threads
+        run: |
+          for cpus in 1 2 4; do
+            scripts/qemu-check.sh -t 90 -c $cpus -k tests/thread.keys -l build/serial-thread-$cpus.log tests/thread.expect
+            python3 scripts/mem-check.py build/serial-thread-$cpus.log
+          done
+
+      # Step 50：記憶體不夠，兩條執行緒一邊搶一邊被搬到硬碟。平常的記憶體在「Boot with more than one CPU」裡每次開機都跑
+      - name: Two threads race with 8 MB of memory
+        run: |
+          for cpus in 2 4; do
+            scripts/qemu-check.sh -t 300 -n none -m 8 -c $cpus -k tests/races-swap.keys -l build/serial-races-$cpus.log tests/races-swap.expect
+          done
+
+      # Step 51：給程式用的鎖；兩顆以上時，兩條一起數質數要明顯比一條快
+      - name: Locks for programs, and a program that is faster with two threads
+        run: |
+          for cpus in 1 2 4; do
+            scripts/qemu-check.sh -t 120 -n none -c $cpus -k tests/locks.keys -l build/serial-locks-$cpus.log tests/locks.expect
+            python3 scripts/mem-check.py build/serial-locks-$cpus.log
+          done
+
+      # Step 40：不只一顆 CPU。kernel 說每一顆的暫存器是什麼，和 QEMU 的 info registers 比；
+      # 另外三種開機：比 kernel 的表多、有空的插槽、沒有 ACPI 的表
+      - name: Boot with more than one CPU
+        run: |
+          scripts/qemu-check.sh -t 120 -c 2 -k tests/smp.keys -l build/serial-smp.log tests/smp.expect
+          python3 scripts/smp-check.py build/serial-smp.log 2
+          scripts/qemu-check.sh -t 120 -c 4 -k tests/smp.keys -l build/serial-smp4.log tests/smp4.expect
+          python3 scripts/smp-check.py build/serial-smp4.log 4
+          scripts/repeat.sh 10 1 -t 120 -n none -c 2 -k tests/smp.keys tests/smp.expect     # 競爭不是每次都發生（Step 41）；一次一個，兩份計算比快慢才準
+          scripts/qemu-check.sh -t 120 -n none -c 10 -k tests/until-init.keys -l build/serial-smp-many.log tests/smp-many.expect
+          scripts/qemu-check.sh -t 120 -n none -c 1,maxcpus=4 -k tests/until-init.keys -l build/serial-smp-hotplug.log tests/smp-hotplug.expect
+          scripts/qemu-check.sh -t 120 -n none -c 2 -M pc,acpi=off -k tests/until-init.keys -l build/serial-no-acpi.log tests/no-acpi.expect
+
+      # Step 42：從 shell 用管線、Ctrl+C、kill、檔案、目錄、網路、swap 的測試，兩顆 CPU 再跑一次
+      - name: Run the shell tests again with two CPUs
+        run: scripts/smp-suite.sh 2
+
+      - name: Upload serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serial-log-smp
+          path: |
+            build/*.log
+            build/*.pcap
+            build/*.ppm
             logs/*
           if-no-files-found: ignore
 

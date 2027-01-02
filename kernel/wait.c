@@ -21,6 +21,7 @@
 #include "task.h"
 #include "io.h"
 #include "lock.h"
+#include "screen.h"
 #include "vga.h"
 #include "signal.h"
 #include "syscall_nr.h"
@@ -155,6 +156,7 @@ int wake_some(struct wait_queue *q, unsigned futex, unsigned n) {
 
 /* 用錯了鎖：印出來再停。默默放過的話，要很久以後才在別的地方看到壞掉的資料或卡住的機器 */
 static void mutex_panic(const char *why) {
+    screen_halt();                     /* Step 52：圖形模式時看不到字 */
     vga_write("mutex: PANIC: ");
     vga_write(why);
     for (;;) __asm__ volatile ("cli; hlt");

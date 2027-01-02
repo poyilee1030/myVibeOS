@@ -23,14 +23,14 @@
 #ifndef LAYOUT_H
 #define LAYOUT_H
 
-#define KERNEL_SECTORS   320          /* 160 KB：0x7E00 – 0x2FDFF（Step 43 之前是 256，滿了）*/
+#define KERNEL_SECTORS   448          /* 224 KB：0x7E00 – 0x3FDFF（Step 51 之前是 320，只剩 4 KB）*/
 #define KERNEL_LOAD_SEG  0x07E0       /* real mode 的段：0x07E0 × 16 = 0x7E00 */
 
-#define FS_SECTORS       528          /* 264 KB 的 FAT12：256 KB（Step 37），加上開頭 16 個磁區的日誌（Step 39；scripts/mkfat.py 的 LOG_SECTORS）*/
-#define FS_LBA           (1 + KERNEL_SECTORS)          /* 321 */
+#define FS_SECTORS       1024         /* 512 KB 的 FAT12（Step 52 之前是 264 KB，放不下視窗的程式），開頭 16 個磁區是日誌（Step 39；scripts/mkfat.py 的 LOG_SECTORS）*/
+#define FS_LBA           (1 + KERNEL_SECTORS)          /* 449 */
 #define SWAP_SECTORS     4096         /* 2 MB = 512 頁 */
-#define SWAP_LBA         (FS_LBA + FS_SECTORS)         /* 849 */
-#define SCRATCH_LBA      (SWAP_LBA + SWAP_SECTORS)     /* 4945：os.img 的最後一個磁區 */
+#define SWAP_LBA         (FS_LBA + FS_SECTORS)         /* 1473 */
+#define SCRATCH_LBA      (SWAP_LBA + SWAP_SECTORS)     /* 5569：os.img 的最後一個磁區 */
 
 #define AP_BOOT_ADDR     0x1000       /* 對齊 4 KB、1 MB 以下：STARTUP 只帶得了頁號。E820 的地圖在 0x500–0x808，不會碰到 */
 #define LOWMEM_LIMIT     0x80000      /* PMM 的 bitmap 不准超過這裡：之後是 kernel_main 的堆疊 */

@@ -567,3 +567,10 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - QEMU 的 TCG 沒有快取：兩顆 CPU 用原子指令搶同一個變數不會變慢，false sharing 也量不出來。
 - 條件變數用 if 不用 while：兩個消費者、五萬個，有兩三千次醒來時佇列是空的。
 - CI 的 boot job 到 Step 50 是 48 分鐘，上限 60；最久的是兩顆 CPU 重跑全部（16 分鐘）。再加測試之前要先拆開，或把上限調高。
+
+## Step 52（2027-01-02，替身工具鏈、QEMU 8.2.2）
+
+- payload 162652 bytes，上限 229376（`KERNEL_SECTORS` 448）。os.img 5570 個磁區（2785 KB）：檔案系統在 LBA 449、swap 區 LBA 1473、測試用的磁區 LBA 5569。997 個 cluster，空的約 560 個。根目錄 41 個檔案。
+- 顯示卡 1234:1111，BAR0 `0xfd000000`，16 MB；VBE ID 讀到 0xB0C5。1024×768×32 時一列剛好 4096 bytes。
+- QEMU 打開 VBE 時會改 VGA 的暫存器（GFX 第 6 個、CRTC 幾個），關掉時不改回來。只還原字型不還原暫存器，screendump 的大小是 1024×768；忘了先關 CRTC 的寫入保護是 1152×656。
+- 文字模式的 screendump 是 720×400：一格 9×16，第 9 個點是空的。游標會閃，比對時略過最下面兩列。

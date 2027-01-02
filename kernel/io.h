@@ -58,4 +58,14 @@ static inline void irq_restore(uint32_t flags) {
     __asm__ volatile ("push %0; popf" :: "r"(flags) : "memory", "cc");
 }
 
+static inline void outw(uint16_t port, uint16_t v) {
+    __asm__ volatile ("outw %0, %1" : : "a"(v), "Nd"(port));
+}
+
+static inline uint16_t inw(uint16_t port) {
+    uint16_t v;
+    __asm__ volatile ("inw %1, %0" : "=a"(v) : "Nd"(port));
+    return v;
+}
+
 #endif /* IO_H */

@@ -18,6 +18,7 @@
 #include "process.h"
 #include "task.h"
 #include "signal.h"
+#include "screen.h"
 #include "idt.h"
 #include "vga.h"
 
@@ -124,6 +125,8 @@ void isr_handler(struct regs *r) {
         task_exit_with(-1);              /* Step 15：被殺的結束碼是 -1（task_wait 收得到）*/
     }
 
+    if (r->int_no == 3 || r->int_no == 4) screen_leave();
+    else                                  screen_halt();   /* Step 52：要停機了。圖形模式時印的字沒有人看得到 */
     vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
     vga_write("EXC ");
     print_hex32(r->int_no);

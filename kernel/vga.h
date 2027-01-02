@@ -22,5 +22,6 @@ void vga_clear(void);                         /* 用目前顏色把整個畫面�
 void vga_set_color(enum vga_color fg, enum vga_color bg);  /* 設定之後印字要用的前景/背景色 */
 void vga_putchar(char c);                     /* 印一個字元（處理 \n \r \b \t、捲動、游標）*/
 void vga_write(const char *s);                /* 印一個 null 結尾字串 */
+void vga_hide(int hide);                      /* 1 = 圖形模式，印的字先只記在 RAM；0 = 文字模式回來了，整個畫面再畫一次（Step 52）*/
 
 #endif /* VGA_H */
