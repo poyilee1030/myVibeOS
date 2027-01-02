@@ -209,7 +209,7 @@ CHAPTERS = [
          title="別的程式也能開視窗：shm 與 poll", rev="9d72089", tools=TOOLS_SHIM),
     dict(key="step56", file="step56.html", num="56", badge="STEP 56", phase=PHASE14,
          label="Step 56", short="視窗裡的 shell",
-         title="視窗裡的 shell：pty 與終端機", rev="c81e224", tools=TOOLS_SHIM),
+         title="視窗裡的 shell：pty 與終端機", rev="5afc31e", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
