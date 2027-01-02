@@ -71,11 +71,12 @@ static struct rect pointed(void)                   { return (struct rect){ mx, m
 /* 包住兩個的那一塊不比兩個加起來大，就併成一個：拖視窗時，舊的位置與新的位置幾乎疊在一起，分開畫等於畫兩次。
  *  併完之後可能又能和別的併，所以從頭再看。格子用完了就不管大小，全部併成一個 */
 static void damage(struct rect r) {
+    int full = dirties == MAX_DIRTY;              /* 先記下來：併掉一個就不是 8 了 */
     r = common(r, (struct rect){ 0, 0, screen.w, screen.h });
     if (!r.w) return;
     for (int i = 0; i < dirties; i++) {
         struct rect both = around(dirty[i], r);
-        if (area(both) <= area(dirty[i]) + area(r) || dirties == MAX_DIRTY) {
+        if (area(both) <= area(dirty[i]) + area(r) || full) {
             r = both;
             dirty[i] = dirty[--dirties];
             i = -1;
@@ -174,9 +175,10 @@ static struct window *at_pointer(void) {
 static void type(struct window *w, int c) {
     int cols = (w->in.w - 16) / GLYPH_W, rows = (w->in.h - 16) / GLYPH_H;
     char s[2] = { (char)c, 0 };
-    if (c == '\b' && w->col > 0) w->col--;
+    int erase = c == '\b' && w->col > 0;
+    w->col -= erase;
     int x = 8 + w->col * GLYPH_W, y = 8 + w->row * GLYPH_H;
-    fill(&w->in, x, y, GLYPH_W, GLYPH_H, w->paper);
+    if (c >= ' ' || erase) fill(&w->in, x, y, GLYPH_W, GLYPH_H, w->paper);      /* Tab、Esc 沒有字：別把那一格擦掉 */
     if (c >= ' ') {
         text(&w->in, font, x, y, s, 0x000000);
         w->col++;
@@ -273,9 +275,11 @@ int main(void) {
     back.at = (unsigned *)at2;
     mx = screen.w / 2;
     my = screen.h / 2;
-    window_open("Red", 100, 100, 300, 200, 0xE08080);
-    window_open("Green", 250, 200, 300, 200, 0x80D080);
-    window_open("Blue", 400, 300, 300, 200, 0x80A0F0);
+    if (!window_open("Red", 100, 100, 300, 200, 0xE08080) || !window_open("Green", 250, 200, 300, 200, 0x80D080) ||
+        !window_open("Blue", 400, 300, 300, 200, 0x80A0F0)) {
+        puts("desk: no memory for the windows\n");
+        return 1;
+    }
     damage((struct rect){ 0, 0, screen.w, screen.h });
     paint();
     puts("desk: ready\n");
