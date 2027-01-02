@@ -56,7 +56,7 @@ def execute(d, elf, args=()):
     with open(path, "wb") as f:
         f.write(linux(elf))
     os.chmod(path, 0o755)
-    r = subprocess.run([path, *args], capture_output=True, timeout=30)
+    r = subprocess.run([path, *args], capture_output=True, timeout=10)
     return r.returncode, r.stdout.decode("latin-1")
 
 
@@ -88,7 +88,7 @@ WRONG = [
     ("int f(int a) { return a; }\nint main() {\n\n    return f(1, 2);\n}\n", 4, "wrong number of arguments for 'f'"),
     ("int f(int a);\nint main() {\n    return f(1);\n}\n", 3, "nobody wrote it: 'f'"),
     ("int f() { return 1; }\nint f() { return 2; }\nint main() { return 0; }\n", 2, "there are two functions 'f'"),
-    ("int f(int a);\nint f() { return 2; }\nint main() { return 0; }\n", 2, "different number of parameters: 'f'"),
+    ("int f(int a);\nint f() { return 2; }\nint main() { return 0; }\n", 2, "declared in a different way: 'f'"),
     ("int f() { return 1; }\n", 0, "there is no function 'main'"),
     ("", 0, "there is no function 'main'"),
     ("int main() {\n    1 = 2;\n}\n", 2, "only a variable can be on the left of '='"),
@@ -96,19 +96,18 @@ WRONG = [
     ("int main() {\n    while (1 {\n    }\n}\n", 2, "expected ')', found '{'"),
     ("int main() {\n    if 1 return 2;\n}\n", 2, "expected '(', found '1'"),
     ("int main() {\n    return 0;\n", 2, "expected '}', found the end of the file"),
-    ("int main() {\n    return 0;\n}\n}\n", 3, "expected 'int', found '}'"),
+    ("int main() {\n    return 0;\n}\n}\n", 3, "expected a function or a variable, found '}'"),
     ("int main() {\n    syscall(1, 1, \"abc, 3);\n}\n", 2, "the string never ends"),
     ("int main() {\n    return 2147483648;\n}\n", 2, "the number is too big"),
-    ("int main() {\n    return 010;\n}\n", 2, "only decimal numbers: '010'"),
+    ("int main() {\n    return 010;\n}\n", 2, "a strange number: '010'"),
     ("int main() {\n    return \"\\x1000000041\";\n}\n", 2, "a character has only 8 bits"),
     ("int main() {\n    return \"\\400\";\n}\n", 2, "a character has only 8 bits"),
-    ("int main() {\n    return 12ab;\n}\n", 2, "only decimal numbers"),
+    ("int main() {\n    return 12ab;\n}\n", 2, "a strange number"),
     ("int main() {\n    return 1 @ 2;\n}\n", 2, "expected ';', found '@'"),
-    ("int main() {\n    int i;\n    for (i = 0; i < 3; i = i + 1) ;\n}\n", 3, "does not know 'for'"),
-    ("int main() {\n    char c;\n}\n", 2, "does not know 'char'"),
-    ("int a;\nint main() {\n    return 0;\n}\n", 1, "only functions can be outside of a function: 'a'"),
+    ("int main() {\n    int i;\n    switch (i) { }\n}\n", 3, "does not know 'switch'"),
+    ("struct a { int b; };\n", 1, "does not know 'struct'"),
     ("int main() {\n    int f() { return 1; }\n}\n", 2, "a function cannot be inside another one: 'f'"),
-    ("int main(int a) {\n    return a;\n}\n", 1, "main has no parameters, or two"),
+    ("int main(int a) {\n    return a;\n}\n", 1, "main has to be int main() or int main(int argc, char **argv)"),
     ("int main() {\n    return syscall(1, 2);\n}\n", 2, "wrong number of arguments for 'syscall'"),
     ("int syscall(int n) { return n; }\nint main() { return 0; }\n", 1, "the compiler already has 'syscall'"),
     ("int main() {\n    return \"\\q\";\n}\n", 2, "does not know '\\q'"),
@@ -122,7 +121,68 @@ WRONG = [
     ("int main() { return " + "- " * 5000 + "1; }\n", 1, "too many ( or { inside each other"),
     ("int main() { int a; " + "a = " * 5000 + "1; }\n", 1, "too many ( or { inside each other"),
     ("int main() {\n    return 0; \x01\n}\n", 2, "a character that C does not use"),
-    ("int main() {\n    // note\n}\n", 2, "expected an expression, found '/'"),
+    # Step 59：型別
+    ("int main() {\n    int a;\n    char *p = a;\n}\n", 3, "expected 'char *', found int"),
+    ("int main() {\n    char *p = \"a\";\n    int a = p;\n}\n", 3, "expected 'int', found char *"),
+    ("int f(int *p) { return *p; }\nint main() {\n    int a;\n    return f(a);\n}\n", 4, "expected 'int *', found int"),
+    ("int f(int *p) { return *p; }\nint main() {\n    char a;\n    return f(&a);\n}\n", 4, "expected 'int *', found char *"),
+    ("int main() {\n    int a;\n    return *a;\n}\n", 3, "only a pointer can have a * in front, this is 'int'"),
+    ("int main() {\n    void *p = 0;\n    return *p;\n}\n", 3, "a void has no size"),
+    ("int main() {\n    void *p = 0;\n    p++;\n}\n", 3, "a void has no size"),
+    ("int main() {\n    return &5;\n}\n", 2, "this has no address"),
+    ("int a[3];\nint main() {\n    a = 0;\n}\n", 3, "only a variable can be on the left of '='"),
+    ("int a[3];\nint main() {\n    a++;\n}\n", 3, "only a variable can be changed by '++'"),
+    ("int main() {\n    int a;\n    return a[1];\n}\n", 3, "only an array or a pointer can have a '['"),
+    ("int a[3];\nint main() {\n    return a * 2;\n}\n", 3, "this needs numbers, not pointers"),
+    ("int a[3];\nint main() {\n    return -a;\n}\n", 3, "this needs numbers, not pointers: '-'"),
+    ("int a[3];\nint main() {\n    a + a;\n}\n", 3, "two pointers cannot be added"),
+    ("int a[3];\nchar b[3];\nint main() {\n    return a - b;\n}\n", 4, "cannot subtract: 'int *', found char *"),
+    ("int a[3];\nint main() {\n    return a == 5;\n}\n", 3, "cannot compare 'int *', found int"),
+    ("void f() { }\nint main() {\n    return f();\n}\n", 3, "expected 'int', found void"),
+    ("void f() { }\nint main() {\n    return 1 + f();\n}\n", 3, "a void function gives no value"),
+    ("void f() { }\nint main() {\n    if (f()) return 1;\n}\n", 3, "a void function gives no value"),
+    ("void f() {\n    return 1;\n}\nint main() { return 0; }\n", 2, "a void function cannot return a value"),
+    ("int f() {\n    return;\n}\nint main() { return 0; }\n", 2, "this function has to return a value"),
+    ("int main() {\n    void a;\n}\n", 2, "a variable cannot be void: 'a'"),
+    ("int f(void *p int n) { return n; }\nint main() { return 0; }\n", 1, "expected ',' or ')', found 'int'"),
+    ("int f(void *p, ) { return 3; }\nint main() { return 0; }\n", 1, "expected a type, found ')'"),
+    ("int f(void, int a) { return a; }\nint main() { return 0; }\n", 1, "expected a name, found ','"),
+    ("int f(int n) {\n    int n = 3;\n    return n;\n}\nint main() { return 0; }\n", 2, "there is already a variable 'n' here"),
+    ("int main() {\n    int a = 1;\n    return " + "a||a&&a|a^a&a==a<a<<a+a*(" * 95 + "a" + ")" * 95 + ";\n}\n", 3, "the expression is too deep"),
+    ("int main() {\n    syscall(1, 1, \"abc\\\n\");\n}\n", 2, "the string never ends"),
+    # 陣列與全域變數
+    ("int a[3] = { 1, 2, 3, 4 };\nint main() { return 0; }\n", 1, "more values than the array has room for: 'a'"),
+    ("char a[3] = \"abcd\";\nint main() { return 0; }\n", 1, "more values than the array has room for: 'a'"),
+    ("int a[];\nint main() { return 0; }\n", 1, "how big is the array 'a'?"),
+    ("int a[0];\nint main() { return 0; }\n", 1, "a strange size for the array 'a'"),
+    ("int n;\nint a[n];\nint main() { return 0; }\n", 2, "expected a constant, found 'n'"),
+    ("int a = 1 / 0;\nint main() { return 0; }\n", 1, "a constant divided by zero"),
+    ("int main() {\n    int a[3] = { 1, 2, 3 };\n}\n", 2, "only a global array can start with values: 'a'"),
+    ("int main() {\n    char a[60000];\n}\n", 2, "too big for the stack, make it global"),
+    ("int main() {\n    int a[9000];\n    int b[9000];\n}\n", 3, "do not fit on the stack (64 KB); make 'b' global"),
+    ("int a[400000];\nint main() { return 0; }\n", 1, "does not fit"),
+    ("int a;\nint a;\nint main() { return 0; }\n", 2, "there are two things called 'a'"),
+    ("int a;\nint a() { return 1; }\nint main() { return 0; }\n", 2, "there is already a variable 'a'"),
+    ("char *s = 5;\nint main() { return 0; }\n", 1, "a global pointer can only start with 0 or a string"),
+    ("int *s = \"a\";\nint main() { return 0; }\n", 1, "expected 'int *', found char *"),
+    # 迴圈、註解、字元、#define
+    ("int main() {\n    break;\n}\n", 2, "only inside a loop: 'break'"),
+    ("int main() {\n    while (1) { }\n    continue;\n}\n", 3, "only inside a loop: 'continue'"),
+    ("int main() {\n    for (int i = 0; i < 3; i++) { }\n    return i;\n}\n", 3, "there is no variable 'i'"),
+    ("int main() {\n    for (;;;) { }\n}\n", 2, "expected an expression, found ';'"),
+    ("int main() {\n    /* a\n b */ x;\n}\n", 3, "there is no variable 'x'"),
+    ("int main() {\n    /* a\n b\n}\n", 2, "the comment never ends"),
+    ("int main() {\n    return 'ab';\n}\n", 2, "one character between two ' "),
+    ("int main() {\n    return '';\n}\n", 2, "one character between two ' "),
+    ("int main() {\n    return 'a;\n}\n", 2, "the character never ends"),
+    ("#define N\nint main() { return 0; }\n", 1, "#define needs a number after 'N'"),
+    ("#define N \"a\"\nint main() { return 0; }\n", 1, "expected a constant, found '\"a\"'"),
+    ("#define N(a) 1\nint main() { return 0; }\n", 1, "can only give a name to a number: 'N'"),
+    ("#define N 1\n#define N 2\nint main() { return 0; }\n", 2, "needs a new name, found 'N'"),
+    ("#include <stdio.h>\nint main() { return 0; }\n", 1, "instead of #include, give cc all the files"),
+    ("int main() {\n    return sizeof 3;\n}\n", 2, "sizeof needs a type or a variable, found '3'"),
+    ("int main() {\n    return 0x;\n}\n", 2, "a strange number"),
+    ("int a;\nint main() {\n    5++;\n}\n", 3, "expected ';', found '++'"),
 ]
 
 
@@ -157,6 +217,7 @@ RIGHT = [
     ("int f() { }\nint main() {\n    7;\n    return f();\n}\n", 0),                          # 走到最後都沒有 return：回 0
     ("int main() { return \"a\" \"b\" == \"ab\"; }\n", 0),                                 # 兩個字串，兩個地方
     ('int main() { return "\\033[2J" == 0; }\n', 0),
+    ("int f(void *p[], int n) { return p[n] == 0; }\nvoid *a[2];\nint main(void) { return f(a, 1); }\n", 1),
     ("int f(int);\n", None),                                                             # 參數要有名字
 ]
 
@@ -178,7 +239,18 @@ def special(d):
         with open(f"{d}/t.txt", "w") as f:
             f.write("int main() { }\n")
         r = subprocess.run([CC, "t.txt", name], cwd=d, capture_output=True, text=True, env=ENV)
-        assert r.returncode == 1 and "it is the source file" in r.stderr and open(f"{d}/t.txt").read() == "int main() { }\n", r.stderr
+        assert r.returncode == 1 and "it is one of the source files" in r.stderr and open(f"{d}/t.txt").read() == "int main() { }\n", r.stderr
+    # 好幾個原始檔：前面的名字後面看得到；錯誤說的是那一個檔案、它自己的第幾行
+    for a, b, want in (("int g;\n\n\nint f(int x) { return x + g; }\n", "int main() {\n    g = 2;\n    return f(3);\n}\n", 5),
+                       ("int f() {\n\n\n    return 1;\n}\n", "int main() {\n    return f(1);\n}\n", "b.c:2: wrong number of arguments for 'f'\n"),
+                       ("int f();\n\nint h() { return f(); }\n", "\nint main() { return h(); }\n", "a.c:3: it is declared, but nobody wrote it: 'f'\n"),
+                       ("int f() {\n\n", "}\nint main() { return 0; }\n", "a.c:1: expected '}', found the end of the file\n")):
+        for name, s in (("a.c", a), ("b.c", b)):
+            with open(f"{d}/{name}", "w") as f:
+                f.write(s)
+        r = subprocess.run([CC, "a.c", "b.c", "ab.elf"], cwd=d, capture_output=True, text=True, env=ENV)
+        assert r.stderr == (want if isinstance(want, str) else ""), r.stderr
+        assert isinstance(want, str) or execute(d, open(f"{d}/ab.elf", "rb").read())[0] == want
     with open(f"{d}/t.elf", "w") as f:                        # 上一次的產物還在，這次編不出來：不能留著舊的
         f.write("old")
     with open(f"{d}/t.c", "w") as f:
@@ -231,11 +303,16 @@ def main():
         n_samples, n_wrong = samples(d), wrong(d)
         special(d)
     with ProcessPoolExecutor(os.cpu_count() or 2) as ex:      # 不能用執行緒：別條正在 fork 的話，剛寫好的執行檔還有人開著，跑不起來
-        bad = [b for b in ex.map(one, range(first, first + rounds), [CC] * rounds) if b]
-    for b in bad[:2]:
-        print("FAIL:", b)
+        bad = []
+        for b in ex.map(one, range(first, first + rounds), [CC] * rounds):
+            if b:
+                print("FAIL:", b, flush=True)
+                bad.append(b)
+            if len(bad) == 2:                                 # 夠了：停不下來的程式一個要等十秒，不用等完四百個
+                ex.shutdown(wait=False, cancel_futures=True)
+                break
     if bad:
-        sys.exit(f"FAIL: {rounds} 個亂數程式裡有 {len(bad)} 個不對")
+        sys.exit("FAIL: 亂數程式有不對的")
     print(f"PASS: 編譯器：{n_samples} 個範例、{n_wrong} 個寫錯的程式、{rounds} 個亂數程式都對；弄壞的 {8 * rounds} 個也沒有讓它當掉")
 
 

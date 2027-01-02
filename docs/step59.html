@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 59：夠用的編譯器</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step58.html">← 前章 Step 58：編譯器的骨架</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 59</span><span class="phase">階段十五 · 在系統裡寫程式（選修）</span></div>
+  <h1>夠用的編譯器：在 myVibeOS 裡寫、編、跑</h1>
+  <div class="lede"><p>上一章的編譯器只有 <code>int</code>，連印一個字都很麻煩。這一章補上 <code>char</code>、指標、陣列、全域變數與 <code>for</code>，再用同一種語言寫一份函式庫。做完之後，從打開編輯器到跑起來，全部都在 myVibeOS 裡面，不用碰別的電腦。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#loop">59.1</a></td><td><code class="new">user/lib.c</code></td><td>新檔：硬碟上的 <code>LIB.C</code></td></tr>
+<tr><td class="num"><a href="#loop">59.1</a></td><td><code class="new">fs/SRC/</code></td><td>新檔：六個範例，硬碟上看得到</td></tr>
+<tr><td class="num"><a href="#type">59.2</a></td><td><code>user/cc.c</code>（修改）</td><td>型別、陣列、全域變數、<code>for</code>、好幾個原始檔</td></tr>
+<tr><td class="num"><a href="#test">59.7</a></td><td><code>scripts/cc_gen.py</code>（修改）</td><td>亂數程式多了陣列、指標、<code>char</code></td></tr>
+<tr><td class="num"><a href="#test">59.7</a></td><td><code>tests/cc/cctest.c</code>（修改）</td><td>範例也和 gcc 編的比</td></tr>
+<tr><td class="num"><a href="#test">59.7</a></td><td><code class="new">tests/cc-reboot.keys</code></td><td>新檔：重開機之後再跑一次</td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>編譯器多記一個「型別」：要從記憶體拿幾個 byte、加 1 要走多遠、兩個東西能不能放在一起，都看它。</dd>
+<dt>誰和誰互動</dt><dd><code>cc lib.c hi.c hi.elf</code>：函式庫是普通的原始檔，只用到編譯器內建的 <code>syscall</code>。</dd>
+<dt>這一章不講</dt><dd><code>struct</code>、<code>switch</code>、<code>?:</code>、函式指標、二維陣列、<code>unsigned</code>、浮點數、<code>#include</code>。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>8c277d0</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step59 8c277d0
+cd ../myvibeos-step59</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step59</code> 收掉。</p>
+</header>
+
+<h2 id="loop"><span class="no">59.1</span>寫、編、跑、改、再跑</h2>
+<h3>先跑一次：整條路走一遍</h3>
+<p>在編輯器裡打八行程式，故意在第 3 行少一個分號：</p>
+<div class="cmdblock" data-run="step59/loop"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; build/x.keys &lt;&lt;'K'
+waitfor vibeOS&gt; 
+enter edit sum.c
+waitfor new file
+enter int a[] = { 3, 1, 4, 1, 5 };
+enter int main() {
+enter     int sum = 0
+enter     for (int i = 0; i &lt; 5; i++) sum += a[i];
+enter     puts("sum ");
+enter     putd(sum);
+enter     putc('\n');
+enter }
+sendkey ctrl-s
+waitfor saved, bytes: 
+sendkey ctrl-q
+waitfor vibeOS&gt; 
+enter cc lib.c sum.c sum.elf
+waitfor vibeOS&gt; 
+enter edit sum.c 3
+waitfor line 3 of
+sendkey end
+type ;
+sendkey ctrl-s
+waitfor saved, bytes: 
+sendkey ctrl-q
+waitfor vibeOS&gt; 
+enter cc lib.c sum.c sum.elf
+waitfor vibeOS&gt; 
+enter sum
+waitfor vibeOS&gt; 
+quit
+K
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | grep -a '^sum\|vibeOS&gt; [a-z]' | sed 's/.*vibeOS&gt; /vibeOS&gt; /'</pre></div>
+<div class="outblock" data-run="step59/loop" data-lines="1-7"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; edit sum.c
+vibeOS&gt; cc lib.c sum.c sum.elf  <span class="mk">①</span>
+sum.c:3: expected ',' or ';', found 'for'  <span class="mk">②</span>
+vibeOS&gt; edit sum.c 3  <span class="mk">③</span>
+vibeOS&gt; cc lib.c sum.c sum.elf
+vibeOS&gt; sum
+sum 14  <span class="mk">④</span></pre></div>
+<ol class="marks">
+<li><b>①</b>編譯。<code>lib.c</code> 有 <code>puts</code> 與 <code>putd</code>，所以放在前面。</li>
+<li><b>②</b>說得出是哪個檔案的第幾行。</li>
+<li><b>③</b>後面加一個 3，編輯器直接打開在第 3 行。</li>
+<li><b>④</b>改好、再編、跑：3 加 1 加 4 加 1 加 5。</li>
+</ol>
+<p>自己試的話，<code>make run-gui</code> 之後照著打。這樣每次開的都是一顆新的硬碟；要接著用上一次的，打 <code>make run-gui KEEP=1</code>。產物不要取系統已經有的名字，像 <code>hello.elf</code>：會把原本的換掉。</p>
+<h3>好幾個原始檔</h3>
+<!--gen:f-files-->
+<figure class="fig" id="f-files">
+<svg viewBox="0 0 900 230" role="img" aria-label="lib.c 與 sum.c 依序進到同一個編譯器，名字都記在同一張表，行號各算各的，出來一個 sum.elf">
+<defs><marker id="f-files-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="30" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="55" text-anchor="middle">lib.c</text>
+<text class="s-sm" x="95" y="72" text-anchor="middle">puts、putd、read…</text>
+<rect class="s-box r-dev" x="20" y="120" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="95" y="145" text-anchor="middle">sum.c</text>
+<text class="s-sm" x="95" y="162" text-anchor="middle">main</text>
+<rect class="s-box r-c" x="290" y="60" width="250" height="90" rx="6"/>
+<text class="s-lbl" x="415" y="102" text-anchor="middle">cc</text>
+<text class="s-sm" x="415" y="119" text-anchor="middle">一張名字的表，從頭用到尾</text>
+<rect class="s-box r-asm" x="660" y="77" width="180" height="56" rx="6"/>
+<text class="s-lbl" x="750" y="102" text-anchor="middle">sum.elf</text>
+<text class="s-sm" x="750" y="119" text-anchor="middle">兩個檔案的程式都在裡面</text>
+<line x1="172" y1="58" x2="286" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-files-ar)"/>
+<line x1="172" y1="148" x2="286" y2="122" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-files-ar)"/>
+<text class="s-sm" x="200" y="52">先讀</text>
+<text class="s-sm" x="200" y="164">再讀</text>
+<line x1="542" y1="105" x2="656" y2="105" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-files-ar)"/>
+<text class="s-sm" x="20" y="212">換檔案的時候，只有檔名與行號重新開始。所以錯誤訊息說的是 sum.c 的第 3 行，不是接在一起之後的第 113 行。</text>
+</svg>
+<figcaption>圖 59.1 — 函式庫就是排在前面的另一個原始檔。</figcaption>
+</figure>
+<!--/gen:f-files-->
+<p>真的 C 把每個 <code>.c</code> 分開編成目的檔，最後由連結器接起來。分開編的時候看不到別的檔案，所以要有標頭檔，說「別的地方有這些函式，參數是這樣」。</p>
+<p>這裡沒有連結器，也沒有標頭檔。<code>cc</code> 依序讀每一個檔案，名字都放進同一張表，讀到後面的時候，前面的都已經認得了。整件事在主程式裡只是一個迴圈：</p>
+<figure class="listing" data-src="user/cc.c" data-rev="8c277d0" data-lines="1248-1252"><figcaption>user/cc.c@8c277d0:1248–1252 — main：一個檔案接一個檔案</figcaption><pre><span class="ln hot" data-n="1248">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">1</span>; i &lt; argc - <span class="t-num">1</span>; i++) {                 <span class="t-cmt">/* 一個接一個，名字都看得到；行號各算各的 */</span></span><span class="ln" data-n="1249">        file = argv[i];</span><span class="ln hot" data-n="1250">        <span class="t-kw">if</span> ((r = load(fds[i])) != <span class="t-num">0</span>) fail_load(r);</span><span class="ln hot" data-n="1251">        <span class="t-kw">for</span> (next(); token != T_END; ) outside();</span><span class="ln" data-n="1252">    }</span></pre></figure>
+<p>代價是每次都要重新編整個函式庫。<code>LIB.C</code> 一百多行，而在 QEMU 裡編五百行也不到 0.1 秒，感覺不出來。程式有幾十萬行的時候就不行了，這就是為什麼大家還是要分開編。</p>
+<h3>函式庫不是魔法</h3>
+<figure class="listing" data-src="user/lib.c" data-rev="8c277d0" data-lines="53-54"><figcaption>user/lib.c@8c277d0:53–54 — LIB.C：puts 是用同一種語言寫的</figcaption><pre><span class="ln hot" data-n="53"><span class="t-kw">void</span> puts(<span class="t-kw">char</span> *s) { write(<span class="t-num">1</span>, s, strlen(s)); }</span><span class="ln" data-n="54"><span class="t-kw">void</span> putc(<span class="t-kw">char</span> c) { write(<span class="t-num">1</span>, &amp;c, <span class="t-num">1</span>); }</span></pre></figure>
+<p>編譯器只認得一個函式：<code>syscall</code>。其他的全部是普通的程式，原始碼就在硬碟上，<code>cat lib.c</code> 看得到，想改就用 <code>edit</code> 改。<code>puts</code> 先數有幾個字，再叫 <code>write</code>；<code>write</code> 把三個參數交給 <code>syscall</code>，第 15 章的 <code>int $0x80</code> 就在那裡面。</p>
+<div class="ask"><p class="q">標頭檔是做什麼的？<code>#include</code> 之後就有那個函式了嗎？</p>
+<p><strong>標頭檔只有宣告：名字、參數、回傳什麼型別，讓編譯器能檢查呼叫對不對、產生正確的參數傳遞。#include 只是把那個檔案的文字貼進來。函式的內容在別的目的檔或函式庫裡，要等連結器去找。所以「有 include，可是 undefined reference」是連結的問題，「implicit declaration」才是少了標頭檔。</strong></p>
+<p>myVibeOS：沒有分開編譯，函式的內容就在前面的原始檔裡，所以不需要標頭檔。</p></div>
+
+<h2 id="type"><span class="no">59.2</span>型別：一步有多大</h2>
+<h3>先跑一次：同一個 p[i]，兩種型別</h3>
+<p>兩個函式的內容都是 <code>return p[i];</code>，只差 <code>p</code> 是 <code>int *</code> 還是 <code>char *</code>：</p>
+<div class="cmdblock" data-run="step59/step"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make cc-test &gt; /dev/null 2&gt;&amp;1
+cat &gt; /tmp/s.c &lt;&lt;'C'
+int f(int *p, int i) { return p[i]; }
+int g(char *p, int i) { return p[i]; }
+int main() { return 0; }
+C
+build/host/cc_host /tmp/s.c /tmp/s.elf
+objdump -D -b binary -m i386 --adjust-vma=0x40000000 --start-address=0x400000c7 /tmp/s.elf | sed 1,7d | cut -f2- | tr '\t' ' ' | awk '/leave/ &amp;&amp; ++n % 2 { print "---"; on = 0 } /push   %ebp/ { on = 1 } on &amp;&amp; n &lt; 4' | grep -v 'ebp$\|%esp,%ebp\|sub  ' | head -19</pre></div>
+<div class="outblock" data-run="step59/step" data-lines="1-18"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">8d 85 0c 00 00 00     lea    0xc(%ebp),%eax
+8b 00                 mov    (%eax),%eax
+50                    push   %eax
+8d 85 08 00 00 00     lea    0x8(%ebp),%eax
+8b 00                 mov    (%eax),%eax
+c1 e0 02              shl    $0x2,%eax  <span class="mk">①</span>
+59                    pop    %ecx
+01 c8                 add    %ecx,%eax
+8b 00                 mov    (%eax),%eax  <span class="mk">②</span>
+---
+8d 85 0c 00 00 00     lea    0xc(%ebp),%eax
+8b 00                 mov    (%eax),%eax
+50                    push   %eax
+8d 85 08 00 00 00     lea    0x8(%ebp),%eax
+8b 00                 mov    (%eax),%eax
+59                    pop    %ecx
+01 c8                 add    %ecx,%eax  <span class="mk">③</span>
+0f be 00              movsbl (%eax),%eax  <span class="mk">④</span></pre></div><p class="outnote">節錄：只列出第 1–18 行，完整輸出共 19 行（存檔 docs/_build/runs/step59/step.txt）。</p>
+<ol class="marks">
+<li><b>①</b><code>int *</code>：<code>i</code> 先往左移兩位，也就是乘 4。</li>
+<li><b>②</b>拿 4 個 byte。</li>
+<li><b>③</b><code>char *</code>：<code>i</code> 直接加上去，沒有乘。</li>
+<li><b>④</b>只拿 1 個 byte，再把它延伸成 4 個。</li>
+</ol>
+<h3>型別是一個數字</h3>
+<!--gen:f-step-->
+<figure class="fig" id="f-step">
+<svg viewBox="0 0 900 280" role="img" aria-label="同樣是加 1：int 指標從 0x40200000 走到 0x40200004，char 指標走到 0x40200001">
+<defs><marker id="f-step-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">int *p，p + 1</text>
+<rect class="s-box r-dev" x="150" y="40" width="196" height="40" rx="6"/>
+<text class="s-mono" x="248" y="64.5" text-anchor="middle">a[0]</text>
+<text class="s-sm" x="150" y="98">...00</text>
+<rect class="s-box r-dev" x="350" y="40" width="196" height="40" rx="6"/>
+<text class="s-mono" x="448" y="64.5" text-anchor="middle">a[1]</text>
+<text class="s-sm" x="350" y="98">...04</text>
+<rect class="s-box r-dev" x="550" y="40" width="196" height="40" rx="6"/>
+<text class="s-mono" x="648" y="64.5" text-anchor="middle">a[2]</text>
+<text class="s-sm" x="550" y="98">...08</text>
+<path d="M 160 112 C 200 138, 310 138, 346 112" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-step-ar)"/>
+<text class="s-sm" x="210" y="148">走 4 個 byte</text>
+<text class="s-head" x="20" y="186">char *q，q + 1</text>
+<rect class="s-box r-dev" x="150" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="173" y="224.5" text-anchor="middle">s[0]</text>
+<rect class="s-box r-dev" x="200" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="223" y="224.5" text-anchor="middle">s[1]</text>
+<rect class="s-box r-dev" x="250" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="273" y="224.5" text-anchor="middle">s[2]</text>
+<rect class="s-box r-dev" x="300" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="323" y="224.5" text-anchor="middle">s[3]</text>
+<rect class="s-box r-dev" x="350" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="373" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="400" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="423" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="450" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="473" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="500" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="523" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="550" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="573" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="600" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="623" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="650" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="673" y="224.5" text-anchor="middle"></text>
+<rect class="s-box r-dev" x="700" y="200" width="46" height="40" rx="6"/>
+<text class="s-mono" x="723" y="224.5" text-anchor="middle"></text>
+<path d="M 160 252 C 170 272, 200 272, 212 252" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-step-ar)"/>
+<text class="s-sm" x="224" y="268">走 1 個 byte</text>
+</svg>
+<figcaption>圖 59.2 — 「加 1」是走到下一個，不是下一個 byte。</figcaption>
+</figure>
+<!--/gen:f-step-->
+<p>上一章的編譯器不用記型別，因為每個東西都是 <code>int</code>。現在每算完一個式子，除了 eax 裡的值，還要記得「它是什麼」。這裡用一個數字：<code>char</code> 是 1、<code>int</code> 是 2、<code>void</code> 是 3，每多一個 <code>*</code> 就加 4。所以 <code>char *</code> 是 5，<code>char **</code> 是 9。在前面放一個 <code>*</code> 就減 4，放一個 <code>&amp;</code> 就加 4。</p>
+<p>這個數字決定三件事。</p>
+<ul>
+<li><strong>拿幾個 byte</strong>：<code>char</code> 一個，其他四個。</li>
+<li><strong>加 1 走多遠</strong>：看它指到的東西有多大。<code>p[i]</code> 就是 <code>*(p + i)</code>，用的是同一條規則。</li>
+<li><strong>能不能放在一起</strong>：把 <code>int</code> 放進指標，八成是少寫了 <code>&amp;</code> 或多寫了 <code>*</code>，所以直接說錯。真的想這樣做，就寫轉型。</li>
+</ul>
+<figure class="listing" data-src="user/cc.c" data-rev="8c277d0" data-lines="724-745"><figcaption>user/cc.c@8c277d0:724–745 — apply 的前半：有指標的加與減</figcaption><pre><span class="ln" data-n="724"><span class="t-kw">static</span> <span class="t-kw">void</span> apply(<span class="t-kw">int</span> i, <span class="t-kw">int</span> left, <span class="t-kw">int</span> left_zero, <span class="t-kw">int</span> from) {</span><span class="ln" data-n="725">    <span class="t-kw">int</span> t = binaries[i].token, right = type, pointers = (left &gt;= POINTER) + (right &gt;= POINTER);</span><span class="ln" data-n="726">    <span class="t-kw">if</span> (left == VOID || right == VOID) fail(from, <span class="t-str">"a void function gives no value"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span><span class="ln" data-n="727">    <span class="t-kw">if</span> (pointers &amp;&amp; (t == <span class="t-str">'+'</span> || t == <span class="t-str">'-'</span>)) {</span><span class="ln" data-n="728">        <span class="t-kw">if</span> (pointers == <span class="t-num">2</span>) {                             <span class="t-cmt">/* 兩個指標相減：中間有幾個 */</span></span><span class="ln hot" data-n="729">            <span class="t-kw">if</span> (t == <span class="t-str">'+'</span> || left != right) wrong_type(from, t == <span class="t-str">'+'</span> ? <span class="t-str">"two pointers cannot be added: "</span> : <span class="t-str">"cannot subtract: "</span>, left, right);</span><span class="ln hot" data-n="730">            code(<span class="t-str">"89 c1 58 29 c8"</span>);</span><span class="ln hot" data-n="731">            <span class="t-kw">if</span> (step(left) == <span class="t-num">4</span>) code(<span class="t-str">"c1 f8 02"</span>);       <span class="t-cmt">/* sar $2, %eax */</span></span><span class="ln" data-n="732">            type = INT;</span><span class="ln" data-n="733">        } <span class="t-kw">else</span> <span class="t-kw">if</span> (left &gt;= POINTER) {</span><span class="ln hot" data-n="734">            scale(step(left));</span><span class="ln" data-n="735">            code(<span class="t-str">"89 c1 58"</span>);</span><span class="ln" data-n="736">            code(binaries[i].code);</span><span class="ln" data-n="737">            type = left;</span><span class="ln" data-n="738">        } <span class="t-kw">else</span> {</span><span class="ln" data-n="739">            <span class="t-kw">if</span> (t == <span class="t-str">'-'</span>) wrong_type(from, <span class="t-str">"cannot subtract: "</span>, left, right);</span><span class="ln hot" data-n="740">            code(<span class="t-str">"89 c1 58"</span>);</span><span class="ln" data-n="741">            scale(step(right));                          <span class="t-cmt">/* 左邊才是數字：拿回來之後再放大 */</span></span><span class="ln" data-n="742">            code(<span class="t-str">"01 c8"</span>);</span><span class="ln" data-n="743">        }</span><span class="ln" data-n="744">    } <span class="t-kw">else</span> {</span><span class="ln" data-n="745">        <span class="t-kw">if</span> (pointers &amp;&amp; binaries[i].level != <span class="t-num">6</span> &amp;&amp; binaries[i].level != <span class="t-num">7</span>) fail(from, <span class="t-str">"this needs numbers, not pointers"</span>, <span class="t-num">0</span>, <span class="t-num">0</span>, <span class="t-str">""</span>);</span></pre></figure>
+<p>兩個指標相減，得到的是「中間有幾個」，所以要除回去。<code>p + 3 - p</code> 是 3，不是 12。</p>
+<h3>陣列的名字</h3>
+<p><code>int a[10];</code> 之後，<code>a</code> 是什麼？它不是一個放著位址的變數，記憶體裡沒有任何地方存著「a 在哪裡」。它就是那十個 <code>int</code> 本身。在式子裡寫 <code>a</code>，得到的是第一個的位址。</p>
+<p>在編譯器裡，差別只有一個地方。普通的變數，算出位址之後還要去拿內容；陣列算出位址就停下來：</p>
+<figure class="listing" data-src="user/cc.c" data-rev="8c277d0" data-lines="655-660"><figcaption>user/cc.c@8c277d0:655–660 — 名字在式子裡：陣列算出位址就停</figcaption><pre><span class="ln" data-n="655">            <span class="t-kw">struct</span> variable *v = find_variable(name, len);</span><span class="ln" data-n="656">            <span class="t-kw">if</span> (!v) fail(from, <span class="t-str">"there is no variable "</span>, name, len, <span class="t-str">""</span>);</span><span class="ln" data-n="657">            <span class="t-kw">if</span> (v-&gt;where &lt; <span class="t-num">0x10000</span>) code4(<span class="t-str">"8d 85"</span>, v-&gt;where);                              <span class="t-cmt">/* lea where(%ebp), %eax */</span></span><span class="ln" data-n="658">            <span class="t-kw">else</span>                    code4(<span class="t-str">"b8"</span>, v-&gt;where);                                 <span class="t-cmt">/* mov $where, %eax */</span></span><span class="ln hot" data-n="659">            type = v-&gt;count ? v-&gt;type + POINTER : v-&gt;type;                                <span class="t-cmt">/* 陣列的名字就是第一個的位址，不用再去拿 */</span></span><span class="ln hot" data-n="660">            is_address = !v-&gt;count;</span></pre></figure>
+<p>這也說明了為什麼不能寫 <code>a = 別的</code>：沒有地方可以寫。</p>
+<div class="ask"><p class="q">陣列和指標一樣嗎？<code>a[i]</code> 和 <code>i[a]</code> 呢？</p>
+<p><strong>不一樣。陣列是一塊連續的記憶體，指標是一個存著位址的變數。陣列的名字在大部分的式子裡會變成第一個元素的位址，這叫 decay；例外是 sizeof 與 &，sizeof a 是整個陣列的大小，sizeof p 是一個指標的大小。當成函式參數的陣列其實就是指標，所以在函式裡對它用 sizeof 是常見的錯。a[i] 的定義是 *(a + i)，加法可以交換，所以 i[a] 也合法。</strong></p>
+<p>myVibeOS：<code>sizeof</code> 分得出陣列與指標。<code>i[a]</code> 不支援，<code>[</code> 的左邊要是指標。</p></div>
+
+<h2 id="char"><span class="no">59.3</span>位址與值，還有 char</h2>
+<h3>先跑一次：char 也拿 4 個 byte</h3>
+<p>印 <code>s[0]</code> 與 <code>s[2]</code>，裡面放的是 <code>'a'</code> 與 -1。先是正常的，再把編譯器改成「<code>char</code> 也一次拿 4 個 byte」：</p>
+<div class="cmdblock" data-run="step59/char"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; /tmp/c.c &lt;&lt;'C'
+int main() {
+    char s[4];
+    s[0] = 'a';
+    s[1] = 'b';
+    s[2] = -1;
+    s[3] = 0;
+    putd(s[0]);
+    putc(' ');
+    putd(s[2]);
+    putc('\n');
+    return 0;
+}
+C
+try() {
+    make cc-test &gt; /dev/null 2&gt;&amp;1
+    build/host/cc_host user/lib.c /tmp/c.c /tmp/c.elf
+    python3 - &lt;&lt;'P'
+import importlib.util, subprocess, sys
+sys.path.insert(0, "scripts")
+spec = importlib.util.spec_from_file_location("t", "scripts/cc-test.py")
+t = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(t)
+elf = bytearray(open("/tmp/c.elf", "rb").read())
+k = elf.index(bytes.fromhex("b801000000508d85"))                # write 在 myVibeOS 是 1 號，在 Linux 是 4 號
+elf[k + 1] = 4
+print(t.execute("/tmp", bytes(elf))[1], end="")
+P
+}
+try
+sed -i 's/type == CHAR ? "0f be 00" : "8b 00"/type == CHAR ? "8b 00" : "8b 00"/' user/cc.c
+git diff --stat user/ | tail -1
+try
+git checkout -q user/</pre></div>
+<div class="outblock" data-run="step59/char" data-lines="1-3"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">97 -1  <span class="mk">①</span>
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+16736865 255  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>正常的：97 與 -1。</li>
+<li><b>②</b>拿了 4 個：第一個把後面三個字也算進去了。第二個連陣列外面的都拿到了。</li>
+</ol>
+<h3>拿出來就變成 int</h3>
+<p>C 的規矩是：比 <code>int</code> 小的，放進式子裡就先變成 <code>int</code>。所以一個 <code>char</code> 從記憶體出來的那一刻就要延伸成 32 位元，之後的加減乘除都不用管它原本多大。</p>
+<figure class="listing" data-src="user/cc.c" data-rev="8c277d0" data-lines="498-510"><figcaption>user/cc.c@8c277d0:498–510 — value 與 store：只有這兩個地方知道 char 是一個 byte</figcaption><pre><span class="ln" data-n="498"><span class="t-cmt">/* 真的要用它的值了。char 拿出來就延伸成 int */</span></span><span class="ln" data-n="499"><span class="t-kw">static</span> <span class="t-kw">void</span> value(<span class="t-kw">void</span>) {</span><span class="ln hot" data-n="500">    <span class="t-kw">if</span> (is_address) code(type == CHAR ? <span class="t-str">"0f be 00"</span> : <span class="t-str">"8b 00"</span>);       <span class="t-cmt">/* movsbl (%eax), %eax；mov (%eax), %eax */</span></span><span class="ln hot" data-n="501">    <span class="t-kw">if</span> (type == CHAR) type = INT;</span><span class="ln" data-n="502">    is_address = <span class="t-num">0</span>;</span><span class="ln" data-n="503">}</span><span class="ln" data-n="504"></span><span class="ln" data-n="505"><span class="t-cmt">/* eax 放到 ecx 指的地方 */</span></span><span class="ln" data-n="506"><span class="t-kw">static</span> <span class="t-kw">void</span> store(<span class="t-kw">int</span> to) {</span><span class="ln hot" data-n="507">    code(to == CHAR ? <span class="t-str">"0f be c0 88 01"</span> : <span class="t-str">"89 01"</span>);       <span class="t-cmt">/* movsbl %al, %eax；mov %al, (%ecx) */</span></span><span class="ln hot" data-n="508">    type = to == CHAR ? INT : to;</span><span class="ln" data-n="509">    is_zero = <span class="t-num">0</span>;</span><span class="ln" data-n="510">}</span></pre></figure>
+<p>延伸有兩種。<code>movsbl</code> 看最高的那一位，是 1 就在前面全部補 1，所以 <code>0xFF</code> 變成 -1。<code>movzbl</code> 永遠補 0，變成 255。C 沒有規定 <code>char</code> 有沒有負的，x86 上的 gcc 當作有，這裡跟它一樣。</p>
+<p>寫回去也有一個小地方。<code>c = 300</code> 只放得下低的 8 位元，而整個式子的值是<strong>放進去之後</strong>的 44，不是 300。所以先截短、延伸，再寫。</p>
+<h3>a++ 是哪一個值</h3>
+<p><code>a++</code> 與 <code>++a</code> 都把 <code>a</code> 加 1，差在式子的值是改之前還是改之後。這裡用的是 x86 可以直接改記憶體的 <code>addl $1, (位址)</code>。<code>++a</code> 先改再拿，<code>a++</code> 先拿再改，同樣的兩個指令換個順序。</p>
+<p>指標的 <code>++</code> 加的也不是 1，是「一步」。<code>*p++</code> 要照優先順序讀成 <code>*(p++)</code>：拿到舊的位置，<code>p</code> 走一步，再看舊的位置裡是什麼。</p>
+<div class="ask"><p class="q"><code>char c = getchar()</code> 有什麼問題？</p>
+<p><strong>getchar 回傳 int，用 -1（EOF）表示沒有了。放進 char 之後，0xFF 這個正常的字和 EOF 就分不出來；在 char 沒有負數的平台（很多 ARM），c == EOF 永遠是假的，迴圈停不下來。所以要用 int 收。背後是 integer promotion：char 在式子裡先變成 int，怎麼變要看它有沒有正負號，而 char 有沒有正負號是由實作決定的。</strong></p>
+<p>myVibeOS：<code>LIB.C</code> 的 <code>getc</code> 也回傳 <code>int</code>，沒有了就是 -1。</p></div>
+
+<h2 id="loops"><span class="no">59.4</span>for：寫在前面，最後才做</h2>
+<h3>先跑一次：四個 jmp</h3>
+<p><code>for (n = 0; n &lt; 9; n++) n = 5;</code> 的機器碼，只留下和跳躍有關的：</p>
+<div class="cmdblock" data-run="step59/loops"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make cc-test &gt; /dev/null 2&gt;&amp;1
+cat &gt; /tmp/l.c &lt;&lt;'C'
+int n;
+int main() {
+    for (n = 0; n &lt; 9; n++) n = 5;
+    return n;
+}
+C
+build/host/cc_host /tmp/l.c /tmp/l.elf
+objdump -D -b binary -m i386 --adjust-vma=0x40000000 --start-address=0x400000d0 /tmp/l.elf | sed 1,7d | tr '\t' ' ' | grep 'cmp\|je\|jmp\|addl\|0x5,\|0x9,\|leave' | head -8</pre></div>
+<div class="outblock" data-run="step59/loops" data-lines="1-8"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">400000e6: b8 09 00 00 00        mov    $0x9,%eax
+400000ee: 39 c8                 cmp    %ecx,%eax
+400000f8: 0f 84 2c 00 00 00     je     0x4000012a  <span class="mk">①</span>
+400000fe: e9 14 00 00 00        jmp    0x40000117  <span class="mk">②</span>
+4000010c: 81 01 01 00 00 00     addl   $0x1,(%ecx)  <span class="mk">③</span>
+40000112: e9 c7 ff ff ff        jmp    0x400000de  <span class="mk">④</span>
+4000011d: b8 05 00 00 00        mov    $0x5,%eax  <span class="mk">⑤</span>
+40000125: e9 d9 ff ff ff        jmp    0x40000103  <span class="mk">⑥</span></pre></div>
+<ol class="marks">
+<li><b>①</b>條件不成立，到外面。</li>
+<li><b>②</b>成立，跳過下一行，到身體。</li>
+<li><b>③</b><code>n++</code>。</li>
+<li><b>④</b>回到條件。</li>
+<li><b>⑤</b>身體。</li>
+<li><b>⑥</b>做完跳回 <code>n++</code>。</li>
+</ol>
+<!--gen:f-for-->
+<figure class="fig" id="f-for">
+<svg viewBox="0 0 900 300" role="img" aria-label="for 的四塊在檔案裡的順序是條件、改變、身體；執行的順序是條件、身體、改變，靠三個 jmp 接起來">
+<defs><marker id="f-for-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">原始碼的順序，也是機器碼的順序</text>
+<rect class="s-box r-dev" x="20" y="60" width="130" height="56" rx="6"/>
+<text class="s-lbl" x="85" y="85" text-anchor="middle">n = 0</text>
+<text class="s-sm" x="85" y="102" text-anchor="middle">做一次</text>
+<rect class="s-box r-c" x="190" y="60" width="170" height="56" rx="6"/>
+<text class="s-lbl" x="275" y="85" text-anchor="middle">n &lt; 9</text>
+<text class="s-sm" x="275" y="102" text-anchor="middle">不成立就跳到外面</text>
+<rect class="s-box r-asm" x="400" y="60" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="475" y="85" text-anchor="middle">n++</text>
+<text class="s-sm" x="475" y="102" text-anchor="middle">做完跳回條件</text>
+<rect class="s-box r-asm" x="590" y="60" width="150" height="56" rx="6"/>
+<text class="s-lbl" x="665" y="85" text-anchor="middle">n = 5;</text>
+<text class="s-sm" x="665" y="102" text-anchor="middle">做完跳到 n++</text>
+<rect class="s-box" x="780" y="60" width="100" height="56" rx="6"/>
+<text class="s-lbl" x="830" y="92.5" text-anchor="middle">後面</text>
+<line x1="152" y1="88" x2="186" y2="88" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<path d="M 300 118 C 340 190, 620 190, 660 120" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<text class="s-sm" x="430" y="161">成立：跳過 n++</text>
+<path d="M 650 56 C 620 20, 510 20, 480 56" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<path d="M 470 120 C 440 150, 300 150, 250 120" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-for-ar)"/>
+<path d="M 210 120 C 260 250, 800 250, 830 120" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-for-ar)"/>
+<text class="s-sm" x="480" y="236">不成立：出去</text>
+<text class="s-sm" x="20" y="286">continue 要跳到 n++，不是跳回條件；break 跳到最後面。</text>
+</svg>
+<figcaption>圖 59.3 — 第三格寫在前面，卻最後才做。</figcaption>
+</figure>
+<!--/gen:f-for-->
+<p>只讀一遍的麻煩在這裡最明顯。第三格 <code>n++</code> 寫在身體前面，卻要在身體後面做。有語法樹的編譯器先把它記著，等身體吐完再吐。這裡沒有地方記，只能照讀到的順序吐出來，再用跳躍把執行的順序接回去。每一圈因此多兩個 <code>jmp</code>。</p>
+<h3>break 與 continue</h3>
+<figure class="listing" data-src="user/cc.c" data-rev="8c277d0" data-lines="838-850"><figcaption>user/cc.c@8c277d0:838–850 — loop：while 與 for 共用。進去之前先記住外面那一層</figcaption><pre><span class="ln" data-n="838"><span class="t-cmt">/* 迴圈的身體，跑完跳回 again；out 是條件不成立的洞（-1 = 沒有條件）*/</span></span><span class="ln" data-n="839"><span class="t-kw">static</span> <span class="t-kw">void</span> loop(<span class="t-kw">int</span> again, <span class="t-kw">int</span> out) {</span><span class="ln" data-n="840">    <span class="t-kw">int</span> outer_breaks = breaks, outer_continue = continue_to;</span><span class="ln hot" data-n="841">    breaks = -<span class="t-num">1</span>;</span><span class="ln" data-n="842">    continue_to = again;</span><span class="ln" data-n="843">    statement();</span><span class="ln hot" data-n="844">    jump_back(<span class="t-str">"e9"</span>, again);                              <span class="t-cmt">/* jmp */</span></span><span class="ln" data-n="845">    <span class="t-kw">if</span> (out &gt;= <span class="t-num">0</span>) patch(out);</span><span class="ln hot" data-n="846">    patch_all(breaks);</span><span class="ln hot" data-n="847">    breaks = outer_breaks;</span><span class="ln" data-n="848">    continue_to = outer_continue;</span><span class="ln" data-n="849">}</span><span class="ln" data-n="850"></span></pre></figure>
+<p><code>continue</code> 往回跳，目的地已經知道。在 <code>for</code> 裡，它要跳到第三格，不是跳回條件；跳錯的話 <code>n++</code> 沒有做，就永遠停不下來。</p>
+<p><code>break</code> 往前跳，而且一個迴圈裡可以有好幾個。用的是上一章「還沒寫的函式」那一招：洞裡放著上一個洞的位置，串成一串，迴圈結束再一次填完。迴圈裡還有迴圈的時候，進去之前把外面的那一串記著，出來再還回去。</p>
+
+<h2 id="parts"><span class="no">59.5</span>變數放在哪裡</h2>
+<h3>先跑一次：二十萬個 byte 的陣列</h3>
+<div class="cmdblock" data-run="step59/parts"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make cc-test &gt; /dev/null 2&gt;&amp;1
+cat &gt; /tmp/p.c &lt;&lt;'C'
+int table[3] = { 10, 20, 30 };
+int big[50000];
+int main() {
+    big[0] = table[1];
+    return syscall(1, 1, "hi\n", 3);
+}
+C
+build/host/cc_host /tmp/p.c /tmp/p.elf
+readelf -lW /tmp/p.elf | grep 'Type \|LOAD'
+echo "$(stat -c %s /tmp/p.elf) bytes"
+sed -i 's/int big\[50000\];/int big[50000] = { 1 };/' /tmp/p.c
+build/host/cc_host /tmp/p.c /tmp/p.elf
+echo "$(stat -c %s /tmp/p.elf) bytes"</pre></div>
+<div class="outblock" data-run="step59/parts" data-lines="1-7"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
+  LOAD           0x000000 0x40000000 0x40000000 0x0011c 0x0011c R E 0x4
+  LOAD           0x00011c 0x40100000 0x40100000 0x00004 0x00004 R   0x4
+  LOAD           0x000120 0x40180000 0x40180000 0x0000c 0x0000c RW  0x4  <span class="mk">①</span>
+  LOAD           0x00012c 0x40200000 0x40200000 0x00000 0x30d40 RW  0x4  <span class="mk">②</span>
+300 bytes  <span class="mk">③</span>
+200300 bytes  <span class="mk">④</span></pre></div>
+<ol class="marks">
+<li><b>①</b><code>table</code> 有初始值：檔案裡 12 bytes。</li>
+<li><b>②</b><code>big</code> 沒有：檔案裡 0，記憶體裡 <code>0x30d40</code>，也就是 200000。</li>
+<li><b>③</b>整個檔案只有 300 bytes。</li>
+<li><b>④</b>只給 <code>big[0]</code> 一個初始值，檔案就變成 200300 bytes。</li>
+</ol>
+<!--gen:f-map-->
+<figure class="fig" id="f-map">
+<svg viewBox="0 0 900 300" role="img" aria-label="編好的程式在位址空間裡的位置：0x40000000 程式、0x40100000 字串、0x40180000 有初始值的全域變數、0x40200000 沒有初始值的，後面是 heap，最上面是堆疊">
+<defs><marker id="f-map-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-mono" x="20" y="43">0x40000000</text>
+<rect class="s-box r-asm" x="150" y="20" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="42.5" text-anchor="middle">程式</text>
+<text class="s-sm" x="430" y="43">讀、執行</text>
+<text class="s-sm" x="580" y="43">在檔案裡</text>
+<text class="s-mono" x="20" y="85">0x40100000</text>
+<rect class="s-box r-c" x="150" y="62" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="84.5" text-anchor="middle">字串常數</text>
+<text class="s-sm" x="430" y="85">只能讀</text>
+<text class="s-sm" x="580" y="85">在檔案裡</text>
+<text class="s-mono" x="20" y="127">0x40180000</text>
+<rect class="s-box r-dev" x="150" y="104" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="126.5" text-anchor="middle">有初始值的全域變數</text>
+<text class="s-sm" x="430" y="127">讀、寫</text>
+<text class="s-sm" x="580" y="127">在檔案裡</text>
+<text class="s-mono" x="20" y="169">0x40200000</text>
+<rect class="s-box r-dev" x="150" y="146" width="260" height="36" rx="6"/>
+<text class="s-lbl" x="280" y="168.5" text-anchor="middle">沒有初始值的</text>
+<text class="s-sm" x="430" y="169">讀、寫</text>
+<text class="s-sm" x="580" y="169">檔案裡只有一個數字：多大</text>
+<text class="s-mono" x="20" y="211">接在後面</text>
+<rect class="s-box" x="150" y="188" width="260" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="280" y="210.5" text-anchor="middle">heap</text>
+<text class="s-sm" x="430" y="211">sbrk 往上長</text>
+<text class="s-sm" x="580" y="211">執行的時候才有</text>
+<text class="s-mono" x="20" y="253">到 0x40400000</text>
+<rect class="s-box" x="150" y="230" width="260" height="36" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="280" y="252.5" text-anchor="middle">堆疊</text>
+<text class="s-sm" x="430" y="253">往下長，64 KB</text>
+<text class="s-sm" x="580" y="253">執行的時候才有</text>
+<text class="s-sm" x="20" y="290">權限不一樣的，一定要在不同的頁。位址先講好，吐程式的時候就不用留洞。</text>
+</svg>
+<figcaption>圖 59.4 — 同樣叫「變數」，放在四個不同的地方。</figcaption>
+</figure>
+<!--/gen:f-map-->
+<p>C 規定沒有初始值的全域變數是 0。二十萬個 0 沒有必要寫進檔案，只要在 program header 裡說「記憶體裡要這麼大」，載入器會準備好。第 34 章之後連準備都不用，碰到哪一頁才給哪一頁。</p>
+<p>區域變數在堆疊上，所以不會是 0，裡面是上次別人留下的東西。堆疊一共 64 KB，一個函式要的比 48000 bytes 多，編譯器就說「放不下，改成全域的」。不說的話，程式一進到那個函式就當掉，而且看不出原因。</p>
+<h3>編譯的時候就要知道的數字</h3>
+<p>陣列有幾個、全域變數的初始值，都要在編譯的時候就算出來，因為它們要寫進檔案。所以另外有一個 <code>constant</code>，長得和 <code>binary</code> 很像，差別是它不吐機器碼，直接算。<code>#define</code> 在這裡也只是「替一個數字取名字」，不是文字代換，字串裡的字不會被換掉。</p>
+<div class="ask"><p class="q">.text、.rodata、.data、.bss 各放什麼？為什麼要分開？</p>
+<p><strong>.text 是程式，.rodata 是字串與 const，.data 是有初始值的全域變數，.bss 是沒有初始值的。分開是因為權限不同：程式能執行不能寫，常數只能讀，變數能寫不能執行；同一個程式跑好幾份時，不能寫的部分可以共用。.bss 不佔檔案，只記大小。區域變數在堆疊，malloc 的在 heap，都不在檔案裡。</strong></p>
+<p>myVibeOS：四段、四個固定的位址。</p></div>
+
+<h2 id="wild"><span class="no">59.6</span>指標寫壞了會怎樣</h2>
+<h3>先跑一次：改字串常數，和停不下來的遞迴</h3>
+<div class="cmdblock" data-run="step59/bad"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make build/cc.img &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter cat x/const.c' 'waitfor vibeOS&gt; ' 'enter cc x/const.c x.elf' 'waitfor vibeOS&gt; ' 'enter run x' 'waitfor vibeOS&gt; ' 'enter cc x/deep.c x.elf' 'waitfor vibeOS&gt; ' 'enter run x' 'waitfor vibeOS&gt; ' 'enter echo still here' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -i build/cc.img -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed 's/\x1b\[m//g' | sed -n '/^vibeOS&gt; cat/,$p' | sed '$d'</pre></div>
+<div class="outblock" data-run="step59/bad" data-lines="1-18"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; cat x/const.c
+int main() {
+    char *s = "abc";
+    s[0] = 'x';  <span class="mk">①</span>
+    return 0;
+}
+vibeOS&gt; cc x/const.c x.elf
+vibeOS&gt; run x
+#PF at 0x40100000 (not-present, write, user): not handled  <span class="mk">②</span>
+ring 3 fault in pid 123: Page Fault (#PF), killed (eip 0x400000F6, err 0x00000006)
+x exited with code -1
+vibeOS&gt; cc x/deep.c x.elf
+vibeOS&gt; run x
+#PF at 0x403ef574 (not-present, write, user): not handled  <span class="mk">③</span>
+ring 3 fault in pid 125: Page Fault (#PF), killed (eip 0x400000D6, err 0x00000006)
+x exited with code -1
+vibeOS&gt; echo still here
+still here  <span class="mk">④</span></pre></div>
+<ol class="marks">
+<li><b>①</b>把字串常數的第一個字改掉。編譯器不擋，因為型別是對的。</li>
+<li><b>②</b>跑的時候寫到只能讀的那一頁，kernel 結束它。</li>
+<li><b>③</b>每叫一次就要 4000 bytes 的區域陣列。堆疊用完 64 KB，也是被結束。</li>
+<li><b>④</b>shell 還在。</li>
+</ol>
+<p>有了指標，程式可以寫到任何位址。編譯器只檢查型別，不知道位址對不對，這一直是 C 的樣子。擋得住的是前面幾十章做的東西：頁的權限、每個行程自己的位址空間、page fault 的時候只結束出錯的那一個。</p>
+<p>訊息裡的 <code>eip</code> 是出錯的指令在哪裡。沒有除錯資訊，對不回第幾行，只能用最古老的辦法：在程式裡多放幾個 <code>puts</code>。</p>
+
+<h2 id="test"><span class="no">59.7</span>和 gcc 比</h2>
+<h3>先跑一次：範例、亂數程式與五百行的</h3>
+<div class="cmdblock" data-run="step59/test"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">make cc-test 2&gt;/dev/null | tail -1
+make build/cc.img &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter cctest' 'waitfor programs,' 'waitfor vibeOS&gt; ' 'enter cc lib.c src/wc.c mywc.elf' 'waitfor vibeOS&gt; ' 'enter mywc notes.txt' 'waitfor vibeOS&gt; ' 'enter wc notes.txt' 'waitfor vibeOS&gt; ' 'enter ls' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -i build/cc.img -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | grep -a '^cctest: /SRC\|^cctest: /T/BIG\|programs,\|^vibeOS&gt; .*notes.txt$\|^30 \|^  .*WC.ELF'</pre></div>
+<div class="outblock" data-run="step59/test" data-lines="1-15"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">PASS: 編譯器：7 個範例、99 個寫錯的程式、400 個亂數程式都對；弄壞的 3200 個也沒有讓它當掉  <span class="mk">①</span>
+cctest: /T/BIG.C: right, 137 bytes, code 5, compiled in 70 ms  <span class="mk">②</span>
+cctest: /SRC/FORK.C: same as gcc, 66 bytes, code 60
+cctest: /SRC/GUESS.C: compiles
+cctest: /SRC/HELLO.C: same as gcc, 55 bytes, code 0
+cctest: /SRC/REVERSE.C: same as gcc, 29 bytes, code 0
+cctest: /SRC/SORT.C: same as gcc, 67 bytes, code 0
+cctest: /SRC/WC.C: same as gcc, 23 bytes, code 0
+cctest: 28 programs, 0 wrong; compiling took 800 ms  <span class="mk">③</span>
+vibeOS&gt; mywc notes.txt
+30 335 1600 notes.txt  <span class="mk">④</span>
+vibeOS&gt; wc notes.txt
+30 335 1600 notes.txt
+  MYWC.ELF      3612  <span class="mk">⑤</span>
+  WC.ELF        2284</pre></div>
+<ol class="marks">
+<li><b>①</b>主機上：亂數程式裡多了陣列、指標、<code>char</code>。最後把每一格記憶體都印出來比，寫錯地方才看得到。</li>
+<li><b>②</b>五百行的原始碼，在 QEMU 裡編譯不到 0.1 秒。</li>
+<li><b>③</b>二十八個程式全對。</li>
+<li><b>④</b>自己編的 <code>wc</code>，和 gcc 編的 <code>WC.ELF</code> 答案一樣。</li>
+<li><b>⑤</b>比 gcc 編的大一半多。堆疊機器的機器碼比較長，還多帶了整份函式庫。</li>
+</ol>
+<p>亂數程式要避開 C 沒有規定答案的寫法，例如在同一個式子裡改一個變數又讀它。這裡的做法不是避開，是規定 Python 那一份和編譯器用同樣的順序：左邊先。所以它只能用來測這個編譯器，不能拿去和 gcc 比。和 gcc 比的是另外那十幾個手寫的程式。</p>
+
+<h2 id="pitfalls"><span class="no">59.8</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>char 沒有延伸</h3><dl><dt>症狀</dt><dd>印出來的字對，比較大小卻不對</dd><dt>後果</dt><dd>只有最低的 8 位元是對的，上面是別的東西</dd><dt>正解</dt><dd>拿出來就 <code>movsbl</code>（<a href="#char">59.3</a>）</dd></dl></div>
+<div class="pit"><h3>指標相減忘了除</h3><dl><dt>症狀</dt><dd>五個元素，算出來是 20 個</dd><dt>後果</dt><dd>算的是 byte</dd><dt>正解</dt><dd>除以一步的大小（<a href="#type">59.2</a>）</dd></dl></div>
+<div class="pit"><h3>陣列當成變數去拿</h3><dl><dt>症狀</dt><dd><code>a[0]</code> 一碰就 #PF，位址是陣列裡的數字</dd><dt>後果</dt><dd>拿到第一格的內容，當成位址用</dd><dt>正解</dt><dd>算出位址就停（<a href="#type">59.2</a>）</dd></dl></div>
+<div class="pit"><h3>continue 跳回條件</h3><dl><dt>症狀</dt><dd><code>while</code> 正常，<code>for</code> 停不下來</dd><dt>後果</dt><dd><code>i++</code> 被跳過了</dd><dt>正解</dt><dd>跳到第三格（<a href="#loops">59.4</a>）</dd></dl></div>
+<div class="pit"><h3>0 也寫進檔案</h3><dl><dt>症狀</dt><dd>十行的程式，ELF 有 200 KB，硬碟一下就滿了</dd><dt>後果</dt><dd>沒有初始值的也放進有初始值的那一段</dd><dt>正解</dt><dd>只在標頭裡記大小（<a href="#parts">59.5</a>）</dd></dl></div>
+<div class="pit"><h3>行號接在一起算</h3><dl><dt>症狀</dt><dd>說第 113 行有錯，可是檔案只有 8 行</dd><dt>後果</dt><dd>函式庫的行數也算進去了</dd><dt>正解</dt><dd>每個檔案從 1 開始（<a href="#loop">59.1</a>）</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">59.9</span>小結：這條路到這裡</h2>
+<ul>
+<li>函式庫是排在前面的另一個原始檔，編譯器只認得 <code>syscall</code>（<a href="#loop">59.1</a>）。</li>
+<li>型別決定拿幾個 byte、走多遠、能不能放在一起（<a href="#type">59.2</a>）。</li>
+<li><code>char</code> 一離開記憶體就變成 <code>int</code>（<a href="#char">59.3</a>）。</li>
+<li><code>for</code> 的第三格照讀到的順序吐，用跳躍接回執行的順序（<a href="#loops">59.4</a>）。</li>
+<li>沒有初始值的全域變數不佔檔案（<a href="#parts">59.5</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：沒有 <code>struct</code>、<code>switch</code>、<code>do</code>、<code>?:</code>、函式指標、二維陣列、<code>unsigned</code> 與浮點數。區域陣列不能給初始值。一次最多大約六個原始檔，因為 shell 一行只收 8 個詞。它也編不了自己：<code>cc.c</code> 用到了 <code>struct</code>。</p>
+<p>第 1 章的開機磁區只會印一個字。到這裡，這台機器上可以寫程式、編譯、執行、存起來，重開機之後還在。下一步想做什麼，現在可以在 myVibeOS 裡面開始寫了。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>int a[3]; int *p = a;</code>，<code>sizeof a</code> 與 <code>sizeof p</code> 是多少？</summary><p>12 與 4。<code>a</code> 是三個 <code>int</code>，<code>p</code> 是一個位址。</p></details>
+<details class="quiz"><summary>自我測驗 2：<code>char c = 127; c++;</code> 之後 <code>c</code> 是多少？</summary><p>-128。記憶體裡的 <code>0x7F</code> 加 1 是 <code>0x80</code>，拿出來延伸成負的。</p></details>
+<details class="quiz"><summary>自我測驗 3：<code>char *s = "abc";</code> 和 <code>char s[] = "abc";</code>，哪一個可以寫 <code>s[0] = 'x'</code>？</summary><p>後面那一個。前面的 <code>s</code> 指到只能讀的字串那一段，一寫就 #PF。後面的是一個陣列，四個 byte 自己一份，放在可以寫的那一段。</p></details>
+<details class="quiz"><summary>自我測驗 4：為什麼 <code>cc sum.c lib.c sum.elf</code> 編不過？</summary><p>從頭讀一遍，讀到 <code>sum.c</code> 裡的 <code>puts</code> 時還沒看過它。要嘛把 <code>lib.c</code> 放前面，要嘛在 <code>sum.c</code> 前面自己寫一行 <code>void puts(char *s);</code>。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step58.html">← 前章 Step 58：編譯器的骨架</a>
+  <span class="off">後章 → 沒有後章</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>8c277d0</code>（<code>git show 8c277d0:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step59/</code>，實跑日期 2027-01-02，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step59.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>

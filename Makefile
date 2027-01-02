@@ -205,7 +205,7 @@ $(STAGE2_BIN): $(STAGE2_ELF)
 # 磁碟映像：Stage 1 ++ (Stage 2 + kernel) ++ FAT12 檔案系統（Step 16）
 # -----------------------------------------------------------------------------
 # 也依賴 fs 目錄本身：刪掉一個檔案時目錄的修改時間會變，映像才會重做
-$(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf build/share.elf
+$(FS_IMG): scripts/mkfat.py fs $(FS_FILES) user/lib.c kernel/layout.h $(USER_ELFS) build/bad.elf build/evil.elf build/share.elf
 	@mkdir -p build
 	python3 scripts/mkfat.py fs $@ $(FS_SECTORS) HELLO.ELF=build/hello.elf COUNTER.ELF=build/counter.elf \
 		BAD.ELF=build/bad.elf EVIL.ELF=build/evil.elf FILES.ELF=build/files.elf \
@@ -214,7 +214,7 @@ $(FS_IMG): scripts/mkfat.py fs $(FS_FILES) kernel/layout.h $(USER_ELFS) build/ba
 		CAT.ELF=build/cat.elf WC.ELF=build/wc.elf ARGS.ELF=build/args.elf HEAP.ELF=build/heap.elf \
 		FORK.ELF=build/fork.elf PIPE.ELF=build/pipe.elf SIGNAL.ELF=build/signal.elf LOOP.ELF=build/loop.elf \
 		PING.ELF=build/ping.elf SOCK.ELF=build/sock.elf HOST.ELF=build/host.elf VM.ELF=build/vm.elf SHARE.ELF=build/share.elf MMAP.ELF=build/mmap.elf SWAP.ELF=build/swap.elf APPEND.ELF=build/append.elf \
-		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf RACES.ELF=build/races.elf LOCKS.ELF=build/locks.elf PRIMES.ELF=build/primes.elf GFX.ELF=build/gfx.elf PAINT.ELF=build/paint.elf DESK.ELF=build/desk.elf POLL.ELF=build/poll.elf CLOCK.ELF=build/clock.elf WINTEST.ELF=build/wintest.elf TERM.ELF=build/term.elf PTYTEST.ELF=build/ptytest.elf EDIT.ELF=build/edit.elf CC.ELF=build/cc.elf
+		DIRS.ELF=build/dirs.elf CRASH.ELF=build/crash.elf CALLS.ELF=build/calls.elf TWO.ELF=build/two.elf BUSY.ELF=build/busy.elf TCP.ELF=build/tcp.elf GET.ELF=build/get.elf HTTPD.ELF=build/httpd.elf THREADS.ELF=build/threads.elf RACES.ELF=build/races.elf LOCKS.ELF=build/locks.elf PRIMES.ELF=build/primes.elf GFX.ELF=build/gfx.elf PAINT.ELF=build/paint.elf DESK.ELF=build/desk.elf POLL.ELF=build/poll.elf CLOCK.ELF=build/clock.elf WINTEST.ELF=build/wintest.elf TERM.ELF=build/term.elf PTYTEST.ELF=build/ptytest.elf EDIT.ELF=build/edit.elf CC.ELF=build/cc.elf LIB.C=user/lib.c
 
 $(OS_IMG): $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG)
 	cat $(BOOT_BIN) $(STAGE2_BIN) $(FS_IMG) > $@
@@ -243,8 +243,10 @@ run-again:
 #   -nographic 把終端機接到「序列埠」：你打的字進的是 COM1，不是 PS/2 鍵盤，kernel 收不到。
 #   -display curses 用終端機畫出 VGA 文字畫面，你按的鍵會變成 PS/2 鍵盤的 scancode 送進去。
 #   離開：先按 Esc 再按 2 切到 QEMU monitor，打 quit 按 Enter。
+#   每次都是一顆新的硬碟。要留著上一次寫的程式（Step 59），加 KEEP=1：make run-curses KEEP=1，run-gui 也一樣
+KEEP ?=
 run-curses: $(OS_IMG)
-	cp $(OS_IMG) build/disk.img
+	$(if $(KEEP),test -f build/disk.img,cp $(OS_IMG) build/disk.img)
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) -display curses
 
 # 看圖形畫面用這個（Step 52）：QEMU 自己開一個視窗，按鍵也是打在那個視窗裡。shell 裡打 gfx
@@ -252,7 +254,7 @@ run-curses: $(OS_IMG)
 #   make run-curses 只畫得出文字：換成圖形模式時，它只顯示一行「1024 x 768 Graphic mode」
 SHOW ?=
 run-gui: $(OS_IMG)
-	cp $(OS_IMG) build/disk.img
+	$(if $(KEEP),test -f build/disk.img,cp $(OS_IMG) build/disk.img)
 	$(QEMU) -drive format=raw,file=build/disk.img $(NET) $(SHOW)
 
 # 讓主機的瀏覽器連進來（Step 48）：開好之後在 shell 打 httpd，再用瀏覽器打開 http://127.0.0.1:8080/
@@ -292,9 +294,14 @@ cc-test:
 	python3 scripts/cc-test.py build/host/cc_host
 
 # Step 58：myVibeOS 裡的測試要用的。tests/cc 的每個程式用 Step 0 的 gcc 也編一份，和 CC 編的比；CCTEST.ELF 一個一個跑。
+#  Step 59：硬碟上的範例 fs/SRC 也是，前面接上 user/lib.c（要人打字的 GUESS.C 不用）。
 #  不放進 os.img，scripts/cc-disk.py 另外做一份硬碟。gcc 不喜歡把字串當成 int 傳，所以關掉那個警告
-CC_TESTS = $(patsubst tests/cc/%.c,build/cc/%.elf,$(filter-out tests/cc/cctest.c,$(wildcard tests/cc/*.c)))
+CC_TESTS = $(patsubst tests/cc/%.c,build/cc/%.elf,$(filter-out tests/cc/cctest.c,$(wildcard tests/cc/*.c))) \
+           $(patsubst fs/SRC/%.C,build/cc/%.elf,$(filter-out %/GUESS.C,$(wildcard fs/SRC/*.C)))
 build/cc/%.c: tests/cc/lib.inc tests/cc/%.c
+	@mkdir -p build/cc
+	cat $^ > $@
+build/cc/%.c: user/lib.c fs/SRC/%.C
 	@mkdir -p build/cc
 	cat $^ > $@
 build/cc/%.o: build/cc/%.c
