@@ -20,7 +20,7 @@
 
 #define TEXT_AT   0x40000000              /* 程式從這裡開始；ELF 的標頭也在這一段的最前面 */
 #define STRING_AT 0x40100000              /* 字串常數：另外一段，只能讀。位址先講好，吐程式的時候就不用回頭填 */
-#define PART_MAX  0x100000                /* 每一段最多 1 MB */
+#define PART_MAX  0xFF000                 /* 每一段最多快要 1 MB：加上標頭也不能碰到下一段 */
 #define DEEP_MAX  100                     /* 括號與大括號最多幾層：這個編譯器自己也是遞迴的，堆疊只有 64 KB */
 
 static const char *file;                  /* 原始檔的名字，錯誤訊息用 */
@@ -56,7 +56,7 @@ static struct part text, strings;
 
 static void put(struct part *p, int byte) {
     if (p->len == p->room) {
-        int room = p->room * 2 + 1024;
+        int room = p->room * 2 + 1024 < PART_MAX ? p->room * 2 + 1024 : PART_MAX;
         char *more = p->len < PART_MAX ? malloc((unsigned)room) : 0;
         if (!more) fail(0, "the program is too big", 0, 0, "");
         for (int i = 0; i < p->len; i++) more[i] = p->at[i];
@@ -129,7 +129,7 @@ static void next(void) {
             number = number * 10 + d;
         }
         /* C 的 010 是 8：不認得，也不能默默當成 10 */
-        if ((*word == '0' && at - word > 1) || (at < end && is_letter(*at))) fail(line, "only decimal numbers: ", word, (int)(at - word) + 1, "");
+        if ((*word == '0' && at - word > 1) || (at < end && is_letter(*at))) fail(line, "only decimal numbers: ", word, (int)(at - word) + (at < end && is_letter(*at)), "");
         token = T_NUMBER;
     } else if (*at == '"') {
         for (at++; at < end && *at != '"' && *at != '\n'; at++) {
@@ -263,28 +263,30 @@ static int hex_digit(char c) {
     return is_digit(c) ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
+/* 字串裡的一個字；*s 走到它的後面。反斜線開頭的要翻譯 */
+static int letter(const char **s) {
+    static const char from[] = "ntrb\\\"'", to[] = "\n\t\r\b\\\"'";
+    int c = *(*s)++, i = 0;
+    if (c != '\\') return c;
+    c = *(*s)++;
+    while (from[i] && from[i] != c) i++;
+    if (from[i]) return to[i];
+    if (c >= '0' && c <= '7') {                          /* \0、\033：八進位，最多三位 */
+        c -= '0';
+        for (i = 1; i < 3 && **s >= '0' && **s <= '7'; i++) c = c * 8 + *(*s)++ - '0';
+    } else {
+        if (c != 'x' || hex_digit(**s) < 0) fail(word_line, "this compiler does not know ", *s - 2, 2, "");
+        for (c = 0; hex_digit(**s) >= 0 && c < 256; (*s)++) c = c * 16 + hex_digit(**s);
+    }
+    if (c > 255) fail(word_line, "a character has only 8 bits: ", word, word_len, "");
+    return (signed char)c;
+}
+
 /* 字串的內容放進 strings，回傳它的位址。連在一起的兩個字串是同一個 */
 static int string(void) {
     int where = STRING_AT + strings.len;
     for (; token == T_STRING; next()) {
-        for (const char *s = word + 1, *stop = word + word_len - 1; s < stop; s++) {
-            int c = *s;
-            if (c == '\\') {
-                static const char from[] = "ntr0\\\"'", to[] = "\n\t\r\0\\\"'";
-                int i = 0;
-                s++;
-                while (from[i] && from[i] != *s) i++;
-                if (from[i]) {
-                    c = to[i];
-                } else if (*s == 'x' && hex_digit(s[1]) >= 0) {
-                    for (c = 0; hex_digit(s[1]) >= 0; s++) c = c * 16 + hex_digit(s[1]);
-                    if (c > 255) fail(word_line, "only two digits after \\x", 0, 0, "");
-                } else {
-                    fail(word_line, "this compiler does not know ", s - 1, 2, "");
-                }
-            }
-            put(&strings, c);
-        }
+        for (const char *s = word + 1; s < word + word_len - 1; ) put(&strings, letter(&s));
     }
     put(&strings, 0);
     return where;
@@ -619,11 +621,16 @@ static int load(const char *name) {
     }
     lseek(fd, 0, SEEK_SET);
     while (got < size && (n = read(fd, s + got, size - got)) > 0) got += n;
-    close(fd);
+    /* 故意不關：開著的檔案不能刪也不能清空，所以「產物就是原始檔」不管名字怎麼寫，kernel 都會擋下來 */
     at = s;
     end = s + got;
     line = word_line = 1;
     return got == size ? 0 : -EIO;
+}
+
+static void fail_save(const char *name, int r) {
+    file = name;
+    fail(0, r == -ENOSPC ? "the disk is full" : r == -EBUSY ? "it is running or open, or it is the source file" : "cannot write it", 0, 0, "");
 }
 
 int main(int argc, char **argv) {
@@ -641,6 +648,9 @@ int main(int argc, char **argv) {
     if ((r = load(file)) != 0) {
         fail(0, r == -ENOENT ? "no such file" : r == -ENOMEM ? "not enough memory" : "cannot read it", 0, 0, "");
     }
+    /* 上一次的產物先拿掉：這次編不出來的話，不能讓人跑到舊的 */
+    if ((r = unlink(argv[2])) < 0 && r != -ENOENT) fail_save(argv[2], r);
+
     /* 程式從這裡開始跑：堆疊上是 argc、argv[0]、argv[1]…（kernel/elf.c 的 push_args） */
     code("58 89 e2 50 52");                              /* pop %eax；mov %esp, %edx；push %eax；push %edx */
     start_call = hole("e8");                             /* call main */
@@ -655,9 +665,6 @@ int main(int argc, char **argv) {
             fail(functions[i].line, "it is declared, but nobody wrote it: ", functions[i].name, functions[i].len, "");
         }
     }
-    if ((r = save(argv[2])) != 0) {
-        file = argv[2];
-        fail(0, r == -ENOSPC ? "the disk is full" : r == -EBUSY ? "it is running, or somebody has it open" : "cannot write it", 0, 0, "");
-    }
+    if ((r = save(argv[2])) != 0) fail_save(argv[2], r);
     return 0;
 }

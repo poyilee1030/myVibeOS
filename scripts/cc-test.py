@@ -99,7 +99,9 @@ WRONG = [
     ("int main() {\n    return 0;\n}\n}\n", 3, "expected 'int', found '}'"),
     ("int main() {\n    syscall(1, 1, \"abc, 3);\n}\n", 2, "the string never ends"),
     ("int main() {\n    return 2147483648;\n}\n", 2, "the number is too big"),
-    ("int main() {\n    return 010;\n}\n", 2, "only decimal numbers"),
+    ("int main() {\n    return 010;\n}\n", 2, "only decimal numbers: '010'"),
+    ("int main() {\n    return \"\\x1000000041\";\n}\n", 2, "a character has only 8 bits"),
+    ("int main() {\n    return \"\\400\";\n}\n", 2, "a character has only 8 bits"),
     ("int main() {\n    return 12ab;\n}\n", 2, "only decimal numbers"),
     ("int main() {\n    return 1 @ 2;\n}\n", 2, "expected ';', found '@'"),
     ("int main() {\n    int i;\n    for (i = 0; i < 3; i = i + 1) ;\n}\n", 3, "does not know 'for'"),
@@ -154,6 +156,7 @@ def wrong(d):
 RIGHT = [
     ("int f() { }\nint main() {\n    7;\n    return f();\n}\n", 0),                          # 走到最後都沒有 return：回 0
     ("int main() { return \"a\" \"b\" == \"ab\"; }\n", 0),                                 # 兩個字串，兩個地方
+    ('int main() { return "\\033[2J" == 0; }\n', 0),
     ("int f(int);\n", None),                                                             # 參數要有名字
 ]
 
@@ -162,6 +165,7 @@ def special(d):
     for source, want in RIGHT:
         code, err, elf = compile_(d, source)
         assert (code == 0) == (want is not None), f"{source!r}：{err}"
+        assert "\\033" not in source or b"\x1b[2J\0" in elf, "\\033 是一個字，不是三個"
         assert want is None or execute(d, elf)[0] == want, f"{source!r}：結束碼 {execute(d, elf)[0]}，應該 {want}"
     source = "int main() {\n" + "    syscall(1, 1, \"hello\", 5);\n" * 300 + "}\n"
     size = len(compile_(d, source)[2])
@@ -170,6 +174,20 @@ def special(d):
         code, err, _ = compile_(d, source, CC_DISK=str(left))
         assert code == 1 and err == "t.elf: the disk is full\n", f"硬碟剩 {left}：{err!r}"
     assert compile_(d, source, CC_DISK=str(size))[0] == 0
+    for name in ("t.txt", "./t.txt"):           # 產物就是原始檔：不能把它蓋掉
+        with open(f"{d}/t.txt", "w") as f:
+            f.write("int main() { }\n")
+        r = subprocess.run([CC, "t.txt", name], cwd=d, capture_output=True, text=True, env=ENV)
+        assert r.returncode == 1 and "it is the source file" in r.stderr and open(f"{d}/t.txt").read() == "int main() { }\n", r.stderr
+    with open(f"{d}/t.elf", "w") as f:                        # 上一次的產物還在，這次編不出來：不能留著舊的
+        f.write("old")
+    with open(f"{d}/t.c", "w") as f:
+        f.write("int main() {\n")
+    subprocess.run([CC, "t.c", "t.elf"], cwd=d, capture_output=True, env=ENV)
+    assert not os.path.exists(f"{d}/t.elf"), "編不出來，上一次的產物還在"
+    for source in ("int main() {\n" + "    syscall(1, 1, 1, 1);\n" * 50000 + "}\n", "int main() {\n    syscall(1, 1, \"" + "x" * 1100000 + "\", 1);\n}\n"):
+        code, err, _ = compile_(d, source)
+        assert code == 1 and "the program is too big" in err, err
 
 
 def one(seed, cc):

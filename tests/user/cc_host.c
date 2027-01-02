@@ -2,6 +2,7 @@
  * 環境變數 CC_DISK=n：硬碟只剩 n 個 byte */
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include "syscall_nr.h"
 
 int cc_main(int argc, char **argv);
@@ -24,7 +25,12 @@ int syscall3(int n, long a, long b, long c) {
     case SYS_READ:   return (int)fread((char *)b, 1, (size_t)c, files[a]);
     case SYS_LSEEK:  fseek(files[a], b, (int)c); return (int)ftell(files[a]);
     case SYS_CLOSE:  fclose(files[a]); files[a] = 0; return 0;
-    case SYS_UNLINK: return remove((char *)a) == 0 ? 0 : -ENOENT;
+    case SYS_UNLINK:
+        for (fd = 3; fd < 32; fd++) {                   /* 和 myVibeOS 一樣：開著的不能刪，不管名字怎麼寫 */
+            struct stat x, y;
+            if (files[fd] && stat((char *)a, &x) == 0 && fstat(fileno(files[fd]), &y) == 0 && x.st_ino == y.st_ino) return -EBUSY;
+        }
+        return remove((char *)a) == 0 ? 0 : -ENOENT;
     case SYS_EXIT:   exit((int)a);
     case SYS_OPEN:
         if (!(f = fopen((char *)a, b & O_CREATE ? "wb" : "rb"))) return -ENOENT;

@@ -28,6 +28,7 @@ class Bad(Exception):
 class Env:
     def __init__(self, functions):
         self.functions, self.out, self.steps = functions, [], 0
+        self.hidden = {}                                      # 這一對大括號宣告的名字，外層同名的那一個原本是多少
 
     def tick(self):
         self.steps += 1
@@ -122,22 +123,26 @@ class Block:
     def show(self, pad):
         return "{\n" + "".join(f"{pad}    {s.show(pad + '    ')}\n" for s in self.items) + pad + "}"
     def run(self, env, v):
-        outer = {n: v[n] for n in self.names if n in v}
-        r = None
+        r, outer, env.hidden = None, env.hidden, {}
         for s in self.items:
             r = s.run(env, v)
             if r is not None:
                 break
         for n in self.names:                                  # 出了大括號，裡面宣告的就沒有了
             v.pop(n, None)
-        v.update(outer)
+        v.update(env.hidden)
+        env.hidden = outer
         return r
 
 
 class Declare:
     def __init__(self, name, a): self.name, self.a = name, a
     def show(self, pad): return f"int {self.name} = {self.a.show()};"
-    def run(self, env, v): v[self.name] = self.a.run(env, v)
+    def run(self, env, v):
+        x = self.a.run(env, v)
+        if self.name in v:                                    # 藏起來的是這一刻的值：大括號裡、宣告之前還可以改到外層的
+            env.hidden[self.name] = v[self.name]
+        v[self.name] = x
 
 
 class Do:
