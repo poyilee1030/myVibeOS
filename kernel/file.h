@@ -68,6 +68,7 @@ void file_hold(struct file *f);                                    /* 多一個�
 void file_put(struct file *f);                                     /* 少一個人用；最後一個走了才真的關 */
 int  file_read_at(struct file *f, uint32_t off, void *buf, uint32_t len);   /* 從 off 讀進 kernel 的緩衝區，不動 f->off。讀了幾個，壞了 -1 */
 int  file_screen(struct task *t, struct screeninfo *info, uint8_t *font);   /* Step 52：換成圖形模式，佔一個 fd；回 fd 或 -errno */
+int  file_has_screen(const struct process *p);              /* 它拿著畫面嗎：fd 或 mmap（Step 53）*/
 int  file_to_map(struct task *t, int fd, struct file **f, uint32_t *size);  /* fd 是硬碟上的檔案嗎：0 或 -errno；size 是現在的大小。成功時多拿了一份參考，用完要 file_put（Step 49）*/
 
 #endif /* FILE_H */

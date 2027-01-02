@@ -173,4 +173,17 @@ struct screeninfo {                 /* 圖形模式的畫面（Step 52）*/
 };
 #define FONT_BYTES  4096            /* 256 個字，每個 16 列，一列 1 byte（最左邊的點是 bit 7）*/
 
+/* read(畫面的 fd) 給的事件（Step 53）：一次至少一件，len 至少要放得下一件 */
+struct event {
+    unsigned short type;            /* 下面三種 */
+    unsigned short code;            /* EV_KEY：scancode（set 1），前面有 0xE0 的加 0x80；EV_BUTTON：0 左、1 右、2 中 */
+    short x, y;                     /* EV_MOVE：動了幾個像素，往右、往下是正的；其他的 x 是下面三個 */
+};
+#define EV_KEY      1
+#define EV_BUTTON   2
+#define EV_MOVE     3
+#define EV_UP       0               /* 放開 */
+#define EV_DOWN     1               /* 按下 */
+#define EV_AGAIN    2               /* 按著不放，鍵盤又送了一次 */
+
 #endif /* SYSCALL_NR_H */

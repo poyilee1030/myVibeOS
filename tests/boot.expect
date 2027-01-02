@@ -3,6 +3,8 @@
 # 每個 step 改 kernel 的輸出時，先改這個檔（讓檢查變紅），再寫實作讓它變綠。
 [PM] 32-bit protected mode active!
 pic: IRQ 0..15 remapped to vectors 32..47 (all masked).
+# Step 53：同一顆 8042 的第二個埠接滑鼠
+mouse: PS/2 mouse on IRQ 12
 kbd: PS/2 keyboard on IRQ1 (scancode set 1), ring buffer 64 bytes.
 sti: interrupts enabled.
 # 待辦一（spurious IRQ7/15）：在 IRQ0 的 handler 裡用 int 0x27 / 0x2f 假裝收到 IRQ7 / IRQ15。
@@ -105,7 +107,7 @@ disk: file system at LBA 449, 1024 sectors (512 KB)
 journal: nothing to redo
 fat: FAT12, 512 bytes/sector, 1 sector/cluster, 2 FATs of 3 sectors, 64 root entries, data from sector 27, 997 clusters
 # 根目錄：卷標（VIBEOS）與已刪除的目錄項（0xE5）都不算檔案。Step 17 起 mkfat 在 fs/ 的檔案之後多放四個 ELF
-[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ WWW/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF CRASH.ELF CALLS.ELF TWO.ELF BUSY.ELF TCP.ELF GET.ELF HTTPD.ELF THREADS.ELF RACES.ELF LOCKS.ELF PRIMES.ELF GFX.ELF
+[test] root directory: EMPTY.TXT NOTES.TXT README.TXT DOCS/ WWW/ HELLO.ELF COUNTER.ELF BAD.ELF EVIL.ELF FILES.ELF SPAWN.ELF ECHOLINE.ELF SHELL.ELF WFILE.ELF CAT.ELF WC.ELF ARGS.ELF HEAP.ELF FORK.ELF PIPE.ELF SIGNAL.ELF LOOP.ELF PING.ELF SOCK.ELF HOST.ELF VM.ELF SHARE.ELF MMAP.ELF SWAP.ELF APPEND.ELF DIRS.ELF CRASH.ELF CALLS.ELF TWO.ELF BUSY.ELF TCP.ELF GET.ELF HTTPD.ELF THREADS.ELF RACES.ELF LOCKS.ELF PRIMES.ELF GFX.ELF PAINT.ELF
 [test] text files: EMPTY.TXT 0, NOTES.TXT 1600, README.TXT 131
 # scripts/mkfat.py 故意把 cluster 散開（相鄰差 7，奇數項與偶數項都有）：照 FAT 走才拿得到
 [test] NOTES.TXT clusters: 2 9 16 23
@@ -402,6 +404,13 @@ pci: network card 00:03.0 is an e1000 (82540EM): BAR0 = memory 0x
 [test] PASS: pci
 # Step 52：能畫像素的顯示卡（QEMU 的 1234:1111）。平常還是文字模式，tests/gfx.keys 才換
 screen: video memory at 0x
+# Step 53：圖形模式的輸入。佇列滿了、少收一個 byte 這兩件事，直接餵假的
+[test] input: keys held while switching are not pressed again
+[test] input: 1000 moves nobody read became one; a full queue dropped some, and every key that went down came up
+[test] mouse: a key pressed while it was being switched on is still a key
+[test] mouse: three bytes make a move, buttons come after it; a lost byte spoils one move, not the rest
+[test] mouse: either interrupt line takes the other one's bytes
+[test] PASS: input
 # Step 30：e1000 網卡。暫存器映射到 0xf0000000；環與緩衝區向 PMM 要（實體位址 = 虛擬位址），共 21 個頁框，再加一張 page table
 # 階段八補審：BIOS 沒有給位址的卡不能用。碰暫存器之前就要放棄，不然寫到的是實體位址 0 開始的記憶體；也不留著 DMA 的權限
 e1000: BIOS gave its registers no address
@@ -662,7 +671,7 @@ vibeOS> ls
   APPEND.ELF
   DIRS.ELF
   CRASH.ELF
-41 files, 
+42 files, 
 vibeOS> cat notes.txt
 01 how a file is found on this disk
 02 the boot sector holds the BPB: sizes of everything else
@@ -704,7 +713,7 @@ vibeOS> ls
   SHELL.ELF
   WFILE.ELF
   KEEP.TXT        11
-42 files, 
+43 files, 
 # Step 27：cat 的輸出接到 wc 的輸入，和 wc notes.txt 一樣的三個數字；三段、沒有空白也一樣
 vibeOS> cat notes.txt | wc
 30 335 1600
@@ -718,7 +727,7 @@ vibeOS> wc copy.txt
 vibeOS> help | wc
 19 
 vibeOS> ls | wc
-46 96 
+47 98 
 # 前一段失敗：錯誤訊息走 fd 2，還是印在畫面上，不會被 wc 算進去
 vibeOS> cat nosuch.txt | wc
 cat: nosuch.txt: no such file

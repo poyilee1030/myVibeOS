@@ -27,6 +27,9 @@
 #include "wait.h"
 #include "signal.h"
 #include "syscall_nr.h"
+#include "input.h"
+#include "mouse.h"
+#include "screen.h"
 
 #define KBD_DATA        0x60   /* 資料 port：讀 scancode */
 #define KBD_STATUS      0x64   /* 狀態 port（讀）*/
@@ -41,6 +44,8 @@
 #define SC_CAPSLOCK     0x3A
 #define SC_CTRL         0x1D   /* 左 Ctrl；右 Ctrl 是 0xE0 0x1D */
 #define SC_C            0x2E
+#define SC_ALT          0x38   /* 左 Alt；右 Alt 是 0xE0 0x38 */
+#define SC_BACKSPACE    0x0E
 
 #define KBD_TRACE_MAX   16     /* 記下開機以來最早的幾個 scancode（驗收與教學用）*/
 
@@ -89,34 +94,69 @@ static const char keymap_shift[128] = {
 /* 0x30 */ 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' ', 0,
 };
 
-/* is_ctrl_c（Step 28）：這個 scancode 是不是「按著 Ctrl 的時候按下 C」。只給 IRQ1 用，自己記 Ctrl 與 0xE0。
- *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。 */
-static int is_ctrl_c(uint8_t sc) {
-    static int held, after_e0;          /* held：bit 0 = 左 Ctrl、bit 1 = 右 Ctrl 按著 */
-    int right = after_e0;
-    after_e0 = sc == SC_EXTENDED;
-    if ((sc & ~SC_BREAK) == SC_CTRL) {
-        int bit = right ? 2 : 1;
-        held = sc & SC_BREAK ? held & ~bit : held | bit;
+/* combo（Step 28；Step 53 多了 Alt）：這個 scancode 按下之後，是不是湊成一個 kernel 要認得的組合。只給中斷用，自己記 Ctrl 與 Alt。
+ *  不能等到 keyboard_getchar 才認：要用 Ctrl+C 停掉的程式，正好就是不讀鍵盤的那一種。
+ *  文字與圖形模式都要呼叫：兩種模式之間按著的鍵才記得對。 */
+enum { CTRL_C = 1, CTRL_ALT_BACKSPACE };
+static int combo(uint8_t sc, int right) {
+    static int ctrl, alt;               /* bit 0 = 左邊的按著、bit 1 = 右邊的（前面有 0xE0）*/
+    int bit = right ? 2 : 1;
+    int *held = (sc & ~SC_BREAK) == SC_CTRL ? &ctrl : (sc & ~SC_BREAK) == SC_ALT ? &alt : 0;
+    if (held) *held = sc & SC_BREAK ? *held & ~bit : *held | bit;
+    if (right) return 0;
+    return ctrl && sc == SC_C ? CTRL_C : ctrl && alt && sc == SC_BACKSPACE ? CTRL_ALT_BACKSPACE : 0;
+}
+
+static int graphic;
+
+void keyboard_set_graphic(int on) {
+    graphic = on;
+    input_listen(on);
+    gap_at = head;                      /* 在一種模式按下 Shift、在另一種放開：主控台沒有看到放開，就和丟過 byte 一樣處理 */
+    gap_seen = 1;
+}
+
+/* 圖形模式：一個鍵一件事。0xE0 開頭的鍵（方向鍵、右 Ctrl…）號碼加 0x80，不和別的鍵混在一起 */
+static void to_event(uint8_t sc, int after_e0) {
+    static int skip;
+    if (sc == SC_PAUSE) {               /* Pause 送 6 個 byte、沒有放開：整個略過 */
+        skip = 5;
+    } else if (skip) {
+        skip--;
+    } else if (sc != SC_EXTENDED) {
+        input_key((uint32_t)(sc & ~SC_BREAK) | (after_e0 ? 0x80 : 0), !(sc & SC_BREAK));
     }
-    return held && !right && sc == SC_C;
 }
 
 /* -----------------------------------------------------------------------------
- * keyboard_irq1：IRQ1 的 handler（中斷裡，IF = 0）。只搬資料，不翻譯。
+ * keyboard_irq：IRQ1 與 IRQ12 的 handler（中斷裡，IF = 0）。只搬資料，不翻譯。
+ *   兩條線的 byte 從同一個 port 出來，先到的先出來：IRQ1 進來時，排在前面的可能是滑鼠的。所以不管是哪一條線，
+ *   都看狀態的 bit 5 分給對的人（Step 53 之前是讀掉、丟掉）。
  *   EOI 由 irq.c 的 irq_handler 在這個函式回來之後統一送。
  * --------------------------------------------------------------------------- */
-static void keyboard_irq1(struct regs *r) {
+void keyboard_irq(struct regs *r) {
     (void)r;
-    uint8_t status = inb(KBD_STATUS);
-    if (!(status & KBD_ST_OUTFULL)) {
-        return;                         /* 沒有資料可讀：不要讀 0x60（會讀到舊值）*/
+    for (int i = 0; i < 16; i++) {
+        uint8_t status = inb(KBD_STATUS);
+        if (!(status & KBD_ST_OUTFULL)) {
+            return;                     /* 沒有資料可讀：不要讀 0x60（會讀到舊值）*/
+        }
+        uint8_t b = inb(KBD_DATA);      /* 一定要讀走：不讀的話控制器不會再送下一個 byte */
+        if (status & KBD_ST_AUX) mouse_byte(b);
+        else                     keyboard_byte(b);
     }
-    uint8_t sc = inb(KBD_DATA);         /* 一定要讀走：不讀的話控制器不會再送下一個 byte */
-    if (status & KBD_ST_AUX) {
-        return;                         /* 滑鼠的 byte，不是我們的 */
+}
+
+void keyboard_byte(uint8_t sc) {
+    static int e0;                      /* 上一個 byte 是 0xE0。兩種模式共用：換模式可能剛好落在一個鍵的兩個 byte 中間 */
+    int after_e0 = e0, what = combo(sc, after_e0);
+    e0 = sc == SC_EXTENDED;
+    to_event(sc, after_e0);             /* 文字模式也要：input.c 要知道哪些鍵按著 */
+    if (graphic) {
+        if (what == CTRL_ALT_BACKSPACE) screen_kill();   /* 程式不讀事件、不結束，鍵盤又不歸 shell 管的時候，唯一的路（Step 53）*/
+        return;
     }
-    if (is_ctrl_c(sc)) {                /* 在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了 */
+    if (what == CTRL_C) {                /* 在「滿了就丟」之前：卡住的程式不讀鍵盤，緩衝區可能早就滿了 */
         tail     = head;                /* 之前打的字都不要了：程式卡住時亂打的，不該變成 shell 的下一行指令 */
         gap_at   = head;                /* 丟掉的可能有 Shift 的放開碼：和緩衝區滿了一樣處理 */
         gap_seen = 1;
@@ -144,7 +184,7 @@ void keyboard_init(void) {
     for (int i = 0; i < 32 && (inb(KBD_STATUS) & KBD_ST_OUTFULL); i++) {
         (void)inb(KBD_DATA);
     }
-    irq_set_handler(1, keyboard_irq1);  /* 掛上 IRQ1 並打開遮罩（irq.c：先填表再開線）*/
+    irq_set_handler(1, keyboard_irq);  /* 掛上 IRQ1 並打開遮罩（irq.c：先填表再開線）*/
 }
 
 /* resync_if_gap：主迴圈讀到斷點時，把「靠前後 byte 才知道的狀態」全部歸零。

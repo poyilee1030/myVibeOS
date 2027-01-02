@@ -1,0 +1,140 @@
+# tests/paint.keys — Step 53：滑鼠與按鍵事件。mouse_move、mouse_button 是 QEMU monitor 的指令
+# 一次最多動 500：一個封包最多 127，QEMU 的滑鼠只排得下 5 個，放不下的會留到「下一次動」才送，位置就算不準了
+waitfor vibeOS> 
+enter gfx font
+waitfor vibeOS> 
+# 文字模式：滑鼠在動，打的字一個都不能少
+mouse_move 5 5
+type ec
+mouse_move 50 -20
+mouse_button 1
+type ho
+mouse_button 0
+type  one
+mouse_move -9 9
+enter  two
+waitfor one two
+waitfor vibeOS> 
+enter mem
+waitfor vibeOS> 
+enter paint
+waitfor paint: ready
+# 先往左上移很多：停在 (0, 0)，之後才知道自己在哪裡
+mouse_move -500 -500
+mouse_move -500 -500
+mouse_move -500 -500
+sleep 0.5
+sendkey p
+waitfor paint: at 0 0
+# 白色的橫線與斜線：(100,200) → (400,200) → (500,300)
+mouse_move 100 200
+sleep 0.2
+mouse_button 1
+mouse_move 300 0
+sleep 0.2
+mouse_move 100 100
+sleep 0.2
+mouse_button 0
+# 換成紅色：(500,300) 空手走到 (600,100)，再畫直線到 (600,600)
+sendkey 2
+mouse_move 100 -200
+sleep 0.2
+mouse_button 1
+mouse_move 0 500
+sleep 0.2
+mouse_button 0
+# 右鍵不畫；游標停在斜線上，再走開
+mouse_button 4
+mouse_move -150 -350
+sleep 0.2
+mouse_button 0
+sendkey p
+waitfor paint: at 450 250
+screendump build/paint-on.ppm
+mouse_move 250 200
+sleep 0.2
+sendkey p
+waitfor paint: at 700 450
+screendump build/paint-drawn.ppm
+# 一邊動滑鼠一邊打字：20 個鍵，都有按下與放開
+mouse_move 3 1
+sendkey a
+mouse_move 3 1
+sendkey s
+mouse_move 3 1
+sendkey d
+mouse_move 3 1
+sendkey f
+mouse_move 3 1
+sendkey g
+mouse_move 3 1
+sendkey h
+mouse_move 3 1
+sendkey j
+mouse_move 3 1
+sendkey k
+mouse_move 3 1
+sendkey l
+mouse_move 3 1
+sendkey a
+mouse_move 3 1
+sendkey s
+mouse_move 3 1
+sendkey d
+mouse_move 3 1
+sendkey f
+mouse_move 3 1
+sendkey g
+mouse_move 3 1
+sendkey h
+mouse_move 3 1
+sendkey j
+mouse_move 3 1
+sendkey k
+mouse_move 3 1
+sendkey l
+mouse_move 3 1
+sendkey z
+mouse_move 3 1
+sendkey x
+sendkey p
+waitfor paint: at 760 470
+# 走出右下角：停在最後一點
+mouse_move 500 500
+mouse_move 500 500
+sleep 0.5
+sendkey p
+waitfor paint: at 1023 767
+# 方向鍵前面有 0xE0：不能當成別的鍵（上是 0x48）。Ctrl+C 只是兩個鍵
+sendkey up
+sendkey ctrl-c
+sleep 0.3
+screendump build/paint-clear.ppm
+sendkey q
+waitfor vibeOS> 
+sleep 0.3
+screendump build/paint-after.ppm
+# 不讀事件、不結束，還 fork 了一個：組合鍵把兩個都結束
+enter paint stuck
+waitfor paint: ready
+sleep 0.3
+mouse_move 10 10
+sendkey ctrl-c
+sendkey ctrl-alt-backspace
+waitfor vibeOS> 
+sleep 0.5
+screendump build/paint-killed.ppm
+enter echo three
+waitfor vibeOS> 
+# Shift 在文字模式按下、到了圖形模式才放開；上一個程式沒讀的事件也不能留給下一個（gfx 等到按鍵才結束）
+type gfx
+sendkey shift-ret 1000
+waitfor gfx: drawn
+sleep 1.5
+screendump build/paint-next.ppm
+sendkey a
+waitfor vibeOS> 
+enter mem
+waitfor vibeOS> 
+sleep 0.2
+quit
