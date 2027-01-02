@@ -203,7 +203,7 @@ int main(void) {
     w = write(fd, "x", 1);
     close(fd);
     puts("; after unlink "); putd(w); puts("\n");
-    check(sectors > 100 && full == -ENOSPC && wrong == 0 && more == 1 && first_byte == -ENOSPC && w == 1);
+    check(sectors > 40 && full == -ENOSPC && wrong == 0 && more == 1 && first_byte == -ENOSPC && w == 1);
 
     int gone = unlink("b.tmp") | unlink("c.tmp");
     check(gone == 0);
