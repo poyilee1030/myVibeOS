@@ -40,17 +40,35 @@ static struct file *lookup(struct task *t, int fd) {
 /* 同上，而且自己拿一份參考（Step 49）：會睡的 system call 都用這個，用完 file_put。
  *  睡著的時候別條執行緒可能把這個 fd 關掉：fd 表裡沒有了，開檔物件要等我們做完才真的關 */
 static struct file *grab(struct task *t, int fd) {
+    uint32_t irq = irq_save();
+    spin_lock(&t->proc->files_lock);   /* Step 50：看到它、還沒算進自己的時候，別條在別顆上把它關掉，就是已經還掉的記憶體了 */
     struct file *f = lookup(t, fd);
+    race_window();
     if (f) file_hold(f);
+    spin_unlock(&t->proc->files_lock);
+    irq_restore(irq);
     return f;
 }
 
 /* 剛建好的開檔物件放進最小的空號。建的時候可能睡過，之前看到的空號可能被別條用掉了，所以現在才找（Step 49）*/
 static int install(struct task *t, struct file *f);
 
-int file_is_pipe(const struct task *t, int fd) {
-    const struct file *f = (uint32_t)fd < TASK_MAX_FILES ? t->proc->files[fd] : 0;
+static int is_pipe(const struct file *f) {
     return f && (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE);
+}
+
+int file_is_pipe(struct task *t, int fd) {
+    spin_lock(&t->proc->files_lock);
+    int yes = is_pipe(lookup(t, fd));
+    spin_unlock(&t->proc->files_lock);
+    return yes;
+}
+
+/* 進來的時候看是 pipe，所以沒有拿大鎖；真的拿到手的卻可能是別的：別條剛好在中間換掉了這個 fd（Step 50）*/
+static void right_lock(const struct file *f) {
+    uint32_t irq = irq_save();
+    if (!is_pipe(f)) klock_need();
+    irq_restore(irq);
 }
 
 /* 開著的檔案（所有行程加起來）串成一串。兩件事要問它：
@@ -355,6 +373,7 @@ int file_read(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     if (!f) {
         return -EBADF;
     }
+    right_lock(f);
     int r = read_from(f, ubuf, len);
     file_put(f);
     return r;
@@ -365,6 +384,7 @@ int file_write(struct task *t, int fd, uint32_t ubuf, uint32_t len) {
     if (!f) {
         return -EBADF;
     }
+    right_lock(f);
     int r = write_to(f, ubuf, len);
     file_put(f);
     return r;
@@ -395,13 +415,23 @@ int file_lseek(struct task *t, int fd, int32_t off, uint32_t whence) {
     return r;
 }
 
+/* 把 fd 那一格換成 now，回傳原來的 */
+static struct file *swap_fd(struct task *t, int fd, struct file *now) {
+    uint32_t irq = irq_save();
+    spin_lock(&t->proc->files_lock);
+    struct file *was = lookup(t, fd);
+    if ((uint32_t)fd < TASK_MAX_FILES) t->proc->files[fd] = now;
+    spin_unlock(&t->proc->files_lock);
+    irq_restore(irq);
+    return was;
+}
+
 /* 不拿 fat_lock：不碰 FAT 的緩衝區，而且 reap 會在 schedule 裡呼叫它（那裡不能睡）*/
 int file_close(struct task *t, int fd) {
-    struct file *f = lookup(t, fd);
+    struct file *f = swap_fd(t, fd, 0);   /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
     if (!f) {
         return -EBADF;                 /* 沒開、或關過了：不能 kfree 第二次 */
     }
-    t->proc->files[fd] = 0;                  /* 先拿掉、再釋放：表裡不留指向已釋放記憶體的指標 */
     file_put(f);
     return 0;
 }
@@ -558,9 +588,9 @@ int file_dup2(struct task *t, int from, int to) {
         return -EBADF;
     }
     if (from != to) {                  /* 一樣的話什麼都不做：先關再抄會把自己關掉 */
-        file_close(t, to);             /* 沒開就回 -EBADF，不管它 */
-        t->proc->files[to] = f;
         file_hold(f);
+        f = swap_fd(t, to, f);         /* 一次換過去（Step 50）：先關再放的話，中間有一下這個號碼是空的，別條剛好在用就拿到 -EBADF */
+        if (f) file_put(f);
     }
     return to;
 }

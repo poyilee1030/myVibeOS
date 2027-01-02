@@ -3220,6 +3220,12 @@ void kernel_main(void) {
     disk_set_probe(0);
     print_result("mmap", mmap_ok);
     print_result("threads", threads_ok);
+    if (smp_count() > 1) {              /* Step 50：同一個行程的兩條真的同時跑。把「看完」到「去做」之間拉長，再照平常的樣子跑一次 */
+        race_spin = 300;
+        int slow_ok = run_checked("RACES.ELF");
+        race_spin = 0;
+        print_result("parallel", run_checked("RACES.ELF") && slow_ok);
+    }
     print_result("swap", swap_selftest());   /* Step 36 */
     init_run();                         /* Step 21：pid 0 變成 init，shell 在 ring 3：不會返回 */
 }

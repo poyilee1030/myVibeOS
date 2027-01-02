@@ -13,6 +13,7 @@
 #define VM_H
 
 #include "types.h"
+#include "lock.h"
 
 #define VM_WRITE     1u          /* 可寫 */
 #define VM_SHARED    2u          /* fork 之後父子看到同一份；登記時就全部配好（Step 35）*/
@@ -33,6 +34,7 @@ struct vm_area {
 
 struct vm {
     uint32_t pd;                 /* page directory 的實體位址 = 這個行程的 CR3 */
+    struct spinlock lock;        /* 下面的表與 page table：幾條執行緒可能同時在補頁、長 heap（Step 50）*/
     struct vm_area area[VM_AREAS];
     struct vm *next;             /* 全部的位址空間串在一起，挑要搬走的頁時沿著它走（swap.c；Step 36）*/
 };
@@ -46,12 +48,13 @@ struct vm {
 
 struct vm *vm_create(void);                     /* 一段都沒有的位址空間；沒記憶體回 0 */
 int  vm_add(struct vm *vm, int slot, const struct vm_area *a);   /* 登記一段（start 會往下對齊一頁）：先答應下來；有檔案就多拿一份參考。0 或上面的負數 */
-int  vm_allows(const struct vm *vm, uint32_t virt, int write);   /* virt 在登記過的範圍裡、可以這樣用嗎（Step 36）*/
-int  vm_fault(struct vm *vm, uint32_t virt, int write);   /* 碰到還沒有頁框的 virt：在登記過的範圍裡就配一頁、填好內容。CR3 要正是 vm 的。0 或負數；檔案的頁可能要睡 */
+int  vm_busy(const struct vm *vm);               /* 是我的，而且還有別條執行緒：要拿走或換掉一頁，得先叫別顆停（task_stop；Step 50）*/
+int  vm_allows(struct vm *vm, uint32_t virt, int write);   /* virt 在登記過的範圍裡、可以這樣用嗎（Step 36）*/
+int  vm_fault(struct vm *vm, uint32_t virt, int write);   /* 碰到還沒有頁框的 virt：在登記過的範圍裡就配一頁、填好內容。0 或負數；檔案的頁可能要睡 */
 int32_t vm_sbrk(struct vm *vm, uint32_t n);     /* break 往上推 n bytes：只答應，不配。回傳原本的 break，或 -ENOMEM（什麼都沒變）*/
 int32_t vm_mmap(struct vm *vm, struct file *f, uint32_t size, uint32_t len, uint32_t flags);   /* f = 0：空的記憶體；size 是檔案的大小。回傳位址或 -errno */
 int32_t vm_munmap(struct vm *vm, uint32_t addr);   /* addr 是 mmap 給的起點：整段拿掉。0 或 -EINVAL */
-struct vm *vm_fork(const struct vm *from);      /* 抄一份：頁框共用（COW），可寫的每一頁再答應一次；不夠回 0 */
+struct vm *vm_fork(struct vm *from);      /* 抄一份：頁框共用（COW），可寫的每一頁再答應一次；不夠回 0 */
 void vm_close_files(struct vm *vm);             /* 行程結束了，不會再讀檔案：對到的檔案現在就放開，不等 wait（Step 35）*/
 void vm_destroy(struct vm *vm);                 /* 還掉頁框、page table 與沒用到的承諾 */
 

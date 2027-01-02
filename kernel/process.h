@@ -10,6 +10,7 @@
 #define PROCESS_H
 
 #include "types.h"
+#include "lock.h"
 #include "elf.h"
 #include "syscall_nr.h"
 #include "task.h"
@@ -22,6 +23,7 @@ struct file;
 struct process {
     uint32_t pid;                 /* = 它的第一個 task 的號碼；0 = 還沒開始跑 */
     struct vm *vm;                /* 位址空間（Step 34）；kernel thread 是 0。行程結束之後還留著，process_wait 才拆 */
+    struct spinlock files_lock;   /* 查一格、多算一個人，要一次做完：讀寫 pipe 的不拿大鎖，別條可能正在關它（Step 50）*/
     struct file *files[TASK_MAX_FILES];   /* fd 表（Step 19）：files[fd]，0 = 沒開；0–2 一開始是主控台（Step 27）*/
     uint16_t cwd;                 /* 目前的目錄：它的第一個 cluster，0 = 根目錄（Step 38）。fork、spawn 時照抄 */
     uint32_t pgid;                /* 哪一個 process group；= 這一組第一個的 pid；只有 pid 0 是 0（Step 28）*/

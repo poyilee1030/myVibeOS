@@ -138,7 +138,9 @@ int32_t signal_set(int sig, uint32_t handler, uint32_t restorer) {
     p->handler[sig] = handler;         /* 位址不檢查：指錯的話，跳過去的時候在 ring 3 #PF，只害到自己 */
     p->restorer = restorer;
     if (handler == SIG_IGN) {
+        sched_lock();
         p->pending &= ~BIT(sig);
+        sched_unlock();
     }
     return 0;
 }
@@ -168,13 +170,19 @@ void signal_deliver(struct regs *r) {
     if (must_leave(t)) {
         task_exit();                   /* Step 49：別條說整個行程不做了。結束碼它已經寫好了 */
     }
+    sched_lock();                      /* Step 50：別條可能正在送（SIGPIPE 不拿大鎖），或等大鎖的時候別條先拿走了 */
     uint32_t ready = p->pending & ~t->blocked;
     int sig = SIGKILL;
+    if (!ready) {
+        sched_unlock();
+        return;
+    }
     if (!(ready & BIT(SIGKILL))) {
         for (sig = 1; !(ready & BIT(sig)); sig++) {
         }
     }
     p->pending &= ~BIT(sig);
+    sched_unlock();
     if (p->handler[sig] == SIG_DFL) {
         task_exit_with(128 + sig);     /* 自己走出去：fd 當場關掉，pipe 的另一端馬上知道 */
     }

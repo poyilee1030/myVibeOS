@@ -19,6 +19,7 @@
 enum lock_rank {
     RANK_NONE,
     RANK_KERNEL,                      /* 大鎖：檔案系統、網路、行程表、heap、別的行程的 page table */
+    RANK_VM,                          /* 一個位址空間的 VMA 表與 page table（vm.c；Step 50）*/
     RANK_COW,                         /* 一個共用的頁框正在被分開（paging.c）*/
     RANK_PIPE,                        /* 一條 pipe 的環（pipe.c）*/
     RANK_SCHED,                       /* task 的環、狀態、每一條 wait queue（task.c）*/
@@ -53,6 +54,12 @@ struct lock_stat { uint32_t held, waited; };   /* 拿著多久、讓別人等了
 #define LOCK_WHY 128                      /* 為了什麼進來：system call 的號碼，或 64 + 中斷向量 */
 void lock_measure(int on);                /* 1 = 歸零、開始量；0 = 停 */
 struct lock_stat lock_measured(uint32_t why);
+
+/* race_window（Step 50）：放在「看完」與「照看到的去做」之間。平常是 0，什麼都不做；測試設成很大，讓別顆 CPU 一定插得進來 */
+extern volatile uint32_t race_spin;
+static inline void race_window(void) {
+    for (uint32_t i = race_spin; i; i--) __asm__ volatile ("pause");
+}
 
 void cpu_idle(void);                  /* 放掉大鎖、hlt 到下一個中斷、再拿回來（isr_stubs.S；中斷要關著）*/
 

@@ -70,9 +70,9 @@ static void zero_page(uint32_t phys) {
 static void share_kernel_pde(uint32_t index, uint32_t pde);
 
 static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
-    uint32_t *pde = &pd[PD_INDEX(virt)];
-    if (*pde & PG_PRESENT) {
-        return (uint32_t *)FRAME(*pde);
+    uint32_t *pde = &pd[PD_INDEX(virt)], old = *pde;
+    if (old & PG_PRESENT) {
+        return (uint32_t *)FRAME(old);
     }
     if (!create) {
         return 0;
@@ -83,7 +83,13 @@ static uint32_t *get_table_in(uint32_t *pd, uint32_t virt, int create) {
         return 0;
     }
     zero_page(pt);
-    *pde = pt | PG_PRESENT | PG_WRITE;         /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
+    uint32_t now = pt | PG_PRESENT | PG_WRITE, seen = old;   /* PDE 開到最寬（可寫），細的權限交給 PTE 決定 */
+    /* Step 50：同一個行程的兩條執行緒可能同時在這裡。cmpxchg：那一格還是剛才看到的才換，讀、比、寫一次做完；沒換成就用別人那張 */
+    __asm__ volatile ("lock cmpxchgl %2, %1" : "+a"(seen), "+m"(*pde) : "r"(now) : "memory");
+    if (seen != old) {
+        pmm_free_frame(pt);
+        return (uint32_t *)FRAME(seen);
+    }
     if (pd == page_directory) {
         share_kernel_pde(PD_INDEX(virt), *pde);   /* Step 17：kernel 新長出來的 page table，每個行程也要看得到 */
     }
@@ -169,12 +175,11 @@ int user_pages_in(uint32_t addr, uint32_t len, int write) {
         return -1;
     }
     for (int tries = 0; tries < 8; tries++) {
-        int all = 1;
         for (uint32_t v = first; v <= last; v += PAGE_SIZE) {
             if (user_page_in(v, write) != 0) return -1;
         }
-        for (uint32_t v = first; v <= last; v += PAGE_SIZE) all &= pd_lookup(pd, v) & PG_PRESENT;
-        if (all) return 0;                          /* 剛才都弄進來了，而且沒有人為了後面的頁被搬走 */
+        /* 剛才都弄進來了，而且沒有人為了後面的頁被搬走。Step 50：也沒有在等大鎖的時候又變回唯讀（別條執行緒 fork 了）*/
+        if (pages_ready(pd, first, last, write)) return 0;
     }
     return -1;
 }
@@ -394,44 +399,64 @@ uint32_t pd_fork(uint32_t from) {
     return to;
 }
 
-/* 複製用的中繼站：新舊兩個頁框同一時間只有一個看得到。每顆 CPU 一份（Step 43）；第 0 顆的在這裡，其他的醒來之前從 heap 拿 */
-static uint32_t first_buf[PAGE_SIZE / 4];
-static uint32_t *page_buf[MAX_CPUS] = { first_buf };
-
-void paging_cpu(uint32_t n, uint32_t *buf) {
-    page_buf[n] = buf;
+/* 窗口（Step 50）：每顆 CPU 自己一頁虛擬位址，把一個頁框接上來就能寫它，那時它還不在任何行程的表裡。
+ *  新的一頁先在這裡填好，最後才寫 PTE：PTE 一寫上去，同一個行程在別顆上的執行緒馬上看得到。中斷要關著 */
+uint32_t *paging_window(uint32_t frame) {
+    uint32_t virt = PAGING_WINDOWS + (1 + cpu_id()) * PAGE_SIZE;
+    get_table(virt, 0)[PT_INDEX(virt)] = frame | PG_PRESENT | PG_WRITE;
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");   /* 只有這一顆會用這個位址，所以只清自己的 */
+    return (uint32_t *)virt;
 }
 
-#define COW_AGAIN 1                                /* 騰位子的時候，這一頁被搬走了：從頭再看一次 */
+#define COW_AGAIN 1                                /* 等鎖或騰位子的時候，這一頁變了：從頭再看一次 */
+#define IS_COW(pte) (((pte) & (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW))
 
+/* 拿著 vm->lock 與 cow_lock：virt 現在指著 old，是 COW */
+static int split(uint32_t pd, uint32_t virt, uint32_t pte) {
+    uint32_t old = FRAME(pte), keep = ((pte & 0xFFF) & ~PG_COW) | PG_WRITE, frame;
+    if (!pmm_frame_shared(old)) {
+        return pd_map(pd, virt, old, keep);        /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
+    }
+    if ((frame = pmm_alloc_promised_now()) == 0) {
+        return -2;
+    }
+    const uint32_t *from = (const uint32_t *)virt;
+    uint32_t *to = paging_window(frame);           /* 一次 4 bytes：拿著鎖的時候越快越好 */
+    for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) to[i] = from[i];
+    int r = pd_map(pd, virt, frame, keep);         /* 順便 invlpg：下一行寫的就是新的頁框 */
+    pmm_free_frame(old);                           /* 舊的少一個人用 */
+    return r;
+}
+
+/* Step 50：換頁框的時候，別條執行緒不能還在跑：它的 TLB 記得舊的，會一直讀到舊的那一頁，那一頁接著可能是別人的。
+ *  所以有別條的話要大鎖，讓它們停在門外、進來時清 TLB。只是從唯讀改成可寫就不用：別顆記得舊的，寫的時候 #PF，看一眼表就好了 */
 int cow_break(uint32_t virt) {
     virt &= 0xFFFFF000u;
     if (virt < USER_SPACE_START || virt >= USER_SPACE_END) {
         return -1;
     }
+    struct vm *vm = task_vm(task_current());
     uint32_t flags = irq_save(), pd = read_cr3(), pte = pd_lookup(pd, virt);
-    int r = -1;
-    if ((pte & (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW) && pmm_low()) {
-        pmm_make_room();                               /* 可能要等大鎖，等的時候手上不能有 cow_lock。等完這一頁可能也被搬走了 */
+    int r = IS_COW(pte) ? COW_AGAIN : -1, stop = 0;
+    if (IS_COW(pte) && pmm_low()) {
+        pmm_make_room();                               /* 可能要等大鎖，等的時候手上不能有別的鎖。等完這一頁可能也被搬走了 */
         pte = pd_lookup(pd, virt);
-        r = COW_AGAIN;
     }
-    if ((pte & (PG_PRESENT | PG_COW)) == (PG_PRESENT | PG_COW)) {
-        uint32_t old = FRAME(pte), keep = ((pte & 0xFFF) & ~PG_COW) | PG_WRITE, frame;
-        spin_lock(cow_lock(old));                      /* 從「還有沒有別人」到做完，都拿著：答應的頁框只多一個，不能兩個人都去拿 */
-        if (!pmm_frame_shared(old)) {
-            r = pd_map(pd, virt, old, keep);           /* 別人都分走或結束了：這一頁只剩自己，不用抄 */
-        } else if ((frame = pmm_alloc_promised_now()) == 0) {
-            r = -2;
-        } else {
-            uint32_t *p = (uint32_t *)virt, *buf = page_buf[cpu_id()];   /* 一次 4 bytes：拿著鎖的時候越快越好 */
-            for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) buf[i] = p[i];
-            r = pd_map(pd, virt, frame, keep);         /* 順便 invlpg：下一行寫的就是新的頁框 */
-            for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) p[i] = buf[i];
-            pmm_free_frame(old);                       /* 舊的少一個人用 */
-        }
-        spin_unlock(cow_lock(old));
+    if (IS_COW(pte) && vm_busy(vm) && pmm_frame_shared(FRAME(pte))) {
+        klock_need();
+        task_stop(vm);
+        stop = 1;
     }
+    race_window();
+    if (vm) spin_lock(&vm->lock);
+    pte = pd_lookup(pd, virt);                         /* 上面看到的都不算數了：可能等過大鎖，也可能別條先分好了 */
+    if (IS_COW(pte)) {
+        spin_lock(cow_lock(FRAME(pte)));               /* 從「還有沒有別人」到做完，都拿著：答應的頁框只多一個，不能兩個人都去拿 */
+        if (stop || !vm_busy(vm) || !pmm_frame_shared(FRAME(pte))) r = split(pd, virt, pte);
+        spin_unlock(cow_lock(FRAME(pte)));
+    }
+    if (vm) spin_unlock(&vm->lock);
+    if (stop) task_stop(0);
     irq_restore(flags);
     return r;
 }
@@ -555,6 +580,9 @@ void paging_init(void) {
         if (map_page(a, a, PG_WRITE) != 0) {
             paging_panic("no frame below 4 MB for the identity page table");
         }
+    }
+    if (map_page(PAGING_WINDOWS, 0, PG_WRITE) != 0) {     /* Step 50：先把這張 page table 配好，之後換窗口裡的頁框就不會失敗 */
+        paging_panic("no frame below 4 MB for the windows");
     }
     vga_write("paging: identity-mapped 0x00000000 - ");
     print_hex32(IDENTITY_LIMIT - 1);
