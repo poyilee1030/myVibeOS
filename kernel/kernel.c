@@ -3146,6 +3146,7 @@ void kernel_main(void) {
     paging_init();                      /* 建頁表、一對一映射前 4 MB、開 CR0.PG */
 
     print_result("paging", paging_selftest());
+    paging_windows_init();              /* Step 50 */
 
     heap_init();                        /* heap 在 0xE0000000，先映射一頁 */
     print_result("heap", heap_selftest());

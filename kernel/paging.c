@@ -399,6 +399,14 @@ uint32_t pd_fork(uint32_t from) {
     return to;
 }
 
+/* 複製用的中繼站：新舊兩個頁框同一時間只有一個看得到。每顆 CPU 一份（Step 43）；第 0 顆的在這裡，其他的醒來之前從 heap 拿 */
+static uint32_t first_buf[PAGE_SIZE / 4];
+static uint32_t *page_buf[MAX_CPUS] = { first_buf };
+
+void paging_cpu(uint32_t n, uint32_t *buf) {
+    page_buf[n] = buf;
+}
+
 /* 窗口（Step 50）：每顆 CPU 自己一頁虛擬位址，把一個頁框接上來就能寫它，那時它還不在任何行程的表裡。
  *  新的一頁先在這裡填好，最後才寫 PTE：PTE 一寫上去，同一個行程在別顆上的執行緒馬上看得到。中斷要關著 */
 uint32_t *paging_window(uint32_t frame) {
@@ -406,6 +414,13 @@ uint32_t *paging_window(uint32_t frame) {
     get_table(virt, 0)[PT_INDEX(virt)] = frame | PG_PRESENT | PG_WRITE;
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");   /* 只有這一顆會用這個位址，所以只清自己的 */
     return (uint32_t *)virt;
+}
+
+/* 開機時先把那張 page table 配好，之後換窗口裡的頁框就不會失敗 */
+void paging_windows_init(void) {
+    if (!get_table(PAGING_WINDOWS, 1)) {
+        paging_panic("no frame below 4 MB for the windows");
+    }
 }
 
 #define COW_AGAIN 1                                /* 等鎖或騰位子的時候，這一頁變了：從頭再看一次 */
@@ -420,10 +435,10 @@ static int split(uint32_t pd, uint32_t virt, uint32_t pte) {
     if ((frame = pmm_alloc_promised_now()) == 0) {
         return -2;
     }
-    const uint32_t *from = (const uint32_t *)virt;
-    uint32_t *to = paging_window(frame);           /* 一次 4 bytes：拿著鎖的時候越快越好 */
-    for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) to[i] = from[i];
-    int r = pd_map(pd, virt, frame, keep);         /* 順便 invlpg：下一行寫的就是新的頁框 */
+    uint32_t *p = (uint32_t *)virt, *buf = page_buf[cpu_id()];   /* 一次 4 bytes：拿著鎖的時候越快越好 */
+    for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) buf[i] = p[i];
+    int r = pd_map(pd, virt, frame, keep);         /* 先換再抄回去：別條執行緒這時都停著，看不到抄到一半的。順便 invlpg：下一行寫的就是新的頁框 */
+    for (uint32_t i = 0; i < PAGE_SIZE / 4; i++) p[i] = buf[i];
     pmm_free_frame(old);                           /* 舊的少一個人用 */
     return r;
 }
@@ -580,9 +595,6 @@ void paging_init(void) {
         if (map_page(a, a, PG_WRITE) != 0) {
             paging_panic("no frame below 4 MB for the identity page table");
         }
-    }
-    if (map_page(PAGING_WINDOWS, 0, PG_WRITE) != 0) {     /* Step 50：先把這張 page table 配好，之後換窗口裡的頁框就不會失敗 */
-        paging_panic("no frame below 4 MB for the windows");
     }
     vga_write("paging: identity-mapped 0x00000000 - ");
     print_hex32(IDENTITY_LIMIT - 1);

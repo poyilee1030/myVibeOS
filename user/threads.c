@@ -84,8 +84,8 @@ static int rows_of(int pid) {
     return rows;
 }
 
-/* 兩條都不讓出、不呼叫 kernel；幾顆 CPU 都一樣，同一個時間只有一條在跑 */
-static void one_at_a_time(void) {
+/* 兩條都不讓出、不呼叫 kernel，加上問的這一條。Step 50 起有幾顆 CPU 就同時跑幾條（最多三條）；Step 49 時不管幾顆都是一條 */
+static void at_once(void) {
     struct thread *t[2];
     int most = 0;
     for (int i = 0; i < 2; i++) t[i] = thread_start(busy, 0);
@@ -97,9 +97,9 @@ static void one_at_a_time(void) {
     }
     stop = 1;
     for (int i = 0; i < 2; i++) thread_end(t[i], 0);
-    label("two busy threads and this one: never more than ");
-    putd(most);
-    puts(" running at once\n");
+    struct sysinfo s;
+    sysinfo(&s);
+    say("two busy threads and this one: as many at once as there are CPUs", most == (s.cpus < 3 ? (int)s.cpus : 3));
 }
 
 static void share(void) {
@@ -536,7 +536,7 @@ int main(int argc, char **argv) {
     }
     share();
     belongings();
-    one_at_a_time();
+    at_once();
     asleep();
     many_fds();
     endings();

@@ -57,18 +57,18 @@ static int is_pipe(const struct file *f) {
     return f && (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE);
 }
 
+/* 只是先猜一下要不要大鎖，沒有拿 files_lock：別條可能正在換這個 fd。猜錯了 right_lock 會補上（Step 50）*/
 int file_is_pipe(struct task *t, int fd) {
-    spin_lock(&t->proc->files_lock);
-    int yes = is_pipe(lookup(t, fd));
-    spin_unlock(&t->proc->files_lock);
-    return yes;
+    return is_pipe(lookup(t, fd));
 }
 
-/* 進來的時候看是 pipe，所以沒有拿大鎖；真的拿到手的卻可能是別的：別條剛好在中間換掉了這個 fd（Step 50）*/
+/* 真的拿到手的不是 pipe，就一定要有大鎖 */
 static void right_lock(const struct file *f) {
-    uint32_t irq = irq_save();
-    if (!is_pipe(f)) klock_need();
-    irq_restore(irq);
+    if (!is_pipe(f)) {
+        uint32_t irq = irq_save();
+        klock_need();
+        irq_restore(irq);
+    }
 }
 
 /* 開著的檔案（所有行程加起來）串成一串。兩件事要問它：
