@@ -553,7 +553,7 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 50（2027-01-02，替身工具鏈、QEMU 8.2.2）
 
-- payload 158364 bytes。system call 沒有多。根目錄 38 個檔案；硬碟空的 cluster 約 100 個。
+- payload 158620 bytes。system call 沒有多。根目錄 38 個檔案；硬碟空的 cluster 約 100 個。
 - 只拿掉「不准同時跑」、別的都不修：RACES.ELF 第一項就 page fault，頁框與承諾的帳壞掉，shell 說沒有記憶體。
 - QEMU 的 TCG 也有 TLB：不通知別顆的話，munmap 300 毫秒之後另一條還在寫；fork 之後 20 個子行程有 19 個看得到父行程繼續寫。
 - COW 用窗口抄一次，比經過緩衝區抄兩次慢（fork 22 → 25 個 tick）：TCG 的 invlpg 與第一次寫一頁都不便宜。真的 CPU 上沒有量。

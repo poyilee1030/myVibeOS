@@ -15,7 +15,8 @@ static void both(int (*fn)(void *)) {
     fn(0);
     thread_end(t, 0);
 }
-static int writer(void *arg) { (void)arg; while (!stop) page[0][0]++; return 0; }
+static volatile int done;
+static int writer(void *arg) { (void)arg; while (!stop) { page[0][0]++; done++; } return 0; }
 static int split(void *arg) {
     static volatile int *go;
     int me = (int)(long)arg, pid = 0;
@@ -60,8 +61,9 @@ int main(void) {
         thread_start(writer, 0);
         sleep(30);
         munmap((int)(long)page[0]);
-        sleep(300);
-        puts("munmap: 300 ms later, the other thread is still writing\n");
+        int from = done;
+        for (volatile int i = 0; i < 1000000; i++) { }
+        puts("munmap: after it, the other thread wrote there "); putd(done - from); puts(" more times\n");
         exit(0);
     }
     wait(pid, &code);
