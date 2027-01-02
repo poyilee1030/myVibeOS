@@ -51,6 +51,25 @@ static int alive(int pid) {
     return 0;
 }
 
+/* 0.1 秒之後有人從 to 寫一個字：在 from 這一頭 poll 的人要馬上醒。沒有人叫的話，會睡滿一秒才看到 */
+static int woken(int from, int to, int leave) {     /* leave：不寫，結束就好，它手上的 to 是最後一個 */
+    struct sysinfo was, now;
+    struct pollent p = { from, POLL_IN, 0 };
+    char c;
+    int pid = fork();
+    if (pid == 0) {
+        sleep(100);
+        if (!leave) write(to, "\n", 1);
+        exit(0);
+    }
+    if (leave) close(to);
+    sysinfo(&was);
+    int n = poll(&p, 1, 1000);
+    sysinfo(&now);
+    wait(pid, 0);
+    return n == 1 && now.ticks - was.ticks < 90 && read(from, &c, 1) == !leave;
+}
+
 int main(int argc, char **argv) {
     (void)argv;
     if (argc > 1) *(volatile int *)16 = 1;         /* ptytest crash：給終端機的測試用 */
@@ -81,6 +100,8 @@ int main(int argc, char **argv) {
     }
     say("printing more than fits waits for the terminal", ended(pid) == 0 && good && got == 3000);
 
+    say("poll wakes up on both sides", woken(p[0], p[1], 0) && woken(p[1], p[0], 0));
+
     pty(q);
     int a = child(p[0], p[1], 1), b = child(q[0], q[1], 1);
     write(p[0], "\003", 1);
@@ -97,10 +118,10 @@ int main(int argc, char **argv) {
     int ca = ended(a), cb = ended(b);
     say("the terminal is closed: everyone in it gets signal 1", ca == 128 + SIGHUP && cb == 128 + SIGHUP);
 
-    close(q[1]);
+    int gone = woken(q[0], q[1], 1);
     int end = read(q[0], buf, 10), none = write(q[0], "x", 1);
     close(q[0]);
-    say("the program is gone: end of file, and typing says -32", end == 0 && none == -EPIPE);
+    say("the program is gone: end of file, and typing says -32", gone && end == 0 && none == -EPIPE);
 
     pty(p);
     signal(SIGHUP, SIG_IGN);
