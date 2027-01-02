@@ -20,6 +20,7 @@ struct pty *pty_create(void);                                          /* 兩頭
 struct tty *pty_tty(struct pty *p);
 int  pty_read(struct pty *p, int master, uint32_t ubuf, uint32_t len);   /* 沒有就睡；另一頭關了，讀完之後回 0 */
 int  pty_write(struct pty *p, int master, uint32_t ubuf, uint32_t len);
+void pty_print(struct pty *p, const char *s);                          /* kernel 自己要說的話。放不下就算了，不等 */
 int  pty_ready(struct pty *p, int master, int out);                    /* 不用等嗎（poll.c）*/
 void pty_close(struct pty *p, int master);                             /* 這一頭沒有人了；兩頭都沒有就釋放 */
 

@@ -141,6 +141,12 @@ int pty_write(struct pty *p, int master, uint32_t ubuf, uint32_t len) {
     return (int)done;
 }
 
+void pty_print(struct pty *p, const char *s) {
+    while (*s && used(&p->out) < TEXT) p->text[p->out.head++ % TEXT] = (uint8_t)*s++;
+    wake_all(&p->out.readers);
+    poll_changed();
+}
+
 int pty_ready(struct pty *p, int master, int out) {
     const struct ring *r = master == out ? &p->in : &p->out;      /* master 寫、slave 讀的是 in */
     if (!p->open[!master]) return 1;

@@ -61,7 +61,7 @@
 #define SYS_PTY     47     /* pty(fds)                  一對 fd：fds[0] 終端機那一頭、fds[1] 程式那一頭（Step 56）*/
 #define SYS_COUNT   48
 
-/* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
+/* signal 的號碼（和 Linux 一樣）。只有這五個，其他的 -EINVAL */
 #define SIGHUP      1     /* 終端機關了（Step 56）*/
 #define SIGINT      2     /* Ctrl+C */
 #define SIGKILL     9     /* 一定結束：不能忽略、不能接 */

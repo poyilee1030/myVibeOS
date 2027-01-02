@@ -76,6 +76,7 @@ int  file_screen(struct task *t, struct screeninfo *info, uint8_t *font);   /* S
 int  file_pty(struct task *t, int fds[2]);                  /* Step 56：一對，佔兩個 fd：終端機那一頭、程式那一頭；0 或 -errno */
 int  file_has_pty(const struct process *p, const struct pty *pty);   /* 它拿著程式那一頭嗎 */
 struct tty *file_tty(const struct process *p);             /* 它的終端機：fd 0、1、2 裡第一個 pty，都不是就是主控台 */
+void file_say(const struct process *p, const char *s);     /* 它在 pty 裡的話，印在那裡；在主控台就什麼都不做 */
 int  file_shm(struct task *t, uint32_t size);               /* Step 55：一塊共用記憶體，佔一個 fd；回 fd 或 -errno */
 int  file_ready(struct task *t, int fd, int want);          /* want 裡哪些現在不用等；沒開著的 fd 是 POLL_BAD（poll.c；Step 55）*/
 int  file_has_screen(const struct process *p);              /* 它拿著畫面嗎：fd 或 mmap（Step 53）*/

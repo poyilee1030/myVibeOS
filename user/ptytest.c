@@ -43,7 +43,17 @@ static int ended(int pid) {
     return code;
 }
 
-int main(void) {
+/* 還在跑嗎：ps 裡有、而且不是只剩結束碼 */
+static int alive(int pid) {
+    static struct psent list[64];
+    int n = ps(list, 64);
+    for (int i = 0; i < n; i++) if ((int)list[i].pid == pid) return !same(list[i].state, "zombie", 6);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) *(volatile int *)16 = 1;         /* ptytest crash：給終端機的測試用 */
     int p[2], q[2];
     char buf[3000];
     pty(p);
@@ -76,7 +86,7 @@ int main(void) {
     write(p[0], "\003", 1);
     int first = ended(a);
     sleep(50);
-    int still = kill(b, 0) == -EINVAL;             /* 0 不是合法的號碼；還在的話不是 -ESRCH */
+    int still = alive(b) && !alive(a);
     write(q[0], "\003", 1);
     say("Ctrl+C stops the foreground of its own terminal only", first == 128 + SIGINT && still && ended(b) == 128 + SIGINT);
 

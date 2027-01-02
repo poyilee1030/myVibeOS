@@ -103,6 +103,7 @@ int main(void) {
         puts("term: open it on the desk: desk term\n");
         return 1;
     }
+    if (w.in.w < COLS * GLYPH_W || w.in.h < ROWS * GLYPH_H) return 1;      /* 桌面給的比 80×25 小：畫下去會寫到外面 */
     for (int y = 0; y < ROWS; y++) clear_row(y);
     if (start_shell(&tty) < 0) {
         return 1;

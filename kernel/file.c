@@ -576,11 +576,21 @@ int file_has_pty(const struct process *p, const struct pty *pty) {
     return 0;
 }
 
-struct tty *file_tty(const struct process *p) {
+static struct pty *in_pty(const struct process *p) {
     for (int fd = 0; fd <= 2; fd++) {
-        if (p->files[fd] && p->files[fd]->kind == FILE_PTY_SLAVE) return pty_tty(p->files[fd]->pty);
+        if (p->files[fd] && p->files[fd]->kind == FILE_PTY_SLAVE) return p->files[fd]->pty;
     }
-    return &console_tty;
+    return 0;
+}
+
+struct tty *file_tty(const struct process *p) {
+    struct pty *pty = in_pty(p);
+    return pty ? pty_tty(pty) : &console_tty;
+}
+
+void file_say(const struct process *p, const char *s) {
+    struct pty *pty = in_pty(p);
+    if (pty) pty_print(pty, s);
 }
 
 /* Step 32：一個 socket 是一個開檔物件，之後 read、write、close、fork 都照舊 */

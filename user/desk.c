@@ -303,12 +303,21 @@ static void become(char *name, int events, int requests, int pixels) {
     exit(1);                                      /* 沒有這個程式：桌面讀到檔尾，視窗就不見了 */
 }
 
-/* 在 (x, y)；x 是負的就自己排 */
+static int is_term(const char *name) {            /* 不管大小寫；冒號後面是給它的參數 */
+    for (const char *t = "term"; *t; t++, name++) if ((*name | 32) != *t) return 0;
+    return !*name || *name == ':';
+}
+
+/* 在 (x, y)；x 是負的就自己排：每個往右下移一點，不要完全蓋住，也不要放到畫面外 */
 static void launch(const char *name, int x, int y) {
-    static int nth;                               /* 第幾個開的：每個往右下移一點，不要完全蓋住 */
-    int term = same(name, "term"), w = term ? 80 * GLYPH_W : 200, h = term ? 25 * GLYPH_H : 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
+    static int nth;                               /* 第幾個開的 */
+    int term = is_term(name), w = term ? 80 * GLYPH_W : 200, h = term ? 25 * GLYPH_H : 160, bytes = w * h * 4, ev[2] = { -1, -1 }, rq[2];
     int pixels = shm(bytes + FONT_BYTES), at = pixels < 0 ? pixels : mmap(pixels, bytes + FONT_BYTES, MAP_SHARED);
-    struct window *new = at < 0 ? 0 : window_open(name, x < 0 ? 60 + nth % 6 * 120 : x, x < 0 ? 60 + nth % 6 * 60 : y, w, h, term ? 0 : 0xFFFFFF);
+    if (x < 0) {
+        x = min(60 + nth % 6 * 120, screen.w - w - 2);
+        y = min(60 + nth % 6 * 60, screen.h - h - TITLE - 1);
+    }
+    struct window *new = at < 0 ? 0 : window_open(name, x, y, w, h, term ? 0 : 0xFFFFFF);
     if (new && pipe(ev) == 0 && pipe(rq) == 0) {
         nth++;
         new->shared = (struct canvas){ (unsigned *)at, w, h, w };

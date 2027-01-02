@@ -241,6 +241,7 @@ tests/term.screen | 新檔 | term
 <p>shell 怎麼知道終端機關了？在等打字的那一個，<code>read</code> 會讀到檔尾。可是 <code>loop</code> 不讀也不寫，只能用 signal 通知。這個 signal 叫 <strong>SIGHUP</strong>，hang up，電話掛斷：早年的終端機是用電話線接的。</p>
 @@L path=kernel/pty.c lines=150-164 hot=151,156,160,162 cap="pty_close：這一頭沒有人了"@@
 <p>為什麼送給全部的人，不是只送給前景的那一組？一個終端機裡可以有好幾組：shell 自己一組，前景的管線一組，程式也可以把子行程另外放一組。只送給前景的話，其他不讀也不寫的就留下來。不想跟著結束的程式可以忽略 SIGHUP，這就是 <code>nohup</code> 做的事。</p>
+<p>還有一種結束要讓人看得到：程式自己當掉。第 14 章起 kernel 會印一行，可是那一行在文字主控台，圖形模式看不到，視窗裡只會突然回到提示符號。所以 kernel 也往它的 pty 印一行 <code>crashed: Page Fault (#PF)</code>。</p>
 <p>「沒有人了」是看 fd 的人數。<code>fork</code> 會讓子行程也拿到 master。shell 自己手上留著一個 master 的話，這個 pty 就永遠「還有終端機」。這和上一章的檔尾是同一種錯。</p>
 <p>都關對了的話，按視窗右上角的叉叉，會一路收拾下去：</p>
 <ol>
