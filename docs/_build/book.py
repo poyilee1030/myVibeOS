@@ -191,11 +191,13 @@ CHAPTERS = [
     dict(key="step50", file="step50.html", num="50", badge="STEP 50", phase=PHASE13,
          label="Step 50", short="兩條同時跑",
          title="同一個行程在兩顆 CPU 上一起跑", rev="235b583", tools=TOOLS_SHIM),
+    dict(key="step51", file="step51.html", num="51", badge="STEP 51", phase=PHASE13,
+         label="Step 51", short="futex 與鎖",
+         title="futex、鎖與條件變數", rev="a147a4b", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆
 PLANNED = [
-    ("STEP 51", "Step 51", "futex、鎖與條件變數"),
     ("STEP 52", "Step 52", "圖形模式與 framebuffer"),
     ("STEP 53", "Step 53", "滑鼠與按鍵事件"),
     ("STEP 54", "Step 54", "疊起來的視窗"),

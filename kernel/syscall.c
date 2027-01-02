@@ -35,6 +35,7 @@
 #include "vm.h"
 #include "disk.h"
 #include "swap.h"
+#include "futex.h"
 
 extern void syscall_stub(void);       /* isr_stubs.S */
 
@@ -244,6 +245,7 @@ static int32_t sys_sysinfo(struct regs *r) {
     info.swapped_in = swap_stats.in;
     info.text_dropped = swap_stats.dropped;
     info.cpus = smp_count();
+    info.syscalls = task_current()->syscalls;
     return copy_to_user(r->ebx, &info, sizeof info) ? -EFAULT : 0;
 }
 
@@ -390,6 +392,8 @@ static int32_t sys_tcsetpgrp(struct regs *r) { return signal_tcsetpgrp(r->ebx); 
 /* Step 49：執行緒 */
 static int32_t sys_thread_create(struct regs *r) { return task_thread(r->ebx, r->ecx, r->edx); }
 static int32_t sys_gettid(struct regs *r)        { (void)r; return (int32_t)task_current()->pid; }
+static int32_t sys_futex_wait(struct regs *r)    { return futex_wait(r->ebx, r->ecx); }   /* Step 51 */
+static int32_t sys_futex_wake(struct regs *r)    { return futex_wake(r->ebx, r->ecx); }
 static int32_t sys_thread_exit(struct regs *r) {
     task_current()->exit_code = (int32_t)r->ebx;   /* 交給 thread_join；不是行程的結束碼 */
     task_exit();
@@ -464,6 +468,8 @@ static const syscall_fn table[SYS_COUNT] = {
     [SYS_THREAD_EXIT] = sys_thread_exit,
     [SYS_THREAD_JOIN] = sys_thread_join,
     [SYS_GETTID] = sys_gettid,
+    [SYS_FUTEX_WAIT] = sys_futex_wait,
+    [SYS_FUTEX_WAKE] = sys_futex_wake,
 };
 
 /* syscall_free（Step 43）：這個 system call 可以不拿大鎖就開始嗎。問的都是自己的東西（自己的 fd 表），所以問的時候也不用鎖 */
@@ -471,6 +477,8 @@ int syscall_free(const struct regs *r) {
     switch (r->eax) {
     case SYS_GETPID:
     case SYS_SBRK:
+    case SYS_FUTEX_WAIT:
+    case SYS_FUTEX_WAKE:
         return 1;
     case SYS_READ:
     case SYS_WRITE:
@@ -483,6 +491,7 @@ void syscall_handler(struct regs *r);  /* 給 -Wmissing-prototypes 類警告一�
 
 void syscall_handler(struct regs *r) {
     uint32_t n = r->eax;
+    task_current()->syscalls++;
     r->eax = (n < SYS_COUNT && table[n]) ? (uint32_t)table[n](r) : (uint32_t)-ENOSYS;
     signal_deliver(r);                 /* Step 28：回傳值已經放好了。有處理函式的話，它跑完才輪到使用者看到這個值 */
 }

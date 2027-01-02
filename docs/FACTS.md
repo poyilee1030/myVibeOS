@@ -558,3 +558,11 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 - QEMU 的 TCG 也有 TLB：不通知別顆的話，munmap 300 毫秒之後另一條還在寫；fork 之後 20 個子行程有 19 個看得到父行程繼續寫。
 - COW 用窗口抄一次，比經過緩衝區抄兩次慢（fork 22 → 25 個 tick）：TCG 的 invlpg 與第一次寫一頁都不便宜。真的 CPU 上沒有量。
 - 大鎖 → 小鎖（`-smp 2`，tick）：memory 31 → 21、heap 28 → 19、fork 31 → 22、pipe 21 → 14、getpid 22 → 20。
+
+## Step 51（2027-01-02，替身工具鏈、QEMU 8.2.2）
+
+- payload 159836 bytes，上限 163840，只剩約 4 KB：階段十四一開始就要把 KERNEL_SECTORS 調大。system call 多兩個：42 futex_wait、43 futex_wake。根目錄 40 個檔案。
+- PRIMES（200 萬以內 148933 個，4 顆 CPU，主機閒著）：1 條 31 到 32 個 tick、2 條 15 到 16、4 條 8 到 11。每個數字都拿一次鎖的寫法：約 32、32、30。
+- 兩條各加一百萬次、共五輪：不加鎖 5 個 tick，剩 100 萬到 124 萬；加鎖 130 到 150 個 tick，都是 200 萬。
+- QEMU 的 TCG 沒有快取：兩顆 CPU 用原子指令搶同一個變數不會變慢，false sharing 也量不出來。
+- 條件變數用 if 不用 while：兩個消費者、五萬個，有兩千多次醒來時佇列是空的。

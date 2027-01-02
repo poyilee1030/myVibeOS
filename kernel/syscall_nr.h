@@ -53,7 +53,9 @@
 #define SYS_THREAD_EXIT 39   /* thread_exit(value)   只有這一條結束；exit 是整個行程（Step 49）*/
 #define SYS_THREAD_JOIN 40   /* thread_join(tid, &v) 等同一個行程的那一條結束，收它的值，回傳 0（Step 49）*/
 #define SYS_GETTID  41    /* gettid()                這一條的號碼；第一條的和 pid 一樣（Step 49）*/
-#define SYS_COUNT   42
+#define SYS_FUTEX_WAIT 42 /* futex_wait(addr, val)   *addr 還是 val 就睡，被叫醒回 0；不是了 -EAGAIN（Step 51）*/
+#define SYS_FUTEX_WAKE 43 /* futex_wake(addr, n)     叫醒睡在 addr 上的最多 n 個，回傳叫醒幾個；只限同一個行程 */
+#define SYS_COUNT   44
 
 /* signal 的號碼（和 Linux 一樣）。只有這四個，其他的 -EINVAL */
 #define SIGINT      2     /* Ctrl+C */
@@ -88,7 +90,7 @@
 #define ENOEXEC     8     /* 不是能執行的檔案（Step 20）*/
 #define EBADF       9     /* 沒有這個 fd */
 #define ECHILD      10    /* 不是自己的子行程（Step 20）*/
-#define EAGAIN      11    /* 這個行程的執行緒太多了（Step 49）*/
+#define EAGAIN      11    /* 這個行程的執行緒太多了（Step 49）；futex 的值已經變了（Step 51）*/
 #define ENOMEM      12    /* kernel 的記憶體不夠（Step 19）*/
 #define EBUSY       16    /* 檔案開著，不能刪或清空（Step 23）；正在執行，不能寫（Step 35）*/
 #define EFAULT      14    /* 指標指到使用者不能用的記憶體 */
@@ -146,6 +148,7 @@ struct sysinfo {
     unsigned int swapped_in;        /* 讀回來幾頁 */
     unsigned int text_dropped;      /* 直接丟掉幾頁 text（要用再從檔案讀）*/
     unsigned int cpus;              /* 有幾顆 CPU 在用（Step 42）*/
+    unsigned int syscalls;          /* 呼叫的這一條執行緒叫過幾次 system call，含這一次（Step 51）*/
 };
 
 struct psent {                      /* 一條執行緒一格（Step 49）*/

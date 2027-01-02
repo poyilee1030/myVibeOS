@@ -136,6 +136,23 @@ void wake_all(struct wait_queue *q) {
     wake(q, 1);
 }
 
+/* 叫醒 q 上、同一個行程裡等 futex 這個位址的，最多 n 個（Step 51）。同一條上可能有等別的位址的人，不能吵醒他們 */
+int wake_some(struct wait_queue *q, unsigned futex, unsigned n) {
+    unsigned woken = 0;
+    sched_lock();
+    for (struct task *t = q->head, *next; t && woken < n; t = next) {
+        next = t->wait_next;           /* 拿掉之後就看不到下一個了 */
+        if (t->futex == futex && t->proc == task_current()->proc) {
+            wait_remove(t);
+            t->futex = 0;              /* 是被叫醒的，不是 signal（futex_wait 看這個）*/
+            task_ready(t);
+            woken++;
+        }
+    }
+    sched_unlock();
+    return (int)woken;
+}
+
 /* 用錯了鎖：印出來再停。默默放過的話，要很久以後才在別的地方看到壞掉的資料或卡住的機器 */
 static void mutex_panic(const char *why) {
     vga_write("mutex: PANIC: ");

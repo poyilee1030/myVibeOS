@@ -189,6 +189,14 @@ jobs:
             scripts/qemu-check.sh -t 300 -n none -m 8 -c $cpus -k tests/races-swap.keys -l build/serial-races-$cpus.log tests/races-swap.expect
           done
 
+      # Step 51：給程式用的鎖；兩顆以上時，兩條一起數質數要明顯比一條快
+      - name: Locks for programs, and a program that is faster with two threads
+        run: |
+          for cpus in 1 2 4; do
+            scripts/qemu-check.sh -t 120 -n none -c $cpus -k tests/locks.keys -l build/serial-locks-$cpus.log tests/locks.expect
+            python3 scripts/mem-check.py build/serial-locks-$cpus.log
+          done
+
       # Step 29：沒有網卡的機器也要開得了機
       - name: Boot without a network card
         run: scripts/qemu-check.sh -t 60 -n none -k tests/no-nic.keys -l build/serial-no-nic.log tests/no-nic.expect

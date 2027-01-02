@@ -91,6 +91,20 @@ struct thread {
     int base;                                             /* 它的堆疊那一段從哪裡開始 */
 };
 struct thread *thread_start(int (*fn)(void *), void *arg);/* 開不起來回 0 */
+/* Step 51：user/lock.c。全部填 0 就是剛開始的樣子（沒有人拿著、沒有人在等、0 份）。沒有人搶就不進 kernel */
+struct mutex { volatile int state; };
+struct cond  { volatile int turn, waiting; };
+struct sem   { volatile unsigned value; };               /* 低 16 位元：還有幾份（最多 65535）；高 16 位元：幾個人在等 */
+void mutex_lock(struct mutex *m);
+void mutex_unlock(struct mutex *m);
+void cond_wait(struct cond *c, struct mutex *m);          /* 拿著 m 呼叫；等的條件要放在 while 裡，醒來再看一次 */
+void cond_signal(struct cond *c);                         /* 叫醒一個；也要拿著同一把 m */
+void cond_broadcast(struct cond *c);                      /* 全部叫醒 */
+void sem_down(struct sem *s);
+void sem_up(struct sem *s);
+static inline int futex_wait(volatile int *at, int val)   { return syscall3(SYS_FUTEX_WAIT, (long)at, val, 0); }
+static inline int futex_wake(volatile int *at, int n)     { return syscall3(SYS_FUTEX_WAKE, (long)at, n, 0); }
+
 int thread_end(struct thread *t, int *value);             /* 等它結束、還它的堆疊；之後 t 就不能用了 */
 
 #define IP4(a, b, c, d) ((unsigned)(a) << 24 | (unsigned)(b) << 16 | (unsigned)(c) << 8 | (unsigned)(d))

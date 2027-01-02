@@ -29,6 +29,7 @@ int  sleep_on_lock(struct wait_queue *q, struct spinlock *l);
 int  sleep_on_until(struct wait_queue *q, unsigned tick);
 void wake_one(struct wait_queue *q);   /* 叫醒最早睡的那一個；沒有人在睡就什麼都不做 */
 void wake_all(struct wait_queue *q);
+int  wake_some(struct wait_queue *q, unsigned futex, unsigned n);   /* 只叫同一個行程、等同一個位址的（futex.c；Step 51）；回傳叫醒幾個 */
 void wait_remove(struct task *t);      /* 把 t 從它睡的那一條拿掉（task_kill、時間到）；沒在睡就不做事。要拿著 sched_lock */
 
 /* mutex：一次只有一個 task 能拿著。拿不到就睡；只有拿著的人能放。中斷 handler 裡不能用（handler 不能睡）*/

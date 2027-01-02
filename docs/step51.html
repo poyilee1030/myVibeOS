@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<!-- 由 docs/_build/build.py 產生，不要手改；改 docs/_build/src/ 的原稿後重建。 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myVibeOS Step 51：futex 與鎖</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&family=VT323&display=swap">
+<style>
+/* 版面：單欄 1080px，像開機時的 80×25 文字畫面——靛藍黑底、VGA 黃當強調色；色彩＝執行者，取自 VGA 16 色。 */
+:root {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --panel: #131931;
+  --panel-2: #1a2140;
+  --hair: #2a3358;
+  --fg: #dfe3f0;
+  --muted: #959cb8;
+  --link: #8fb4ff;
+  --amber: #f0c060;
+  --ok: #7fd69a;
+  --bad: #f08a80;
+  --c-host: #9aa7c7;   /* 主機上的工具鏈：make、as、ld、objcopy、QEMU 指令 */
+  --c-bios: #d98e58;   /* BIOS / 韌體（QEMU 裡的 SeaBIOS） */
+  --c-cpu: #8f9cff;    /* CPU 自己做的事：查表、自動 push、切換模式 */
+  --c-asm: #5fd0d0;    /* 我們寫的組語：boot.S、stage2.S、isr_stubs.S */
+  --c-c: #d38ef0;      /* 我們寫的 C kernel */
+  --c-dev: #a3d977;    /* 周邊硬體：磁碟、VGA、UART、PIC、PIT */
+  --code-bg: #0f1428;
+  --shell-bg: #090c18;
+  --tok-cmt: #6f7898;
+  --tok-str: #b5d98e;
+  --tok-kw: #8fb4ff;
+  --tok-num: #e8b86a;
+  --tok-reg: #6fd0d0;
+  --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono CJK TC", ui-monospace, monospace;
+  --font-display: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.9;
+}
+.page { max-width: 67.5rem; margin: 0 auto; padding: 0 1.25rem 4rem; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.4; }
+h1 { font-size: 2.1rem; margin: 0.4rem 0 1rem; }
+h2 { font-size: 1.5rem; margin: 3.2rem 0 1rem; padding-top: 1rem; border-top: 1px solid var(--hair); }
+h2 .no { font-family: var(--font-display); font-size: 1.9rem; color: var(--amber); margin-right: 0.7rem; font-weight: 400; }
+h3 { font-size: 1.15rem; margin: 2rem 0 0.6rem; }
+p { margin: 0.8rem 0; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--panel-2); padding: 0.1em 0.35em; border-radius: 4px; }
+strong.k { color: var(--amber); }
+strong.ok { color: var(--ok); }
+strong.bad { color: var(--bad); }
+.small { font-size: 0.9rem; color: var(--muted); }
+
+/* 導覽列 */
+nav.chapnav { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 0; font-size: 0.95rem; border-bottom: 1px solid var(--hair); }
+nav.chapnav.bottom { border-bottom: 0; border-top: 1px solid var(--hair); margin-top: 3rem; }
+nav.chapnav .off { color: var(--muted); }
+
+/* 章首 */
+.hero { padding: 2rem 0 0.5rem; }
+.badge { display: inline-flex; gap: 0.8rem; align-items: center; }
+.badge .step { font-family: var(--font-display); font-size: 1.35rem; line-height: 1; background: var(--amber); color: #1c1606; padding: 0.2rem 0.6rem 0.1rem; border-radius: 3px; letter-spacing: 0.06em; }
+.badge .phase { color: var(--muted); font-size: 0.9rem; letter-spacing: 0.04em; }
+.lede { font-size: 1.12rem; }
+.filemap { font-size: 0.92rem; }
+.filemap td { padding: 0.3rem 0.7rem; }
+.filemap td code { background: none; padding: 0; }
+.filemap td code.new { color: var(--ok); }
+.brief { display: grid; grid-template-columns: 8.5rem 1fr; gap: 0.5rem 1.2rem; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem 1.25rem; margin: 1.2rem 0; }
+.brief dt { color: var(--muted); font-size: 0.92rem; }
+.brief dd { margin: 0; }
+.snapshot { font-size: 0.92rem; color: var(--muted); }
+
+/* 色彩＝執行者 */
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.9rem; color: var(--muted); margin: 0.6rem 0 1rem; }
+.legend span::before { content: ""; display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 2px; margin-right: 0.4rem; vertical-align: -0.1rem; }
+.legend .host::before { background: var(--c-host); }
+.legend .bios::before { background: var(--c-bios); }
+.legend .cpu::before { background: var(--c-cpu); }
+.legend .asm::before { background: var(--c-asm); }
+.legend .cc::before { background: var(--c-c); }
+.legend .dev::before { background: var(--c-dev); }
+
+/* 手繪 SVG */
+figure.fig { margin: 1.5rem 0; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 1rem; overflow-x: auto; }
+figure.fig svg { width: 100%; height: auto; display: block; font-variant-ligatures: none; }
+figure.fig figcaption, figure.listing figcaption, figure.screen figcaption { font-size: 0.9rem; color: var(--muted); margin-top: 0.6rem; }
+.s-box { fill: var(--panel-2); stroke: var(--hair); stroke-width: 1.5; }
+.s-box.r-host { stroke: var(--c-host); }
+.s-box.r-bios { stroke: var(--c-bios); }
+.s-box.r-cpu { stroke: var(--c-cpu); }
+.s-box.r-asm { stroke: var(--c-asm); }
+.s-box.r-c { stroke: var(--c-c); }
+.s-box.r-dev { stroke: var(--c-dev); }
+.s-lbl { font: 500 13px var(--font-body); fill: var(--fg); }
+.s-sm { font: 11.5px var(--font-body); fill: var(--muted); }
+.s-mono { font: 11.5px var(--font-mono); fill: var(--muted); }
+.s-key { font: 600 12.5px var(--font-mono); fill: var(--amber); }
+.s-head { font: 600 13px var(--font-body); fill: var(--amber); }
+.s-hex { font: 600 17px var(--font-mono); fill: var(--fg); }
+.s-hex.hl { fill: var(--amber); }
+.axis { stroke: var(--hair); stroke-width: 1; }
+a.figlink:hover .s-box { fill: #222b52; }
+
+/* 實機畫面（QEMU 截下的 VGA 文字畫面） */
+figure.screen { margin: 1.5rem 0; }
+figure.screen img { display: block; width: 100%; max-width: 45rem; image-rendering: pixelated; border: 1px solid var(--hair); border-radius: 4px; }
+
+/* 程式節錄、指令、輸出 */
+figure.listing { margin: 1.4rem 0; }
+figure.listing figcaption { font-family: var(--font-mono); font-size: 0.8rem; margin: 0 0 0.35rem; }
+pre { margin: 0; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.65; overflow-x: auto; border-radius: 6px; tab-size: 8; }
+pre, code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+figure.listing pre { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.7rem 0; }
+pre .ln { display: block; padding: 0 1rem 0 0; white-space: pre; }
+pre .ln::before { content: attr(data-n); display: inline-block; width: 3.4rem; padding-right: 1rem; text-align: right; color: #4c5578; user-select: none; }
+pre .ln.hot { background: rgba(240, 192, 96, 0.11); box-shadow: inset 3px 0 0 var(--amber); }
+pre .ln.gap { color: var(--muted); }
+pre .ln.gap::before { content: ""; }
+.t-cmt { color: var(--tok-cmt); }
+.t-str { color: var(--tok-str); }
+.t-kw { color: var(--tok-kw); }
+.t-num { color: var(--tok-num); }
+.t-reg { color: var(--tok-reg); }
+.cmdblock, .outblock { margin: 1.1rem 0; }
+.cmdblock .tag, .outblock .tag { font-size: 0.78rem; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 0.25rem; }
+.cmdblock .tag { color: var(--ok); }
+pre.cmd { background: var(--shell-bg); border: 1px solid #2d5a40; border-left: 4px solid var(--ok); padding: 0.7rem 1rem; color: #eaf3ee; }
+pre.out { background: var(--shell-bg); border: 1px solid var(--hair); padding: 0.7rem 1rem; color: #b8c0d8; }
+pre.out .gap { color: var(--muted); }
+pre .mk { color: var(--amber); font-weight: 600; }
+.outnote { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+ol.marks { padding-left: 0; list-style: none; }
+ol.marks li { margin: 0.4rem 0; padding-left: 2rem; text-indent: -2rem; }
+ol.marks li b { color: var(--amber); display: inline-block; width: 2rem; text-indent: 0; }
+pre.diagram { background: var(--code-bg); border: 1px solid var(--hair); padding: 0.8rem 1rem; color: var(--fg); }
+
+/* 表格與提示框 */
+.tablewrap { overflow-x: auto; margin: 1.2rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { border: 1px solid var(--hair); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--panel-2); font-weight: 500; }
+td.nowrap { white-space: nowrap; }
+td.num { white-space: nowrap; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 0.88rem; }
+.note { border-radius: 6px; padding: 0.8rem 1.1rem; margin: 1.2rem 0; background: #141d36; border: 1px solid #2f3f6e; }
+.note.warn { background: #2a1717; border-color: #6b3434; }
+.note .label { display: block; font-size: 0.82rem; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 0.2rem; }
+.note.warn .label { color: var(--bad); }
+
+/* 面試怎麼答 */
+.ask { background: var(--panel); border: 1px solid var(--hair); border-left: 4px solid var(--c-cpu); border-radius: 6px; padding: 0.8rem 1.2rem; margin: 1.6rem 0; }
+.ask::before { content: "面試怎麼答"; display: block; font-size: 0.8rem; letter-spacing: 0.08em; color: var(--c-cpu); margin-bottom: 0.2rem; }
+.ask p.q { font-weight: 700; margin-top: 0.2rem; }
+.ask p:last-child { margin-bottom: 0.2rem; }
+
+/* 常見錯誤格網 */
+.pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin: 1.2rem 0; }
+.pit { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.9rem 1.1rem; font-size: 0.95rem; }
+.pit h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.pit dl { margin: 0; display: grid; grid-template-columns: 3rem 1fr; gap: 0.2rem 0.6rem; }
+.pit dt { color: var(--muted); }
+.pit dd { margin: 0; }
+
+details.quiz { background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.6rem 1rem; margin: 0.7rem 0; }
+details.quiz summary { cursor: pointer; font-weight: 500; }
+
+/* 目錄頁 */
+ol.toc { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.7rem; }
+ol.toc a { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; align-items: baseline; color: var(--fg); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 0.8rem 1.1rem; }
+ol.toc a:hover { text-decoration: none; border-color: var(--amber); }
+ol.toc .tb { font-family: var(--font-display); font-size: 1.35rem; color: var(--amber); line-height: 1; }
+ol.toc .tt { display: block; font-weight: 500; }
+ol.toc .td { display: block; font-size: 0.9rem; color: var(--muted); }
+ol.toc li.later { display: grid; grid-template-columns: 6.5rem 1fr; gap: 1rem; color: var(--muted); padding: 0.4rem 1.1rem; border: 1px dashed var(--hair); border-radius: 6px; }
+
+footer.colophon { margin-top: 2rem; font-size: 0.85rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav class="chapnav">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step50.html">← 前章 Step 50：兩條同時跑</a>
+  <span class="off">後章 → Step 52：圖形模式與 framebuffer（尚未撰寫）</span>
+</nav>
+<header class="hero">
+  <div class="badge"><span class="step">STEP 51</span><span class="phase">階段十三 · 執行緒（選修）</span></div>
+  <h1>futex、鎖與條件變數</h1>
+  <div class="lede"><p>兩條執行緒可以同時跑了，可是同時把一個變數加一，會少。這一章做給程式用的鎖：沒有人搶的時候完全不進 kernel，搶不到才去睡。最後寫一個真的快一倍的程式。</p></div>
+  <p class="small">這一章的檔案，依介紹的小節排列：</p>
+  <div class="tablewrap"><table class="filemap">
+<tr><th>小節</th><th>檔案</th><th>做什麼</th></tr>
+<tr><td class="num"><a href="#lost">51.1</a></td><td><code class="new">user/locks.c</code></td><td>新檔：<code>LOCKS.ELF</code></td></tr>
+<tr><td class="num"><a href="#lost">51.1</a></td><td><code class="new">tests/locks.keys</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#lost">51.1</a></td><td><code class="new">tests/locks.expect</code></td><td>新檔</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code class="new">kernel/futex.h</code></td><td>新檔：兩個函式</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code class="new">kernel/futex.c</code></td><td>新檔：睡之前再看一次、照位址分成幾條 queue</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code>kernel/wait.h</code>（修改）</td><td>只叫醒等這個位址的</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code>kernel/wait.c</code>（修改）</td><td>同上</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code>kernel/task.h</code>（修改）</td><td>PCB 記下在等哪一個位址、叫過幾次 system call</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code>kernel/task.c</code>（修改）</td><td>新的一條從 0 算起</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code>kernel/syscall_nr.h</code>（修改）</td><td>42、43 號；<code>sysinfo</code> 多一格</td></tr>
+<tr><td class="num"><a href="#futex">51.2</a></td><td><code>kernel/syscall.c</code>（修改）</td><td>兩個新的 system call，數次數</td></tr>
+<tr><td class="num"><a href="#mutex">51.3</a></td><td><code>user/ulib.h</code>（修改）</td><td>三種鎖的樣子與包裝</td></tr>
+<tr><td class="num"><a href="#mutex">51.3</a></td><td><code class="new">user/lock.c</code></td><td>新檔：mutex、條件變數、semaphore</td></tr>
+<tr><td class="num"><a href="#mutex">51.3</a></td><td><code>user/malloc.c</code>（修改）</td><td>整個 heap 一把鎖</td></tr>
+<tr><td class="num"><a href="#primes">51.4</a></td><td><code class="new">user/primes.c</code></td><td>新檔：<code>PRIMES.ELF</code></td></tr>
+</table></div>
+  <dl class="brief">
+<dt>一句話</dt><dd>鎖是使用者記憶體裡的一個數字。拿得到就不用告訴 kernel，拿不到才請 kernel：「它還是這個值的話，就讓我睡」。</dd>
+<dt>誰和誰互動</dt><dd><code>user/lock.c</code> 用原子指令改那個數字；搶不到時呼叫 <code>futex_wait</code>，放鎖的人呼叫 <code>futex_wake</code>。</dd>
+<dt>這一章不講</dt><dd>不同行程之間的鎖、讀寫鎖、優先權反轉。</dd>
+  </dl>
+<p class="snapshot">本章的節錄與輸出都對應 commit <code>a147a4b</code>。要自己重現，先在 repo 根目錄開一個這個 commit 的 worktree，之後的指令都在那裡跑（教材留在原本的目錄，不會跟著切走）：</p>
+<div class="cmdblock" data-manual="snapshot"><div class="tag">在 repo 根目錄貼上執行</div><pre class="cmd">git worktree add --detach ../myvibeos-step51 a147a4b
+cd ../myvibeos-step51</pre></div>
+<p class="snapshot">看完回到 repo 根目錄，用 <code>git worktree remove ../myvibeos-step51</code> 收掉。</p>
+</header>
+
+<h2 id="lost"><span class="no">51.1</span>兩百萬次，少了一些</h2>
+<h3>先跑一次：不加鎖</h3>
+<p>兩條執行緒，各把同一個變數加一百萬次。在兩顆 CPU 的機器上連跑五次：</p>
+<div class="cmdblock" data-run="step51/lost"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+#define N 1000000
+static volatile int n, here;
+static struct mutex m;
+static void meet(void) { __sync_fetch_and_add(&amp;here, 1); while (here &lt; 2) { } }
+static int bare(void *arg)   { (void)arg; meet(); for (int i = 0; i &lt; N; i++) n++; return 0; }
+static int locked(void *arg) { (void)arg; meet(); for (int i = 0; i &lt; N; i++) { mutex_lock(&amp;m); n++; mutex_unlock(&amp;m); } return 0; }
+
+static void five(const char *what, int (*fn)(void *)) {
+    unsigned from = now_ms();
+    puts(what);
+    for (int i = 0; i &lt; 5; i++) {
+        n = here = 0;
+        struct thread *t = thread_start(fn, 0);
+        fn(0);
+        thread_end(t, 0);
+        puts(" "); putd(n);
+    }
+    puts("; "); putd((int)(now_ms() - from) / 10); puts(" ticks\n");
+}
+int main(void) { five("no lock: ", bare); five("a mutex: ", locked); return 0; }
+C
+echo 'build/loop.elf: build/user_thread.o build/user_lock.o' &gt;&gt; Makefile
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor a mutex: ' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,/^a mutex/p'
+git checkout -q user/ Makefile</pre></div>
+<div class="outblock" data-run="step51/lost" data-lines="1-3"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+no lock:  1060464 1054436 1230209 999661 1120146; 5 ticks  <span class="mk">①</span>
+a mutex:  2000000 2000000 2000000 2000000 2000000; 131 ticks  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>應該是 2000000。每次都少將近一半，而且每次不一樣。</li>
+<li><b>②</b>加了鎖，五次都對。代價也看得到：5 個 tick 變成 131 個。</li>
+</ol>
+<p>加一看起來是一件事，CPU 做的是三件：讀出來、加一、寫回去。兩顆同時讀到 5，都寫回 6，就少了一次。第 41 章 kernel 自己遇過，用 spinlock 解決：拿不到就一直試。</p>
+<p>程式不能照抄。kernel 拿著 spinlock 時關著中斷，很快就放。程式拿著鎖的時候隨時會被換走，換回來可能是 50 毫秒以後。別條在這段時間空轉，把自己的時間片燒光；只有一顆 CPU 的話，它燒的正是拿鎖的人等著要用的時間。</p>
+<p>所以搶不到的人應該去<strong>睡</strong>。睡覺要請 kernel 幫忙，可是每一次拿鎖、放鎖都進 kernel 又太慢：大部分的時候根本沒有人搶。</p>
+<!--gen:f-paths-->
+<figure class="fig" id="f-paths">
+<svg viewBox="0 0 900 290" role="img" aria-label="上面一排：沒有人搶，一條原子指令拿到，做事，一條原子指令放掉，全程在 ring 3。下面一排：搶不到，進 kernel 睡，被叫醒再拿一次">
+<defs><marker id="f-paths-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">沒有人搶</text>
+<rect class="s-box r-asm" x="20" y="42" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="120" y="61" text-anchor="middle">0 → 1</text>
+<text class="s-sm" x="120" y="78" text-anchor="middle">一條指令</text>
+<rect class="s-box r-asm" x="228" y="42" width="300" height="44" rx="6"/>
+<text class="s-lbl" x="378" y="68.5" text-anchor="middle">做事</text>
+<rect class="s-box r-asm" x="536" y="42" width="200" height="44" rx="6"/>
+<text class="s-lbl" x="636" y="61" text-anchor="middle">1 → 0</text>
+<text class="s-sm" x="636" y="78" text-anchor="middle">一條指令</text>
+<text class="s-key" x="760" y="69">不進 kernel</text>
+<text class="s-head" x="20" y="126">搶不到</text>
+<rect class="s-box r-dev" x="20" y="142" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="85" y="161" text-anchor="middle">→ 2</text>
+<text class="s-sm" x="85" y="178" text-anchor="middle">我要等</text>
+<rect class="s-box r-c" x="158" y="142" width="260" height="44" rx="6"/>
+<text class="s-lbl" x="288" y="168.5" text-anchor="middle">futex_wait：還是 2 就睡</text>
+<rect class="s-box r-c" x="426" y="142" width="160" height="44" rx="6"/>
+<text class="s-lbl" x="506" y="168.5" text-anchor="middle">被叫醒</text>
+<rect class="s-box r-dev" x="594" y="142" width="130" height="44" rx="6"/>
+<text class="s-lbl" x="659" y="168.5" text-anchor="middle">0 → 2</text>
+<rect class="s-box r-dev" x="732" y="142" width="148" height="44" rx="6"/>
+<text class="s-lbl" x="806" y="168.5" text-anchor="middle">做事</text>
+<rect class="s-box r-asm" x="280" y="226" width="280" height="40" rx="6"/>
+<text class="s-lbl" x="420" y="250.5" text-anchor="middle">拿著的人：2 → 0，futex_wake</text>
+<line x1="480" y1="224" x2="480" y2="190" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-paths-ar)"/>
+</svg>
+<figcaption>圖 51.1 — 大部分的時候走上面那一排。kernel 只在真的有人要睡的時候出場。</figcaption>
+</figure>
+<!--/gen:f-paths-->
+
+<h2 id="futex"><span class="no">51.2</span>只有搶不到才進 kernel</h2>
+<h3>先跑一次：一萬次，零個 system call</h3>
+<div class="cmdblock" data-run="step51/locks"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf '%s\n' 'waitfor vibeOS&gt; ' 'enter run locks' 'waitfor locks exited' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'locks: all as expected' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; run locks/,/^locks exited/p'</pre></div>
+<div class="outblock" data-run="step51/locks" data-lines="1-17"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; run locks
+locks: two threads add a million each, no lock: some are lost when there are two CPUs
+locks: with a mutex: two million, three times
+locks: 10000 times nobody else wants it: 0 system calls  <span class="mk">①</span>
+locks: waiting for a mutex: blocked, not running  <span class="mk">②</span>
+locks: it took 2 system calls: one to sleep, one to wake the next  <span class="mk">③</span>
+locks: another value -11, not aligned -22, not ours -14, nobody there 0
+locks: four sleep on two words of one queue: woke 21, never the wrong one  <span class="mk">④</span>
+locks: asleep on the same address in another process: woke 0; a signal wakes it: -4
+locks: woken, and a signal at the same time: 0
+locks: 100000 things through a ring of 8: none lost, none twice
+locks: two take turns with a condition variable, 20000 times each
+locks: five wait at the gate, one broadcast lets them all in
+locks: two semaphores, 5000 times back and forth
+locks: two threads malloc and free 6000 times each: no block given twice
+locks: all as expected
+locks exited with code 0</pre></div>
+<ol class="marks">
+<li><b>①</b>一個人拿一萬次、放一萬次，再加上叫條件變數、用 semaphore。kernel 數了，一次都沒有進去。</li>
+<li><b>②</b>搶不到的那一條是 <code>blocked</code>，不佔 CPU。</li>
+<li><b>③</b>它總共進了兩次 kernel：一次去睡，一次是放鎖時看看還有沒有別人。</li>
+<li><b>④</b>四條睡在兩個位址上，這兩個位址在 kernel 裡排同一條 queue。叫的時候只醒該醒的。</li>
+</ol>
+<p>這個辦法叫 <strong>futex</strong>（fast userspace mutex）。鎖就是使用者記憶體裡的一個 <code>int</code>，kernel 不知道它的存在。只有要睡的時候才告訴 kernel 那個位址。</p>
+<p>難的是睡下去的那一刻。程式看到「有人拿著」，決定去睡。從決定到真的睡著，中間隔著進 kernel 的那一段路。放鎖的人剛好在這時候放掉、來叫人：沒有人在睡，他就走了。然後我們才睡下去，再也沒有人會來叫。</p>
+<p>這就是第 25 章的 lost wakeup。那時的解法是「檢查和睡著放在同一段裡」。可是這次檢查在 ring 3，睡著在 ring 0，放不到一起。futex 的做法是<strong>請 kernel 再檢查一次</strong>：把看到的值一起交給它。</p>
+<figure class="listing" data-src="kernel/futex.c" data-rev="a147a4b" data-lines="36-53"><figcaption>kernel/futex.c@a147a4b:36–53 — futex_wait：還是那個值才睡</figcaption><pre><span class="ln hot" data-n="36">int32_t futex_wait(<span class="t-kw">uint32_t</span> addr, <span class="t-kw">uint32_t</span> val) {</span><span class="ln" data-n="37">    <span class="t-kw">struct</span> bucket *b = bucket_of(addr);</span><span class="ln" data-n="38">    <span class="t-kw">if</span> (addr % <span class="t-num">4</span>) {</span><span class="ln" data-n="39">        <span class="t-kw">return</span> -EINVAL;</span><span class="ln" data-n="40">    }</span><span class="ln hot" data-n="41">    <span class="t-kw">if</span> (user_pages_in(addr, <span class="t-num">4</span>, <span class="t-num">0</span>) != <span class="t-num">0</span>) {    <span class="t-cmt">/* 在拿鎖之前：可能要等大鎖、讀硬碟。弄好之後到看完為止不會走到門口，所以不會又不見 */</span></span><span class="ln" data-n="42">        <span class="t-kw">return</span> -EFAULT;</span><span class="ln" data-n="43">    }</span><span class="ln hot" data-n="44">    spin_lock(&amp;b-&gt;lock);</span><span class="ln hot" data-n="45">    <span class="t-kw">if</span> (*(<span class="t-kw">volatile</span> <span class="t-kw">uint32_t</span> *)addr != val) {</span><span class="ln" data-n="46">        spin_unlock(&amp;b-&gt;lock);</span><span class="ln hot" data-n="47">        <span class="t-kw">return</span> -EAGAIN;</span><span class="ln" data-n="48">    }</span><span class="ln" data-n="49">    race_window();</span><span class="ln" data-n="50">    task_current()-&gt;futex = addr;</span><span class="ln hot" data-n="51">    sleep_on_lock(&amp;b-&gt;q, &amp;b-&gt;lock);          <span class="t-cmt">/* 不用它的結果：被叫醒之後、還沒跑之前可能又來一個 signal。叫的人已經算了這一個，說成 signal 的話就少醒一個 */</span></span><span class="ln" data-n="52">    <span class="t-kw">return</span> task_current()-&gt;futex ? -EINTR : <span class="t-num">0</span>;</span><span class="ln" data-n="53">}</span></pre></figure>
+<!--gen:f-lost-->
+<figure class="fig" id="f-lost">
+<svg viewBox="0 0 900 360" role="img" aria-label="上半：決定要睡之後，放鎖的人先放掉、來叫，沒有人在睡；接著才睡下去，永遠不醒。下半：kernel 再看一次值，發現變成 0，不睡">
+<defs><marker id="f-lost-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">不再看一次</text>
+<rect class="s-box r-dev" x="20" y="42" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="110" y="66.5" text-anchor="middle">看到 2，決定去睡</text>
+<rect class="s-box r-bios" x="430" y="42" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="535" y="66.5" text-anchor="middle">睡下去</text>
+<rect class="s-box r-bios" x="648" y="42" width="232" height="40" rx="6"/>
+<text class="s-lbl" x="764" y="66.5" text-anchor="middle">沒有人會來叫了</text>
+<rect class="s-box r-asm" x="210" y="102" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="315" y="126.5" text-anchor="middle">放掉，叫人：沒有人在睡</text>
+<line x1="202" y1="62" x2="428" y2="62" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-lost-ar)"/>
+<text class="s-head" x="20" y="190">kernel 再看一次</text>
+<rect class="s-box r-dev" x="20" y="206" width="180" height="40" rx="6"/>
+<text class="s-lbl" x="110" y="230.5" text-anchor="middle">看到 2，決定去睡</text>
+<rect class="s-box r-c" x="430" y="206" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="535" y="230.5" text-anchor="middle">拿鎖、看值：是 0</text>
+<rect class="s-box r-dev" x="648" y="206" width="232" height="40" rx="6"/>
+<text class="s-lbl" x="764" y="230.5" text-anchor="middle">不睡，回去再搶</text>
+<rect class="s-box r-asm" x="210" y="266" width="210" height="40" rx="6"/>
+<text class="s-lbl" x="315" y="290.5" text-anchor="middle">放掉，叫人：沒有人在睡</text>
+<line x1="202" y1="226" x2="428" y2="226" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#f-lost-ar)"/>
+<text class="s-sm" x="20" y="340">虛線是進 kernel 的那一段路。別條可以在中間做任何事，所以進去之前看到的不算數。</text>
+</svg>
+<figcaption>圖 51.2 — 把看到的值一起交給 kernel，它在鎖裡面比一次，空隙就不見了。</figcaption>
+</figure>
+<!--/gen:f-lost-->
+<p>看值與排進 queue 都拿著同一把鎖，叫醒的人也要先拿到它。他是先改了值才來叫的。所以只有兩種可能：我們看到新的值，不睡；或者他來的時候，我們已經在 queue 上了。</p>
+<h3>先跑一次：kernel 不再看一次</h3>
+<div class="cmdblock" data-run="step51/blind"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">sed -i 's/    if (\*(volatile uint32_t \*)addr != val) {/    if (0) {                                 \/* 實驗：不看值，直接睡 *\//' kernel/futex.c
+grep -c '實驗' kernel/futex.c
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter run locks' 'waitfor some are lost' 'sleep 10' 'sendkey ctrl-c' 'waitfor exited' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 2 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; run locks/,/exited/p'
+git checkout -q kernel/</pre></div>
+<div class="outblock" data-run="step51/blind" data-lines="2-5"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; run locks
+locks: two threads add a million each, no lock: some are lost when there are two CPUs
+
+locks exited with code 130  <span class="mk">①</span></pre></div><p class="outnote">節錄：只列出第 2–5 行，完整輸出共 5 行（存檔 docs/_build/runs/step51/blind.txt）。</p>
+<ol class="marks">
+<li><b>①</b>第二項就停住了，等了十秒也沒有下一行，只好按 Ctrl+C。兩條都在睡，鎖是空的，沒有人會來叫。</li>
+</ol>
+<p>kernel 用「哪個位址空間加哪個位址」認人。queue 只有 16 條，照位址分，所以不同的鎖可能排在同一條上。每一條執行緒在 PCB 裡記下自己等的是哪一個，叫的時候一個一個對：</p>
+<figure class="listing" data-src="kernel/wait.c" data-rev="a147a4b" data-lines="140-154"><figcaption>kernel/wait.c@a147a4b:140–154 — wake_some：同一條 queue，只叫對的人</figcaption><pre><span class="ln hot" data-n="140"><span class="t-kw">int</span> wake_some(<span class="t-kw">struct</span> wait_queue *q, <span class="t-kw">unsigned</span> futex, <span class="t-kw">unsigned</span> n) {</span><span class="ln" data-n="141">    <span class="t-kw">unsigned</span> woken = <span class="t-num">0</span>;</span><span class="ln" data-n="142">    sched_lock();</span><span class="ln" data-n="143">    <span class="t-kw">for</span> (<span class="t-kw">struct</span> task *t = q-&gt;head, *next; t &amp;&amp; woken &lt; n; t = next) {</span><span class="ln hot" data-n="144">        next = t-&gt;wait_next;           <span class="t-cmt">/* 拿掉之後就看不到下一個了 */</span></span><span class="ln hot" data-n="145">        <span class="t-kw">if</span> (t-&gt;futex == futex &amp;&amp; t-&gt;proc == task_current()-&gt;proc) {</span><span class="ln" data-n="146">            wait_remove(t);</span><span class="ln" data-n="147">            t-&gt;futex = <span class="t-num">0</span>;              <span class="t-cmt">/* 是被叫醒的，不是 signal（futex_wait 看這個）*/</span></span><span class="ln hot" data-n="148">            task_ready(t);</span><span class="ln" data-n="149">            woken++;</span><span class="ln" data-n="150">        }</span><span class="ln" data-n="151">    }</span><span class="ln" data-n="152">    sched_unlock();</span><span class="ln" data-n="153">    <span class="t-kw">return</span> (<span class="t-kw">int</span>)woken;</span><span class="ln" data-n="154">}</span></pre></figure>
+<div class="ask"><p class="q">futex 是什麼？它解決什麼問題？</p>
+<p><strong>一種讓鎖在沒有競爭時不用進 kernel 的機制。鎖的狀態放在使用者記憶體，用原子指令改；只有搶不到時才呼叫 futex(WAIT, 位址, 預期的值)，kernel 確認那個位址還是預期的值，才讓它睡，避免 lost wakeup；放鎖的人發現有人在等，才呼叫 futex(WAKE)。pthread 的 mutex、條件變數都是用它做的。</strong></p>
+<p>myVibeOS：<code>futex_wait</code> 與 <code>futex_wake</code> 就是這兩個。Linux 的還多了期限、行程之間共用、把等的人從一個位址搬到另一個（requeue）、優先權繼承。</p></div>
+
+<h2 id="mutex"><span class="no">51.3</span>用一個數字拼出三種鎖</h2>
+<h3>先跑一次：醒來了，可是沒有東西</h3>
+<p>一條一直放東西進佇列，兩條在等著拿。等的人用 <code>if</code> 看一次，和用 <code>while</code> 每次醒來都看，各拿五萬個：</p>
+<div class="cmdblock" data-run="step51/ifwhile"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">cat &gt; user/loop.c &lt;&lt;'C'
+#include "ulib.h"
+#define ITEMS 50000
+static struct mutex m;
+static struct cond not_empty, not_full;
+static int in, out, empty, careful;
+
+static int consumer(void *arg) {
+    (void)arg;
+    for (;;) {
+        mutex_lock(&amp;m);
+        if (careful) { while (in == out) cond_wait(&amp;not_empty, &amp;m); }
+        else if (in == out) cond_wait(&amp;not_empty, &amp;m);
+        if (in == out) empty++;                    /* 醒來了，可是沒有東西 */
+        else out++;
+        int done = out &gt;= ITEMS;
+        cond_signal(&amp;not_full);
+        mutex_unlock(&amp;m);
+        if (done) return 0;
+    }
+}
+static void run(const char *what) {
+    struct thread *t[2];
+    in = out = empty = 0;
+    for (int i = 0; i &lt; 2; i++) t[i] = thread_start(consumer, 0);
+    for (int i = 0; i &lt; ITEMS + 2; i++) {
+        mutex_lock(&amp;m);
+        while (in - out == 4) cond_wait(&amp;not_full, &amp;m);
+        in++;
+        cond_signal(&amp;not_empty);
+        mutex_unlock(&amp;m);
+    }
+    for (int i = 0; i &lt; 2; i++) thread_end(t[i], 0);
+    puts(what); putd(empty); puts(" times awake with nothing to take\n");
+}
+int main(void) { run("if:    "); careful = 1; run("while: "); return 0; }
+C
+echo 'build/loop.elf: build/user_thread.o build/user_lock.o' &gt;&gt; Makefile
+make &gt; /dev/null 2&gt;&amp;1
+printf '%s\n' 'waitfor vibeOS&gt; ' 'enter loop' 'waitfor while: ' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 4 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; loop/,/^while/p'
+git checkout -q user/ Makefile</pre></div>
+<div class="outblock" data-run="step51/ifwhile" data-lines="1-3"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; loop
+if:    2843 times awake with nothing to take  <span class="mk">①</span>
+while: 0 times awake with nothing to take  <span class="mk">②</span></pre></div>
+<ol class="marks">
+<li><b>①</b>被叫醒了，佇列卻是空的，發生兩千多次。照著拿的話，拿到的是舊的東西。</li>
+<li><b>②</b>每次醒來都再看一次，沒有就繼續睡。</li>
+</ol>
+<p>為什麼會這樣，後面講條件變數的時候再說。先看最簡單的 mutex，另外兩種也是同樣的拼法。</p>
+<p>mutex 的數字有三種值，不是兩種：</p>
+<table class="t">
+<thead><tr><th>值</th><th>意思</th><th>放鎖的人要做什麼</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>沒有人拿著</td><td></td></tr>
+<tr><td>1</td><td>有人拿著，沒有人在等</td><td>改成 0，結束</td></tr>
+<tr><td>2</td><td>有人拿著，可能有人在睡</td><td>改成 0，再進 kernel 叫一個</td></tr>
+</tbody>
+</table>
+<p>只有 0 和 1 的話，放鎖的人不知道有沒有人在等，只好每次都進 kernel 問，前面省的就白省了。</p>
+<figure class="listing" data-src="user/lock.c" data-rev="a147a4b" data-lines="13-28"><figcaption>user/lock.c@a147a4b:13–28 — mutex：拿與放</figcaption><pre><span class="ln hot" data-n="13"><span class="t-kw">void</span> mutex_lock(<span class="t-kw">struct</span> mutex *m) {</span><span class="ln hot" data-n="14">    <span class="t-kw">int</span> was = __sync_val_compare_and_swap(&amp;m-&gt;state, <span class="t-num">0</span>, <span class="t-num">1</span>);</span><span class="ln" data-n="15">    <span class="t-kw">if</span> (was == <span class="t-num">0</span>) {</span><span class="ln" data-n="16">        <span class="t-kw">return</span>;                                        <span class="t-cmt">/* 多半是這樣 */</span></span><span class="ln" data-n="17">    }</span><span class="ln" data-n="18">    <span class="t-kw">do</span> {                                               <span class="t-cmt">/* 換成 2：睡醒拿到的人不知道後面還有沒有別人，只好也寫 2 */</span></span><span class="ln hot" data-n="19">        <span class="t-kw">if</span> (was == <span class="t-num">2</span> || __sync_val_compare_and_swap(&amp;m-&gt;state, <span class="t-num">1</span>, <span class="t-num">2</span>) != <span class="t-num">0</span>) {</span><span class="ln hot" data-n="20">            futex_wait(&amp;m-&gt;state, <span class="t-num">2</span>);                  <span class="t-cmt">/* 已經不是 2 的話馬上回來。收到 signal 也會醒：反正要再看一次 */</span></span><span class="ln" data-n="21">        }</span><span class="ln hot" data-n="22">        was = __sync_val_compare_and_swap(&amp;m-&gt;state, <span class="t-num">0</span>, <span class="t-num">2</span>);</span><span class="ln" data-n="23">    } <span class="t-kw">while</span> (was != <span class="t-num">0</span>);</span><span class="ln" data-n="24">}</span><span class="ln" data-n="25"></span><span class="ln" data-n="26"><span class="t-kw">void</span> mutex_unlock(<span class="t-kw">struct</span> mutex *m) {</span><span class="ln hot" data-n="27">    <span class="t-kw">if</span> (__sync_lock_test_and_set(&amp;m-&gt;state, <span class="t-num">0</span>) == <span class="t-num">2</span>) { <span class="t-cmt">/* 先放掉再叫：醒來的人才拿得到 */</span></span><span class="ln" data-n="28">        futex_wake(&amp;m-&gt;state, <span class="t-num">1</span>);</span></pre></figure>
+<p>睡醒的人拿到鎖之後寫的是 2，不是 1。它不知道後面還有沒有別人在睡，只好當作有。猜錯了，只是多進一次 kernel；猜成沒有，後面的人就永遠不會醒。</p>
+<p><strong>條件變數</strong>等的是一件事，不是一把鎖。例如「佇列裡有東西了」。等的時候要放掉鎖，不然別人沒辦法放東西進來；可是放掉之後、睡著之前，東西可能就來了。所以先記下一個號碼再放鎖，有人叫的話號碼會變，kernel 就不讓我們睡：</p>
+<figure class="listing" data-src="user/lock.c" data-rev="a147a4b" data-lines="34-41"><figcaption>user/lock.c@a147a4b:34–41 — cond_wait：放掉鎖與睡著，像一次做完</figcaption><pre><span class="ln hot" data-n="34"><span class="t-kw">void</span> cond_wait(<span class="t-kw">struct</span> cond *c, <span class="t-kw">struct</span> mutex *m) {</span><span class="ln hot" data-n="35">    <span class="t-kw">int</span> seen = c-&gt;turn;</span><span class="ln" data-n="36">    c-&gt;waiting++;                                      <span class="t-cmt">/* m 保護的 */</span></span><span class="ln hot" data-n="37">    mutex_unlock(m);</span><span class="ln hot" data-n="38">    futex_wait(&amp;c-&gt;turn, seen);</span><span class="ln hot" data-n="39">    mutex_lock(m);</span><span class="ln" data-n="40">    c-&gt;waiting--;</span><span class="ln" data-n="41">}</span></pre></figure>
+<p>醒來不代表那件事還在，這就是上面那兩千多次。有人叫我，我要先搶回那把鎖才能往下走；搶的時候，另一條剛好也來拿，它先搶到、先拿走了。所以條件一定要放在 <code>while</code> 裡再看一次：</p>
+<figure class="listing" data-src="user/locks.c" data-rev="a147a4b" data-lines="185-196"><figcaption>user/locks.c@a147a4b:185–196 — 消費者：等到有東西，拿一個，說一聲有空位了</figcaption><pre><span class="ln hot" data-n="185"><span class="t-kw">static</span> <span class="t-kw">int</span> consumer(<span class="t-kw">void</span> *arg) {</span><span class="ln" data-n="186">    <span class="t-kw">int</span> bad = <span class="t-num">0</span>;</span><span class="ln" data-n="187">    (<span class="t-kw">void</span>)arg;</span><span class="ln" data-n="188">    <span class="t-kw">for</span> (<span class="t-kw">int</span> i = <span class="t-num">0</span>; i &lt; ITEMS; i++) {</span><span class="ln" data-n="189">        mutex_lock(&amp;m);</span><span class="ln hot" data-n="190">        <span class="t-kw">while</span> (in == out) cond_wait(&amp;not_empty, &amp;m);</span><span class="ln" data-n="191">        bad += ring[out++ % ROOM] != i;</span><span class="ln hot" data-n="192">        cond_signal(&amp;not_full);</span><span class="ln" data-n="193">        mutex_unlock(&amp;m);</span><span class="ln" data-n="194">    }</span><span class="ln" data-n="195">    <span class="t-kw">return</span> bad;</span><span class="ln" data-n="196">}</span></pre></figure>
+<p><strong>semaphore</strong> 數的是「還有幾份」。拿的時候減一，是 0 就睡；還的時候加一，有人在等就叫一個。誰都可以還，不用是拿的那個人，所以適合用來說「你可以開始了」。</p>
+<p><code>malloc</code> 也要一把鎖。沒有的話，兩條同時要記憶體會拿到同一塊。這裡有一個解不掉的陷阱：<code>fork</code> 只複製呼叫的那一條，如果別條那時正拿著 <code>malloc</code> 的鎖，子行程裡那把鎖就是「有人拿著」，可是那個人不在了。所以有好幾條執行緒的程式，<code>fork</code> 之後只適合馬上 <code>exec</code>。</p>
+<div class="ask"><p class="q">條件變數為什麼要用 while，不用 if？</p>
+<p><strong>因為醒來和條件成立是兩回事。叫醒之後要重新搶鎖，中間可能有別人先拿走了東西；一次叫醒全部時，只有一個人有份；有些系統還會無緣無故醒來（spurious wakeup）。所以每次醒來都要在鎖裡面再看一次，不成立就繼續睡。</strong></p>
+<p>myVibeOS：這裡的 <code>futex_wait</code> 收到 signal 也會醒，所以真的會白醒。</p></div>
+
+<h2 id="primes"><span class="no">51.4</span>真的快一倍</h2>
+<h3>先跑一次：PRIMES.ELF</h3>
+<p>數兩百萬以內有幾個質數，一條做一次，兩條、四條再各做一次。機器有四顆 CPU：</p>
+<div class="cmdblock" data-run="step51/primes"><div class="tag">在本章 worktree 的根目錄貼上執行</div><pre class="cmd">printf '%s\n' 'waitfor vibeOS&gt; ' 'enter primes' 'waitfor 4 threads took' 'waitfor vibeOS&gt; ' 'enter primes 2000000 greedy' 'waitfor 4 threads took' 'waitfor vibeOS&gt; ' quit &gt; build/x.keys
+echo 'vibeOS&gt; ' &gt; build/x.expect
+scripts/qemu-check.sh -t 90 -n none -c 4 -k build/x.keys -l build/x.log build/x.expect &gt; /dev/null
+tr -d '\r' &lt; build/x.log | sed -n '/^vibeOS&gt; primes/,$p' | sed '$d'</pre></div>
+<div class="outblock" data-run="step51/primes" data-lines="1-9"><div class="tag">實際輸出（2027-01-02）</div><pre class="out">vibeOS&gt; primes
+primes: 148933 below 2000000; 1 thread took 32 ticks  <span class="mk">①</span>
+primes: 2 threads took 15 ticks, the same answer  <span class="mk">②</span>
+primes: two threads on two CPUs are much faster
+primes: 4 threads took 8 ticks, the same answer  <span class="mk">③</span>
+vibeOS&gt; primes 2000000 greedy
+primes: 148933 below 2000000; 1 thread took 32 ticks
+primes: 2 threads took 33 ticks, the same answer  <span class="mk">④</span>
+primes: 4 threads took 29 ticks, the same answer</pre></div>
+<ol class="marks">
+<li><b>①</b>一條：32 個 tick，就是 0.32 秒。</li>
+<li><b>②</b>兩條：一半。答案一樣。</li>
+<li><b>③</b>四條：再少一些，每次跑是 8 到 11 個。主機也只有四顆 CPU，還要分給別的事。</li>
+<li><b>④</b>故意寫壞的版本：每個數字都拿一次鎖。兩條、四條都幾乎沒有變快。</li>
+</ol>
+<p>工作怎麼分比鎖更重要。前後各半的話，後半的數字大、算得久，前半那條做完就在旁邊等。所以切成很多小段，每段 500 個，誰有空誰去拿下一段。拿一段是一條原子指令，連鎖都不用：</p>
+<figure class="listing" data-src="user/primes.c" data-rev="a147a4b" data-lines="34-45"><figcaption>user/primes.c@a147a4b:34–45 — 每一條自己拿工作，自己數自己的</figcaption><pre><span class="ln hot" data-n="34"><span class="t-kw">static</span> <span class="t-kw">int</span> count(<span class="t-kw">void</span> *arg) {</span><span class="ln hot" data-n="35">    <span class="t-kw">int</span> mine = <span class="t-num">0</span>;                                     <span class="t-cmt">/* 在自己的堆疊上，所以也不會和別條擠在同一條快取線 */</span></span><span class="ln" data-n="36">    (<span class="t-kw">void</span>)arg;</span><span class="ln" data-n="37">    <span class="t-kw">if</span> (greedy) <span class="t-kw">return</span> one_by_one(<span class="t-num">0</span>);</span><span class="ln" data-n="38">    <span class="t-kw">for</span> (;;) {</span><span class="ln hot" data-n="39">        <span class="t-kw">int</span> from = __sync_fetch_and_add(&amp;next, STEP);</span><span class="ln" data-n="40">        <span class="t-kw">if</span> (from &gt;= limit) <span class="t-kw">return</span> mine;</span><span class="ln" data-n="41">        <span class="t-kw">for</span> (<span class="t-kw">int</span> n = from | <span class="t-num">1</span>; n &lt; from + STEP &amp;&amp; n &lt; limit; n += <span class="t-num">2</span>) {</span><span class="ln hot" data-n="42">            <span class="t-kw">if</span> (n &gt; <span class="t-num">1</span> &amp;&amp; is_prime(n)) mine++;</span><span class="ln" data-n="43">        }</span><span class="ln" data-n="44">    }</span><span class="ln" data-n="45">}</span></pre></figure>
+<p>另一個重點是<strong>少碰共用的東西</strong>。每一條數自己的，最後才加起來。故意寫壞的版本一次只拿一個數字，每次都要拿鎖，大部分的時間都花在等別人放鎖，和只有一條差不多。</p>
+<!--gen:f-split-->
+<figure class="fig" id="f-split">
+<svg viewBox="0 0 900 300" role="img" aria-label="前後各半：第一條早就做完在等，第二條還在做。切成小段輪流拿：兩條幾乎同時做完">
+<defs><marker id="f-split-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">前後各半</text>
+<rect class="s-box r-asm" x="20" y="42" width="290" height="40" rx="6"/>
+<text class="s-lbl" x="165" y="66.5" text-anchor="middle">0 到 100 萬</text>
+<rect class="s-box r-bios" x="318" y="42" width="222" height="40" rx="6" stroke-dasharray="5 4"/>
+<text class="s-lbl" x="429" y="66.5" text-anchor="middle">等</text>
+<rect class="s-box r-dev" x="20" y="90" width="520" height="40" rx="6"/>
+<text class="s-lbl" x="280" y="114.5" text-anchor="middle">100 萬到 200 萬</text>
+<text class="s-head" x="20" y="176">切成小段，誰有空誰拿</text>
+<rect class="s-box r-asm" x="20" y="192" width="40" height="40" rx="6"/>
+<rect class="s-box r-asm" x="65" y="192" width="44" height="40" rx="6"/>
+<rect class="s-box r-asm" x="114" y="192" width="50" height="40" rx="6"/>
+<rect class="s-box r-asm" x="169" y="192" width="54" height="40" rx="6"/>
+<rect class="s-box r-asm" x="228" y="192" width="58" height="40" rx="6"/>
+<rect class="s-box r-asm" x="291" y="192" width="62" height="40" rx="6"/>
+<rect class="s-box r-asm" x="358" y="192" width="66" height="40" rx="6"/>
+<rect class="s-box r-dev" x="20" y="240" width="43" height="40" rx="6"/>
+<rect class="s-box r-dev" x="68" y="240" width="47" height="40" rx="6"/>
+<rect class="s-box r-dev" x="120" y="240" width="53" height="40" rx="6"/>
+<rect class="s-box r-dev" x="178" y="240" width="57" height="40" rx="6"/>
+<rect class="s-box r-dev" x="240" y="240" width="61" height="40" rx="6"/>
+<rect class="s-box r-dev" x="306" y="240" width="65" height="40" rx="6"/>
+<rect class="s-box r-dev" x="376" y="240" width="69" height="40" rx="6"/>
+<text class="s-sm" x="450" y="218">兩條差不多同時做完</text>
+<text class="s-sm" x="450" y="266">最多差一小段</text>
+</svg>
+<figcaption>圖 51.3 — 整件事做完的時間，是最慢的那一條做完的時間。</figcaption>
+</figure>
+<!--/gen:f-split-->
+<p>就算用的是兩個不同的變數，也可能互相拖累。CPU 搬資料是一條快取線（64 bytes）一起搬，兩個計數器擠在同一條上的話，一顆寫了，另一顆的那一條就作廢，要重新搬。這叫 <strong>false sharing</strong>。這裡的計數器在各自的堆疊上，離得很遠，所以沒有這個問題。QEMU 沒有模擬快取，這一點量不出來。</p>
+<div class="ask"><p class="q">為什麼開兩條執行緒，常常沒有快一倍？</p>
+<p><strong>常見的原因有四個：有一部分只能一個人做（Amdahl 定律）；工作分得不平均，有人做完在等；大家搶同一把鎖，變成輪流做；搶同一條快取線。先量，再決定是哪一個。</strong></p>
+<p>myVibeOS：這個程式只能一個人做的部分幾乎是 0，所以接近兩倍。上面把變數加一的那個例子剛好相反：全部的工作都在鎖裡面，兩條一起做比一條還慢。</p></div>
+
+<h2 id="pitfalls"><span class="no">51.5</span>常見錯誤</h2>
+<div class="pitfalls">
+<div class="pit"><h3>用一般的變數當鎖</h3><dl><dt>症狀</dt><dd><code>while (locked); locked = 1;</code> 平常都對，偶爾兩條一起進去</dd><dt>後果</dt><dd>看到 0 與寫 1 之間，別條也看到 0</dd><dt>正解</dt><dd>用一條原子指令，看與寫一次做完</dd></dl></div>
+<div class="pit"><h3>不看值就去睡</h3><dl><dt>症狀</dt><dd>程式偶爾停住，CPU 都閒著</dd><dt>後果</dt><dd>叫醒的人來過了，我才睡（<a href="#futex">51.2</a>）</dd><dt>正解</dt><dd>把看到的值交給 kernel，不一樣就不睡</dd></dl></div>
+<div class="pit"><h3>條件變數用 if</h3><dl><dt>症狀</dt><dd>偶爾從空的佇列拿到舊的東西</dd><dt>後果</dt><dd>醒來的時候，別條已經拿走了（<a href="#mutex">51.3</a>）</dd><dt>正解</dt><dd>用 <code>while</code></dd></dl></div>
+<div class="pit"><h3>每做一點點就拿一次鎖</h3><dl><dt>症狀</dt><dd>加了執行緒，反而更慢</dd><dt>後果</dt><dd>大家都在等同一把（<a href="#primes">51.4</a>）</dd><dt>正解</dt><dd>自己先做一大段，最後再合起來</dd></dl></div>
+<div class="pit"><h3>好幾條執行緒時 fork，再用 malloc</h3><dl><dt>症狀</dt><dd>子行程偶爾卡住</dd><dt>後果</dt><dd>鎖還拿在一個不存在的人手上</dd><dt>正解</dt><dd><code>fork</code> 之後馬上 <code>exec</code>，或在開執行緒之前就 <code>fork</code> 好</dd></dl></div>
+</div>
+
+<h2 id="next"><span class="no">51.6</span>小結與下一步</h2>
+<ul>
+<li>加一不是一件事。共用的東西要用原子指令，或放在鎖裡面（<a href="#lost">51.1</a>）。</li>
+<li>沒有人搶就不進 kernel；要睡的時候，kernel 再看一次那個值（<a href="#futex">51.2</a>）。</li>
+<li>mutex 用三種值，條件變數用一個號碼，都靠同樣的兩個 system call（<a href="#mutex">51.3</a>）。</li>
+<li>要快一倍：分得平均，少碰共用的東西（<a href="#primes">51.4</a>）。</li>
+</ul>
+<p><strong>目前限制</strong>：futex 只認同一個行程的執行緒，<code>fork</code> 之後共用的頁上不能用。沒有期限，<code>cond_wait</code> 不能說「最多等一秒」。搶不到馬上去睡，不會先空轉一下看看，所以鎖裡面的事很短的時候會比較慢。只在 QEMU 裡試過。</p>
+<p>階段十三到這裡結束。myVibeOS 的程式可以有好幾條執行緒，用好幾顆 CPU 一起算同一份資料。下一個階段要換掉 80×25 的文字畫面：先點亮一個像素。</p>
+
+<details class="quiz"><summary>自我測驗 1：<code>mutex_unlock</code> 為什麼先把值改成 0，再去叫人？反過來行不行？</summary><p>不行。先叫的話，醒來的人去搶，看到還有人拿著，又回去睡。接著我們才放掉，這次沒有人會再叫它。</p></details>
+<details class="quiz"><summary>自我測驗 2：semaphore 的「還有幾份」和「幾個人在等」，為什麼要放在同一個數字裡？</summary><p>還的人用一條指令加一，同時就知道有沒有人在等。分成兩個數字的話，加完還要再看另一個。這時候別條可能已經拿走、用完，把放 semaphore 的記憶體還掉了，再看就是看別人的東西，或者 #PF。</p></details>
+<details class="quiz"><summary>自我測驗 3：只有一顆 CPU 的時候，還需要鎖嗎？</summary><p>要。讀出來與寫回去之間，時鐘中斷可能把這一條換掉。機會比較小，所以更難發現。</p></details>
+<details class="quiz"><summary>自我測驗 4：一條執行緒拿著 mutex 時整個行程被 Ctrl+C，鎖怎麼辦？</summary><p>不怎麼辦。那個數字在這個行程自己的記憶體裡，行程結束，整個位址空間都還掉了。睡在上面的其他條會被叫醒，走到門口自己結束。</p></details>
+
+<nav class="chapnav bottom">
+  <a href="index.html">↑ 目錄</a>
+  <a href="step50.html">← 前章 Step 50：兩條同時跑</a>
+  <span class="off">後章 → Step 52：圖形模式與 framebuffer（尚未撰寫）</span>
+</nav>
+<footer class="colophon">本章節錄取自 commit <code>a147a4b</code>（<code>git show a147a4b:路徑</code>）；輸出塊是實跑的存檔（<code>docs/_build/runs/step51/</code>，實跑日期 2027-01-02，QEMU 8.2.2、替身工具鏈：系統 gcc 13.3.0 與 binutils 2.42 包成 i686-elf-*（<code>scripts/host-toolchain.sh</code>））。由 <code>docs/_build/build.py</code> 從 <code>docs/_build/src/step51.body.html</code> 產生。</footer>
+</div>
+</body>
+</html>
