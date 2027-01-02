@@ -119,7 +119,13 @@ static void share(void) {
     putd(thread_join(gettid(), 0));
     puts(", a bad pointer ");
     putd(thread_join(gettid(), (int *)0x1000));
+    int pid = fork(), code = -1;
+    if (pid == 0) exit(6);
+    puts(", a thread of another process ");
+    putd(thread_join(pid, 0));
+    wait(pid, &code);
     puts("\n");
+    failed |= code != 6;
 }
 
 /* ------------------------------------------------------------ 一條睡著，另一條照樣跑；關掉別人正在用的 */
@@ -354,6 +360,11 @@ static unsigned used(void) {
     sysinfo(&s);
     return s.free_frames - s.promised + s.heap_pages;
 }
+static unsigned promised(void) {
+    struct sysinfo s;
+    sysinfo(&s);
+    return s.promised;
+}
 static unsigned heap_used(void) {
     struct sysinfo s;
     sysinfo(&s);
@@ -423,8 +434,8 @@ static void pull_away(void) {
 static int slow_disk(void) {
     touch_all();
     thread_end(thread_start(returner, 0), 0);
-    unsigned frames = used();
-    say("two threads waited for the same page of a file, one copy", same_page() && used() == frames);
+    unsigned frames = used(), owed = promised();
+    say("two threads waited for the same page of a file, one copy", same_page() && promised() == owed);   /* 配兩次的話，答應過的會少一頁 */
     int code = child(pull_away);
     label("the page was unmapped while a thread waited for it ");
     putd(code);
