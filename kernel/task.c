@@ -537,7 +537,6 @@ void task_exit(void) {
             vm_close_files(p->vm);       /* Step 35：對到記憶體裡的也是，不然父行程 wait 之前都刪不掉 */
         }
         process_exited(p->pid);          /* Step 20：還沒結束的子行程交給 pid 0 */
-        task_release(p);                 /* 別條留下的 PCB 沒有人會來 join 了。自己還不是 zombie：等父行程來 wait */
     }
     current->state = TASK_ZOMBIE;
     wake_all(&current->exited);          /* Step 25：叫醒在等它的人 */

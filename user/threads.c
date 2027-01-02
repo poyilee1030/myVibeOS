@@ -54,6 +54,48 @@ static int writer(void *arg) {
     return 40 + mine;
 }
 
+static int fd_used;
+static char got[8];
+
+static int goes_away(void *arg) {
+    (void)arg;
+    fd_used = open("notes.txt");
+    return chdir("docs");
+}
+
+/* fd 與目前目錄也是行程的：那一條打開的檔案這一條讀得到，它換了目錄，大家都換了 */
+static void belongings(void) {
+    char where[8];
+    int e = -1;
+    thread_end(thread_start(goes_away, 0), &e);
+    int n = read(fd_used, got, 2), len = getcwd(where, sizeof where);
+    close(fd_used);
+    say("a file opened and a directory entered in the other thread are ours too", e == 0 && n == 2 && got[0] == '0' && len == 5 && where[1] == 'D');
+    chdir("/");
+}
+
+static volatile int stop;
+static int busy(void *arg) { (void)arg; while (!stop) { } return 0; }
+
+/* 兩條都不讓出、不呼叫 kernel；幾顆 CPU 都一樣，同一個時間只有一條在跑 */
+static void one_at_a_time(void) {
+    static struct psent list[32];
+    struct thread *t[2];
+    int most = 0;
+    for (int i = 0; i < 2; i++) t[i] = thread_start(busy, 0);
+    for (int k = 0; k < 20; k++) {
+        int n = ps(list, 32), on = 0;
+        for (int i = 0; i < n; i++) on += list[i].pid == (unsigned)getpid() && list[i].cpu >= 0;
+        if (on > most) most = on;
+        sleep(10);
+    }
+    stop = 1;
+    for (int i = 0; i < 2; i++) thread_end(t[i], 0);
+    label("two busy threads and this one: never more than ");
+    putd(most);
+    puts(" running at once\n");
+}
+
 static void share(void) {
     int v[2] = { 0, 0 }, whole = 1;
     struct thread *t[2];
@@ -81,9 +123,6 @@ static void share(void) {
 }
 
 /* ------------------------------------------------------------ 一條睡著，另一條照樣跑；關掉別人正在用的 */
-static int fd_used;
-static char got[8];
-
 static int reader(void *arg) {
     (void)arg;
     return read(fd_used, got, sizeof got);
@@ -391,6 +430,7 @@ static int slow_disk(void) {
     putd(code);
     puts("\n");
     say("frames and promises as before", used() == frames);
+    many_fds();
     return failed;
 }
 
@@ -413,6 +453,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     share();
+    belongings();
+    one_at_a_time();
     asleep();
     many_fds();
     endings();
