@@ -122,7 +122,7 @@ def run(host, d, raw, text=None, disk=-1, fail=-1, args=("f.txt",)):
         with open(f"{d}/f.txt", "wb") as f:
             f.write(text.encode("latin-1"))
     r = subprocess.run([os.path.abspath(host), "keys", str(disk), str(fail), *map(str, args)], cwd=d, capture_output=True, timeout=30)
-    out = r.stdout.decode("latin-1")
+    out = run.out = r.stdout.decode("latin-1")
     if r.returncode not in (0, 1):
         raise AssertionError(f"當掉了（{r.returncode}）：{r.stderr.decode(errors='replace')[:3000]}")
     if not out.endswith(TAIL):
@@ -187,13 +187,14 @@ def special(host):
     """隨機按不到的情況"""
     SAVE, QUIT = "\x13", "\x11"
 
-    def case(what, keys, want, text="one\ntwo\n", status=None, code=None, files=("f.txt", "keys"), check="f.txt", **more):
+    def case(what, keys, want, text="one\ntwo\n", status=None, code=None, files=("f.txt", "keys"), check="f.txt", said=None, **more):
         with tempfile.TemporaryDirectory() as d:
             got_code, s = run(host, d, separate(keys), text, **more)
             got = read(d, check) if want is not None else None
             last = "".join(s.rows[24]) if isinstance(s, Screen) else s
             assert got == want, f"{what}：檔案是 {got!r}"
             assert status is None or status in last, f"{what}：狀態列是 {last!r}"
+            assert said is None or said in run.out, f"{what}：沒有說 {said!r}"
             assert code is None or code == got_code, f"{what}：結束碼 {got_code}"
             assert sorted(os.listdir(d)) == sorted(files), f"{what}：檔案有 {os.listdir(d)}"
 
@@ -216,6 +217,25 @@ def special(host):
     case("找不到", ["\x06", "q", "enter"], "one\ntwo\n", status="not found: q")
     case("找字按 Esc", ["\x06", "t", "esc", "X", SAVE], "Xone\ntwo\n")
     case("參數太多", [], "one\ntwo\n", args=("f.txt", 1, 2), code=1)
+    case("問話的時候 Ctrl+C，不會晚一個鍵才說", ["\x06", "^C", "t", "enter", "right"], "one\ntwo\n", status="^S save")
+    case("硬碟滿了，同時又按了別的", ["X", SAVE + "\033[C"], "one\ntwo\n", disk=3, status="^S save", said="NOT SAVED: the disk is full")
+    long = "a" * 50 + "/f.txt"
+    for name, want in ((long, "...aaaaaaa/f.txt (changed)  line 1 of 1  NOT SAVED: the disk is full"), ("b" * 62 + "/f", "That path is too long. Save as:")):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(d + "/" + os.path.dirname(name))
+            code, s = run(host, d, separate(["X", SAVE]), disk=0, args=(name,))
+            assert want in run.out, f"長的路徑：沒有說 {want!r}"
+    for n in (40, 60):                                       # 問話的答案太長：看得到最後打的
+        case("長的答案", ["a", SAVE] + list("x" * n + "yz"), None, text=None, args=(), files=["keys"], said="Save as: " + ("x" * 78)[:min(n, 67)] + "yz")
+    with tempfile.TemporaryDirectory() as d:                 # 上次斷電留下來的暫存檔：不能蓋掉，正在改的就是它也一樣
+        for name, text in (("E7.TMP", "old"), ("E8.TMP", "older")):
+            with open(f"{d}/{name}", "w") as f:
+                f.write(text)
+        run(host, d, separate(["X", SAVE]), "one\n")
+        assert (read(d, "E7.TMP"), read(d, "E8.TMP"), read(d)) == ("old", "older", "Xone\n"), "蓋掉了別人的暫存檔"
+        run(host, d, separate(["X", SAVE]), disk=2, args=("E7.TMP",))
+        assert read(d, "E7.TMP") == "old", "正在改的檔案不見了"
+        assert sorted(os.listdir(d)) == ["E7.TMP", "E8.TMP", "f.txt", "keys"], os.listdir(d)
     for fail in range(1, 14):                                # 第幾次要記憶體失敗：不能當掉，也不能把檔案弄壞
         keys = ["enter", "a", "down", "b", "up", "up", "end", "del", "enter", SAVE, QUIT, "n"]
         with tempfile.TemporaryDirectory() as d:
