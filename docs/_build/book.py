@@ -206,7 +206,7 @@ CHAPTERS = [
          title="疊起來的視窗：合成與重畫", rev="71f60a6", tools=TOOLS_SHIM),
     dict(key="step55", file="step55.html", num="55", badge="STEP 55", phase=PHASE14,
          label="Step 55", short="別的程式的視窗",
-         title="別的程式也能開視窗：shm 與 poll", rev="0000000", tools=TOOLS_SHIM),
+         title="別的程式也能開視窗：shm 與 poll", rev="f8b48ad", tools=TOOLS_SHIM),
 ]
 
 # 還沒寫的章（ROADMAP 上還沒做的 step）：目錄頁列出來，最後一章的「後章」也指向第一筆

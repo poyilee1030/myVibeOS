@@ -153,6 +153,7 @@ static void test_race(void) {
     }
     for (int i = 0; i < ROUNDS; i++) {
         write(back[1], &c, 1);
+        for (volatile int spin = i % 37 * 40; spin > 0; spin--) { }   /* 兩邊各等長短不一的時間，才碰得到每一種先後 */
         lost += one(to[0], POLL_IN, 1000) != POLL_IN;
         read(to[0], &c, 1);
     }
