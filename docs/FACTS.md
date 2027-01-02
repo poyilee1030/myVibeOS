@@ -590,13 +590,13 @@ CI（binutils 2.45 + gcc 15.2.0）重跑 pa、Step 0（不含 path: system 的�
 
 ## Step 55（2027-01-02，替身工具鏈、QEMU 8.2.2）
 
-- payload 173832 bytes。根目錄 47 個檔案（多了 CLOCK、WINTEST、POLL 三個 .ELF）。
+- payload 174248 bytes。根目錄 46 個檔案（多了 CLOCK、WINTEST、POLL 三個 .ELF）。
 - 一個視窗 200×160 的像素 128 KB，加上 4 KB 的字型，共用記憶體 33 頁；桌面自己再抄一份。
 - 行程表 24 格之後：開機時 fork 塞滿是 23 個子行程，shell 的 pid 從 104 變成 120。
-- 拿掉「睡之前再看一次號碼」：64 格的清單、`-smp 4`，24 次裡漏掉 5 次。
+- 拿掉「睡之前再看一次號碼」：64 格的清單、`-smp 4`，不到 30 次就漏掉 5 次。
 
 ## Step 56（2027-01-02，替身工具鏈、QEMU 8.2.2）
 
-- payload 175912 bytes。根目錄 49 個檔案（多了 TERM、PTYTEST 兩個 .ELF）。
+- payload 175912 bytes。根目錄 48 個檔案（多了 TERM、PTYTEST 兩個 .ELF）。
 - 一個 pty 2.4 KB 左右，在 kernel heap。終端機的視窗 640×400，像素 1000 KB。
 - 在終端機打 `help`：桌面疊 30 次、抄 1056000 個像素；改成每個字都畫是 749 次、8439040 個。

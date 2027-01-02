@@ -206,7 +206,7 @@ CHAPTERS = [
          title="疊起來的視窗：合成與重畫", rev="d826b30", tools=TOOLS_SHIM),
     dict(key="step55", file="step55.html", num="55", badge="STEP 55", phase=PHASE14,
          label="Step 55", short="別的程式的視窗",
-         title="別的程式也能開視窗：shm 與 poll", rev="d5e5d6a", tools=TOOLS_SHIM),
+         title="別的程式也能開視窗：shm 與 poll", rev="9d72089", tools=TOOLS_SHIM),
     dict(key="step56", file="step56.html", num="56", badge="STEP 56", phase=PHASE14,
          label="Step 56", short="視窗裡的 shell",
          title="視窗裡的 shell：pty 與終端機", rev="5001f8e", tools=TOOLS_SHIM),

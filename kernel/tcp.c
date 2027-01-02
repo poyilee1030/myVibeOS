@@ -830,7 +830,6 @@ static int connecting(const struct tcp *c) {
     return c->state == SYN_SENT || c->state == SYN_RCVD;
 }
 
-/* 和 pipe 一樣（Step 27、35）：使用者的頁先準備好，再看環，中間就沒有會睡的事。有多少拿多少，空的才等 */
 /* 和 tcp_read、tcp_write 決定「要不要睡」的條件一樣。斷了、說完了都不用等 */
 int tcp_ready(const struct tcp *c, int out) {
     if (connecting(c)) return 0;
@@ -838,6 +837,7 @@ int tcp_ready(const struct tcp *c, int out) {
     return c->ended || c->state == CLOSED || c->rcv_nxt != c->rcv_read;
 }
 
+/* 和 pipe 一樣（Step 27、35）：使用者的頁先準備好，再看環，中間就沒有會睡的事。有多少拿多少，空的才等 */
 int tcp_read(struct tcp *c, uint32_t ubuf, uint32_t len, uint32_t timeout) {
     uint32_t done = 0, give_up = pit_ticks() + timeout;
     while (done < len) {
