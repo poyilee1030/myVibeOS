@@ -35,6 +35,42 @@ tests/term.screen | 新檔 | term
 <p>打字、印字真的會動。可是按 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 沒有反應。它不是一個要給 <code>loop</code> 讀的字，<code>loop</code> 根本不讀。它的意思是「請前景的那一組停下來」，所以中間要有一個人知道前景是誰。pipe 只管搬 byte，不知道這件事。</p>
 <p>所以中間放的不是 pipe，是一個 <strong>pseudo-terminal</strong>，簡稱 pty：</p>
 <!--gen:f-path-->
+<figure class="fig" id="f-path">
+<svg viewBox="0 0 900 300" role="img" aria-label="按一個鍵：桌面把事件給終端機，終端機換成字寫進 pty，shell 讀到。shell 印的字走另一條環回到終端機，終端機畫成像素，桌面疊到螢幕">
+<defs><marker id="f-path-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-dev" x="20" y="60" width="150" height="190" rx="6"/>
+<text class="s-lbl" x="95" y="152" text-anchor="middle">DESK.ELF</text>
+<text class="s-sm" x="95" y="169" text-anchor="middle">焦點、疊圖</text>
+<rect class="s-box r-asm" x="290" y="60" width="170" height="190" rx="6"/>
+<text class="s-lbl" x="375" y="152" text-anchor="middle">TERM.ELF</text>
+<text class="s-sm" x="375" y="169" text-anchor="middle">鍵變字、字變畫面</text>
+<rect class="s-box r-c" x="590" y="40" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="655" y="67" text-anchor="middle">打的字</text>
+<text class="s-sm" x="655" y="84" text-anchor="middle">256 bytes</text>
+<rect class="s-box r-c" x="590" y="125" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="655" y="152" text-anchor="middle">tty</text>
+<text class="s-sm" x="655" y="169" text-anchor="middle">前景是哪一組</text>
+<rect class="s-box r-c" x="590" y="210" width="130" height="60" rx="6"/>
+<text class="s-lbl" x="655" y="237" text-anchor="middle">要印的字</text>
+<text class="s-sm" x="655" y="254" text-anchor="middle">2048 bytes</text>
+<rect class="s-box r-asm" x="800" y="60" width="90" height="190" rx="6"/>
+<text class="s-lbl" x="845" y="152" text-anchor="middle">shell</text>
+<text class="s-sm" x="845" y="169" text-anchor="middle">fd 0、1、2</text>
+<text class="s-head" x="620" y="26">pty</text>
+<line x1="172" y1="90" x2="286" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="190" y="80">按鍵事件</text>
+<line x1="286" y1="220" x2="176" y2="220" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="196" y="240">像素</text>
+<line x1="462" y1="80" x2="586" y2="72" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="722" y1="72" x2="796" y2="80" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="796" y1="230" x2="726" y2="238" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="586" y1="238" x2="466" y2="230" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<line x1="462" y1="140" x2="586" y2="152" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-path-ar)"/>
+<text class="s-sm" x="480" y="138">Ctrl＋C</text>
+<text class="s-sm" x="20" y="288">shell 那一頭看起來和鍵盤、螢幕一樣，所以 shell 一行都不用改。</text>
+</svg>
+<figcaption>@@FIG:f-path@@ — pty 是兩條環，加上一個記得前景的 tty。</figcaption>
+</figure>
 <!--/gen:f-path-->
 <p>一個 pty 有兩頭。終端機那一頭叫 master，shell 那一頭叫 slave。shell 的 fd 0、1、2 都是 slave，讀寫起來和主控台一樣，包括「一次最多讀一行」。</p>
 @@C run=step56/pty@@
@@ -53,11 +89,53 @@ tests/term.screen | 新檔 | term
 <h3>先跑一次：整台機器只有一個前景</h3>
 <p>第 28 章把前景記在 kernel 的一個變數裡。那時候只有一個鍵盤、一個螢幕，沒有問題。現在讓 pty 收到 <kbd>Ctrl</kbd>＋<kbd>C</kbd> 的時候，還是去看那一個變數：</p>
 @@C run=step56/onefg@@
-@@O run=step56/onefg lines=1-9 marks=7@@
+@@O run=step56/onefg lines=1-7 marks=6@@
 <ol class="marks">
 <li>測試程式自己不見了。它在 pty 裡按 <kbd>Ctrl</kbd>＋<kbd>C</kbd>，被停掉的卻是文字主控台的前景，也就是它自己。</li>
 </ol>
 <!--gen:f-fg-->
+<figure class="fig" id="f-fg">
+<svg viewBox="0 0 900 280" role="img" aria-label="左邊：整台機器只有一個前景，兩個終端機搶。右邊：每個 tty 各記一個，在哪裡按的就送給哪一個">
+<defs><marker id="f-fg-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<text class="s-head" x="20" y="26">一個變數</text>
+<rect class="s-box r-asm" x="20" y="46" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="66" text-anchor="middle">終端機 A</text>
+<text class="s-sm" x="95" y="83" text-anchor="middle">loop</text>
+<rect class="s-box r-asm" x="20" y="110" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="130" text-anchor="middle">終端機 B</text>
+<text class="s-sm" x="95" y="147" text-anchor="middle">ping</text>
+<rect class="s-box r-dev" x="20" y="174" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="95" y="194" text-anchor="middle">文字主控台</text>
+<text class="s-sm" x="95" y="211" text-anchor="middle">desk</text>
+<rect class="s-box r-bios" x="270" y="110" width="140" height="46" rx="6"/>
+<text class="s-lbl" x="340" y="130" text-anchor="middle">前景</text>
+<text class="s-sm" x="340" y="147" text-anchor="middle">只記得最後一個</text>
+<line x1="172" y1="69" x2="266" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<line x1="172" y1="133" x2="266" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<line x1="172" y1="197" x2="266" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<text class="s-head" x="480" y="26">每個 tty 一個</text>
+<rect class="s-box r-asm" x="480" y="46" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="555" y="66" text-anchor="middle">終端機 A</text>
+<text class="s-sm" x="555" y="83" text-anchor="middle">loop</text>
+<rect class="s-box r-asm" x="480" y="110" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="555" y="130" text-anchor="middle">終端機 B</text>
+<text class="s-sm" x="555" y="147" text-anchor="middle">ping</text>
+<rect class="s-box r-dev" x="480" y="174" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="555" y="194" text-anchor="middle">文字主控台</text>
+<text class="s-sm" x="555" y="211" text-anchor="middle">desk</text>
+<rect class="s-box r-c" x="730" y="46" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="805" y="73.5" text-anchor="middle">pty A 的前景</text>
+<line x1="632" y1="69" x2="726" y2="69" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<rect class="s-box r-c" x="730" y="110" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="805" y="137.5" text-anchor="middle">pty B 的前景</text>
+<line x1="632" y1="133" x2="726" y2="133" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<rect class="s-box r-c" x="730" y="174" width="150" height="46" rx="6"/>
+<text class="s-lbl" x="805" y="201.5" text-anchor="middle">主控台的前景</text>
+<line x1="632" y1="197" x2="726" y2="197" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-fg-ar)"/>
+<text class="s-sm" x="20" y="262">Ctrl＋C 從哪一個終端機寫進來，就看那一個的。</text>
+</svg>
+<figcaption>@@FIG:f-fg@@ — 前景屬於終端機，不屬於整台機器。</figcaption>
+</figure>
 <!--/gen:f-fg-->
 <p>換成桌面的話：在視窗裡停 <code>loop</code>，整個桌面會跟著結束，因為桌面是文字主控台的前景。</p>
 <p>改法是把那個變數搬進一個小結構 <code>struct tty</code>，每個終端機一份。真的鍵盤有一份，每個 pty 各有一份。shell 呼叫 <code>tcsetpgrp</code> 的時候，要改哪一份？看它的 fd 0、1、2 接在哪裡：</p>
@@ -78,6 +156,29 @@ tests/term.screen | 新檔 | term
 <h3>誰可以睡</h3>
 <p>shell 印得比終端機畫得快，環滿了，shell 就睡著等。這和 pipe 一樣。那麼終端機寫打的字，環滿了，也睡著等嗎？</p>
 <!--gen:f-dead-->
+<figure class="fig" id="f-dead">
+<svg viewBox="0 0 900 260" role="img" aria-label="如果終端機寫字也會睡：字滿了，終端機等 shell 來讀；shell 印的字也滿了，shell 等終端機來讀。兩邊互相等">
+<defs><marker id="f-dead-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>
+<rect class="s-box r-bios" x="40" y="90" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="140" y="122" text-anchor="middle">終端機</text>
+<text class="s-sm" x="140" y="139" text-anchor="middle">睡在「寫打的字」</text>
+<rect class="s-box r-bios" x="660" y="90" width="200" height="70" rx="6"/>
+<text class="s-lbl" x="760" y="122" text-anchor="middle">shell</text>
+<text class="s-sm" x="760" y="139" text-anchor="middle">睡在「寫要印的字」</text>
+<rect class="s-box r-c" x="350" y="40" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="450" y="62" text-anchor="middle">打的字：滿了</text>
+<text class="s-sm" x="450" y="79" text-anchor="middle">等 shell 來讀</text>
+<rect class="s-box r-c" x="350" y="160" width="200" height="50" rx="6"/>
+<text class="s-lbl" x="450" y="182" text-anchor="middle">要印的字：滿了</text>
+<text class="s-sm" x="450" y="199" text-anchor="middle">等終端機來讀</text>
+<line x1="242" y1="110" x2="346" y2="72" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<line x1="552" y1="68" x2="656" y2="106" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<line x1="658" y1="146" x2="554" y2="180" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<line x1="346" y1="180" x2="244" y2="146" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#f-dead-ar)"/>
+<text class="s-sm" x="40" y="242">解法：終端機寫字從來不睡，放不下就少收。真的鍵盤也是這樣。</text>
+</svg>
+<figcaption>@@FIG:f-dead@@ — 兩條環、兩個人，都會睡的話就可能互相等。</figcaption>
+</figure>
 <!--/gen:f-dead-->
 <p>兩邊都睡的話，可能誰也醒不了。所以有一邊要保證不睡。終端機還要顧視窗，就選它。</p>
 <table class="t">
@@ -96,9 +197,11 @@ tests/term.screen | 新檔 | term
 <h3>先跑一次：手上多留一個 master</h3>
 <p>在桌面的終端機裡跑 <code>loop</code>，按 <kbd>F12</kbd> 離開桌面，回到文字畫面看 <code>ps</code>。先是正常的，再把「<code>fork</code> 之後關掉 master」改成漏關：</p>
 @@C run=step56/left@@
-@@O run=step56/left lines=1-20 marks=9@@
+@@O run=step56/left lines=1-13 marks=6,12,13@@
 <ol class="marks">
-<li>分隔的那一行以下是漏關的：桌面與終端機都結束了，shell 和 <code>loop</code> 還在，<code>loop</code> 一直用著 CPU，而且沒有任何鍵盤管得到它。</li>
+<li>這一行以下是漏關的。</li>
+<li>桌面與終端機都結束了，視窗裡的 shell 還在等人打字。</li>
+<li><code>loop</code> 也還在，一直用著 CPU，而且沒有任何鍵盤管得到它。</li>
 </ol>
 <p>shell 怎麼知道終端機關了？在等打字的那一個，<code>read</code> 會讀到檔尾。可是 <code>loop</code> 不讀也不寫，只能用 signal 通知。這個 signal 叫 <strong>SIGHUP</strong>，hang up，電話掛斷：早年的終端機是用電話線接的。</p>
 @@L path=kernel/pty.c lines=150-164 hot=151,156,160,162 cap="pty_close：這一頭沒有人了"@@
